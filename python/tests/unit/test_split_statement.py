@@ -6,6 +6,27 @@ import pytest
 from snowflake.connector._internal.text_utils import SQLDelimiter, split_statements
 
 
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (
+            "CREATE PROCEDURE p() RETURNS INT LANGUAGE SQL AS BEGIN RETURN 1; END; SELECT 2;",
+            [
+                ("CREATE PROCEDURE p() RETURNS INT LANGUAGE SQL AS BEGIN RETURN 1; END;", False),
+                ("SELECT 2;", False),
+            ],
+        ),
+        (
+            "BEGIN RETURN 1; END; SELECT 2;",
+            [("BEGIN RETURN 1; END;", False), ("SELECT 2;", False)],
+        ),
+    ],
+    ids=["stored_procedure", "anonymous_block"],
+)
+def test_scripting_blocks_are_single_statements(sql, expected):
+    assert list(split_statements(StringIO(sql))) == expected
+
+
 @pytest.mark.parametrize("comment_prefix", ["--", "//"])
 @pytest.mark.parametrize("remove_comments", [True, False])
 def test_split_with_comment(comment_prefix, remove_comments):
