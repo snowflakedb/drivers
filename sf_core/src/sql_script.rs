@@ -1,8 +1,9 @@
 //! Lexical splitter for a SQL script.
 //!
-//! Finds statement boundaries while tracking quotes, `$$` bodies, and comments.
-//! It does not parse statement grammar. An unterminated quote, block comment, or
-//! dollar quote keeps the rest of the script in that statement.
+//! Finds statement boundaries while tracking quotes, `$$` bodies, comments, and
+//! Snowflake Scripting `BEGIN...END` blocks. It does not parse statement grammar.
+//! Unterminated quotes, comments, or dollar quotes keep the remainder in one
+//! statement; unclosed scripting blocks fall back to ordinary splitting.
 
 use std::fmt;
 
@@ -61,13 +62,41 @@ impl std::error::Error for EmptySqlDelimiter {}
 
 /// Split `sql` into statement spans.
 ///
-/// Malformed input does not fail: an unterminated quote, block comment, or
-/// dollar quote retains the rest of the script as one statement.
+/// Unterminated quotes, comments, or dollar quotes retain the rest of the script.
+/// Unclosed scripting blocks fall back to ordinary statement splitting.
 pub fn split_sql_script(
     sql: &str,
     options: &SplitOptions,
 ) -> Result<Vec<StatementSpan>, EmptySqlDelimiter> {
-    let mut lexer = Lexer::new(options)?;
+    let lexer = run_lexer(sql, options, true)?;
+    if lexer.has_unclosed_block() {
+        let fallback_start = lexer.unclosed_start.unwrap_or(0);
+        let split_at = lexer
+            .out
+            .partition_point(|span| span.start < fallback_start);
+        let mut completed = lexer.out;
+        completed.truncate(split_at);
+        let byte_start = sql
+            .char_indices()
+            .nth(fallback_start)
+            .map_or(sql.len(), |(byte_index, _)| byte_index);
+        let mut fallback = run_lexer(&sql[byte_start..], options, false)?.out;
+        for span in &mut fallback {
+            span.start += fallback_start;
+            span.end += fallback_start;
+        }
+        completed.extend(fallback);
+        return Ok(completed);
+    }
+    Ok(lexer.out)
+}
+
+fn run_lexer(
+    sql: &str,
+    options: &SplitOptions,
+    track_blocks: bool,
+) -> Result<Lexer, EmptySqlDelimiter> {
+    let mut lexer = Lexer::new(options, track_blocks)?;
     let mut byte_start = 0;
     let mut char_base = 0usize;
     for (i, c) in sql.char_indices() {
@@ -82,7 +111,7 @@ pub fn split_sql_script(
         lexer.push_line(char_base, &sql[byte_start..]);
     }
     lexer.finish();
-    Ok(lexer.out)
+    Ok(lexer)
 }
 
 struct Delimiter {
@@ -134,31 +163,83 @@ impl Delimiter {
 
 struct Lexer {
     remove_comments: bool,
+    track_blocks: bool,
     delimiter: Delimiter,
     in_quote: bool,
     quote_char: char,
+    in_stage_reference: bool,
     in_comment: bool,
     in_dollar: bool,
     pieces: Vec<(String, bool)>,
     origin_start: Option<usize>,
     origin_end: usize,
     out: Vec<StatementSpan>,
+    blocks: Vec<Block>,
+    unclosed_start: Option<usize>,
+    pending_begin: bool,
+    pending_named_transaction: bool,
+    pending_end: bool,
+    definition_state: DefinitionState,
+    last_token: String,
+    in_declare: bool,
+    parenthesis_depth: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Block {
+    Begin,
+    DeclaredProcedure { restore_in_declare: bool },
+    CaseExpression,
+    CaseStatement,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DefinitionState {
+    None,
+    PendingCreateObjectType,
+    CreateProcedure,
+    CreateTask,
+    PendingAlterObjectType,
+    AlterTask,
+    AwaitingBodyBegin,
+    DeclaredProcedure { restore_in_declare: bool },
+    AwaitingDeclaredProcedureBegin { restore_in_declare: bool },
+    DeclaredProcedureBodyDeclare { restore_in_declare: bool },
 }
 
 impl Lexer {
-    fn new(options: &SplitOptions) -> Result<Self, EmptySqlDelimiter> {
+    fn new(options: &SplitOptions, track_blocks: bool) -> Result<Self, EmptySqlDelimiter> {
         Ok(Self {
             remove_comments: options.remove_comments,
+            track_blocks,
             delimiter: Delimiter::parse(&options.delimiter)?,
             in_quote: false,
             quote_char: '\'',
+            in_stage_reference: false,
             in_comment: false,
             in_dollar: false,
             pieces: Vec::new(),
             origin_start: None,
             origin_end: 0,
             out: Vec::new(),
+            blocks: Vec::new(),
+            unclosed_start: None,
+            pending_begin: false,
+            pending_named_transaction: false,
+            pending_end: false,
+            definition_state: DefinitionState::None,
+            last_token: String::new(),
+            in_declare: false,
+            parenthesis_depth: 0,
         })
+    }
+
+    fn has_unclosed_block(&self) -> bool {
+        self.in_declare
+            || self
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Begin | Block::DeclaredProcedure { .. }))
     }
 
     fn push_line(&mut self, line_base: usize, line: &str) {
@@ -219,6 +300,21 @@ impl Lexer {
                 }
                 continue;
             }
+            if self.in_stage_reference {
+                if chars[col].is_whitespace()
+                    || self.delimiter.matches(&chars, col)
+                    || matches!(chars[col], '(' | ')' | ',')
+                {
+                    self.in_stage_reference = false;
+                    continue;
+                }
+                if chars[col] == '"' {
+                    self.in_quote = true;
+                    self.quote_char = '"';
+                }
+                col += 1;
+                continue;
+            }
             if chars[col] == '\'' || chars[col] == '"' {
                 self.in_quote = true;
                 self.quote_char = chars[col];
@@ -263,6 +359,34 @@ impl Lexer {
                 continue;
             }
             if self.delimiter.matches(&chars, col) {
+                if self.track_blocks {
+                    self.resolve_pending_named_transaction(&chars, col);
+                }
+                if self.track_blocks {
+                    if self.pending_begin {
+                        self.pending_begin = false;
+                        self.pop_block();
+                        self.clear_unclosed_start_if_closed();
+                    }
+                    if self.pending_end {
+                        self.pending_end = false;
+                        self.pop_block();
+                    }
+                    if self.blocks.iter().any(|block| {
+                        matches!(block, Block::Begin | Block::DeclaredProcedure { .. })
+                    }) || self.in_declare
+                    {
+                        self.last_token = ";".to_owned();
+                        if !matches!(
+                            self.definition_state,
+                            DefinitionState::DeclaredProcedureBodyDeclare { .. }
+                        ) {
+                            self.definition_state = DefinitionState::None;
+                        }
+                        col += self.delimiter.chars.len();
+                        continue;
+                    }
+                }
                 let mut text = chars
                     .get(col0..col)
                     .map(chars_to_string)
@@ -291,6 +415,13 @@ impl Lexer {
                 while chars.get(col).is_some_and(|c| *c == ' ' || *c == '\t') {
                     col += 1;
                 }
+                self.last_token.clear();
+                self.blocks.clear();
+                self.in_declare = false;
+                self.parenthesis_depth = 0;
+                self.in_stage_reference = false;
+                self.unclosed_start = None;
+                self.definition_state = DefinitionState::None;
                 self.emit_sql();
                 col0 = col;
                 continue;
@@ -302,13 +433,261 @@ impl Lexer {
                 let text = command_text(line, &self.delimiter.raw);
                 self.note(line_base, line_base + chars.len());
                 self.emit(StatementKind::Command, (text, Some(false)));
+                self.last_token.clear();
+                self.definition_state = DefinitionState::None;
+                self.parenthesis_depth = 0;
                 break;
+            }
+            if self.track_blocks
+                && let Some(label_end) = block_label_end(&chars, col)
+            {
+                self.note(line_base + col0, line_base + label_end);
+                col = label_end;
+                continue;
+            }
+            if self.track_blocks && chars[col] == '@' {
+                self.in_stage_reference = true;
+                col += 1;
+                continue;
+            }
+            if self.track_blocks && is_word_start(&chars, col) {
+                let word_end = word_end(&chars, col);
+                let end = (col + 1..word_end)
+                    .find(|&at| self.delimiter.matches(&chars, at))
+                    .unwrap_or(word_end);
+                self.process_word(&chars[col..end], line_base + col);
+                col = end;
+                continue;
+            }
+            if self.track_blocks && !chars[col].is_whitespace() {
+                if chars[col] == '(' {
+                    self.parenthesis_depth += 1;
+                } else if chars[col] == ')' {
+                    self.parenthesis_depth = self.parenthesis_depth.saturating_sub(1);
+                }
+                self.resolve_pending_named_transaction(&chars, col);
+                if self.pending_end {
+                    self.pending_end = false;
+                    let _ = self.blocks.pop();
+                }
+                if self.pending_begin {
+                    self.pending_begin = false;
+                    if matches!(chars[col], ',' | ')') {
+                        let _ = self.blocks.pop();
+                        self.clear_unclosed_start_if_closed();
+                    }
+                }
+                self.last_token = chars[col].to_string();
             }
             col += 1;
         }
     }
 
+    fn process_word(&mut self, word_chars: &[char], token_start: usize) {
+        let word = chars_to_string(word_chars).to_uppercase();
+        if self.pending_named_transaction {
+            self.pending_named_transaction = false;
+            self.pop_block();
+            self.clear_unclosed_start_if_closed();
+        }
+        let (begin_after_definition_as, declared_procedure_begin) =
+            self.advance_definition_state(&word);
+        let statement_start = self.origin_start.unwrap_or(token_start);
+        let begin_after_case_expression_branch = word == "BEGIN"
+            && matches!(self.last_token.as_str(), "THEN" | "ELSE")
+            && self.is_inside_case_expression();
+        let begin_after_as_is_a_block =
+            begin_after_definition_as || declared_procedure_begin.is_some();
+        let begin_after_declare_section =
+            self.in_declare && matches!(self.last_token.as_str(), "DECLARE" | ";");
+        let end_is_identifier = matches!(self.last_token.as_str(), "AS" | ".");
+        let end_closes_case = matches!(
+            self.blocks.last(),
+            Some(Block::CaseExpression | Block::CaseStatement)
+        );
+        let end_follows_block_boundary = matches!(
+            self.last_token.as_str(),
+            ";" | "BEGIN" | "THEN" | "ELSE" | "DO" | "LOOP" | "REPEAT"
+        );
+        let case_is_statement = matches!(
+            self.last_token.as_str(),
+            "" | ";" | "BEGIN" | "DO" | "LOOP" | "REPEAT"
+        ) || (matches!(self.last_token.as_str(), "THEN" | "ELSE")
+            && !self.is_inside_case_expression());
+        let closes_compound = self.pending_end
+            && matches!(
+                word.as_str(),
+                "IF" | "LOOP" | "FOR" | "WHILE" | "CASE" | "REPEAT"
+            );
+        if self.pending_end {
+            self.pending_end = false;
+            if !closes_compound || word == "CASE" {
+                self.pop_block();
+            }
+        }
+        if self.pending_begin {
+            self.pending_begin = false;
+            if matches!(word.as_str(), "TRANSACTION" | "WORK" | "FROM") {
+                self.pop_block();
+                self.clear_unclosed_start_if_closed();
+            } else if word == "NAME" {
+                self.pending_named_transaction = true;
+            }
+        }
+        if word == "CASE" && !closes_compound {
+            self.blocks.push(if case_is_statement {
+                Block::CaseStatement
+            } else {
+                Block::CaseExpression
+            });
+        } else if word == "DECLARE" && matches!(self.last_token.as_str(), "" | ";" | "AS") {
+            self.unclosed_start.get_or_insert(statement_start);
+            self.in_declare = true;
+        } else if word == "BEGIN"
+            && !begin_after_case_expression_branch
+            && let Some(restore_in_declare) = declared_procedure_begin
+        {
+            self.unclosed_start.get_or_insert(statement_start);
+            self.blocks
+                .push(Block::DeclaredProcedure { restore_in_declare });
+            self.pending_begin = false;
+            self.in_declare = false;
+        } else if word == "BEGIN"
+            && !begin_after_case_expression_branch
+            && (self.last_token != "AS" || begin_after_as_is_a_block)
+            && (begin_after_declare_section
+                || matches!(self.last_token.as_str(), "" | ";")
+                || matches!(
+                    self.last_token.as_str(),
+                    "AS" | "BEGIN" | "DO" | "THEN" | "ELSE" | "LOOP" | "REPEAT"
+                ))
+        {
+            self.unclosed_start.get_or_insert(statement_start);
+            self.blocks.push(Block::Begin);
+            self.pending_begin = !self.in_declare;
+            self.in_declare = false;
+            self.definition_state = DefinitionState::None;
+        } else if word == "END"
+            && !self.blocks.is_empty()
+            && !end_is_identifier
+            && (end_closes_case || end_follows_block_boundary)
+        {
+            self.pending_end = true;
+        }
+        self.last_token = word;
+    }
+
+    fn advance_definition_state(&mut self, word: &str) -> (bool, Option<bool>) {
+        let starts_statement = matches!(self.last_token.as_str(), "" | ";");
+        let mut begin_after_definition_as = false;
+        let mut declared_procedure_begin = None;
+        self.definition_state = match self.definition_state {
+            DefinitionState::None if starts_statement && word == "CREATE" => {
+                DefinitionState::PendingCreateObjectType
+            }
+            DefinitionState::None if starts_statement && word == "ALTER" => {
+                DefinitionState::PendingAlterObjectType
+            }
+            DefinitionState::None if self.in_declare && word == "PROCEDURE" => {
+                DefinitionState::DeclaredProcedure {
+                    restore_in_declare: self.in_declare,
+                }
+            }
+            DefinitionState::PendingCreateObjectType => match word {
+                "OR" | "ALTER" | "REPLACE" | "SECURE" | "TEMP" | "TEMPORARY" => {
+                    DefinitionState::PendingCreateObjectType
+                }
+                "PROCEDURE" => DefinitionState::CreateProcedure,
+                "TASK" => DefinitionState::CreateTask,
+                _ => DefinitionState::None,
+            },
+            DefinitionState::CreateProcedure if word == "AS" && self.last_token == "EXECUTE" => {
+                DefinitionState::CreateProcedure
+            }
+            DefinitionState::CreateProcedure if word == "AS" && self.parenthesis_depth > 0 => {
+                DefinitionState::CreateProcedure
+            }
+            DefinitionState::CreateProcedure if word == "AS" => DefinitionState::AwaitingBodyBegin,
+            DefinitionState::CreateTask if word == "AS" => DefinitionState::AwaitingBodyBegin,
+            DefinitionState::PendingAlterObjectType if word == "TASK" => DefinitionState::AlterTask,
+            DefinitionState::AlterTask if word == "AS" && self.last_token == "MODIFY" => {
+                DefinitionState::AwaitingBodyBegin
+            }
+            DefinitionState::DeclaredProcedure { restore_in_declare }
+                if word == "AS" && self.parenthesis_depth > 0 =>
+            {
+                DefinitionState::DeclaredProcedure { restore_in_declare }
+            }
+            DefinitionState::DeclaredProcedure { restore_in_declare } if word == "AS" => {
+                DefinitionState::AwaitingDeclaredProcedureBegin { restore_in_declare }
+            }
+            DefinitionState::AwaitingDeclaredProcedureBegin { restore_in_declare }
+                if word == "DECLARE" =>
+            {
+                DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare }
+            }
+            DefinitionState::AwaitingDeclaredProcedureBegin { restore_in_declare } => {
+                if word == "BEGIN" {
+                    declared_procedure_begin = Some(restore_in_declare);
+                }
+                DefinitionState::None
+            }
+            DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare }
+                if word == "BEGIN" && matches!(self.last_token.as_str(), "DECLARE" | ";") =>
+            {
+                declared_procedure_begin = Some(restore_in_declare);
+                DefinitionState::None
+            }
+            DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare } => {
+                DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare }
+            }
+            DefinitionState::AwaitingBodyBegin => {
+                begin_after_definition_as = word == "BEGIN";
+                DefinitionState::None
+            }
+            state => state,
+        };
+        (begin_after_definition_as, declared_procedure_begin)
+    }
+
+    fn pop_block(&mut self) -> Option<Block> {
+        let block = self.blocks.pop()?;
+        if let Block::DeclaredProcedure { restore_in_declare } = block {
+            self.in_declare = restore_in_declare;
+        }
+        Some(block)
+    }
+
+    fn resolve_pending_named_transaction(&mut self, line: &[char], col: usize) {
+        if !self.pending_named_transaction {
+            return;
+        }
+        self.pending_named_transaction = false;
+        if has_prefix(line, col, &[':', '=']) {
+            return;
+        }
+        self.pop_block();
+        self.clear_unclosed_start_if_closed();
+    }
+
+    fn is_inside_case_expression(&self) -> bool {
+        self.blocks.iter().rev().find_map(|block| match block {
+            Block::CaseExpression => Some(true),
+            Block::CaseStatement => Some(false),
+            Block::Begin | Block::DeclaredProcedure { .. } => None,
+        }) == Some(true)
+    }
+
+    fn clear_unclosed_start_if_closed(&mut self) {
+        if !self.has_unclosed_block() {
+            self.unclosed_start = None;
+        }
+    }
+
     fn finish_line(&mut self, line_base: usize, line: &[char], col0: usize, col: usize) {
+        if self.in_stage_reference && !self.in_quote {
+            self.in_stage_reference = false;
+        }
         if col0 >= col {
             return;
         }
@@ -322,6 +701,11 @@ impl Lexer {
     }
 
     fn finish(&mut self) {
+        if self.track_blocks && self.pending_end {
+            self.pending_end = false;
+            self.pop_block();
+            self.clear_unclosed_start_if_closed();
+        }
         if !self.pieces.is_empty() {
             self.emit_sql();
         }
@@ -370,6 +754,29 @@ impl Lexer {
         self.origin_start = None;
         self.origin_end = 0;
     }
+}
+
+fn is_word_start(line: &[char], col: usize) -> bool {
+    is_word_char(line[col]) && (col == 0 || (!is_word_char(line[col - 1]) && line[col - 1] != '$'))
+}
+
+fn word_end(line: &[char], mut col: usize) -> usize {
+    while line.get(col).is_some_and(|c| is_word_char(*c) || *c == '$') {
+        col += 1;
+    }
+    col
+}
+
+fn block_label_end(line: &[char], start: usize) -> Option<usize> {
+    if !has_prefix(line, start, &['<', '<']) {
+        return None;
+    }
+    let label_start = start + 2;
+    let label_end = word_end(line, label_start);
+    if label_end == label_start || !has_prefix(line, label_end, &['>', '>']) {
+        return None;
+    }
+    Some(label_end + 2)
 }
 
 fn concatenate(pieces: &[(String, bool)]) -> (String, Option<bool>) {
@@ -889,6 +1296,596 @@ mod tests {
         assert!(spans[0].end < sql.len());
         assert_eq!(spans[0].kind, StatementKind::Sql);
         assert_eq!(spans[1].kind, StatementKind::Sql);
+    }
+
+    #[test]
+    fn keeps_scripting_blocks_together() {
+        assert_eq!(
+            default_texts("BEGIN RETURN 1; END; SELECT 2;"),
+            vec![
+                pair("BEGIN RETURN 1; END;", Some(false)),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts(
+                "BEGIN LET y := CASE WHEN TRUE THEN 1 ELSE begin END; RETURN y; END; SELECT 1;"
+            ),
+            vec![
+                pair(
+                    "BEGIN LET y := CASE WHEN TRUE THEN 1 ELSE begin END; RETURN y; END;",
+                    Some(false)
+                ),
+                pair("SELECT 1;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts("DECLARE x INT; BEGIN RETURN x; END; SELECT 2;"),
+            vec![
+                pair("DECLARE x INT; BEGIN RETURN x; END;", Some(false)),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts(
+                "CREATE OR ALTER PROCEDURE p() RETURNS INT LANGUAGE SQL AS BEGIN SELECT 1 AS begin ORDER BY 1; RETURN 2; END; SELECT 3;"
+            ),
+            vec![
+                pair(
+                    "CREATE OR ALTER PROCEDURE p() RETURNS INT LANGUAGE SQL AS BEGIN SELECT 1 AS begin ORDER BY 1; RETURN 2; END;",
+                    Some(false)
+                ),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts(
+                "ALTER TASK t MODIFY AS BEGIN INSERT INTO a VALUES (1); INSERT INTO a VALUES (2); END; SELECT 1;"
+            ),
+            vec![
+                pair(
+                    "ALTER TASK t MODIFY AS BEGIN INSERT INTO a VALUES (1); INSERT INTO a VALUES (2); END;",
+                    Some(false)
+                ),
+                pair("SELECT 1;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts(
+                "CREATE TASK t AS SELECT 1 AS begin ORDER BY 1; BEGIN RETURN 2; END; SELECT 3;"
+            ),
+            vec![
+                pair(
+                    "CREATE TASK t AS SELECT 1 AS begin ORDER BY 1;",
+                    Some(false)
+                ),
+                pair("BEGIN RETURN 2; END;", Some(false)),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts(
+                "CREATE TASK t WAREHOUSE = w SCHEDULE = '1 minute' AS BEGIN INSERT INTO a VALUES (1); END; SELECT 1;"
+            ),
+            vec![
+                pair(
+                    "CREATE TASK t WAREHOUSE = w SCHEDULE = '1 minute' AS BEGIN INSERT INTO a VALUES (1); END;",
+                    Some(false)
+                ),
+                pair("SELECT 1;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts(
+                "BEGIN LET x := CASE WHEN TRUE THEN 1 ELSE 2 END; RETURN x; END; SELECT 2;"
+            ),
+            vec![
+                pair(
+                    "BEGIN LET x := CASE WHEN TRUE THEN 1 ELSE 2 END; RETURN x; END;",
+                    Some(false)
+                ),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn complete_scripting_block_without_trailing_delimiter_stays_together() {
+        assert_eq!(
+            default_texts("BEGIN RETURN 1; END"),
+            vec![pair("BEGIN RETURN 1; END", Some(false))]
+        );
+    }
+
+    #[test]
+    fn transaction_begin_still_splits_normally() {
+        assert_eq!(
+            default_texts("BEGIN; SELECT 1; COMMIT;"),
+            vec![
+                pair("BEGIN;", Some(false)),
+                pair("SELECT 1;", Some(false)),
+                pair("COMMIT;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts("BEGIN NAME T1; SELECT 1; COMMIT;"),
+            vec![
+                pair("BEGIN NAME T1;", Some(false)),
+                pair("SELECT 1;", Some(false)),
+                pair("COMMIT;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_and_compound_blocks_preserve_outer_depth() {
+        let nested_at_start = "BEGIN BEGIN RETURN 1; END; RETURN 2; END; SELECT 3;";
+        assert_eq!(
+            default_texts(nested_at_start),
+            vec![
+                pair("BEGIN BEGIN RETURN 1; END; RETURN 2; END;", Some(false)),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+
+        let nested = "BEGIN IF TRUE THEN BEGIN RETURN 1; END; END IF; RETURN 2; END; SELECT 3;";
+        assert_eq!(
+            default_texts(nested),
+            vec![
+                pair(
+                    "BEGIN IF TRUE THEN BEGIN RETURN 1; END; END IF; RETURN 2; END;",
+                    Some(false)
+                ),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+
+        let separated_end = "BEGIN\n  IF TRUE THEN\n    RETURN 1;\n  END\n  IF;\nEND;\nSELECT 2;";
+        assert_eq!(
+            default_texts(separated_end),
+            vec![
+                pair(
+                    "BEGIN\n  IF TRUE THEN\n    RETURN 1;\n  END\n  IF;\nEND;",
+                    Some(false)
+                ),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn unclosed_scripting_block_falls_back_to_plain_splitting() {
+        assert_eq!(
+            default_texts("BEGIN\n  SELECT 1;\nSELECT 2;"),
+            vec![
+                pair("BEGIN\n  SELECT 1;", Some(false)),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+
+        let sql = "SELECT '雪'; BEGIN RETURN 1; END; SELECT 1 AS begin ORDER BY 1;";
+        let spans = split_sql_script(sql, &SplitOptions::default()).expect("delimiter");
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "SELECT '雪';",
+                "BEGIN RETURN 1; END;",
+                "SELECT 1 AS begin ORDER BY 1;",
+            ]
+        );
+        for span in spans {
+            assert_eq!(
+                python_trim(&scalar_slice(sql, span.start, span.end)),
+                span.text
+            );
+        }
+
+        assert_eq!(
+            default_texts("<<b>>BEGIN RETURN 1; SELECT 2;"),
+            vec![
+                pair("<<b>>BEGIN RETURN 1;", Some(false)),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn dollar_signs_in_identifiers_do_not_start_keywords() {
+        let sql = "BEGIN LET s := $$END;$$; SELECT 1 AS end$col; RETURN 2; END; SELECT 3;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "BEGIN LET s := $$END;$$; SELECT 1 AS end$col; RETURN 2; END;",
+                    Some(false)
+                ),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn command_flush_resets_block_keyword_context() {
+        let sql = "select 0\n!set x=1\nBEGIN RETURN 1; END;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair("select 0", Some(false)),
+                pair("!set x=1", Some(false)),
+                pair("BEGIN RETURN 1; END;", Some(false)),
+            ]
+        );
+
+        assert_eq!(
+            default_texts("SELECT 1 AS begin ORDER BY 1; SELECT 2;\n!quit\n"),
+            vec![
+                pair("SELECT 1 AS begin ORDER BY 1;", Some(false)),
+                pair("SELECT 2;", Some(false)),
+                pair("!quit", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_case_statement_else_block_preserves_outer_depth() {
+        let sql = "BEGIN CASE WHEN TRUE THEN RETURN 1; ELSE BEGIN RETURN 2; END; END CASE; RETURN 3; END; SELECT 4;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "BEGIN CASE WHEN TRUE THEN RETURN 1; ELSE BEGIN RETURN 2; END; END CASE; RETURN 3; END;",
+                    Some(false)
+                ),
+                pair("SELECT 4;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn case_expression_keyword_lookalike_does_not_open_a_nested_block() {
+        let sql = "BEGIN SELECT CASE WHEN TRUE THEN begin ELSE 0 END FROM t; END; SELECT 1;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "BEGIN SELECT CASE WHEN TRUE THEN begin ELSE 0 END FROM t; END;",
+                    Some(false)
+                ),
+                pair("SELECT 1;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn create_view_alias_begin_does_not_start_a_scripting_block() {
+        let sql = "CREATE VIEW v AS SELECT 1 AS begin ORDER BY 1; SELECT 2;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "CREATE VIEW v AS SELECT 1 AS begin ORDER BY 1;",
+                    Some(false)
+                ),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn task_column_in_create_table_header_does_not_enable_scripting_body_detection() {
+        let sql = "CREATE TABLE v (task NUMBER) AS SELECT 1 AS begin ORDER BY 1; CREATE PROCEDURE p() RETURNS INT LANGUAGE SQL AS BEGIN RETURN 1; END; SELECT 2;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "CREATE TABLE v (task NUMBER) AS SELECT 1 AS begin ORDER BY 1;",
+                    Some(false)
+                ),
+                pair(
+                    "CREATE PROCEDURE p() RETURNS INT LANGUAGE SQL AS BEGIN RETURN 1; END;",
+                    Some(false)
+                ),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn stage_path_keywords_do_not_close_a_scripting_block() {
+        let sql = "BEGIN COPY INTO @st/end FROM (SELECT 1); RETURN 2; END; SELECT 3;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "BEGIN COPY INTO @st/end FROM (SELECT 1); RETURN 2; END;",
+                    Some(false)
+                ),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn multiline_quoted_stage_identifier_keeps_delimiter_inside_reference() {
+        let sql = "LIST @\"my\n;stage\"; SELECT 2;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair("LIST @\"my\n;stage\";", Some(false)),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn labeled_nested_blocks_keep_their_own_scope() {
+        let sql = "<<outer>> BEGIN LET x := 1; <<inner>> BEGIN LET y := 2; END inner; RETURN x; END outer; SELECT 3;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "<<outer>> BEGIN LET x := 1; <<inner>> BEGIN LET y := 2; END inner; RETURN x; END outer;",
+                    Some(false)
+                ),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn cast_as_in_procedure_parameter_default_is_not_body_separator() {
+        let sql = "CREATE PROCEDURE p(x INT DEFAULT CAST('1' AS INT)) RETURNS INT LANGUAGE SQL AS BEGIN RETURN x; END; SELECT 2;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "CREATE PROCEDURE p(x INT DEFAULT CAST('1' AS INT)) RETURNS INT LANGUAGE SQL AS BEGIN RETURN x; END;",
+                    Some(false)
+                ),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_stored_procedure_keeps_outer_declare_scope() {
+        let sql = "CREATE PROCEDURE p() RETURNS INT LANGUAGE SQL AS DECLARE n PROCEDURE() RETURNS INT AS BEGIN RETURN 1; END; BEGIN RETURN 2; END; SELECT 3;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "CREATE PROCEDURE p() RETURNS INT LANGUAGE SQL AS DECLARE n PROCEDURE() RETURNS INT AS BEGIN RETURN 1; END; BEGIN RETURN 2; END;",
+                    Some(false)
+                ),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+
+        let sql = "DECLARE n PROCEDURE() RETURNS INT AS DECLARE x INT; BEGIN RETURN 1; END; BEGIN RETURN 2; END; SELECT 3;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "DECLARE n PROCEDURE() RETURNS INT AS DECLARE x INT; BEGIN RETURN 1; END; BEGIN RETURN 2; END;",
+                    Some(false)
+                ),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn begin_column_in_declare_query_does_not_open_the_body() {
+        let sql = "DECLARE c CURSOR FOR SELECT begin FROM t; BEGIN OPEN c; END; SELECT 3;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "DECLARE c CURSOR FOR SELECT begin FROM t; BEGIN OPEN c; END;",
+                    Some(false)
+                ),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn alias_after_as_does_not_open_a_nested_block() {
+        let sql = "BEGIN SELECT 1 AS begin ORDER BY 1; RETURN 2; END; SELECT 3;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "BEGIN SELECT 1 AS begin ORDER BY 1; RETURN 2; END;",
+                    Some(false)
+                ),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+
+        let sql = "BEGIN SELECT 1 AS end; RETURN 2; END; SELECT 3;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair("BEGIN SELECT 1 AS end; RETURN 2; END;", Some(false)),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn begin_name_transaction_does_not_open_a_nested_block() {
+        let sql = "BEGIN BEGIN NAME T1; COMMIT; RETURN 1; END; SELECT 2;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair("BEGIN BEGIN NAME T1; COMMIT; RETURN 1; END;", Some(false)),
+                pair("SELECT 2;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn repeat_can_precede_a_nested_begin_block() {
+        let sql =
+            "BEGIN REPEAT BEGIN LET x := 1; END; UNTIL (TRUE) END REPEAT; RETURN 2; END; SELECT 3;";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "BEGIN REPEAT BEGIN LET x := 1; END; UNTIL (TRUE) END REPEAT; RETURN 2; END;",
+                    Some(false)
+                ),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn compound_end_keywords_do_not_close_the_enclosing_block() {
+        for loop_body in [
+            "FOR i IN 1 TO 3 DO\n    x := x + i;\n  END FOR;",
+            "WHILE (x < 3) DO\n    x := x + 1;\n  END WHILE;",
+            "LOOP\n    x := x + 1;\n    BREAK;\n  END LOOP;",
+            "REPEAT\n    x := x + 1;\n  UNTIL (x > 3)\n  END REPEAT;",
+            "CASE (x)\n    WHEN 1 THEN RETURN 'one';\n    ELSE RETURN 'other';\n  END CASE;",
+        ] {
+            let block = format!("BEGIN\n  LET x INT := 0;\n  {loop_body}\n  RETURN x;\nEND;");
+            let sql = format!("{block}\nSELECT 1;");
+            assert_eq!(
+                default_texts(&sql),
+                vec![pair(&block, Some(false)), pair("SELECT 1;", Some(false))],
+                "{loop_body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_blocks_can_follow_compound_branch_openers() {
+        for body in [
+            "IF (TRUE) THEN BEGIN LET y := 1; END; END IF;",
+            "IF (FALSE) THEN RETURN 0; ELSE BEGIN LET y := 1; END; END IF;",
+            "FOR i IN 1 TO 2 DO BEGIN LET y := i; END; END FOR;",
+            "REPEAT BEGIN LET y := 1; END; UNTIL (TRUE) END REPEAT;",
+        ] {
+            let block = format!("BEGIN {body} RETURN 1; END;");
+            let sql = format!("{block} SELECT 1;");
+            assert_eq!(
+                default_texts(&sql),
+                vec![pair(&block, Some(false)), pair("SELECT 1;", Some(false))],
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scripting_blocks_preserve_comments_exceptions_and_transaction_syntax() {
+        let exception = "BEGIN\n  SELECT 1/0;\nEXCEPTION\n  WHEN OTHER THEN\n    RETURN 'error';\nEND;\nSELECT 1;";
+        assert_eq!(
+            default_texts(exception),
+            vec![
+                pair(
+                    "BEGIN\n  SELECT 1/0;\nEXCEPTION\n  WHEN OTHER THEN\n    RETURN 'error';\nEND;",
+                    Some(false)
+                ),
+                pair("SELECT 1;", Some(false)),
+            ]
+        );
+
+        let nested_transaction =
+            "BEGIN BEGIN TRANSACTION; INSERT INTO t VALUES (1); COMMIT; END; SELECT 1;";
+        assert_eq!(
+            default_texts(nested_transaction),
+            vec![
+                pair(
+                    "BEGIN BEGIN TRANSACTION; INSERT INTO t VALUES (1); COMMIT; END;",
+                    Some(false)
+                ),
+                pair("SELECT 1;", Some(false)),
+            ]
+        );
+
+        let with_comments =
+            "BEGIN\n  LET s := 'END;';\n  -- END;\n  /* END; */\n  RETURN s;\nEND;\nSELECT 1;";
+        assert_eq!(
+            default_texts(with_comments),
+            vec![
+                pair(
+                    "BEGIN\n  LET s := 'END;';\n  -- END;\n  /* END; */\n  RETURN s;\nEND;",
+                    Some(false)
+                ),
+                pair("SELECT 1;", Some(false)),
+            ]
+        );
+
+        let sql = "BEGIN -- start\n  RETURN 1; /* done */\nEND;";
+        for (remove_comments, expected) in [
+            (false, "BEGIN -- start\n  RETURN 1; /* done */\nEND;"),
+            (true, "BEGIN \n  RETURN 1; \nEND;"),
+        ] {
+            let options = SplitOptions {
+                remove_comments,
+                ..SplitOptions::default()
+            };
+            assert_eq!(
+                texts(sql, &options),
+                vec![pair(expected, Some(false))],
+                "remove_comments={remove_comments}"
+            );
+        }
+    }
+
+    #[test]
+    fn blocks_can_be_lowercase_consecutive_and_followed_by_other_statement_kinds() {
+        assert_eq!(
+            default_texts("begin\n  let x := 1;\nend;\nselect 1;"),
+            vec![
+                pair("begin\n  let x := 1;\nend;", Some(false)),
+                pair("select 1;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts("BEGIN RETURN 1; END;\nBEGIN RETURN 2; END;\nSELECT 3;"),
+            vec![
+                pair("BEGIN RETURN 1; END;", Some(false)),
+                pair("BEGIN RETURN 2; END;", Some(false)),
+                pair("SELECT 3;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts("BEGIN RETURN 1; END; BEGIN; SELECT 1; COMMIT;"),
+            vec![
+                pair("BEGIN RETURN 1; END;", Some(false)),
+                pair("BEGIN;", Some(false)),
+                pair("SELECT 1;", Some(false)),
+                pair("COMMIT;", Some(false)),
+            ]
+        );
+        assert_eq!(
+            default_texts("BEGIN RETURN 1; END;\nPUT file:///tmp/a.csv @s;"),
+            vec![
+                pair("BEGIN RETURN 1; END;", Some(false)),
+                pair("PUT file:///tmp/a.csv @s;", Some(true)),
+            ]
+        );
+    }
+
+    #[test]
+    fn procedure_execute_as_clause_precedes_its_scripting_body() {
+        let sql = "CREATE OR REPLACE PROCEDURE p()\nRETURNS INT LANGUAGE SQL\nEXECUTE AS CALLER\nAS\nBEGIN\n  RETURN 1;\nEND;\nCALL p();";
+        assert_eq!(
+            default_texts(sql),
+            vec![
+                pair(
+                    "CREATE OR REPLACE PROCEDURE p()\nRETURNS INT LANGUAGE SQL\nEXECUTE AS CALLER\nAS\nBEGIN\n  RETURN 1;\nEND;",
+                    Some(false)
+                ),
+                pair("CALL p();", Some(false)),
+            ]
+        );
     }
 
     #[test]
