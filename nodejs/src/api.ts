@@ -15,9 +15,9 @@ export type {
   ConnectionOptions,
   FetchResultOptions,
   RowStatement,
+  SnowflakeError,
   StatementOption,
 } from './public-types/index.js';
-export type { SnowflakeError } from './error.js';
 export type { Bind, Binds, InsertBinds } from './query-result/binds.js';
 export type {
   StatementCallback,

@@ -8,11 +8,14 @@
 
 #### Breaking Changes
 
-- Errors
-  - Changed `InvalidParameterError` to have no `code` in every case. In 3.x, each check threw its own code, such as `403001` for an invalid `logLevel` in `snowflake.configure()`, `408003` for a string that `snowflake.deserializeConnection()` can't read, or `460001` for a `queryId` that is not a UUID. The new driver can report several invalid values in one error, so a single code can't identify it. If your code checks these codes, check `error.name === 'InvalidParameterError'` instead.
-  - Removed `LargeResultSetError`. When cloud storage answers the download of a large query result with an HTTP error status, the query now fails with `RequestFailedError`, the same error the driver uses for other failed requests. The `code` `402002` and the message are the same as in 3.x. If your code checks `error.name === 'LargeResultSetError'`, check `error.code === 402002` instead.
-  - Changed `err.response` on `RequestFailedError` to a plain object with only `statusCode` and `statusText`. The driver no longer sends requests with axios, so `err.response` is no longer an `AxiosResponse`. It has no body or headers, so they can't end up in logs by accident. To find out why a request failed, read `err.cause.message`.
-  - Removed the `snowflake.ErrorCode` members for codes the driver never returns, for example `ERR_CONN_CREATE_MISSING_ACCOUNT` and `ERR_OCSP_REVOKED`. `ErrorCode` now lists only the 13 codes the driver can return, with the same names and values as in 3.x. If your TypeScript code uses a removed member, it no longer compiles. Remove that check, because the error can't happen.
+- Changed errors to follow one contract, which the JSDoc of the `SnowflakeError` type documents field by field. In 3.x, the error fields were not documented, and different parts of the driver set them differently. The changes are:
+  - Removed `LargeResultSetError`. A large query result download that cloud storage answers with an HTTP error status fails with `RequestFailedError`, with the same `code` `402002` and message. Check `error.code === 402002` instead of the name.
+  - Changed `InvalidParameterError` to never have a `code`, because one error can name several invalid values. Check `error.name` instead of the code.
+  - Removed the `snowflake.ErrorCode` members for errors that the driver never returns. The 13 codes that are left keep their 3.x names and values.
+  - Changed `isFatal` to be `true` only when the connection can't be used anymore and you have to create a new one.
+  - Changed `response` to a plain object with only `statusCode` and `statusText`, set only on `RequestFailedError`. It has no body or headers, so secrets in them can't end up in logs.
+  - Changed `cause` to a plain `Error` with only a `message`, instead of the original error object.
+  - Removed `data`, `responseBody`, `externalize()` and the `SnowflakeErrorExternal` type. The message, `code` and `sqlState` from Snowflake are on the error itself.
 
 #### New Features
 
@@ -20,7 +23,6 @@
 
 #### Bugfixes
 
-- Fixed inconsistencies of the `isFatal` flag on errors. It now means one thing only: the connection object can't be used anymore, because its login failed, it was destroyed, or its session ended. When an error has `isFatal: true`, create a new connection.
 - Fixed the `Query result precision loss detected` warning being logged for large `NUMBER` values when `fetchAsString` includes `'Number'`. These values are returned as exact strings, so no precision is lost. The warning is still logged when such a value is returned as a JavaScript `Number`.
 
 ### Beta Changes

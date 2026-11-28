@@ -4306,3 +4306,38 @@ behavior_differences:
       using the connection when it is not. Code that branches on the flag keeps working. A failed
       connect() needs a new connection in both drivers, and the connection still works after
       460002 and 460003, so dropping the flag there only saves an unneeded reconnect.
+
+  189:
+    name: 'Errors have no data, responseBody or externalize()'
+    status: allowed
+    type: api_incompatibility
+    reviewed: true
+    is_breaking_change: true
+    impact: low
+    old_driver_behavior: |
+      The SnowflakeError type declares `data`, `responseBody` and `externalize()`:
+      - `data` on OperationFailedError is the `data` object of the Snowflake response.
+      - `responseBody` on UnexpectedContentError is the body of a response that is not JSON,
+        or '(EMPTY)'.
+      - `externalize()` is set on some errors and returns a copy with only the public fields:
+        `name`, `code`, `message`, `sqlState`, `data`, `response`, `responseBody`, `cause`,
+        `isFatal` and `stack`. Errors passed to callbacks and `'error'` events are already such
+        copies, so they have no `externalize()`.
+      The `SnowflakeErrorExternal` type, returned by `externalize()`, is exported.
+    new_driver_behavior: |
+      Errors have none of these fields, and the SnowflakeError type doesn't declare them.
+      The `SnowflakeErrorExternal` type is not exported.
+      The message, `code` and `sqlState` that the old driver also copied from the Snowflake
+      response are on the error itself. TypeScript code that reads `err.data`,
+      `err.responseBody`, calls `err.externalize()` or imports `SnowflakeErrorExternal` no
+      longer compiles.
+    status_rationale: |
+      The parts of the Snowflake response that an application needs, the message, `code` and
+      `sqlState`, are on the error itself. Leaving out the rest of the response keeps secrets
+      out of logs. Errors have only public fields, so `externalize()` has nothing to remove.
+    description: |
+      Every error has the public fields only, so there is nothing to externalize. The
+      Snowflake response is not exposed, for the same reason as the response body on
+      RequestFailedError (BD#46): it can contain secrets, and errors are often logged as a
+      whole. The new driver has no UnexpectedContentError; a 2xx response it can't read is
+      BD#183.

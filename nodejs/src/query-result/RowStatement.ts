@@ -1,7 +1,6 @@
 import type { Readable } from 'node:stream';
 import type { CoreConnectionInstance, CoreStatementInstance } from '../core/index.js';
-import type { SnowflakeError } from '../error.js';
-import type { Column, RowStatement } from '../public-types/index.js';
+import type { Column, RowStatement, SnowflakeError } from '../public-types/index.js';
 import type {
   RowOptions,
   SessionState,

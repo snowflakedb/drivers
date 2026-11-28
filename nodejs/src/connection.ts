@@ -4,6 +4,7 @@ import type {
   ConnectionOptions,
   FetchResultOptions,
   RowStatement,
+  SnowflakeError,
   StatementOption,
 } from './public-types/index.js';
 import type { StatementCallback, RowOptions, QueryStatus } from './query-result/types.js';
@@ -16,7 +17,7 @@ import {
   type CoreStatementInstance,
   type ConnectionTokenInfo,
 } from './core/index.js';
-import { tryWithErrorReporter, type SnowflakeError } from './error.js';
+import { tryWithErrorReporter } from './error.js';
 import { GlobalConfig } from './global-config.js';
 import { buildBindsMap, selectBindPayload } from './query-result/binds.js';
 import { collectRows } from './query-result/rows.js';
