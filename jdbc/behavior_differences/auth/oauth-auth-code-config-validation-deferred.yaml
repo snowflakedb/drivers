@@ -1,0 +1,24 @@
+name: "OAuth authorization-code config does not reject https redirect URIs, single endpoint URLs, or empty credentials up front"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  With `authenticator=OAUTH_AUTHORIZATION_CODE`, connect rejects a missing
+  `oauthClientId` for external IdPs, a lone `oauthAuthorizationUrl` or
+  `oauthTokenRequestUrl`, and an `https` `oauthRedirectUri`, and logs a warning when
+  authorize and token hosts differ. `LOCAL_APPLICATION` defaults apply when both
+  credentials are unset and endpoint URLs are unset or contain `snowflakecomputing.com`.
+new_driver_behavior: |
+  Malformed URLs and non-`https` external endpoints still fail at connect. An `https`
+  `oauthRedirectUri`, a single endpoint URL override (the other defaults to the
+  account host), and empty credentials on an external IdP are accepted up front and
+  handled during the OAuth flow. `LOCAL_APPLICATION` applies when
+  `oauthTokenRequestUrl` is unset and `oauthClientId` is empty. Differing authorize
+  and token hosts do not log a warning.
+description: |
+  An `https` redirect URI is needed for headless paste-URL login and local TLS
+  proxies, split authorize/token hosts are valid per RFC 6749, and matching the old
+  Python, ODBC, and Node.js drivers avoids cross-driver breaks. Public clients
+  without a secret are covered by `oauth-auth-code-keeps-public-client-id`.
