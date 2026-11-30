@@ -133,52 +133,61 @@ class Connection(ConnectionMixin):
             return
 
         db_handle = (await async_core_driver.database_new()).db_handle
-        await async_core_driver.database_init(db_handle=db_handle)
-        conn_handle = (await async_core_driver.connection_new()).conn_handle
-
-        options = self.config.to_proto_options(
-            options_modifiers=[logout_config_options_modifier],
-        )
-
-        if options:
-            response = await async_core_driver.connection_set_options(
-                conn_handle=conn_handle,
-                options=options,
-                no_connection_details=self.config._no_connection_details,
-                connections_file_path=self.config.connections_file_path,
-            )
-            for warning in response.warnings:
-                warnings.warn(warning.message, stacklevel=2)
-
-        session_params = self.config.session_parameters
-        if session_params:
-            await async_core_driver.connection_set_session_parameters(
-                conn_handle=conn_handle,
-                parameters=session_params,
-            )
-
+        conn_handle: ConnectionHandle | None = None
         try:
-            if self.config.open_external_browser_callback is not None:
-                await self._initialize_core_connection_with_browser_callback(
-                    conn_handle, db_handle, self.config.open_external_browser_callback
+            await async_core_driver.database_init(db_handle=db_handle)
+            conn_handle = (await async_core_driver.connection_new()).conn_handle
+
+            options = self.config.to_proto_options(
+                options_modifiers=[logout_config_options_modifier],
+            )
+
+            if options:
+                response = await async_core_driver.connection_set_options(
+                    conn_handle=conn_handle,
+                    options=options,
+                    no_connection_details=self.config._no_connection_details,
+                    connections_file_path=self.config.connections_file_path,
                 )
-            elif self.config.mfa_callback is None:
-                await self._initialize_core_connection(conn_handle, db_handle)
-            else:
-                await self._initialize_core_connection_with_mfa_callback(
-                    conn_handle, db_handle, self.config.mfa_callback
+                for warning in response.warnings:
+                    warnings.warn(warning.message, stacklevel=2)
+
+            session_params = self.config.session_parameters
+            if session_params:
+                await async_core_driver.connection_set_session_parameters(
+                    conn_handle=conn_handle,
+                    parameters=session_params,
                 )
-        except ProgrammingError as e:
-            # The WIF cross-param guards fire in sf_core only via connection_init
-            # (ConnectionConfig::build -> validate_settings), surfaced as errno
-            # ER_INVALID_VALUE. Re-map to ER_INVALID_WIF_SETTINGS for legacy parity.
-            if _is_wif_conflict(e):
-                raise ProgrammingError(
-                    msg=str(e),
-                    errno=ER_INVALID_WIF_SETTINGS,
-                    parameter=e.parameter,
-                    validation_code=e.validation_code,
-                ) from e
+
+            try:
+                if self.config.open_external_browser_callback is not None:
+                    await self._initialize_core_connection_with_browser_callback(
+                        conn_handle, db_handle, self.config.open_external_browser_callback
+                    )
+                elif self.config.mfa_callback is None:
+                    await self._initialize_core_connection(conn_handle, db_handle)
+                else:
+                    await self._initialize_core_connection_with_mfa_callback(
+                        conn_handle, db_handle, self.config.mfa_callback
+                    )
+            except ProgrammingError as e:
+                # The WIF cross-param guards fire in sf_core only via connection_init
+                # (ConnectionConfig::build -> validate_settings), surfaced as errno
+                # ER_INVALID_VALUE. Re-map to ER_INVALID_WIF_SETTINGS for legacy parity.
+                if _is_wif_conflict(e):
+                    raise ProgrammingError(
+                        msg=str(e),
+                        errno=ER_INVALID_WIF_SETTINGS,
+                        parameter=e.parameter,
+                        validation_code=e.validation_code,
+                    ) from e
+                raise
+        except BaseException:
+            # The handles live only in these locals until connect() succeeds, so
+            # nothing else can release them. BaseException covers cancellation.
+            if conn_handle is not None:
+                self._release_connection_handle(conn_handle)
+            self._release_database_handle(db_handle)
             raise
 
         self.conn_handle = conn_handle
