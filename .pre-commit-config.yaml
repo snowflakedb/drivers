@@ -199,6 +199,19 @@ repos:
         pass_filenames: false
         files: ^scripts/(check_python_versions\.py|test_check_python_versions\.py)$
         language: system
+    -   id: added-lines-review-rules
+        name: Review rules on added lines (Jira tickets, mock hosts, excluded paths, action refs, weak TSFN)
+        description: Checks the lines a change adds against origin/main; see scripts/check_added_lines.py
+        entry: python3 scripts/check_added_lines.py
+        types: [text]
+        language: system
+    -   id: added-lines-review-rules-test
+        name: Review rules on added lines tests
+        description: Unit tests for scripts/check_added_lines.py
+        entry: python3 -m unittest scripts/test_check_added_lines.py
+        pass_filenames: false
+        files: ^scripts/(check_added_lines\.py|test_check_added_lines\.py)$
+        language: system
     -   id: mirror-config-consistency
         name: Mirror config generation consistency
         description: Ensure committed mirror infrastructure matches its generator

@@ -1,0 +1,51 @@
+# Checks the pull-request text that pre-commit hooks cannot see: the title,
+# description, branch name, and commit messages must not name the
+# Copybara-excluded directory, and a PR that introduces a remote GitHub Action
+# ref must acknowledge the snowflakedb allowlist in its description. Both
+# checks live in scripts/check_added_lines.py (--pr-metadata).
+name: PR metadata
+
+on:
+  pull_request:
+    # edited reruns the check when the title or description changes.
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read # list the PR's commits
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-metadata:
+    name: PR metadata
+    if: github.repository_owner != 'snowflakedb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # PR text reaches the script through environment variables only, never
+      # through ${{ }} expansion inside a run script.
+      - name: Fetch the base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch --no-tags --depth=1 origin "refs/heads/${BASE_REF}:refs/pr-base"
+
+      - name: List commit messages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/commits" \
+            --jq '.[] | {sha, message: .commit.message} | @json' > "${RUNNER_TEMP}/commits.jsonl"
+
+      - name: Check PR metadata
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BRANCH: ${{ github.head_ref }}
+        run: python3 scripts/check_added_lines.py --pr-metadata --base refs/pr-base --commits "${RUNNER_TEMP}/commits.jsonl"

@@ -165,10 +165,13 @@ jobs:
         # The changelog hook warns about a missing PR link or #TBD locally;
         # CHANGELOG_STRICT_LINKS makes that an error here, and on a pull request
         # CHANGELOG_PR_NUMBER also requires added fragments to cite this PR.
+        # ADDED_LINES_BASE points the added-lines hook at the PR's own base
+        # branch, so a stacked PR is not checked for its parent's lines.
         env:
           SKIP: generate-connection-config,generate-xp-providers-header
           CHANGELOG_STRICT_LINKS: "1"
           CHANGELOG_PR_NUMBER: ${{ github.event.pull_request.number }}
+          ADDED_LINES_BASE: ${{ env.BD_BASE_SHA }}
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "push" ]; then
