@@ -35,7 +35,6 @@ public sealed class UnsafeCodeTest
             [AssembliesMetadata.TestsCommonsAssembly] = [$"Utilities/{nameof(ArrowStreamExporter)}.cs"],
             [AssembliesMetadata.TestsAssembly] =
             [
-                $"Core/{nameof(UnitArrowStreamsTest)}.cs",
                 $"Core/{nameof(UnitStreamRpcs)}.cs",
                 $"Core/{nameof(SfCoreAsyncCallDataTest)}.cs",
                 $"Core/{nameof(ProtoAsyncCallbackProviderTest)}.cs",
@@ -63,6 +62,7 @@ public sealed class UnsafeCodeTest
                 $"Interop/Callback/{nameof(LogCallbackProvider)}.cs",
                 $"Interop/Callback/{nameof(SfCoreAsyncCallData)}.cs"
             ],
+            [AssembliesMetadata.TestsCommonsAssembly] = ["Compatibility/CdeclArrowArrayStream.cs"],
             [AssembliesMetadata.TestsAssembly] =
             [
                 "ArchitectureInvariantTests/Dummies/ClassesDummy.cs",

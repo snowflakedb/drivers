@@ -1,9 +1,9 @@
 using Apache.Arrow;
-using Apache.Arrow.C;
 using Apache.Arrow.Ipc;
 using Apache.Arrow.Types;
 using Snowflake.Data.Interop;
 using Snowflake.Data.Proto;
+using Snowflake.Data.Tests.Utilities;
 
 namespace Snowflake.Data.Tests.Core;
 
@@ -58,9 +58,6 @@ public sealed class UnitArrowStreamsTest
         using var secondImported = Import(second);
     }
 
-    private static unsafe IArrowArrayStream Import(ArrowArrayStreamPtr stream)
-    {
-        var address = PtrCodec.Decode(stream.Value.Span);
-        return CArrowArrayStreamImporter.ImportArrayStream((CArrowArrayStream*)address);
-    }
+    private static IArrowArrayStream Import(ArrowArrayStreamPtr stream) =>
+        ArrowStreamExporter.Import(PtrCodec.Decode(stream.Value.Span));
 }
