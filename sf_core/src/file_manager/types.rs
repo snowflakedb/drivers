@@ -258,6 +258,8 @@ pub struct UploadResult {
 #[derive(Debug, Clone)]
 pub struct DownloadResult {
     pub file: String,
+    pub local_file: String,
+    pub cloud_size: i64,
     pub size: i64,
     pub status: String,
     pub message: String,

@@ -988,7 +988,8 @@ fn put_column_names(flavor: &PutGetResultsetFlavor) -> PutColumnNames {
         },
         PutGetResultsetFlavor::Python
         | PutGetResultsetFlavor::Odbc
-        | PutGetResultsetFlavor::Jdbc => PutColumnNames {
+        | PutGetResultsetFlavor::Jdbc
+        | PutGetResultsetFlavor::DotNet => PutColumnNames {
             source_size: "source_size",
             target_size: "target_size",
             source_compression: "source_compression",
@@ -997,7 +998,51 @@ fn put_column_names(flavor: &PutGetResultsetFlavor) -> PutColumnNames {
     }
 }
 
+const DOTNET_TRANSFER_COLUMNS: [(&str, bool); 8] = [
+    ("SourceFileName", false),
+    ("DestinationFileName", false),
+    ("SourceFileSize", false),
+    ("DestinationFileSize", false),
+    ("SourceCompressionType", true),
+    ("DestinationCompressionType", true),
+    ("ResultStatus", false),
+    ("ErrorDetails", true),
+];
+
+fn is_dotnet(wrapper_presets: &WrapperPresets) -> bool {
+    wrapper_presets.put_get_resultset_flavor == PutGetResultsetFlavor::DotNet
+}
+
+fn dotnet_transfer_row_types() -> Vec<(RowType, DataType)> {
+    DOTNET_TRANSFER_COLUMNS
+        .iter()
+        .map(|(name, nullable)| build_text_rowtype(name, *nullable))
+        .collect()
+}
+
+fn dotnet_transfer_reader(
+    rows: Vec<[Option<String>; 8]>,
+) -> Result<Box<dyn RecordBatchReader + Send>, ArrowError> {
+    let schema =
+        create_schema(&dotnet_transfer_row_types()).expect("Failed to create schema from RowTypes");
+    let columns: Vec<Arc<dyn Array>> = (0..DOTNET_TRANSFER_COLUMNS.len())
+        .map(|i| {
+            Arc::new(StringArray::from_iter(
+                rows.iter().map(|row| row[i].as_deref()),
+            )) as Arc<dyn Array>
+        })
+        .collect();
+    boxed_arrow_reader(schema, columns)
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 fn upload_row_types(wrapper_presets: &WrapperPresets) -> Vec<(RowType, DataType)> {
+    if is_dotnet(wrapper_presets) {
+        return dotnet_transfer_row_types();
+    }
     let flavor = &wrapper_presets.put_get_resultset_flavor;
     let names = put_column_names(flavor);
     let mut row_types = vec![
@@ -1017,6 +1062,9 @@ fn upload_row_types(wrapper_presets: &WrapperPresets) -> Vec<(RowType, DataType)
 }
 
 fn download_row_types(wrapper_presets: &WrapperPresets) -> Vec<(RowType, DataType)> {
+    if is_dotnet(wrapper_presets) {
+        return dotnet_transfer_row_types();
+    }
     let mut row_types = vec![
         build_generic_text_rowtype("file"),
         build_generic_fixed_rowtype("size"),
@@ -1034,6 +1082,25 @@ pub(super) fn upload_results_reader(
     upload_results: &[UploadResult],
     wrapper_presets: &WrapperPresets,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ArrowError> {
+    if is_dotnet(wrapper_presets) {
+        return dotnet_transfer_reader(
+            upload_results
+                .iter()
+                .map(|r| {
+                    [
+                        Some(r.source.clone()),
+                        Some(r.target.clone()),
+                        Some(r.source_size.to_string()),
+                        Some(r.target_size.to_string()),
+                        Some(r.source_compression.clone()),
+                        Some(r.target_compression.clone()),
+                        Some(r.status.clone()),
+                        non_empty(&r.message),
+                    ]
+                })
+                .collect(),
+        );
+    }
     let schema = create_schema(&upload_row_types(wrapper_presets))
         .expect("Failed to create schema from RowTypes");
 
@@ -1062,6 +1129,25 @@ pub(super) fn download_results_reader(
     download_results: &[DownloadResult],
     wrapper_presets: &WrapperPresets,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ArrowError> {
+    if is_dotnet(wrapper_presets) {
+        return dotnet_transfer_reader(
+            download_results
+                .iter()
+                .map(|r| {
+                    [
+                        Some(r.file.clone()),
+                        Some(r.local_file.clone()),
+                        Some(r.cloud_size.to_string()),
+                        Some(r.size.to_string()),
+                        None,
+                        None,
+                        Some(r.status.clone()),
+                        non_empty(&r.message),
+                    ]
+                })
+                .collect(),
+        );
+    }
     let schema = create_schema(&download_row_types(wrapper_presets))
         .expect("Failed to create schema from RowTypes");
 
@@ -1082,10 +1168,14 @@ pub(super) fn download_results_reader(
 }
 
 fn build_generic_text_rowtype(name: &str) -> (RowType, DataType) {
+    build_text_rowtype(name, false)
+}
+
+fn build_text_rowtype(name: &str, nullable: bool) -> (RowType, DataType) {
     (
         RowType::text(
             name,
-            false,
+            nullable,
             PUT_GET_ROWSET_TEXT_LENGTH,
             PUT_GET_ROWSET_TEXT_LENGTH,
         ),
@@ -1585,6 +1675,116 @@ mod tests {
         assert_eq!(columns[3].name, "encryption");
         assert_eq!(columns[3].r#type, "TEXT");
         assert_eq!(columns[4].name, "message");
+    }
+
+    const DOTNET_COLUMN_NAMES: [&str; 8] = [
+        "SourceFileName",
+        "DestinationFileName",
+        "SourceFileSize",
+        "DestinationFileSize",
+        "SourceCompressionType",
+        "DestinationCompressionType",
+        "ResultStatus",
+        "ErrorDetails",
+    ];
+
+    #[test]
+    fn put_and_get_column_metadata_share_the_legacy_layout_dotnet() {
+        let presets = WrapperPresets::dotnet();
+        for columns in [
+            upload_column_metadata(&presets),
+            download_column_metadata(&presets),
+        ] {
+            let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, DOTNET_COLUMN_NAMES);
+            assert!(columns.iter().all(|c| c.r#type == "TEXT"));
+            let nullable: Vec<bool> = columns.iter().map(|c| c.nullable).collect();
+            assert_eq!(
+                nullable,
+                [false, false, false, false, true, true, false, true]
+            );
+        }
+    }
+
+    fn collect_dotnet_rows(reader: Box<dyn RecordBatchReader + Send>) -> Vec<Vec<Option<String>>> {
+        let mut rows = Vec::new();
+        for batch in reader {
+            let batch = batch.unwrap();
+            assert_eq!(batch.num_columns(), DOTNET_COLUMN_NAMES.len());
+            for row in 0..batch.num_rows() {
+                rows.push(
+                    (0..batch.num_columns())
+                        .map(|col| {
+                            let column = batch
+                                .column(col)
+                                .as_any()
+                                .downcast_ref::<StringArray>()
+                                .unwrap();
+                            (!column.is_null(row)).then(|| column.value(row).to_string())
+                        })
+                        .collect(),
+                );
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn upload_results_reader_dotnet_emits_text_cells_and_null_error_details() {
+        let results = vec![UploadResult {
+            source: "two.csv".to_string(),
+            target: "two.csv.gz".to_string(),
+            source_size: 6,
+            target_size: 26,
+            source_compression: "none".to_string(),
+            target_compression: "gzip".to_string(),
+            status: "UPLOADED".to_string(),
+            message: String::new(),
+        }];
+
+        let reader = upload_results_reader(&results, &WrapperPresets::dotnet()).unwrap();
+
+        assert_eq!(
+            collect_dotnet_rows(reader),
+            vec![vec![
+                Some("two.csv".to_string()),
+                Some("two.csv.gz".to_string()),
+                Some("6".to_string()),
+                Some("26".to_string()),
+                Some("none".to_string()),
+                Some("gzip".to_string()),
+                Some("UPLOADED".to_string()),
+                None,
+            ]]
+        );
+    }
+
+    #[test]
+    fn download_results_reader_dotnet_emits_source_and_destination_sizes_with_null_compression() {
+        let results = vec![DownloadResult {
+            file: "sub/deep/data.csv".to_string(),
+            local_file: "data.csv".to_string(),
+            cloud_size: 16,
+            size: 6,
+            status: "DOWNLOADED".to_string(),
+            message: String::new(),
+        }];
+
+        let reader = download_results_reader(&results, &WrapperPresets::dotnet()).unwrap();
+
+        assert_eq!(
+            collect_dotnet_rows(reader),
+            vec![vec![
+                Some("sub/deep/data.csv".to_string()),
+                Some("data.csv".to_string()),
+                Some("16".to_string()),
+                Some("6".to_string()),
+                None,
+                None,
+                Some("DOWNLOADED".to_string()),
+                None,
+            ]]
+        );
     }
 
     #[test]

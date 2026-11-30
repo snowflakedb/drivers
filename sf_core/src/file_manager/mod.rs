@@ -779,7 +779,7 @@ pub(crate) async fn upload_prepared_source(
         source: file_metadata.source,
         target: file_metadata.target,
         source_size: file_metadata.source_size,
-        target_size: file_metadata.target_size,
+        target_size: upload_result_target_size(status, file_metadata.target_size, &data.flavor),
         source_compression: upload_result_compression_token(
             &file_metadata.source_compression,
             &data.flavor,
@@ -793,13 +793,24 @@ pub(crate) async fn upload_prepared_source(
     })
 }
 
+fn upload_result_target_size(
+    status: UploadStatus,
+    target_size: i64,
+    flavor: &PutGetResultsetFlavor,
+) -> i64 {
+    match (status, flavor) {
+        (UploadStatus::Skipped, PutGetResultsetFlavor::DotNet) => 0,
+        _ => target_size,
+    }
+}
+
 fn upload_result_compression_token(
     kind: &CompressionType,
     flavor: &PutGetResultsetFlavor,
 ) -> String {
     let token = kind.get_snowflake_representation();
     match flavor {
-        PutGetResultsetFlavor::Odbc => token.to_ascii_lowercase(),
+        PutGetResultsetFlavor::Odbc | PutGetResultsetFlavor::DotNet => token.to_ascii_lowercase(),
         _ => token.to_string(),
     }
 }
@@ -931,7 +942,7 @@ fn preprocess_file_before_upload(
     // source length for SSE. JDBC diverges — it reports the post-compression,
     // pre-encryption size (`source_len`) instead of the ciphertext length.
     let target_size = match data.flavor {
-        PutGetResultsetFlavor::Jdbc => source_len,
+        PutGetResultsetFlavor::Jdbc | PutGetResultsetFlavor::DotNet => source_len,
         _ => cse
             .as_ref()
             .map(|c| c.encryptor.cipher_len())
@@ -1357,6 +1368,8 @@ fn on_download_file_error(
     }
     Ok(DownloadResult {
         file: download_result_file(&name, flavor),
+        local_file: download_result_local_file(&name),
+        cloud_size: 0,
         size: 0,
         status: "ERROR".to_string(),
         message: error.to_string(),
@@ -2003,6 +2016,8 @@ async fn download_single_file_to(
 
     Ok(DownloadResult {
         file: download_result_file(&data.src_location, &data.flavor),
+        local_file: download_result_local_file(&data.src_location),
+        cloud_size: cloud_byte_count,
         size: download_result_size(cloud_byte_count, output_byte_len, &data.flavor),
         status: "DOWNLOADED".to_string(),
         message: "".to_string(),
@@ -2729,12 +2744,18 @@ fn download_result_size(
 fn download_result_file(src_location: &str, flavor: &PutGetResultsetFlavor) -> String {
     match flavor {
         PutGetResultsetFlavor::Python | PutGetResultsetFlavor::Odbc => {
-            safe_download_file_name(src_location)
-                .unwrap_or(src_location)
-                .to_string()
+            download_result_local_file(src_location)
         }
-        PutGetResultsetFlavor::Jdbc | PutGetResultsetFlavor::NodeJs => src_location.to_string(),
+        PutGetResultsetFlavor::Jdbc
+        | PutGetResultsetFlavor::NodeJs
+        | PutGetResultsetFlavor::DotNet => src_location.to_string(),
     }
+}
+
+fn download_result_local_file(src_location: &str) -> String {
+    safe_download_file_name(src_location)
+        .unwrap_or(src_location)
+        .to_string()
 }
 
 // Error types for file manager operations
@@ -3123,6 +3144,34 @@ mod tests {
                 &PutGetResultsetFlavor::Odbc
             ),
             "raw_deflate",
+        );
+    }
+
+    #[test]
+    fn upload_result_compression_token_dotnet_is_lowercase() {
+        assert_eq!(
+            upload_result_compression_token(&CompressionType::Gzip, &PutGetResultsetFlavor::DotNet),
+            "gzip",
+        );
+        assert_eq!(
+            upload_result_compression_token(&CompressionType::None, &PutGetResultsetFlavor::DotNet),
+            "none",
+        );
+    }
+
+    #[test]
+    fn upload_result_target_size_is_zero_for_skipped_dotnet_uploads_only() {
+        assert_eq!(
+            upload_result_target_size(UploadStatus::Skipped, 16, &PutGetResultsetFlavor::DotNet),
+            0,
+        );
+        assert_eq!(
+            upload_result_target_size(UploadStatus::Uploaded, 16, &PutGetResultsetFlavor::DotNet),
+            16,
+        );
+        assert_eq!(
+            upload_result_target_size(UploadStatus::Skipped, 16, &PutGetResultsetFlavor::Python),
+            16,
         );
     }
 
@@ -4771,15 +4820,31 @@ mod tests {
     }
 
     #[test]
-    fn download_result_file_jdbc_and_nodejs_keep_source_key_unchanged() {
+    fn download_result_file_jdbc_nodejs_and_dotnet_keep_source_key_unchanged() {
         let nested = "prefix/subdir/file.csv.gz";
+        for flavor in [
+            PutGetResultsetFlavor::Jdbc,
+            PutGetResultsetFlavor::NodeJs,
+            PutGetResultsetFlavor::DotNet,
+        ] {
+            assert_eq!(download_result_file(nested, &flavor), nested, "{flavor:?}");
+        }
+    }
+
+    #[test]
+    fn download_result_local_file_reduces_source_key_to_basename() {
         assert_eq!(
-            download_result_file(nested, &PutGetResultsetFlavor::Jdbc),
-            nested,
+            download_result_local_file("prefix/subdir/file.csv.gz"),
+            "file.csv.gz",
         );
+        assert_eq!(download_result_local_file("a/.."), "a/..");
+    }
+
+    #[test]
+    fn download_result_size_dotnet_uses_output_length() {
         assert_eq!(
-            download_result_file(nested, &PutGetResultsetFlavor::NodeJs),
-            nested,
+            download_result_size(32, 26, &PutGetResultsetFlavor::DotNet),
+            26,
         );
     }
 

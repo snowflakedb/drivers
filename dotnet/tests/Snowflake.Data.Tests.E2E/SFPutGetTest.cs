@@ -25,14 +25,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     private const int IoErrorOnGetPutErrorCode = 270058;
     private const int SyntaxErrorCode = 1003;
     private const int MatchingDirectoryCount = 3;
-    private const string NewDriverCompressionTypeCasing =
-        "The new driver reports PUT compression types as uppercase labels";
-    private const string NewDriverErrorDetails =
-        "The new driver reports an empty error-details string for a successful PUT";
-    private const string OldDriverCompressionTypeCasing =
-        "The old driver reports PUT compression types as lowercase labels";
-    private const string OldDriverErrorDetails =
-        "The old driver reports null error details for a successful PUT";
     private static readonly string[] s_colName = ["C1", "C2", "C3"];
     private static readonly string[] s_colData = ["FIRST", "SECOND", "THIRD"];
 
@@ -51,193 +43,73 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
     public async Task ShouldUploadFilesMatchingAsteriskWildcardAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await UploadFilesMatchingAsteriskWildcardAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
-    public async Task ShouldUploadFilesMatchingAsteriskWildcardReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await UploadFilesMatchingAsteriskWildcardAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await UploadFilesMatchingAsteriskWildcardAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldUploadOnlyFilesMatchingAsteriskWildcardWithExtensionAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await UploadOnlyFilesMatchingAsteriskWildcardWithExtensionAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldUploadOnlyFilesMatchingAsteriskWildcardWithExtensionReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await UploadOnlyFilesMatchingAsteriskWildcardWithExtensionAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await UploadOnlyFilesMatchingAsteriskWildcardWithExtensionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
     public async Task ShouldUploadFilesMatchingQuestionMarkWildcardAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await UploadFilesMatchingQuestionMarkWildcardAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
-    public async Task ShouldUploadFilesMatchingQuestionMarkWildcardReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await UploadFilesMatchingQuestionMarkWildcardAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await UploadFilesMatchingQuestionMarkWildcardAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldUploadFileFromRelativePathWithoutDirectoryAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await UploadFileFromRelativePathWithoutDirectoryAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldUploadFileFromRelativePathWithoutDirectoryReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await UploadFileFromRelativePathWithoutDirectoryAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await UploadFileFromRelativePathWithoutDirectoryAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldProvideQueryIdWhenPutSucceedsAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await ProvideQueryIdWhenPutSucceedsAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldProvideQueryIdWhenPutSucceedsReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await ProvideQueryIdWhenPutSucceedsAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await ProvideQueryIdWhenPutSucceedsAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldUploadFileFromRelativePathWithDirectoryAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await UploadFileFromRelativePathWithDirectoryAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldUploadFileFromRelativePathWithDirectoryReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await UploadFileFromRelativePathWithDirectoryAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await UploadFileFromRelativePathWithDirectoryAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldUploadFilesMatchingRelativePathAsteriskWildcardAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await UploadFilesMatchingRelativePathAsteriskWildcardAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldUploadFilesMatchingRelativePathAsteriskWildcardReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await UploadFilesMatchingRelativePathAsteriskWildcardAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await UploadFilesMatchingRelativePathAsteriskWildcardAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldSkipSecondUploadWithoutOverwriteFlagAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await SkipSecondUploadWithoutOverwriteFlagAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldSkipSecondUploadWithoutOverwriteFlagReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await SkipSecondUploadWithoutOverwriteFlagAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await SkipSecondUploadWithoutOverwriteFlagAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldRunSecondUploadWithOverwriteFlagAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await RunSecondUploadWithOverwriteFlagAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldRunSecondUploadWithOverwriteFlagReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await RunSecondUploadWithOverwriteFlagAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await RunSecondUploadWithOverwriteFlagAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldUploadFilesFromDirectoriesMatchingAsteriskWildcardAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await UploadFilesFromDirectoriesMatchingAsteriskWildcardAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldUploadFilesFromDirectoriesMatchingAsteriskWildcardReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await UploadFilesFromDirectoriesMatchingAsteriskWildcardAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await UploadFilesFromDirectoriesMatchingAsteriskWildcardAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldUploadFilesFromDirectoriesMatchingQuestionMarkWildcardAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await UploadFilesFromDirectoriesMatchingQuestionMarkWildcardAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldUploadFilesFromDirectoriesMatchingQuestionMarkWildcardReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await UploadFilesFromDirectoriesMatchingQuestionMarkWildcardAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await UploadFilesFromDirectoriesMatchingQuestionMarkWildcardAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldUploadFilesFromDirectoriesMatchingMixedWildcardsAsync()
     {
-        Skip.OnNewDriver("BD#put-get-compression-type-casing", NewDriverCompressionTypeCasing);
-        Skip.OnNewDriver("BD#put-get-error-details-empty-string", NewDriverErrorDetails);
-        await UploadFilesFromDirectoriesMatchingMixedWildcardsAsync(PutResultColumns.OldDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldUploadFilesFromDirectoriesMatchingMixedWildcardsReportingUppercaseCompressionAndEmptyErrorDetailsAsync()
-    {
-        Skip.OnOldDriver("BD#put-get-compression-type-casing", OldDriverCompressionTypeCasing);
-        Skip.OnOldDriver("BD#put-get-error-details-empty-string", OldDriverErrorDetails);
-        await UploadFilesFromDirectoriesMatchingMixedWildcardsAsync(PutResultColumns.NewDriver, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await UploadFilesFromDirectoriesMatchingMixedWildcardsAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeTheory]
@@ -311,8 +183,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                     conn,
                     "non_existent_file.csv",
                     $"@{names.Schema}.{names.Stage}",
-                    autoCompress: false,
-                    PutResultColumns.OldDriver));
+                    autoCompress: false));
             AssertIsSnowflakeDbException(ex);
             Assert.NotNull(ExceptionQueryId(ex));
             Assert.Equal(IoErrorOnGetPutErrorCode, ExceptionErrorCode(ex));
@@ -337,8 +208,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                     conn,
                     "unexisting_file.csv",
                     $"@{names.Schema}.{names.Stage}",
-                    autoCompress: false,
-                    PutResultColumns.OldDriver));
+                    autoCompress: false));
             AssertIsSnowflakeDbException(ex);
             var queryId = ExceptionQueryId(ex);
 
@@ -366,8 +236,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                     conn,
                     "unexisting_file.csv SOME CODE FORCING SYNTAX ERROR",
                     $"@{names.Schema}.{names.Stage}",
-                    autoCompress: false,
-                    PutResultColumns.OldDriver));
+                    autoCompress: false));
             AssertIsSnowflakeDbException(ex);
             var queryId = ExceptionQueryId(ex);
 
@@ -390,8 +259,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         string stagePath,
         bool autoCompress)
     {
-        // TODO(SNOW-4382582): GET result reader columns
-        Skip.FutureMilestone();
         Skip.When(
             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("JENKINS_HOME")),
             "Test is skipped on Jenkins.");
@@ -406,8 +273,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         string stagePath,
         bool autoCompress)
     {
-        // TODO(SNOW-4382582): GET result reader columns
-        Skip.FutureMilestone();
         await RunPutGetRoundTripAsync(
                 sourceFileCompressionType,
                 StageType.NAMED,
@@ -422,8 +287,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     [MemberData(nameof(PutGetGcsDownscopedCredentialTestCases))]
     public async Task ShouldUploadCopyAndDownloadFileWithGcsDownscopedCredentialAsync(StageType stageType, string stagePath)
     {
-        // TODO(SNOW-4382582): GET result reader columns
-        Skip.FutureMilestone();
         Skip.For(
             SkipCondition.SkipOnCloudAWS | SkipCondition.SkipOnCloudAzure,
             "Test is skipped on AWS.Test is skipped on Azure.");
@@ -461,8 +324,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     [MemberData(nameof(PutGetFileWithSpaceAndSingleQuoteTestCases))]
     public async Task ShouldUploadCopyAndDownloadFileWithSpaceInQuotedPathAsync(StageType stageType, string stagePath)
     {
-        // TODO(SNOW-4382582): GET result reader columns
-        Skip.FutureMilestone();
         Skip.When(
             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("JENKINS_HOME")),
             "Test is skipped on Jenkins.");
@@ -637,7 +498,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         string inputFilePath,
         string internalStagePath,
         bool autoCompress,
-        PutResultColumns columns,
         string additionalAttribute = "",
         string expectedStatus = "UPLOADED",
         string? sourceCompressionType = null,
@@ -666,16 +526,16 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         Assert.Equal(expectedStatus, reader.GetString(ResultStatusOrdinal));
         if (autoCompress)
         {
-            Assert.Equal(columns.CompressionType(sourceCompressionType), reader.GetString(SourceCompressionTypeOrdinal));
-            Assert.Equal(columns.CompressionType(destCompressionType), reader.GetString(DestinationCompressionTypeOrdinal));
+            Assert.Equal(sourceCompressionType, reader.GetString(SourceCompressionTypeOrdinal));
+            Assert.Equal(destCompressionType, reader.GetString(DestinationCompressionTypeOrdinal));
         }
         else
         {
-            Assert.Equal(columns.CompressionType("none"), reader.GetString(SourceCompressionTypeOrdinal));
-            Assert.Equal(columns.CompressionType("none"), reader.GetString(DestinationCompressionTypeOrdinal));
+            Assert.Equal("none", reader.GetString(SourceCompressionTypeOrdinal));
+            Assert.Equal("none", reader.GetString(DestinationCompressionTypeOrdinal));
         }
 
-        Assert.Equal(columns.SuccessErrorDetails, reader.GetString(ErrorDetailsOrdinal));
+        Assert.Null(reader.GetString(ErrorDetailsOrdinal));
         return queryId!;
     }
 
@@ -690,7 +550,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
             prepared.InputFilePath,
             prepared.InternalStagePath,
             prepared.AutoCompress,
-            PutResultColumns.OldDriver,
             additionalAttribute,
             expectedStatus,
             prepared.SourceCompressionType,
@@ -772,7 +631,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
 
                 break;
             case "PUT":
-                PutFile(connection, inputFilePath, internalStagePath, autoCompress: false, PutResultColumns.OldDriver);
+                PutFile(connection, inputFilePath, internalStagePath, autoCompress: false);
                 break;
         }
     }
@@ -831,7 +690,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         return conn;
     }
 
-    private async Task UploadFilesMatchingAsteriskWildcardAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task UploadFilesMatchingAsteriskWildcardAsync(CancellationToken cancellationToken)
     {
         var tempDir = UniqueTempDir();
         var absolutePathPrefix = Path.Combine(tempDir, Guid.NewGuid().ToString("N"));
@@ -850,8 +709,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                 conn,
                 $"{absolutePathPrefix}*",
                 $"@{names.Schema}.{names.Stage}",
-                autoCompress: false,
-                columns);
+                autoCompress: false);
             VerifyFilesAreUploaded(conn, files, $"@{names.Schema}.{names.Stage}");
         }
         finally
@@ -861,7 +719,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task UploadOnlyFilesMatchingAsteriskWildcardWithExtensionAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task UploadOnlyFilesMatchingAsteriskWildcardWithExtensionAsync(CancellationToken cancellationToken)
     {
         var tempDir = UniqueTempDir();
         var absolutePathPrefix = Path.Combine(tempDir, Guid.NewGuid().ToString("N"));
@@ -881,8 +739,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                 conn,
                 $"{absolutePathPrefix}*.csv",
                 $"@{names.Schema}.{names.Stage}",
-                autoCompress: false,
-                columns);
+                autoCompress: false);
             VerifyFilesAreUploaded(conn, files, $"@{names.Schema}.{names.Stage}");
         }
         finally
@@ -892,7 +749,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task UploadFilesMatchingQuestionMarkWildcardAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task UploadFilesMatchingQuestionMarkWildcardAsync(CancellationToken cancellationToken)
     {
         var tempDir = UniqueTempDir();
         var absolutePathPrefix = Path.Combine(tempDir, Guid.NewGuid().ToString("N"));
@@ -912,8 +769,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                 conn,
                 $"{absolutePathPrefix}_?.csv",
                 $"@{names.Schema}.{names.Stage}",
-                autoCompress: false,
-                columns);
+                autoCompress: false);
             VerifyFilesAreUploaded(conn, files, $"@{names.Schema}.{names.Stage}");
         }
         finally
@@ -923,7 +779,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task UploadFileFromRelativePathWithoutDirectoryAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task UploadFileFromRelativePathWithoutDirectoryAsync(CancellationToken cancellationToken)
     {
         var inputFilePath = $"{Guid.NewGuid():N}_1.csv";
         using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -931,7 +787,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         try
         {
             PrepareFileData(inputFilePath);
-            PutFile(conn, inputFilePath, $"@{names.Schema}.{names.Stage}", autoCompress: false, columns);
+            PutFile(conn, inputFilePath, $"@{names.Schema}.{names.Stage}", autoCompress: false);
             VerifyFilesAreUploaded(conn, [inputFilePath], $"@{names.Schema}.{names.Stage}");
         }
         finally
@@ -941,7 +797,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task ProvideQueryIdWhenPutSucceedsAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task ProvideQueryIdWhenPutSucceedsAsync(CancellationToken cancellationToken)
     {
         var inputFilePath = $"{Guid.NewGuid():N}_1.csv";
         using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -949,7 +805,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         try
         {
             PrepareFileData(inputFilePath);
-            var queryId = PutFile(conn, inputFilePath, $"@{names.Schema}.{names.Stage}", autoCompress: false, columns);
+            var queryId = PutFile(conn, inputFilePath, $"@{names.Schema}.{names.Stage}", autoCompress: false);
             Assert.NotNull(queryId);
             Guid.Parse(queryId);
             VerifyFilesAreUploaded(conn, [inputFilePath], $"@{names.Schema}.{names.Stage}");
@@ -961,7 +817,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task UploadFileFromRelativePathWithDirectoryAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task UploadFileFromRelativePathWithDirectoryAsync(CancellationToken cancellationToken)
     {
         var guid = Guid.NewGuid().ToString("N");
         Directory.CreateDirectory(guid);
@@ -971,7 +827,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         try
         {
             PrepareFileData(inputFilePath);
-            PutFile(conn, inputFilePath, $"@{names.Schema}.{names.Stage}", autoCompress: false, columns);
+            PutFile(conn, inputFilePath, $"@{names.Schema}.{names.Stage}", autoCompress: false);
             VerifyFilesAreUploaded(conn, [inputFilePath], $"@{names.Schema}.{names.Stage}");
         }
         finally
@@ -981,7 +837,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task UploadFilesMatchingRelativePathAsteriskWildcardAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task UploadFilesMatchingRelativePathAsteriskWildcardAsync(CancellationToken cancellationToken)
     {
         var relativePath = Guid.NewGuid().ToString("N");
         var files = new List<string>
@@ -995,7 +851,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         var names = CreateObjects(conn);
         try
         {
-            PutFile(conn, $"{relativePath}*", $"@{names.Schema}.{names.Stage}", autoCompress: false, columns);
+            PutFile(conn, $"{relativePath}*", $"@{names.Schema}.{names.Stage}", autoCompress: false);
             VerifyFilesAreUploaded(conn, files, $"@{names.Schema}.{names.Stage}");
         }
         finally
@@ -1006,7 +862,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task SkipSecondUploadWithoutOverwriteFlagAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task SkipSecondUploadWithoutOverwriteFlagAsync(CancellationToken cancellationToken)
     {
         var inputFilePath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.csv");
         using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -1019,7 +875,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                 inputFilePath,
                 $"@{names.Schema}.{names.Stage}",
                 autoCompress: false,
-                columns,
                 expectedStatus: "UPLOADED");
             VerifyFilesAreUploaded(conn, [inputFilePath], $"@{names.Schema}.{names.Stage}");
             PutFile(
@@ -1027,7 +882,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                 inputFilePath,
                 $"@{names.Schema}.{names.Stage}",
                 autoCompress: false,
-                columns,
                 expectedStatus: "SKIPPED");
         }
         finally
@@ -1037,7 +891,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task RunSecondUploadWithOverwriteFlagAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task RunSecondUploadWithOverwriteFlagAsync(CancellationToken cancellationToken)
     {
         var inputFilePath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.csv");
         using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -1050,7 +904,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                 inputFilePath,
                 $"@{names.Schema}.{names.Stage}",
                 autoCompress: false,
-                columns,
                 additionalAttribute: "OVERWRITE=TRUE",
                 expectedStatus: "UPLOADED");
             VerifyFilesAreUploaded(conn, [inputFilePath], $"@{names.Schema}.{names.Stage}");
@@ -1059,7 +912,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                 inputFilePath,
                 $"@{names.Schema}.{names.Stage}",
                 autoCompress: false,
-                columns,
                 additionalAttribute: "OVERWRITE=TRUE",
                 expectedStatus: "UPLOADED");
         }
@@ -1070,7 +922,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task UploadFilesFromDirectoriesMatchingAsteriskWildcardAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task UploadFilesFromDirectoriesMatchingAsteriskWildcardAsync(CancellationToken cancellationToken)
     {
         var (path, _, files) = CreateMatchingDirectories();
         using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -1081,8 +933,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                 conn,
                 $"{path}*{Path.DirectorySeparatorChar}*",
                 $"@{names.Schema}.{names.Stage}",
-                autoCompress: false,
-                columns);
+                autoCompress: false);
             VerifyFilesAreUploaded(conn, files, $"@{names.Schema}.{names.Stage}");
         }
         finally
@@ -1092,7 +943,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task UploadFilesFromDirectoriesMatchingQuestionMarkWildcardAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task UploadFilesFromDirectoriesMatchingQuestionMarkWildcardAsync(CancellationToken cancellationToken)
     {
         var (path, guid, files) = CreateMatchingDirectories();
         using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -1103,8 +954,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                 conn,
                 $"{path}_?{Path.DirectorySeparatorChar}{guid}_?_file.csv",
                 $"@{names.Schema}.{names.Stage}",
-                autoCompress: false,
-                columns);
+                autoCompress: false);
             VerifyFilesAreUploaded(conn, files, $"@{names.Schema}.{names.Stage}");
         }
         finally
@@ -1114,7 +964,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         }
     }
 
-    private async Task UploadFilesFromDirectoriesMatchingMixedWildcardsAsync(PutResultColumns columns, CancellationToken cancellationToken)
+    private async Task UploadFilesFromDirectoriesMatchingMixedWildcardsAsync(CancellationToken cancellationToken)
     {
         var (path, guid, files) = CreateMatchingDirectories();
         using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -1125,8 +975,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                 conn,
                 $"{path}_*{Path.DirectorySeparatorChar}{guid}_?_file.csv",
                 $"@{names.Schema}.{names.Stage}",
-                autoCompress: false,
-                columns);
+                autoCompress: false);
             VerifyFilesAreUploaded(conn, files, $"@{names.Schema}.{names.Stage}");
         }
         finally
@@ -1279,25 +1128,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
             NewSnowflakeDbException neu => neu.ErrorCode,
             _ => null
         };
-
-    private sealed class PutResultColumns
-    {
-        public static readonly PutResultColumns OldDriver = new(uppercaseCompressionTypes: false, successErrorDetails: null);
-        public static readonly PutResultColumns NewDriver = new(uppercaseCompressionTypes: true, successErrorDetails: string.Empty);
-
-        private readonly bool _uppercaseCompressionTypes;
-
-        private PutResultColumns(bool uppercaseCompressionTypes, string? successErrorDetails)
-        {
-            _uppercaseCompressionTypes = uppercaseCompressionTypes;
-            SuccessErrorDetails = successErrorDetails;
-        }
-
-        public string? SuccessErrorDetails { get; }
-
-        public string? CompressionType(string? name) =>
-            _uppercaseCompressionTypes ? name?.ToUpperInvariant() : name;
-    }
 
     private sealed class ObjectNames
     {

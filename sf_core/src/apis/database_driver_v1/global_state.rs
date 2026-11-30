@@ -56,6 +56,7 @@ pub enum PutGetResultsetFlavor {
     Odbc,
     Jdbc,
     NodeJs,
+    DotNet,
 }
 
 /// Immutable behavioural presets declared by each wrapper (Python, ODBC, JDBC,
@@ -232,6 +233,7 @@ impl WrapperPresets {
     pub fn dotnet() -> Self {
         Self {
             configuration_flavor: Wrapper::DotNet,
+            put_get_resultset_flavor: PutGetResultsetFlavor::DotNet,
             trace_encoding: TraceEncoding::Distinct,
             ..Self::default()
         }
