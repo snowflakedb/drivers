@@ -28,6 +28,7 @@ public enum ErrorCode {
   FILE_NOT_FOUND(200008, "22000", null),
   NETWORK_ERROR(200015, "58030", "JDBC driver encountered communication error. Message: {0}."),
   IO_ERROR(200016, "58000", "JDBC driver encountered IO error. Message: {0}."),
+  TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM(200065, "02000", "Too many files to download as stream"),
   FILE_OPERATION_UPLOAD_ERROR(
       200066, "XX000", "JDBC driver file operation error while performing stage upload."),
   FILE_OPERATION_DOWNLOAD_ERROR(

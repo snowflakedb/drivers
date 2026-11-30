@@ -63,8 +63,8 @@ use super::connection::Connection;
 use super::error::*;
 use super::global_state::{DatabaseDriverV1, PutGetResultsetFlavor};
 use super::query::{
-    StageInfoRefreshContext, build_and_upload_stream, open_download_stream_via_xp_backend,
-    remote_file_not_found, stream_stage_info_refresher,
+    StageInfoRefreshContext, ambiguous_remote_file, build_and_upload_stream,
+    open_download_stream_via_xp_backend, remote_file_not_found, stream_stage_info_refresher,
 };
 use super::query_submit::{
     AbortReport, QueryTransport, query_context, run_reporting_abort, submit_query, update_caches,
@@ -614,6 +614,7 @@ impl DatabaseDriverV1 {
 
             let resolved = resolve_download_target(
                 response,
+                &source_filename,
                 self.wrapper_presets.put_get_resultset_flavor.clone(),
                 use_s3_regional_url,
                 unsafe_file_write,
@@ -639,6 +640,7 @@ impl DatabaseDriverV1 {
                 &resolved.stage_info,
                 &resolved.src_location,
                 resolved.presigned_url.as_deref(),
+                resolved.per_file_index,
                 &put_get_policy,
                 Some(&refresher as &dyn file_manager::StageInfoRefresher),
                 resolved.encryption_material,
@@ -819,6 +821,7 @@ struct ResolvedDownload {
     stage_info: file_manager::StageInfo,
     encryption_material: Option<file_manager::EncryptionMaterial>,
     presigned_url: Option<String>,
+    per_file_index: usize,
     initial_snapshot: file_manager::StageInfoSnapshot,
 }
 
@@ -834,12 +837,13 @@ fn map_open_download_stream_error(error: file_manager::FileManagerError) -> ApiE
 }
 
 /// Parses a GET's GS `response` into a [`ResolvedDownload`]: rejects a
-/// server-side failure, then picks out the source location and stage
-/// credentials (always a single file, per the current one-file-per-GET
-/// design). Used by `download_stream_begin`; callers fetch
+/// server-side failure, then picks out the source location whose file name
+/// equals `source_filename`'s, with its stage credentials. Used by
+/// `download_stream_begin`; callers fetch
 /// `use_s3_regional_url`/`unsafe_file_write` themselves before calling in.
 fn resolve_download_target(
     response: query_response::Response,
+    source_filename: &str,
     flavor: PutGetResultsetFlavor,
     use_s3_regional_url: bool,
     unsafe_file_write: bool,
@@ -861,7 +865,7 @@ fn resolve_download_target(
     // every caller. The CRL manager is threaded for parity with the
     // non-streaming PUT/GET path; the hermetic/live proxy tests disable CRL
     // checking, so it isn't exercised.
-    let download_data = gs_data
+    let mut download_data = gs_data
         // `get_fastfail` is inert here: this single-file stream path only
         // projects individual fields out of `download_data` into
         // `ResolvedDownload` and never runs the `download_files` batch loop.
@@ -896,24 +900,59 @@ fn resolve_download_target(
             argument: "GET response missing stage credentials",
         })?;
 
-    let src_location = download_data
-        .src_locations
-        .into_iter()
-        .next()
-        .ok_or_else(remote_file_not_found)
+    let index = select_requested_source(&download_data.src_locations, source_filename)
         .context(QueryResponseProcessSnafu)?;
 
     Ok(ResolvedDownload {
-        src_location,
+        src_location: download_data.src_locations.swap_remove(index),
         stage_info: download_data.stage_info,
         encryption_material: download_data
             .encryption_materials
             .into_iter()
-            .next()
+            .nth(index)
             .flatten(),
-        presigned_url: download_data.presigned_urls.into_iter().next().flatten(),
+        presigned_url: download_data
+            .presigned_urls
+            .into_iter()
+            .nth(index)
+            .flatten(),
+        per_file_index: index,
         initial_snapshot,
     })
+}
+
+/// Index of the one source location whose last path segment equals the last
+/// path segment of `source_filename`.
+///
+/// GET treats its path as a prefix, so a request for `data.csv` also lists
+/// `data.csv.gz` or `data.csv.bak`. The comparison uses file names only, because
+/// a git-repository stage can list a source under a different directory than
+/// the requested path.
+fn select_requested_source(
+    src_locations: &[String],
+    source_filename: &str,
+) -> Result<usize, QueryResponseProcessingError> {
+    let requested = file_name_of(source_filename);
+    let matches: Vec<(usize, &String)> = src_locations
+        .iter()
+        .enumerate()
+        .filter(|(_, location)| file_name_of(location) == requested)
+        .collect();
+    match matches.as_slice() {
+        [] => Err(remote_file_not_found()),
+        [(index, _)] => Ok(*index),
+        _ => Err(ambiguous_remote_file(
+            source_filename,
+            matches
+                .iter()
+                .map(|(_, location)| (*location).clone())
+                .collect(),
+        )),
+    }
+}
+
+fn file_name_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 /// Returns `true` when `sql` (after stripping leading whitespace/comments)
@@ -2055,6 +2094,7 @@ mod tests {
 
         match resolve_download_target(
             response,
+            "data.csv",
             PutGetResultsetFlavor::Python,
             false,
             false,
@@ -2078,6 +2118,7 @@ mod tests {
 
         match resolve_download_target(
             response,
+            "data.csv",
             PutGetResultsetFlavor::Python,
             false,
             false,
@@ -2093,9 +2134,9 @@ mod tests {
     #[test]
     fn resolve_download_target_rejects_a_response_with_no_source_locations() {
         // Hits `to_file_download_data`'s `MissingParameter("source locations")` check,
-        // which `is_missing_source_locations()` maps to `RemoteFileNotFound`. The
-        // `.next()`-on-empty guard in `resolve_download_target` maps to the same error but
-        // is defensive — unreachable through this entry point, since the check above fires first.
+        // which `is_missing_source_locations()` maps to `RemoteFileNotFound`. The no-match
+        // arm of `select_requested_source` maps to the same error but is unreachable through
+        // this entry point, since the check above fires first.
         let response = query_response::Response {
             success: true,
             code: None,
@@ -2105,6 +2146,7 @@ mod tests {
 
         match resolve_download_target(
             response,
+            "data.csv",
             PutGetResultsetFlavor::Python,
             false,
             false,
@@ -2121,6 +2163,114 @@ mod tests {
             }
             other => panic!("expected QueryResponseProcess(RemoteFileNotFound), got {other:?}"),
         }
+    }
+
+    fn locations(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn select_requested_source_picks_the_exact_file_among_prefix_siblings() {
+        let sources = locations(&[
+            "dir/test_file",
+            "dir/test_file.csv",
+            "dir/test_file.gz",
+            "dir/test_file.csv.gz",
+        ]);
+
+        for (index, requested) in [
+            "dir/test_file",
+            "dir/test_file.csv",
+            "dir/test_file.gz",
+            "dir/test_file.csv.gz",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                select_requested_source(&sources, requested).unwrap(),
+                index,
+                "{requested}"
+            );
+        }
+    }
+
+    #[test]
+    fn select_requested_source_matches_by_file_name_when_directories_differ() {
+        let sources = locations(&["branches/main/data.csv"]);
+
+        assert_eq!(select_requested_source(&sources, "data.csv").unwrap(), 0);
+    }
+
+    #[test]
+    fn select_requested_source_reports_not_found_when_only_prefix_siblings_exist() {
+        let sources = locations(&["dir/data.csv.gz", "dir/data.csv.bak", "dir/DATA.CSV"]);
+
+        let error = select_requested_source(&sources, "dir/data.csv").unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                QueryResponseProcessingError::RemoteFileNotFound { .. }
+            ),
+            "expected RemoteFileNotFound, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn select_requested_source_rejects_more_than_one_file_with_the_requested_name() {
+        let sources = locations(&["a/data.csv", "b/data.csv.gz", "b/data.csv"]);
+
+        let error = select_requested_source(&sources, "data.csv").unwrap_err();
+
+        match &error {
+            QueryResponseProcessingError::AmbiguousRemoteFile {
+                file_name, matches, ..
+            } => {
+                assert_eq!(file_name, "data.csv");
+                assert_eq!(matches, &locations(&["a/data.csv", "b/data.csv"]));
+            }
+            other => panic!("expected AmbiguousRemoteFile, got {other:?}"),
+        }
+        assert_eq!(
+            error.to_string(),
+            "There are more than one file matching data.csv: a/data.csv,b/data.csv"
+        );
+    }
+
+    #[test]
+    fn resolve_download_target_uses_the_presigned_url_of_the_selected_file() {
+        let data: query_response::Data = serde_json::from_value(serde_json::json!({
+            "src_locations": ["dir/f.csv.gz", "dir/f.csv"],
+            "stageInfo": {
+                "locationType": "GCS",
+                "location": "bucket/prefix/",
+                "creds": {},
+                "region": "us-central1"
+            },
+            "localLocation": "/tmp/dl",
+            "presignedUrls": ["url-for-gz", "url-for-csv"]
+        }))
+        .unwrap();
+        let response = query_response::Response {
+            success: true,
+            code: None,
+            message: None,
+            data,
+        };
+
+        let resolved = resolve_download_target(
+            response,
+            "dir/f.csv",
+            PutGetResultsetFlavor::Python,
+            false,
+            false,
+            &file_manager::StageTransport::for_test(),
+        )
+        .unwrap();
+
+        assert_eq!(resolved.src_location, "dir/f.csv");
+        assert_eq!(resolved.presigned_url.as_deref(), Some("url-for-csv"));
     }
 
     fn gcs_http_download(status_code: u16) -> file_manager::FileManagerError {

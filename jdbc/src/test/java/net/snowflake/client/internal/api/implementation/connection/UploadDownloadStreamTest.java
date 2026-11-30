@@ -685,6 +685,28 @@ class UploadDownloadStreamTest {
   }
 
   @Test
+  void shouldReportAmbiguousRemoteFileAsLegacyTooManyFilesAtDownloadStreamThrowSite() {
+    DriverException payload =
+        DriverException.newBuilder()
+            .setKind(ErrorKind.ERROR_KIND_AMBIGUOUS_REMOTE_FILE)
+            .setMessage("There are more than one file matching data.csv: a/data.csv,b/data.csv")
+            .build();
+    CoreException core = new CoreException(payload, null);
+    when(mockCoreApi.connectionDownloadStreamBegin(any(), anyString(), anyString(), anyBoolean()))
+        .thenThrow(core);
+
+    DriverRuntimeException carrier =
+        assertThrows(
+            DriverRuntimeException.class, () -> connection.downloadStream("@my_stage", "data.csv"));
+    SQLException surfaced = carrier.toSQLException();
+    assertEquals(
+        ErrorCode.TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM.getMessageCode(), surfaced.getErrorCode());
+    assertEquals("02000", surfaced.getSQLState());
+    assertEquals("Too many files to download as stream", surfaced.getMessage());
+    assertSame(core, surfaced.getCause());
+  }
+
+  @Test
   void shouldPropagateNonMissingFileBeginFailureUnchanged() {
     CoreException original = new CoreException("stage does not exist");
     when(mockCoreApi.connectionDownloadStreamBegin(any(), anyString(), anyString(), anyBoolean()))

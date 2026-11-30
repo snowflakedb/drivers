@@ -1218,10 +1218,27 @@ pub enum QueryResponseProcessingError {
         #[snafu(implicit)]
         location: Location,
     },
+    #[snafu(display(
+        "There are more than one file matching {file_name}: {}",
+        matches.join(",")
+    ))]
+    AmbiguousRemoteFile {
+        file_name: String,
+        matches: Vec<String>,
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 pub(crate) fn remote_file_not_found() -> QueryResponseProcessingError {
     RemoteFileNotFoundSnafu.build()
+}
+
+pub(crate) fn ambiguous_remote_file(
+    file_name: &str,
+    matches: Vec<String>,
+) -> QueryResponseProcessingError {
+    AmbiguousRemoteFileSnafu { file_name, matches }.build()
 }
 
 #[derive(Debug, Snafu, error_trace::ErrorTrace)]

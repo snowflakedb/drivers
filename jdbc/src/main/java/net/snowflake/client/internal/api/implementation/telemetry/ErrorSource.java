@@ -165,6 +165,7 @@ public enum ErrorSource {
         return UNSUPPORTED;
       case CONNECTION_ESTABLISHED_WITH_DIFFERENT_PROP:
       case FILE_NOT_FOUND:
+      case TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM:
         return SERVER_ERROR;
       case NETWORK_ERROR:
       case IO_ERROR:
@@ -189,6 +190,7 @@ public enum ErrorSource {
       case ERROR_KIND_LOGIN_ERROR:
       case ERROR_KIND_STAGE_BINDING:
       case ERROR_KIND_REMOTE_FILE_NOT_FOUND:
+      case ERROR_KIND_AMBIGUOUS_REMOTE_FILE:
         return SERVER_ERROR;
       case ERROR_KIND_LOCAL_FILE_NOT_FOUND:
         // ErrorKindMapper surfaces this as ErrorCode.FILE_NOT_FOUND, the same vendor code as a

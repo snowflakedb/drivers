@@ -935,6 +935,7 @@ async fn open_download_stream_cse_roundtrip_for(cloud: Cloud) {
         cloud.src_location(),
         // GCS reads its presigned URL from the stage; no per-file override.
         None,
+        0,
         &zero_backoff_test_retry_policy(),
         None,
         Some(material),
@@ -994,6 +995,7 @@ async fn open_download_stream_decrypts_without_digest_for(cloud: Cloud) {
         &stage,
         cloud.src_location(),
         None,
+        0,
         &zero_backoff_test_retry_policy(),
         None,
         Some(material),
@@ -1070,6 +1072,7 @@ async fn open_download_stream_git_stage_wrap_returns_raw_bytes_for(cloud: Cloud)
         &stage,
         cloud.src_location(),
         None,
+        0,
         &zero_backoff_test_retry_policy(),
         None,
         Some(material),
@@ -1191,6 +1194,7 @@ async fn open_download_stream_for_stage_azure_refreshes_sas_on_403() {
         &stage,
         Cloud::Azure.src_location(),
         None,
+        0,
         &zero_backoff_test_retry_policy(),
         Some(&refresher as &dyn StageInfoRefresher),
         None,
@@ -1329,6 +1333,7 @@ async fn dispatch_raw_roundtrip_for(
         &stage,
         src_location,
         per_file_presigned_url,
+        0,
         &zero_backoff_test_retry_policy(),
         None,
         None,
@@ -1427,6 +1432,7 @@ async fn open_gcs_download_stream_per_file_presigned_url_takes_precedence() {
         &stage,
         "gcs-object",
         Some(&format!("{}/gcs-object", server.uri())),
+        0,
         &zero_backoff_test_retry_policy(),
         None,
         None,
@@ -1442,6 +1448,98 @@ async fn open_gcs_download_stream_per_file_presigned_url_takes_precedence() {
     assert_eq!(
         out, plaintext,
         "must fetch from the per-file URL, not the unreachable stage-level one"
+    );
+}
+
+struct RotatingPresignedUrlsRefresher {
+    cache: sf_core::file_manager::types::StageInfoCache,
+    refreshed: sf_core::file_manager::types::StageInfoSnapshot,
+}
+
+impl sf_core::file_manager::types::StageInfoRefresher for RotatingPresignedUrlsRefresher {
+    fn refresh(
+        &self,
+        _observed: std::time::Instant,
+    ) -> sf_core::file_manager::types::RefreshFuture<'_> {
+        Box::pin(async { Ok(std::time::Instant::now()) })
+    }
+
+    fn refresh_url(
+        &self,
+        _current_upload_file: Option<&str>,
+    ) -> sf_core::file_manager::types::RefreshFuture<'_> {
+        let cache = self.cache.clone();
+        let refreshed = self.refreshed.clone();
+        Box::pin(async move {
+            cache.store(refreshed);
+            Ok(cache.cached_at())
+        })
+    }
+
+    fn cache(&self) -> &sf_core::file_manager::types::StageInfoCache {
+        &self.cache
+    }
+}
+
+/// After a 400 on the per-file presigned URL, the refreshed URL is re-picked
+/// by `per_file_index`. A file at a non-zero index must stream its own refreshed
+/// URL, not the one at index 0.
+#[tokio::test]
+async fn open_gcs_download_stream_400_refresh_repicks_url_at_per_file_index() {
+    use sf_core::file_manager::open_gcs_download_stream;
+    use sf_core::file_manager::types::{StageInfoCache, StageInfoSnapshot};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method, matchers::path};
+
+    let wanted = b"bytes of the file at index one".to_vec();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/stale-1"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("ExpiredToken"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/fresh-0"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"wrong file".to_vec()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/fresh-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(wanted.clone()))
+        .mount(&server)
+        .await;
+
+    let url = |name: &str| format!("{}/{name}", server.uri());
+    let stage = cloud_stage(Cloud::Gcs, server.uri());
+    let creds = stage.creds.clone();
+    let refresher = RotatingPresignedUrlsRefresher {
+        cache: StageInfoCache::new_with_creds(creds.clone()),
+        refreshed: StageInfoSnapshot {
+            creds,
+            presigned_url: None,
+            presigned_urls: Some(vec![Some(url("fresh-0")), Some(url("fresh-1"))]),
+        },
+    };
+
+    let opened = open_gcs_download_stream(
+        &stage,
+        "dir/f.csv",
+        Some(&url("stale-1")),
+        1,
+        &zero_backoff_test_retry_policy(),
+        Some(&refresher as &dyn sf_core::file_manager::types::StageInfoRefresher),
+        None,
+        false,
+        &TransferOp::isolated_for_tests(),
+    )
+    .await
+    .expect("400 on the per-file URL must refresh and retry");
+
+    let out = drain_download_stream(opened)
+        .await
+        .expect("streaming copy must succeed");
+    assert_eq!(
+        out, wanted,
+        "the retry must use the refreshed URL at the file's own index"
     );
 }
 
@@ -1464,6 +1562,7 @@ async fn abort_stops_a_hanging_download_for(cloud: Cloud) {
             &stage,
             "object",
             stage.presigned_url.as_deref(),
+            0,
             &zero_backoff_test_retry_policy(),
             None,
             None,

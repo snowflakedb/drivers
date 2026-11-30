@@ -29,6 +29,8 @@ final class ErrorKindMapper {
     mapped.put(ErrorKind.ERROR_KIND_LOCAL_FILE_NOT_FOUND, ErrorCode.FILE_NOT_FOUND);
     mapped.put(ErrorKind.ERROR_KIND_REMOTE_FILE_NOT_FOUND, ErrorCode.FILE_NOT_FOUND);
     mapped.put(
+        ErrorKind.ERROR_KIND_AMBIGUOUS_REMOTE_FILE, ErrorCode.TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM);
+    mapped.put(
         ErrorKind.ERROR_KIND_UNSUPPORTED_COMPRESSION, ErrorCode.COMPRESSION_TYPE_NOT_SUPPORTED);
     KIND_TO_ERROR_CODE = Collections.unmodifiableMap(mapped);
   }

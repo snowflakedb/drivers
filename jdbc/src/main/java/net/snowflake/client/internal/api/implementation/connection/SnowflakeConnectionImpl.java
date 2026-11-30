@@ -91,7 +91,6 @@ import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.Conne
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.DatabaseHandle;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.DownloadStreamHandle;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.DriverException;
-import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ErrorKind;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ExecuteQueryResponse;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ResultSetResponse;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.UploadStreamHandle;
@@ -926,7 +925,7 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
                     decompress)
                 .getDownloadHandle();
       } catch (CoreException e) {
-        throw remapMissingRemoteFile(e, sourceFileName);
+        throw remapRemoteFileSelection(e, sourceFileName);
       }
       ChunkedDownloadInputStream stream =
           new ChunkedDownloadInputStream(coreDriverApi, downloadHandle, STREAM_CHUNK_SIZE, this);
@@ -937,14 +936,22 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
     }
   }
 
-  // A missing remote file is remapped to legacy downloadStream's NO_DATA shape (see
-  // SFSQLException.remoteFileNotFound); every other core failure propagates unchanged.
-  private static RuntimeException remapMissingRemoteFile(CoreException e, String sourceFileName) {
+  // A missing or ambiguous remote file is remapped to legacy downloadStream's NO_DATA shape (see
+  // SFSQLException.remoteFileNotFound and SFSQLException.tooManyFilesToDownloadAsStream); every
+  // other core failure propagates unchanged.
+  private static RuntimeException remapRemoteFileSelection(CoreException e, String sourceFileName) {
     DriverException payload = e.getError();
-    if (payload == null || payload.getKind() != ErrorKind.ERROR_KIND_REMOTE_FILE_NOT_FOUND) {
+    if (payload == null) {
       return e;
     }
-    return SFSQLException.remoteFileNotFound(sourceFileName, e);
+    switch (payload.getKind()) {
+      case ERROR_KIND_REMOTE_FILE_NOT_FOUND:
+        return SFSQLException.remoteFileNotFound(sourceFileName, e);
+      case ERROR_KIND_AMBIGUOUS_REMOTE_FILE:
+        return SFSQLException.tooManyFilesToDownloadAsStream(e);
+      default:
+        return e;
+    }
   }
 
   @Override

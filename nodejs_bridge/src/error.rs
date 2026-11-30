@@ -88,6 +88,7 @@ fn core_error_source(error: &ApiError) -> &'static str {
         | ErrorKind::LoginError
         | ErrorKind::StageBinding
         | ErrorKind::RemoteFileNotFound
+        | ErrorKind::AmbiguousRemoteFile
         | ErrorKind::LocalFileNotFound
         | ErrorKind::Cancelled => "server_error",
         ErrorKind::InvalidArgument

@@ -271,6 +271,7 @@ public class ErrorSourceTest {
     mapped.put(ErrorCode.CONNECTION_ESTABLISHED_WITH_DIFFERENT_PROP, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorCode.INTERNAL_ERROR, ErrorSource.INTERNAL_ERROR);
     mapped.put(ErrorCode.FILE_NOT_FOUND, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorCode.NETWORK_ERROR, ErrorSource.CONNECTIVITY);
     mapped.put(ErrorCode.IO_ERROR, ErrorSource.CONNECTIVITY);
     mapped.put(ErrorCode.FILE_OPERATION_UPLOAD_ERROR, ErrorSource.CONNECTIVITY);
@@ -288,6 +289,7 @@ public class ErrorSourceTest {
     mapped.put(ErrorKind.ERROR_KIND_LOGIN_ERROR, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorKind.ERROR_KIND_STAGE_BINDING, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorKind.ERROR_KIND_REMOTE_FILE_NOT_FOUND, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorKind.ERROR_KIND_AMBIGUOUS_REMOTE_FILE, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorKind.ERROR_KIND_LOCAL_FILE_NOT_FOUND, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorKind.ERROR_KIND_INVALID_ARGUMENT, ErrorSource.API_MISUSE);
     mapped.put(ErrorKind.ERROR_KIND_INVALID_PARAMETER_VALUE, ErrorSource.API_MISUSE);

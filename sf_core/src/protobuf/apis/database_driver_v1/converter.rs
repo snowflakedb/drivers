@@ -682,6 +682,7 @@ impl From<CoreErrorKind> for ErrorKind {
             CoreErrorKind::LoginError => ErrorKind::LoginError,
             CoreErrorKind::LocalFileNotFound => ErrorKind::LocalFileNotFound,
             CoreErrorKind::RemoteFileNotFound => ErrorKind::RemoteFileNotFound,
+            CoreErrorKind::AmbiguousRemoteFile => ErrorKind::AmbiguousRemoteFile,
             CoreErrorKind::UnsupportedCompression => ErrorKind::UnsupportedCompression,
             CoreErrorKind::QueryFailed => ErrorKind::QueryFailed,
             CoreErrorKind::Timeout => ErrorKind::Timeout,
@@ -1302,6 +1303,23 @@ mod tests {
         let exc = to_driver_exception(err);
         assert_eq!(exc.kind, ErrorKind::StageBinding as i32);
         assert_eq!(exc.sql_state, None);
+        assert_eq!(exc.vendor_code, None);
+    }
+
+    #[test]
+    fn ambiguous_remote_file_maps_to_ambiguous_remote_file_kind() {
+        let err = ApiError::QueryResponseProcess {
+            location: loc(),
+            source: Box::new(
+                crate::apis::database_driver_v1::error::QueryResponseProcessingError::AmbiguousRemoteFile {
+                    file_name: "data.csv".into(),
+                    matches: vec!["a/data.csv".into(), "b/data.csv".into()],
+                    location: loc(),
+                },
+            ),
+        };
+        let exc = to_driver_exception(err);
+        assert_eq!(exc.kind, ErrorKind::AmbiguousRemoteFile as i32);
         assert_eq!(exc.vendor_code, None);
     }
 

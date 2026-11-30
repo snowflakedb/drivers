@@ -42,6 +42,7 @@ enum ErrorKind {
   ERROR_KIND_QUERY_FAILED = 13; // Snowflake query failure (syntax, missing object, ...)
   ERROR_KIND_TIMEOUT = 14;
   ERROR_KIND_STAGE_BINDING = 15;
+  ERROR_KIND_AMBIGUOUS_REMOTE_FILE = 16; // more than one stage file matches a single-file request
 }
 
 // Distinguishes ERROR_KIND_IO failures that share one kind but different

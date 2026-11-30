@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from snowflake.connector.errors import ProgrammingError
+from snowflake.connector.errors import OperationalError, ProgrammingError
 from tests.compatibility import NEW_DRIVER_ONLY, OLD_DRIVER_ONLY
 from tests.e2e.put_get.put_get_helper import (
     create_temporary_stage,
@@ -225,3 +225,56 @@ def test_should_download_stream_decompress(connection):
         with cursor.download_stream(f"@{stage_name}/{dest_filename}.gz", decompress=True) as stream:
             # Then The decompressed bytes match the original payload
             assert stream.read() == payload, "decompressed content mismatch"
+
+
+def _put_uncompressed(cursor, stage_location: str, dest_filename: str, payload: bytes) -> None:
+    # PUT stage-path args don't support ? bindings; the values here are test constants, so interpolation is safe.
+    cursor.execute(
+        f"PUT file://{dest_filename} {stage_location} AUTO_COMPRESS=FALSE OVERWRITE=TRUE",
+        file_stream=io.BytesIO(payload),
+    )
+    assert cursor.fetchone()[6] == "UPLOADED"
+
+
+@pytest.mark.skipif(OLD_DRIVER_ONLY("chunked-download-stream"), reason="new driver only")
+def test_should_download_stream_exact_file_among_prefix_siblings(connection):
+    """download_stream returns the requested file, not another file whose name starts with it."""
+    with connection.cursor() as cursor:
+        # Given A stage holding data.csv.bak and data.csv
+        stage_name = create_temporary_stage(cursor, "TEST_DOWNLOAD_STREAM_EXACT")
+        _put_uncompressed(cursor, f"@{stage_name}/dir", "data.csv.bak", b"sibling")
+        _put_uncompressed(cursor, f"@{stage_name}/dir", "data.csv", b"requested")
+
+        # When data.csv is downloaded through download_stream
+        with cursor.download_stream(f"@{stage_name}/dir/data.csv") as stream:
+            # Then The streamed bytes are those of data.csv
+            assert stream.read() == b"requested"
+
+
+@pytest.mark.skipif(OLD_DRIVER_ONLY("chunked-download-stream"), reason="new driver only")
+def test_should_fail_download_stream_when_only_prefix_siblings_exist(connection):
+    with connection.cursor() as cursor:
+        # Given A stage holding only data.csv.bak
+        stage_name = create_temporary_stage(cursor, "TEST_DOWNLOAD_STREAM_SIBLING")
+        _put_uncompressed(cursor, f"@{stage_name}/dir", "data.csv.bak", b"sibling")
+
+        # When data.csv is requested through download_stream
+        # Then The request fails as a missing remote file instead of returning the sibling
+        with pytest.raises(OperationalError) as excinfo:
+            cursor.download_stream(f"@{stage_name}/dir/data.csv")
+        assert excinfo.value.errno == 253006
+
+
+@pytest.mark.skipif(OLD_DRIVER_ONLY("chunked-download-stream"), reason="new driver only")
+def test_should_fail_download_stream_when_more_than_one_stage_file_has_the_requested_name(connection):
+    with connection.cursor() as cursor:
+        # Given A stage holding dir/data.csv and dir/data.csv/data.csv
+        stage_name = create_temporary_stage(cursor, "TEST_DOWNLOAD_STREAM_AMBIGUOUS")
+        _put_uncompressed(cursor, f"@{stage_name}/dir", "data.csv", b"outer")
+        _put_uncompressed(cursor, f"@{stage_name}/dir/data.csv", "data.csv", b"inner")
+
+        # When dir/data.csv is requested through download_stream
+        # Then The request fails as ambiguous instead of streaming either file
+        with pytest.raises(OperationalError) as excinfo:
+            cursor.download_stream(f"@{stage_name}/dir/data.csv")
+        assert excinfo.value.errno == 253002

@@ -26,6 +26,9 @@ public class CoreExceptionErrorKindMappingTest {
         Arguments.of(ErrorKind.ERROR_KIND_LOCAL_FILE_NOT_FOUND, ErrorCode.FILE_NOT_FOUND),
         Arguments.of(ErrorKind.ERROR_KIND_REMOTE_FILE_NOT_FOUND, ErrorCode.FILE_NOT_FOUND),
         Arguments.of(
+            ErrorKind.ERROR_KIND_AMBIGUOUS_REMOTE_FILE,
+            ErrorCode.TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM),
+        Arguments.of(
             ErrorKind.ERROR_KIND_UNSUPPORTED_COMPRESSION,
             ErrorCode.COMPRESSION_TYPE_NOT_SUPPORTED));
   }

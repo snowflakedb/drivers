@@ -86,6 +86,17 @@ public class SFSQLException extends SnowflakeSQLExceptionCarrier {
             null));
   }
 
+  /**
+   * Legacy {@code downloadStream} parity: a request that matches more than one stage file surfaces
+   * as NO_DATA ({@code 02000}) with vendor {@link ErrorCode#TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM},
+   * whose SQLSTATE and message come from the {@code ErrorCode} row. The cause's message lists the
+   * matching files.
+   */
+  public static SFSQLException tooManyFilesToDownloadAsStream(Throwable cause) {
+    ErrorCode errorCode = ErrorCode.TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM;
+    return new SFSQLException(errorCode, ErrorMessageRenderer.render(errorCode), cause);
+  }
+
   /** Renders the message through the {@link ErrorCode} template (with null-template fallback). */
   public static SFSQLException fromErrorCode(ErrorCode errorCode, Object... params) {
     return new SFSQLException(errorCode, ErrorMessageRenderer.render(errorCode, params));

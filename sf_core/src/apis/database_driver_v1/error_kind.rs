@@ -23,6 +23,7 @@ pub enum ErrorKind {
     LoginError,
     LocalFileNotFound,
     RemoteFileNotFound,
+    AmbiguousRemoteFile,
     UnsupportedCompression,
     QueryFailed,
     Timeout,
@@ -146,6 +147,7 @@ fn kind_from_query_response(value: &QueryResponseProcessingError) -> ErrorKind {
             _ => ErrorKind::Io,
         },
         QueryResponseProcessingError::RemoteFileNotFound { .. } => ErrorKind::RemoteFileNotFound,
+        QueryResponseProcessingError::AmbiguousRemoteFile { .. } => ErrorKind::AmbiguousRemoteFile,
         QueryResponseProcessingError::BatchRead {
             source: super::query::ReadBatchesError::Backend { source, .. },
             ..
