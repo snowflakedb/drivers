@@ -5,6 +5,7 @@ import net.snowflake.client.api.exception.ErrorCode;
 import net.snowflake.client.api.resultset.SnowflakeType;
 import net.snowflake.client.internal.api.implementation.exception.SFSQLException;
 import net.snowflake.client.internal.api.implementation.statement.PreparedStatementBindingSerializer.ParameterValue;
+import net.snowflake.client.internal.util.SnowflakeTypeHelper.JavaDataType;
 
 final class BatchColumnValidator {
 
@@ -32,18 +33,43 @@ final class BatchColumnValidator {
       return;
     }
     int prevRow = values.size();
-    throw new SFSQLException(
+    throw SFSQLException.fromErrorCode(
         ErrorCode.ARRAY_BIND_MIXED_TYPES_NOT_SUPPORTED,
-        "Array binding does not support mixed types: parameter "
-            + parameterIndex
-            + " was bound with type "
-            + prevType
-            + " in row "
-            + prevRow
-            + " and type "
-            + newType
-            + " in row "
-            + (prevRow + 1));
+        javaType(prevType).name(),
+        javaType(newType).name(),
+        String.valueOf(parameterIndex),
+        String.valueOf(prevRow + 1));
+  }
+
+  private static JavaDataType javaType(SnowflakeType type) {
+    switch (type) {
+      case INTEGER:
+        return JavaDataType.JAVA_LONG;
+      case FIXED:
+      case DECFLOAT:
+        return JavaDataType.JAVA_BIGDECIMAL;
+      case REAL:
+        return JavaDataType.JAVA_DOUBLE;
+      case TIMESTAMP:
+      case TIME:
+      case TIMESTAMP_LTZ:
+      case TIMESTAMP_NTZ:
+      case TIMESTAMP_TZ:
+      case DATE:
+        return JavaDataType.JAVA_TIMESTAMP;
+      case INTERVAL_YEAR_MONTH:
+        return JavaDataType.JAVA_PERIOD;
+      case INTERVAL_DAY_TIME:
+        return JavaDataType.JAVA_DURATION;
+      case BOOLEAN:
+        return JavaDataType.JAVA_BOOLEAN;
+      case BINARY:
+        return JavaDataType.JAVA_BYTES;
+      case ANY:
+        return JavaDataType.JAVA_OBJECT;
+      default:
+        return JavaDataType.JAVA_STRING;
+    }
   }
 
   private static boolean allNullsSoFar(List<String> values) {

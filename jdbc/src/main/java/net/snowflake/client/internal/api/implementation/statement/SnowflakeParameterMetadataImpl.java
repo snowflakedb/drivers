@@ -6,6 +6,7 @@ import java.util.stream.Collectors;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.Value;
+import net.snowflake.client.api.exception.ErrorCode;
 import net.snowflake.client.internal.api.implementation.exception.SFSQLException;
 import net.snowflake.client.internal.api.implementation.exception.SFSQLFeatureNotSupportedException;
 import net.snowflake.client.internal.codegen.JdbcBoundary;
@@ -88,8 +89,7 @@ class SnowflakeParameterMetadataImpl implements ParameterMetaData, DelegatingWra
 
   private SnowflakeParameterMetadataImpl.BindMetadata bind(int param) {
     if (param < 1 || param > binds.size()) {
-      throw new SFSQLException(
-          "Invalid parameter index: " + param + " (parameter count: " + binds.size() + ")");
+      throw SFSQLException.fromErrorCode(ErrorCode.NUMERIC_VALUE_OUT_OF_RANGE, param, binds.size());
     }
     return binds.get(param - 1);
   }

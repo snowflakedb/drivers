@@ -183,7 +183,7 @@ class SnowflakeResultSetImplHandleLifecycleTest {
         assertThrows(
             SFSQLException.class, () -> resultSet.getResultSetSerializables(Long.MAX_VALUE));
     assertEquals(ErrorCode.RESULTSET_ALREADY_CLOSED, thrown.getErrorCode());
-    assertEquals("ResultSet is closed", thrown.getMessage());
+    assertEquals("Result set has been closed.", thrown.getMessage());
   }
 
   @Test

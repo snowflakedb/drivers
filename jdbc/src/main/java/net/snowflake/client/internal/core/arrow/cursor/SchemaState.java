@@ -126,7 +126,7 @@ public final class SchemaState {
       return converter;
     } catch (SFSQLException e) {
       throw SFSQLException.fromErrorCode(
-          INTERNAL_ERROR, "Unable to create converter for column " + columnIndex, e);
+          INTERNAL_ERROR, e, "Unable to create converter for column " + columnIndex + ", " + e);
     }
   }
 

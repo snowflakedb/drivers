@@ -13,6 +13,8 @@ import java.sql.Date;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.util.TimeZone;
+import net.snowflake.client.api.exception.ErrorCode;
+import net.snowflake.client.internal.api.implementation.exception.SFSQLException;
 import org.junit.jupiter.api.Test;
 
 class InMemoryRowReaderTest {
@@ -95,8 +97,10 @@ class InMemoryRowReaderTest {
   void shouldThrowOnOutOfBoundsColumnIndex() {
     InMemoryRowReader reader = new InMemoryRowReader(new String[] {"C"}, new Object[][] {{"v"}});
     reader.next();
-    assertThrows(IllegalArgumentException.class, () -> reader.getString(0));
-    assertThrows(IllegalArgumentException.class, () -> reader.getString(2));
+    SFSQLException tooLow = assertThrows(SFSQLException.class, () -> reader.getString(0));
+    assertEquals(ErrorCode.COLUMN_DOES_NOT_EXIST, tooLow.getErrorCode());
+    SFSQLException tooHigh = assertThrows(SFSQLException.class, () -> reader.getString(2));
+    assertEquals(ErrorCode.COLUMN_DOES_NOT_EXIST, tooHigh.getErrorCode());
   }
 
   // --- Access guards ---

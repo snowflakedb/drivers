@@ -9,6 +9,7 @@ import static java.util.Collections.emptySet;
 import static java.util.Collections.singleton;
 import static net.snowflake.client.api.exception.ErrorCode.CONNECTION_CLOSED;
 import static net.snowflake.client.api.exception.ErrorCode.FEATURE_UNSUPPORTED;
+import static net.snowflake.client.api.exception.ErrorCode.INTERNAL_ERROR;
 import static net.snowflake.client.api.exception.ErrorCode.INVALID_PARAMETER_VALUE;
 
 import java.io.File;
@@ -100,6 +101,7 @@ import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.Wrapp
 import net.snowflake.client.internal.util.DelegatingWrapper;
 import net.snowflake.client.internal.util.NotImplementedException;
 import net.snowflake.client.internal.util.StageRefQuoting;
+import net.snowflake.client.internal.util.StringUtil;
 
 @JdbcBoundary
 public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, DelegatingWrapper {
@@ -804,7 +806,7 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
 
   public void checkClosed() {
     if (isClosed()) {
-      throw new SFSQLException(CONNECTION_CLOSED, "Connection is closed");
+      throw SFSQLException.fromErrorCode(CONNECTION_CLOSED);
     }
   }
 
@@ -818,6 +820,12 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
       String stageName, String destFileName, InputStream inputStream, UploadStreamConfig config) {
     checkClosed();
     logger.info("uploadStream: entry");
+    if (stageName == null) {
+      throw SFSQLException.fromErrorCode(INTERNAL_ERROR, "stage name is null");
+    }
+    if (destFileName == null) {
+      throw SFSQLException.fromErrorCode(INTERNAL_ERROR, "destination file name is null");
+    }
     try {
       String destPrefix = config != null ? config.getDestPrefix() : null;
       boolean compressData = config == null || config.isCompressData();
@@ -912,6 +920,12 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
       String stageName, String sourceFileName, DownloadStreamConfig config) {
     checkClosed();
     logger.info("downloadStream: entry");
+    if (StringUtil.isNullOrEmpty(stageName)) {
+      throw SFSQLException.fromErrorCode(INTERNAL_ERROR, "stage name is null or empty");
+    }
+    if (StringUtil.isNullOrEmpty(sourceFileName)) {
+      throw SFSQLException.fromErrorCode(INTERNAL_ERROR, "source file name is null or empty");
+    }
     try {
       boolean decompress = config != null && config.isDecompress();
       DownloadStreamHandle downloadHandle;

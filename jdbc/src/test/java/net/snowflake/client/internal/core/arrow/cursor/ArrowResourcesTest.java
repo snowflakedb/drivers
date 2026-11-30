@@ -25,8 +25,10 @@ public class ArrowResourcesTest {
 
     assertEquals(ErrorCode.INTERNAL_ERROR, thrown.getErrorCode());
     assertEquals(
-        "INTERNAL_ERROR: [Unable to read Arrow schema, java.io.IOException: schema read failed]",
+        "JDBC driver internal error: Unable to read Arrow schema, java.io.IOException: schema read"
+            + " failed.",
         thrown.getMessage());
+    assertSame(schemaError, thrown.getCause());
   }
 
   @Test

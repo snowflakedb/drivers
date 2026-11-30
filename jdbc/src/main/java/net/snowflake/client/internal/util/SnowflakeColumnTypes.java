@@ -217,8 +217,7 @@ public class SnowflakeColumnTypes {
         break;
 
       default:
-        // INTERNAL_ERROR carries the verbatim message (null template) — see SFSQLException.
-        throw new SFSQLException(
+        throw SFSQLException.fromErrorCode(
             ErrorCode.INTERNAL_ERROR, "Unknown column type: " + internalColTypeName);
     }
 

@@ -71,18 +71,19 @@ public class ExceptionCarrierQueryIdTest {
 
   @Test
   public void shouldRenderNullTemplateErrorCodeAsNameWhenNoArgs() {
-    // INTERNAL_ERROR has a null MessageFormat template — the no-arg fallback is the code name.
-    SFSQLException carrier = SFSQLException.fromErrorCode(ErrorCode.INTERNAL_ERROR);
+    // INVALID_PROXY_PROPERTIES has a null MessageFormat template — the no-arg fallback is the code
+    // name.
+    SFSQLException carrier = SFSQLException.fromErrorCode(ErrorCode.INVALID_PROXY_PROPERTIES);
 
-    assertEquals(String.valueOf(ErrorCode.INTERNAL_ERROR), carrier.getMessage());
+    assertEquals("INVALID_PROXY_PROPERTIES", carrier.getMessage());
   }
 
   @Test
   public void shouldRenderNullTemplateErrorCodeWithArgsAppended() {
     SFSQLException carrier =
-        SFSQLException.fromErrorCode(ErrorCode.INTERNAL_ERROR, "Missing column type for column 3");
+        SFSQLException.fromErrorCode(ErrorCode.INVALID_PROXY_PROPERTIES, "proxyHost");
 
-    assertEquals("INTERNAL_ERROR: [Missing column type for column 3]", carrier.getMessage());
+    assertEquals("INVALID_PROXY_PROPERTIES: [proxyHost]", carrier.getMessage());
   }
 
   @Test

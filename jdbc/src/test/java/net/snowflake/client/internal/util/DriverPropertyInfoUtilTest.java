@@ -152,7 +152,7 @@ class DriverPropertyInfoUtilTest {
         assertThrows(SFSQLException.class, () -> resolve("jdbc:snowflake://", new Properties()));
 
     assertEquals("Connection string is invalid. Unable to parse.", exception.getMessage());
-    assertEquals(ErrorCode.INVALID_CONNECTION_STRING, exception.getErrorCode());
+    assertEquals(ErrorCode.INVALID_CONNECT_STRING, exception.getErrorCode());
   }
 
   @Test

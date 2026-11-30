@@ -1,0 +1,19 @@
+name: "Closed-statement and value-conversion errors carry no SQLSTATE where snowflake-jdbc reports 0A000"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `ErrorCode.STATEMENT_CLOSED` (200024) and `ErrorCode.INVALID_VALUE_CONVERT` (200038) carry
+  SQLSTATE `0A000`, so a call on a closed statement or a failed value conversion such as
+  `getInt` on a varchar throws an exception with SQLSTATE `0A000`.
+new_driver_behavior: |
+  `STATEMENT_CLOSED` and `INVALID_VALUE_CONVERT` keep their vendor codes and messages and have a
+  null SQLSTATE. The other constants that carry `0A000` in snowflake-jdbc, including
+  `DATA_TYPE_NOT_SUPPORTED` and `UNSUPPORTED_STATEMENT_TYPE_IN_EXECUTION_API`, keep it.
+description: |
+  Connection pools such as HikariCP evict a connection when an exception carries SQLSTATE
+  `0A000`. SQLSTATE class `0A` is the JDBC marker for an unsupported feature, which neither a
+  closed statement nor a value that does not convert is. Code that branches on `0A000` for these
+  two errors no longer matches; the vendor codes 200024 and 200038 still identify them.

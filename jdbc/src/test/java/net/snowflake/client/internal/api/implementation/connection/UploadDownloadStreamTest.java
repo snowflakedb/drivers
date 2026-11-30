@@ -41,6 +41,7 @@ import net.snowflake.client.api.exception.ErrorCode;
 import net.snowflake.client.internal.api.decorator.Telemetry;
 import net.snowflake.client.internal.api.implementation.exception.CoreException;
 import net.snowflake.client.internal.api.implementation.exception.DriverRuntimeException;
+import net.snowflake.client.internal.api.implementation.exception.SFSQLException;
 import net.snowflake.client.internal.unicore.CoreDriverApi;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ConnectionDownloadStreamBeginResponse;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ConnectionDownloadStreamChunkResponse;
@@ -132,6 +133,37 @@ class UploadDownloadStreamTest {
     connection =
         new SnowflakeConnectionImpl(
             "jdbc:snowflake://test.snowflakecomputing.com", props, mockCoreApi);
+  }
+
+  @Test
+  void shouldRejectUploadWithoutStageNameOrDestinationFileName() {
+    InputStream data = new ByteArrayInputStream(new byte[0]);
+
+    SFSQLException noStage =
+        assertThrows(SFSQLException.class, () -> connection.uploadStream(null, "f.csv", data));
+    SFSQLException noFile =
+        assertThrows(SFSQLException.class, () -> connection.uploadStream("@s", null, data));
+
+    assertEquals(ErrorCode.INTERNAL_ERROR, noStage.getErrorCode());
+    assertEquals("JDBC driver internal error: stage name is null.", noStage.getMessage());
+    assertEquals(ErrorCode.INTERNAL_ERROR, noFile.getErrorCode());
+    assertEquals("JDBC driver internal error: destination file name is null.", noFile.getMessage());
+    verify(mockCoreApi, never()).connectionUploadStreamBegin(any(), anyString());
+  }
+
+  @Test
+  void shouldRejectDownloadWithoutStageNameOrSourceFileName() {
+    SFSQLException noStage =
+        assertThrows(SFSQLException.class, () -> connection.downloadStream("", "f.csv"));
+    SFSQLException noFile =
+        assertThrows(SFSQLException.class, () -> connection.downloadStream("@s", null));
+
+    assertEquals(ErrorCode.INTERNAL_ERROR, noStage.getErrorCode());
+    assertEquals("JDBC driver internal error: stage name is null or empty.", noStage.getMessage());
+    assertEquals(ErrorCode.INTERNAL_ERROR, noFile.getErrorCode());
+    assertEquals(
+        "JDBC driver internal error: source file name is null or empty.", noFile.getMessage());
+    verify(mockCoreApi, never()).connectionDownloadStreamBegin(any(), any(), any(), anyBoolean());
   }
 
   // ---------------------------------------------------------------------------

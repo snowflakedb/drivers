@@ -137,7 +137,8 @@ public class BigIntToTimestampLTZConverterTest extends BaseConverterTest {
       SFSQLException error =
           assertThrows(SFSQLException.class, () -> missingFormatterConverter.toString(0));
       assertEquals(ErrorCode.INTERNAL_ERROR, error.getErrorCode());
-      assertEquals("INTERNAL_ERROR: [missing timestamp LTZ formatter]", error.getMessage());
+      assertEquals(
+          "JDBC driver internal error: missing timestamp LTZ formatter.", error.getMessage());
     }
   }
 }

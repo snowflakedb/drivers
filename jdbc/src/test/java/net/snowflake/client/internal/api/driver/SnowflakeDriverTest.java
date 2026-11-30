@@ -80,7 +80,7 @@ public class SnowflakeDriverTest {
             SnowflakeSQLException.class,
             () -> driver.connect("jdbc:snowflake://", new Properties()));
     assertEquals("Connection string is invalid. Unable to parse.", ex.getMessage());
-    // Same text as ErrorCode.INVALID_CONNECTION_STRING, but the message-only constructor
+    // Same text as ErrorCode.INVALID_CONNECT_STRING, but the message-only constructor
     // does not copy that code's SQLState or vendor code.
     assertNull(ex.getSQLState());
     assertEquals(0, ex.getErrorCode());

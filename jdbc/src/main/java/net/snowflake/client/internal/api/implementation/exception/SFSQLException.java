@@ -11,10 +11,10 @@ import net.snowflake.client.api.exception.SnowflakeSQLException;
  *
  * <p>The message is either verbatim (constructors) or rendered through the {@link ErrorCode} {@code
  * MessageFormat} template via {@link #fromErrorCode(ErrorCode, Object...)} (the path formerly on
- * {@code SFException}); a {@code null} template (e.g. {@link ErrorCode#INTERNAL_ERROR}) falls back
- * to {@code "CODE: [args]"}. The {@code errorCode} branch of {@link #toSQLException()} keeps the
- * cause when the carrier was constructed with one; otherwise it matches the no-cause {@code
- * ErrorCode} constructor.
+ * {@code SFException}); a {@code null} template (e.g. {@link ErrorCode#INVALID_PROXY_PROPERTIES})
+ * falls back to {@code "CODE: [args]"}. The {@code errorCode} branch of {@link #toSQLException()}
+ * keeps the cause when the carrier was constructed with one; otherwise it matches the no-cause
+ * {@code ErrorCode} constructor.
  */
 @Getter
 public class SFSQLException extends SnowflakeSQLExceptionCarrier {
@@ -89,17 +89,28 @@ public class SFSQLException extends SnowflakeSQLExceptionCarrier {
   /**
    * Legacy {@code downloadStream} parity: a request that matches more than one stage file surfaces
    * as NO_DATA ({@code 02000}) with vendor {@link ErrorCode#TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM},
-   * whose SQLSTATE and message come from the {@code ErrorCode} row. The cause's message lists the
-   * matching files.
+   * not that constant's own {@code 22000}. The cause's message lists the matching files.
    */
   public static SFSQLException tooManyFilesToDownloadAsStream(Throwable cause) {
     ErrorCode errorCode = ErrorCode.TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM;
-    return new SFSQLException(errorCode, ErrorMessageRenderer.render(errorCode), cause);
+    return surfacing(
+        new SnowflakeSQLException(
+            ErrorMessageRenderer.render(errorCode),
+            "02000",
+            errorCode.getMessageCode(),
+            cause,
+            null));
   }
 
   /** Renders the message through the {@link ErrorCode} template (with null-template fallback). */
   public static SFSQLException fromErrorCode(ErrorCode errorCode, Object... params) {
     return new SFSQLException(errorCode, ErrorMessageRenderer.render(errorCode, params));
+  }
+
+  /** Same rendering as {@link #fromErrorCode(ErrorCode, Object...)}, keeping {@code cause}. */
+  public static SFSQLException fromErrorCode(
+      ErrorCode errorCode, Throwable cause, Object... params) {
+    return new SFSQLException(errorCode, ErrorMessageRenderer.render(errorCode, params), cause);
   }
 
   @Override

@@ -142,6 +142,7 @@ class ExceptionModelArchTest {
                           + " constructors, SqlExceptionMapper.translate,"
                           + " DriverRuntimeException.toSQLException,"
                           + " SFSQLException.remoteFileNotFound,"
+                          + " SFSQLException.tooManyFilesToDownloadAsStream,"
                           + " AutoConnectionExceptionMapper.remapMissingProfile,"
                           + " LogicalConnection.abort, or SnowflakeDriver.connect may"));
             }
@@ -208,7 +209,8 @@ class ExceptionModelArchTest {
     if (owner.isAssignableTo(DriverRuntimeException.class) && "toSQLException".equals(name)) {
       return true;
     }
-    if (owner.isEquivalentTo(SFSQLException.class) && "remoteFileNotFound".equals(name)) {
+    if (owner.isEquivalentTo(SFSQLException.class)
+        && ("remoteFileNotFound".equals(name) || "tooManyFilesToDownloadAsStream".equals(name))) {
       return true;
     }
     if (owner.isEquivalentTo(AutoConnectionExceptionMapper.class)

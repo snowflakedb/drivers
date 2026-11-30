@@ -216,9 +216,9 @@ class SnowflakeConnectionImplTest {
       verify(mockCoreApi).statementRelease(any());
 
       SQLException ex = assertThrows(SQLException.class, () -> stmt.execute("SELECT 1"));
-      assertEquals("Connection is closed", ex.getMessage());
-      assertEquals(ErrorCode.CONNECTION_CLOSED.getSqlState(), ex.getSQLState());
-      assertEquals(ErrorCode.CONNECTION_CLOSED.getMessageCode(), ex.getErrorCode());
+      assertEquals("Statement is closed.", ex.getMessage());
+      assertEquals(ErrorCode.STATEMENT_CLOSED.getSqlState(), ex.getSQLState());
+      assertEquals(ErrorCode.STATEMENT_CLOSED.getMessageCode(), ex.getErrorCode());
     }
 
     @Test
@@ -781,7 +781,7 @@ class SnowflakeConnectionImplTest {
     }
 
     private void assertConnectionClosedSqlException(SQLException ex) {
-      assertEquals("Connection is closed", ex.getMessage());
+      assertEquals("Connection has been closed.", ex.getMessage());
       assertEquals(ErrorCode.CONNECTION_CLOSED.getSqlState(), ex.getSQLState());
       assertEquals(ErrorCode.CONNECTION_CLOSED.getMessageCode(), ex.getErrorCode());
     }

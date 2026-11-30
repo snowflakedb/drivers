@@ -17,6 +17,8 @@ import java.sql.Date;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.util.TimeZone;
+import net.snowflake.client.api.exception.ErrorCode;
+import net.snowflake.client.internal.api.implementation.exception.SFSQLException;
 import net.snowflake.client.internal.core.arrow.converters.DataConversionContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -435,8 +437,10 @@ class ConvertingRowReaderTest {
     when(delegate.next()).thenReturn(true);
     reader.next();
 
-    assertThrows(IllegalArgumentException.class, () -> reader.getObject(0));
-    assertThrows(IllegalArgumentException.class, () -> reader.getObject(2));
+    SFSQLException tooLow = assertThrows(SFSQLException.class, () -> reader.getObject(0));
+    assertEquals(ErrorCode.COLUMN_DOES_NOT_EXIST, tooLow.getErrorCode());
+    SFSQLException tooHigh = assertThrows(SFSQLException.class, () -> reader.getObject(2));
+    assertEquals(ErrorCode.COLUMN_DOES_NOT_EXIST, tooHigh.getErrorCode());
   }
 
   // --- close ---

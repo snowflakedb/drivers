@@ -312,6 +312,6 @@ class SnowflakeColumnTypesTest {
     assertEquals(ErrorCode.INTERNAL_ERROR, ex.getErrorCode());
     assertEquals(ErrorCode.INTERNAL_ERROR.getSqlState(), ex.toSQLException().getSQLState());
     assertEquals(ErrorCode.INTERNAL_ERROR.getMessageCode(), ex.toSQLException().getErrorCode());
-    assertEquals("Unknown column type: ANY", ex.getMessage());
+    assertEquals("JDBC driver internal error: Unknown column type: ANY.", ex.getMessage());
   }
 }

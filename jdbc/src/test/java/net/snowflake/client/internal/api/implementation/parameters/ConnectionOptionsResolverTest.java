@@ -228,7 +228,7 @@ class ConnectionOptionsResolverTest {
             SFSQLException.class,
             () -> ConnectionOptionsResolver.resolve("jdbc:snowflake:auto", input, ignored -> null));
 
-    assertEquals(ErrorCode.INVALID_PARAMETER_VALUE, exception.getErrorCode());
+    assertEquals(ErrorCode.DUPLICATE_CONNECTION_PROPERTY_SPECIFIED, exception.getErrorCode());
   }
 
   @Test
@@ -456,10 +456,9 @@ class ConnectionOptionsResolverTest {
             SFSQLException.class,
             () -> ConnectionOptionsResolver.resolve("jdbc:snowflake:auto", input, ignored -> null));
 
-    assertEquals(ErrorCode.INVALID_PARAMETER_VALUE, thrown.getErrorCode());
+    assertEquals(ErrorCode.DUPLICATE_CONNECTION_PROPERTY_SPECIFIED, thrown.getErrorCode());
     assertEquals(
-        "Conflicting JDBC connection Properties aliases for parameter: login_timeout",
-        thrown.getMessage());
+        "Connection property specified more than once: login_timeout", thrown.getMessage());
   }
 
   @Test

@@ -2,6 +2,7 @@ package net.snowflake.client.internal.api.implementation.exception;
 
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.Map;
 import net.snowflake.client.api.exception.ErrorCode;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.DriverException;
@@ -11,7 +12,9 @@ import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.IoCla
 /**
  * Maps a core {@link ErrorKind} onto a legacy JDBC {@link ErrorCode} when the payload does not
  * already carry a vendor code or SQLSTATE. {@code ERROR_KIND_IO} uses {@link IoClass}; an I/O
- * failure with no class stays unmapped.
+ * failure with no class stays unmapped. {@code ERROR_KIND_MISSING_PARAMETER} is mapped only for the
+ * parameters in {@link #MISSING_PARAMETER_TO_ERROR_CODE}; any other missing parameter, including an
+ * absent auto-configuration profile, stays unmapped.
  */
 final class ErrorKindMapper {
 
@@ -32,7 +35,18 @@ final class ErrorKindMapper {
         ErrorKind.ERROR_KIND_AMBIGUOUS_REMOTE_FILE, ErrorCode.TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM);
     mapped.put(
         ErrorKind.ERROR_KIND_UNSUPPORTED_COMPRESSION, ErrorCode.COMPRESSION_TYPE_NOT_SUPPORTED);
+    mapped.put(ErrorKind.ERROR_KIND_CANCELLED, ErrorCode.QUERY_CANCELED);
     KIND_TO_ERROR_CODE = Collections.unmodifiableMap(mapped);
+  }
+
+  /** Keyed by the core parameter name, which is lower case. */
+  private static final Map<String, ErrorCode> MISSING_PARAMETER_TO_ERROR_CODE;
+
+  static {
+    Map<String, ErrorCode> mapped = new HashMap<String, ErrorCode>();
+    mapped.put("user", ErrorCode.MISSING_USERNAME);
+    mapped.put("password", ErrorCode.MISSING_PASSWORD);
+    MISSING_PARAMETER_TO_ERROR_CODE = Collections.unmodifiableMap(mapped);
   }
 
   private ErrorKindMapper() {}
@@ -59,6 +73,9 @@ final class ErrorKindMapper {
   static ErrorCode toErrorCode(DriverException error) {
     if (error.getKind() == ErrorKind.ERROR_KIND_IO) {
       return fromIoClass(error);
+    }
+    if (error.getKind() == ErrorKind.ERROR_KIND_MISSING_PARAMETER) {
+      return MISSING_PARAMETER_TO_ERROR_CODE.get(error.getParameter());
     }
     return KIND_TO_ERROR_CODE.get(error.getKind());
   }

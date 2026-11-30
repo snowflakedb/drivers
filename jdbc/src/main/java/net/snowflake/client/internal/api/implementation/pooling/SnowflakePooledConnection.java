@@ -74,7 +74,7 @@ public class SnowflakePooledConnection implements PooledConnection {
     Connection currentPhysicalConnection = physicalConnection;
     try {
       if (currentPhysicalConnection == null || currentPhysicalConnection.isClosed()) {
-        throw new SFSQLException(CONNECTION_CLOSED, "Connection is closed");
+        throw SFSQLException.fromErrorCode(CONNECTION_CLOSED);
       }
     } catch (SQLException e) {
       throw new SFSQLException("Failed to check whether the physical connection is closed", e);

@@ -23,7 +23,7 @@ new_driver_behavior: |
   Auto URL queries and selector types are validated strictly. Malformed queries, fragments,
   duplicate aliases, and non-string JDBC `Properties` selectors report
   `INVALID_PARAMETER_VALUE`. `Driver.getPropertyInfo` uses the same fail-closed auto URL parse
-  as `connect` instead of reporting `INVALID_CONNECTION_STRING`. Equal alias values in JDBC
+  as `connect` instead of reporting `INVALID_CONNECT_STRING`. Equal alias values in JDBC
   `Properties` are accepted. A missing profile keeps the old driver's message but reports
   SQLState `22023` and vendor code `200047`.
 
@@ -38,7 +38,7 @@ description: |
   A profile written with the documented option names still connects. A profile relying on
   one of the six dropped spellings silently loses that setting, a deployment relying on the
   default token path or on a non-existent `SNOWFLAKE_HOME` has to supply them explicitly,
-  and code matching on `INVALID_CONNECTION_STRING` from `getPropertyInfo` has to accept
+  and code matching on `INVALID_CONNECT_STRING` from `getPropertyInfo` has to accept
   `INVALID_PARAMETER_VALUE`. The missing-profile message is unchanged but now carries a
   SQLSTATE and vendor code, so it can be classified rather than string-matched.
 status_rationale: |

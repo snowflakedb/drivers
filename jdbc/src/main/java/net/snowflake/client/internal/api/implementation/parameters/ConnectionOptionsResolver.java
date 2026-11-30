@@ -116,9 +116,8 @@ public final class ConnectionOptionsResolver {
             String normalizedKey = AutoConnectionUrl.canonicalKey((String) key);
             Object previous = canonical.get(normalizedKey);
             if (previous != null && !previous.equals(value)) {
-              throw new SFSQLException(
-                  ErrorCode.INVALID_PARAMETER_VALUE,
-                  "Conflicting JDBC connection Properties aliases for parameter: " + normalizedKey);
+              throw SFSQLException.fromErrorCode(
+                  ErrorCode.DUPLICATE_CONNECTION_PROPERTY_SPECIFIED, normalizedKey);
             }
             canonical.put(normalizedKey, value);
           }

@@ -252,8 +252,7 @@ public class MetaDataObjects {
             } catch (JsonProcessingException | IllegalArgumentException ex) {
               logger.error("Exception when parsing column result: {}", ex.getClass().getName());
               logger.debug("Exception when parsing column result", ex);
-              // INTERNAL_ERROR carries the verbatim message (null template) — see SFSQLException.
-              throw new SFSQLException(
+              throw SFSQLException.fromErrorCode(
                   ErrorCode.INTERNAL_ERROR, "error parsing data type: " + dataTypeStr);
             }
             SnowflakeColumnMetadata columnMetadata =

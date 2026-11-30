@@ -19,7 +19,7 @@ public class ErrorMessageRenderer {
     if (template != null) {
       return MessageFormat.format(template, args);
     }
-    return fallback(String.valueOf(errorCode), args);
+    return fallback(errorCode.name(), args);
   }
 
   public static String render(int vendorCode, Object... params) {

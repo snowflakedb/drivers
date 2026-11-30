@@ -1239,7 +1239,7 @@ public class SnowflakeResultSetImpl implements InternalResultSet, DelegatingWrap
 
   private void checkClosed() {
     if (closed) {
-      throw new SFSQLException(ErrorCode.RESULTSET_ALREADY_CLOSED, "ResultSet is closed");
+      throw SFSQLException.fromErrorCode(ErrorCode.RESULTSET_ALREADY_CLOSED);
     }
   }
 
