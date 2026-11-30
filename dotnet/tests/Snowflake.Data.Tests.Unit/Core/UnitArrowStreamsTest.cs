@@ -17,7 +17,7 @@ public sealed class UnitArrowStreamsTest
         var stream = UnitArrowStreams.Int64Column(1);
 
         Assert.Equal(nint.Size, stream.Value.Length);
-        Assert.NotEqual(0, ArrowPtrCodec.Decode(stream.Value.Span));
+        Assert.NotEqual(0, PtrCodec.Decode(stream.Value.Span));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -60,7 +60,7 @@ public sealed class UnitArrowStreamsTest
 
     private static unsafe IArrowArrayStream Import(ArrowArrayStreamPtr stream)
     {
-        var address = ArrowPtrCodec.Decode(stream.Value.Span);
+        var address = PtrCodec.Decode(stream.Value.Span);
         return CArrowArrayStreamImporter.ImportArrayStream((CArrowArrayStream*)address);
     }
 }

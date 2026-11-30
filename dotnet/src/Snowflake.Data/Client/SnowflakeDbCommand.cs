@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.DataConversion.ParameterConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Telemetry;
@@ -25,6 +26,7 @@ public sealed class SnowflakeDbCommand : DbCommand
     private const int CommandTimeoutDefaultValue = 0;
 
     private readonly ISnowflakeStatement? _overrideStatement;
+    private readonly Func<DbParameterCollection, byte[]> _serializeBindings;
     private readonly ILogger<SnowflakeDbCommand> _logger;
 
     private volatile ISnowflakeStatement? _statement;
@@ -43,10 +45,14 @@ public sealed class SnowflakeDbCommand : DbCommand
         CommandText = cmdText;
     }
 
-    internal SnowflakeDbCommand(ISnowflakeStatement? statement, ILogger<SnowflakeDbCommand> logger)
+    internal SnowflakeDbCommand(
+        ISnowflakeStatement? statement,
+        ILogger<SnowflakeDbCommand> logger,
+        Func<DbParameterCollection, byte[]>? serializeBindings = null)
     {
         logger.LogDebug("Constructing {DbCommandClass} class", nameof(SnowflakeDbCommand));
         _overrideStatement = statement;
+        _serializeBindings = serializeBindings ?? ParameterBindingsSerializer.Serialize;
         _logger = logger;
     }
 
@@ -378,10 +384,8 @@ public sealed class SnowflakeDbCommand : DbCommand
         if (string.IsNullOrEmpty(CommandText))
             throw new SnowflakeDriverException(SFError.COMMAND_TEXT_NOT_SET, null);
 
-        if (DbParameterCollection.Count > 0)
-            throw new NotImplementedException("Future milestone (SNOW-4382583), not yet implemented");
-
-        return new SnowflakeStatementCtx(CommandText, QueryTag, GetTimeout(), describeOnly);
+        var bindings = _serializeBindings(DbParameterCollection);
+        return new SnowflakeStatementCtx(CommandText, QueryTag, GetTimeout(), describeOnly, bindings);
     }
 
     private TimeSpan? GetTimeout() => CommandTimeout > 0 ? TimeSpan.FromSeconds(CommandTimeout) : null;

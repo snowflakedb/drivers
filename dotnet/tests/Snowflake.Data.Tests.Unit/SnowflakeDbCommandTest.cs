@@ -1,5 +1,7 @@
 using System.Data.Common;
 using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
 using Google.Protobuf;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -21,12 +23,16 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     private const string Sql = "SELECT 1";
     private const string ValidQueryId = "01bf4a3e-0001-2c4f-0000-00a1b2c3d4e5";
 
+    private static readonly byte[] SerializedBindings = Encoding.UTF8.GetBytes("""{"1":{"type":"TEXT","value":"stub"}}""");
+
     private readonly ISnowflakeStatement _statement = Substitute.For<ISnowflakeStatement>();
+    private readonly List<DbParameterCollection> _serializedParameters = [];
     private readonly SnowflakeDbCommand _command;
+    private Exception? _serializationFailure;
 
     public SnowflakeDbCommandTest()
     {
-        _command = new SnowflakeDbCommand(_statement, NullLogger<SnowflakeDbCommand>.Instance)
+        _command = new SnowflakeDbCommand(_statement, NullLogger<SnowflakeDbCommand>.Instance, SerializeBindings)
         {
             Connection = OpenConnection(),
             CommandText = Sql,
@@ -46,7 +52,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
 
         Assert.Equal(7, count);
         _statement.Received(1).ExecuteNonQuery(
-            new SnowflakeStatementCtx(Sql, "nightly-load", TimeSpan.FromSeconds(30), DescribeOnly: false),
+            new SnowflakeStatementCtx(Sql, "nightly-load", TimeSpan.FromSeconds(30), DescribeOnly: false, SerializedBindings),
             Arg.Is<Activity?>(activity => activity != null && activity.OperationName == TelemetryActivities.ExecuteNonQuery));
     }
 
@@ -81,7 +87,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         var behaviorEnum = (CommandBehavior)behavior;
         _command.ExecuteReader(behaviorEnum);
 
-        _statement.Received(1).ExecuteReader(new SnowflakeStatementCtx(Sql, null, null, describeOnly));
+        _statement.Received(1).ExecuteReader(new SnowflakeStatementCtx(Sql, null, null, describeOnly, SerializedBindings));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -89,7 +95,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     {
         await _command.ExecuteReaderAsync(CommandBehavior.SchemaOnly, CancellationToken.None).ConfigureAwait(false);
 
-        _ = _statement.Received(1).ExecuteReaderAsync(new SnowflakeStatementCtx(Sql, null, null, DescribeOnly: true), Arg.Any<CancellationToken>());
+        _ = _statement.Received(1).ExecuteReaderAsync(new SnowflakeStatementCtx(Sql, null, null, DescribeOnly: true, SerializedBindings), Arg.Any<CancellationToken>());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -100,7 +106,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         var queryId = _command.ExecuteInAsyncMode();
 
         Assert.Equal(ValidQueryId, queryId);
-        _statement.Received(1).ExecuteInAsyncMode(new SnowflakeStatementCtx(Sql, null, null));
+        _statement.Received(1).ExecuteInAsyncMode(new SnowflakeStatementCtx(Sql, null, null, DescribeOnly: false, SerializedBindings));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -111,7 +117,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         var queryId = await _command.ExecuteAsyncInAsyncMode(CancellationToken.None).ConfigureAwait(false);
 
         Assert.Equal(ValidQueryId, queryId);
-        _ = _statement.Received(1).ExecuteInAsyncModeAsync(new SnowflakeStatementCtx(Sql, null, null), Arg.Any<CancellationToken>());
+        _ = _statement.Received(1).ExecuteInAsyncModeAsync(new SnowflakeStatementCtx(Sql, null, null, DescribeOnly: false, SerializedBindings), Arg.Any<CancellationToken>());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -150,13 +156,63 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void ParametersAreNotSupportedYet()
+    public async Task SerializedParametersReachTheStatementAsItsBindingsAsync()
     {
-        _command.Parameters.Add(_command.CreateParameter());
+        AddParameter("1", DbType.Int32, 42);
+        SnowflakeStatementCtx? sent = null;
+        _statement.ExecuteReaderAsync(Arg.Do<SnowflakeStatementCtx>(ctx => sent = ctx), Arg.Any<CancellationToken>()).Returns(Substitute.For<DbDataReader>());
+
+        await _command.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Same(_command.Parameters, Assert.Single(_serializedParameters));
+        Assert.Same(SerializedBindings, sent?.Bindings);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ParametersAreSerializedAgainAtEachExecution()
+    {
+        _command.ExecuteNonQuery();
+        _command.ExecuteNonQuery();
+
+        Assert.Equal(2, _serializedParameters.Count);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void SerializationFailureStopsTheExecutionBeforeTheStatementRuns()
+    {
+        _serializationFailure = new NotImplementedException("not bindable");
 
         var exception = Assert.Throws<NotImplementedException>(() => _command.ExecuteNonQuery());
 
-        Assert.Contains("SNOW-4382583", exception.Message);
+        Assert.Same(_serializationFailure, exception);
+        Assert.Empty(_statement.ReceivedCalls());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void CommandWithoutABindingsSerializerSendsTheJsonBindingsOfItsParameters()
+    {
+        using var command = new SnowflakeDbCommand(_statement, NullLogger<SnowflakeDbCommand>.Instance)
+        {
+            Connection = OpenConnection(),
+            CommandText = Sql,
+        };
+        command.Parameters.Add(new SnowflakeDbParameter { ParameterName = "1", DbType = DbType.Int32, Value = 1 });
+        SnowflakeStatementCtx? sent = null;
+        _statement.ExecuteNonQuery(Arg.Do<SnowflakeStatementCtx>(ctx => sent = ctx), Arg.Any<Activity?>());
+
+        command.ExecuteNonQuery();
+
+        Assert.Equal("""{"1":{"type":"FIXED","value":"1"}}""", Encoding.UTF8.GetString(sent!.Value.Bindings));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void SnowflakeSerializationFailureFailsBeforeTheStatementRuns()
+    {
+        _serializationFailure = new SnowflakeDriverException(SFError.UNSUPPORTED_DOTNET_TYPE, null, DbType.Currency);
+
+        var exception = Assert.Throws<SnowflakeDbException>(() => _command.ExecuteNonQuery());
+
+        Assert.Equal(SFError.UNSUPPORTED_DOTNET_TYPE.GetErrorCode(), exception.ErrorCode);
         Assert.Empty(_statement.ReceivedCalls());
     }
 
@@ -238,8 +294,8 @@ public sealed class SnowflakeDbCommandTest : IDisposable
 
         Received.InOrder(() =>
         {
-            _statement.ExecuteNonQuery(new SnowflakeStatementCtx("SELECT 1", null, null), Arg.Any<Activity?>());
-            _statement.ExecuteInAsyncMode(new SnowflakeStatementCtx("SELECT 2", null, null));
+            _statement.ExecuteNonQuery(new SnowflakeStatementCtx("SELECT 1", null, null, DescribeOnly: false, SerializedBindings), Arg.Any<Activity?>());
+            _statement.ExecuteInAsyncMode(new SnowflakeStatementCtx("SELECT 2", null, null, DescribeOnly: false, SerializedBindings));
         });
     }
 
@@ -470,6 +526,25 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         Assert.Equal(42L, await _command.ExecuteScalarAsync(CancellationToken.None).ConfigureAwait(false));
 
         reader.Received(1).Close();
+    }
+
+    private byte[] SerializeBindings(DbParameterCollection parameters)
+    {
+        if (_serializationFailure is not null)
+            throw _serializationFailure;
+
+        _serializedParameters.Add(parameters);
+        return SerializedBindings;
+    }
+
+    private DbParameter AddParameter(string name, DbType dbType, object value)
+    {
+        var parameter = _command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.DbType = dbType;
+        parameter.Value = value;
+        _command.Parameters.Add(parameter);
+        return parameter;
     }
 
     private static SnowflakeDbConnection OpenConnection()

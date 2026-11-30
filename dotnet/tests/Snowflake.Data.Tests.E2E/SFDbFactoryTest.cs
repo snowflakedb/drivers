@@ -31,9 +31,6 @@ public sealed class SFDbFactoryTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldBindParameterCreatedByDbFactoryAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var expectedIntValue = 1;
         var factory = GetFactory();
         using var command = factory.CreateCommand()!;

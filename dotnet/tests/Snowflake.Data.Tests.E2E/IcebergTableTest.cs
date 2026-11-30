@@ -1,12 +1,9 @@
-extern alias OldDriver;
 using System.Data.Common;
 using System.Globalization;
 using System.Text;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
-using OldSFDataType = OldDriver::Snowflake.Data.Core.SFDataType;
-using OldSnowflakeDbParameter = OldDriver::Snowflake.Data.Client.SnowflakeDbParameter;
 
 namespace Snowflake.Data.Tests.E2E;
 
@@ -145,8 +142,6 @@ public sealed class IcebergTableTest : LiveE2ETestBase
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
@@ -199,8 +194,6 @@ public sealed class IcebergTableTest : LiveE2ETestBase
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
 
         var i32 = I32 * 2;
         var i64 = I32;
@@ -289,8 +282,6 @@ public sealed class IcebergTableTest : LiveE2ETestBase
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         var hybridTable = UniqueTableName("DOTNET_TEST_DATA_HY");
@@ -385,8 +376,6 @@ public sealed class IcebergTableTest : LiveE2ETestBase
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
@@ -422,8 +411,6 @@ public sealed class IcebergTableTest : LiveE2ETestBase
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
@@ -458,8 +445,6 @@ public sealed class IcebergTableTest : LiveE2ETestBase
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
@@ -516,8 +501,6 @@ public sealed class IcebergTableTest : LiveE2ETestBase
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
@@ -765,8 +748,7 @@ public sealed class IcebergTableTest : LiveE2ETestBase
 
     private static void SetTimestampLtz(DbParameter parameter)
     {
-        if (parameter is OldSnowflakeDbParameter oldParameter)
-            oldParameter.SFDataType = OldSFDataType.TIMESTAMP_LTZ;
+        SnowflakeParameterType.Set(parameter, "TIMESTAMP_LTZ");
     }
 
     private static string ByteArrayToHexString(byte[] ba)

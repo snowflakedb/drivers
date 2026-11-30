@@ -7,6 +7,15 @@ using Snowflake.Data.Tests.E2E.Fixtures;
 
 namespace Snowflake.Data.Tests.E2E;
 
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class MaxLobSizeTestCollection
+{
+    public const string Name = "MaxLobSizeTest";
+}
+
+// Each case holds several copies of values up to 16 MB, so running the cases together exhausts the address space of a
+// 32-bit test process, and sf_core aborts the process when an allocation fails.
+[Collection(MaxLobSizeTestCollection.Name)]
 [Trait("Category", "Conversion")]
 public sealed class MaxLobSizeTest : LiveE2ETestBase
 {
@@ -64,7 +73,7 @@ public sealed class MaxLobSizeTest : LiveE2ETestBase
             "Test is skipped on Jenkins.");
         Skip.For(
             skipCondition,
-            "Two max-size literals make a 32 MiB SQL text that a 32-bit process cannot reliably allocate under parallel E2E load.");
+            "Two max-size literals make a 32 MiB SQL text that a 32-bit process cannot reliably allocate.");
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
@@ -104,25 +113,25 @@ public sealed class MaxLobSizeTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
-    [InlineData("ARROW", MaxLobSize)]
-    [InlineData("ARROW", MediumSize)]
-    [InlineData("ARROW", OriginSize)]
-    [InlineData("JSON", MaxLobSize)]
-    [InlineData("JSON", MediumSize)]
-    [InlineData("JSON", OriginSize)]
-    public async Task ShouldInsertLobValuesUsingPositionalBindingAsync(string resultFormat, int lobSize)
+    [InlineData("ARROW", MaxLobSize, SkipCondition.SkipOn32Bit)]
+    [InlineData("ARROW", MediumSize, SkipCondition.None)]
+    [InlineData("ARROW", OriginSize, SkipCondition.None)]
+    [InlineData("JSON", MaxLobSize, SkipCondition.SkipOn32Bit)]
+    [InlineData("JSON", MediumSize, SkipCondition.None)]
+    [InlineData("JSON", OriginSize, SkipCondition.None)]
+    public async Task ShouldInsertLobValuesUsingPositionalBindingAsync(string resultFormat, int lobSize, SkipCondition skipCondition)
     {
         Skip.When(
             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("JENKINS_HOME")),
             "Test is skipped on Jenkins.");
+        Skip.For(
+            skipCondition,
+            "Two max-size bound values take several 16 MiB copies that a 32-bit process cannot reliably allocate.");
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
-
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
 
         var tableName = UniqueTableName();
         var c1 = GenerateRandomString(lobSize);
@@ -161,25 +170,25 @@ public sealed class MaxLobSizeTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
-    [InlineData("ARROW", MaxLobSize)]
-    [InlineData("ARROW", MediumSize)]
-    [InlineData("ARROW", OriginSize)]
-    [InlineData("JSON", MaxLobSize)]
-    [InlineData("JSON", MediumSize)]
-    [InlineData("JSON", OriginSize)]
-    public async Task ShouldInsertLobValuesUsingNamedBindingAsync(string resultFormat, int lobSize)
+    [InlineData("ARROW", MaxLobSize, SkipCondition.SkipOn32Bit)]
+    [InlineData("ARROW", MediumSize, SkipCondition.None)]
+    [InlineData("ARROW", OriginSize, SkipCondition.None)]
+    [InlineData("JSON", MaxLobSize, SkipCondition.SkipOn32Bit)]
+    [InlineData("JSON", MediumSize, SkipCondition.None)]
+    [InlineData("JSON", OriginSize, SkipCondition.None)]
+    public async Task ShouldInsertLobValuesUsingNamedBindingAsync(string resultFormat, int lobSize, SkipCondition skipCondition)
     {
         Skip.When(
             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("JENKINS_HOME")),
             "Test is skipped on Jenkins.");
+        Skip.For(
+            skipCondition,
+            "Two max-size bound values take several 16 MiB copies that a 32-bit process cannot reliably allocate.");
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
-
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
 
         var tableName = UniqueTableName();
         var c1 = GenerateRandomString(lobSize);

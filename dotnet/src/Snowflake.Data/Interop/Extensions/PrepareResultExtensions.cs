@@ -22,7 +22,7 @@ internal static class PrepareResultExtensions
             if (stream is null || stream.Value.IsEmpty)
                 return;
 
-            var address = ArrowPtrCodec.Decode(stream.Value.Span);
+            var address = PtrCodec.Decode(stream.Value.Span);
             if (address == nint.Zero)
                 return;
 

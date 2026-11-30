@@ -14,8 +14,9 @@ namespace Snowflake.Data.Tests.ArchitectureInvariantTests;
 
 /// <summary>
 /// Driver code disposes the native handles below through a <c>using</c> scope: each is created as the initializer
-/// of a <c>using</c> declaration or statement, or inside a listed factory that returns it and disposes it in a
-/// rethrowing <c>catch</c>, and every call to such a factory is itself the initializer of a <c>using</c>. A listed
+/// of a <c>using</c> declaration or statement, or as a branch of a conditional that is that initializer, or inside a
+/// listed factory that returns it and disposes it in a rethrowing <c>catch</c>, and every call to such a factory is
+/// itself the initializer of a <c>using</c>. A listed
 /// ownership transfer may also create a handle outside a <c>using</c> when it disposes it in a rethrowing <c>catch</c>,
 /// because the object it hands the handle to disposes it from then on. A listed out-parameter factory creates a handle
 /// only by assigning it to one of its <c>out</c> parameters, and every call to it disposes the variable it passes for
@@ -37,6 +38,7 @@ public sealed class UsingScopedHandlesTest
         nameof(NativeResultSetHandle),
         nameof(ArrowArrayHandle),
         nameof(ArrowSchemaHandle),
+        nameof(BindingsBufferHandle),
         nameof(NativeArrowStream),
         nameof(NativeArrowStream.Lease)
     ];
@@ -81,6 +83,7 @@ public sealed class UsingScopedHandlesTest
                 void A() { using var Handle = new ArrowArrayHandle(); }
                 void B() { using (var resultSet = new NativeResultSetHandle(d, h, l)) { } }
                 void D() { using ArrowSchemaHandle Handle = new(); }
+                void F(byte[] json) { using var bindings = json.Length == 0 ? null : new BindingsBufferHandle(json); }
                 async Task E() { using var statement = await CreateNativeStatementAsync(ctx, false, t).ConfigureAwait(false); }
                 async Task<NativeStatementHandle> CreateNativeStatementAsync(object ctx, bool a, CancellationToken t)
                 {
@@ -312,6 +315,12 @@ public sealed class UsingScopedHandlesTest
             if (node.Parent is ParenthesizedExpressionSyntax or AwaitExpressionSyntax)
             {
                 node = node.Parent;
+                continue;
+            }
+
+            if (node.Parent is ConditionalExpressionSyntax conditional && conditional.Condition != node)
+            {
+                node = conditional;
                 continue;
             }
 

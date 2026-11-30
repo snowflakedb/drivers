@@ -1,9 +1,12 @@
 using System.Data.Common;
+using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Interfaces;
+using Snowflake.Data.Interop;
 using Snowflake.Data.Interop.Extensions;
 using Snowflake.Data.Proto;
 using Snowflake.Data.Tests.Utilities;
@@ -31,7 +34,8 @@ public sealed class SnowflakeStatementTest
     private static readonly ResultSetHandle ResultHandle = new() { Id = 4, Magic = 404 };
     private static readonly Apache.Arrow.Schema BatchSchema = UnitBatches.Batch(UnitBatches.Int64(1)).Schema;
     private static readonly QueryId AsyncQueryId = QueryId.Parse("01bf4a3e-0003-2c4f-0000-00a1b2c3d4e7");
-    private static readonly SnowflakeStatementCtx PlainCtx = new(Sql, null, null);
+    private static readonly SnowflakeStatementCtx PlainCtx = new(Sql, null, null, DescribeOnly: false, Bindings: []);
+    private static readonly byte[] BindingsJson = Encoding.UTF8.GetBytes("""{"1":{"type":"FIXED","value":"1"}}""");
 
     public SnowflakeStatementTest()
     {
@@ -368,6 +372,81 @@ public sealed class SnowflakeStatementTest
                 && descriptor.Columns[0].Type == "FIXED"));
         _readerFactory.DidNotReceiveWithAnyArgs().Create(default!, default!, default);
         _ = _driver.DidNotReceiveWithAnyArgs().StatementExecuteQueryAsync(default!, default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutionWithoutBindingsSendsNone()
+    {
+        StatementExecuteQueryRequest? sent = null;
+        _driver.StatementExecuteQueryAsync(Arg.Do<StatementExecuteQueryRequest>(request => sent = request), Arg.Any<CancellationToken>()).Returns(SingleResult(ExecutedQueryId));
+
+        _statement.ExecuteNonQuery(PlainCtx, null);
+
+        Assert.NotNull(sent);
+        Assert.Null(sent.Bindings);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task EveryExecutionModeSendsTheBindingsReadableDuringTheCallAsync()
+    {
+        var seen = new List<byte[]>();
+        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            seen.Add(ReadBindings(call.Arg<StatementExecuteQueryRequest>().Bindings));
+            return Task.FromResult(SingleResult(ExecutedQueryId));
+        });
+        _driver.ResultSetExportStreamAsync(Arg.Any<ResultSetExportStreamRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetExportStreamResponse>(new ServiceException(new DriverException { Message = "no stream" })));
+        var ctx = PlainCtx with { Bindings = BindingsJson };
+
+        _statement.ExecuteNonQuery(ctx, null);
+        await _statement.ExecuteNonQueryAsync(ctx, null, CancellationToken.None).ConfigureAwait(false);
+        _statement.ExecuteInAsyncMode(ctx);
+        Assert.Throws<SnowflakeDriverException>(() => _statement.ExecuteReader(ctx));
+
+        Assert.Equal(4, seen.Count);
+        Assert.All(seen, bindings => Assert.Equal(BindingsJson, bindings));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void DescribeOnlySendsTheBindingsToPrepare()
+    {
+        byte[]? seen = null;
+        _driver.StatementPrepareAsync(Arg.Any<StatementPrepareRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            seen = ReadBindings(call.Arg<StatementPrepareRequest>().Bindings);
+            return Task.FromException<StatementPrepareResponse>(new ServiceException(new DriverException { Message = "cannot describe" }));
+        });
+
+        Assert.Throws<SnowflakeDriverException>(() => _statement.ExecuteReader(PlainCtx with { DescribeOnly = true, Bindings = BindingsJson }));
+
+        Assert.Equal(BindingsJson, seen);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task CancelledExecutionKeepsTheBindingsUntilTheNativeCallCompletesAsync()
+    {
+        var executing = Signal();
+        var nativeCall = new TaskCompletionSource<ExecuteQueryResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        StatementExecuteQueryRequest? sent = null;
+        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            sent = call.Arg<StatementExecuteQueryRequest>();
+            executing.TrySetResult(true);
+            return nativeCall.Task;
+        });
+        using var caller = new CancellationTokenSource();
+        var running = _statement.ExecuteNonQueryAsync(PlainCtx with { Bindings = BindingsJson }, null, caller.Token);
+        await executing.Task.ConfigureAwait(false);
+
+        caller.Cancel();
+        await Task.Delay(50, TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+        Assert.False(running.IsCompleted);
+        Assert.Equal(BindingsJson, ReadBindings(sent!.Bindings));
+
+        nativeCall.SetCanceled();
+        await Assert.ThrowsAsync<SnowflakeCancellationException>(() => running).ConfigureAwait(false);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -837,6 +916,13 @@ public sealed class SnowflakeStatementTest
         new(new DriverException { Message = message, VendorCode = vendorCode, SqlState = "42000", QueryId = queryId });
 
     private static TaskCompletionSource<bool> Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static byte[] ReadBindings(QueryBindings bindings)
+    {
+        var copy = new byte[bindings.Json.Length];
+        Marshal.Copy(PtrCodec.Decode64(bindings.Json.Value.Span), copy, 0, copy.Length);
+        return copy;
+    }
 
     private static async Task<T> HangAsync<T>(TaskCompletionSource<bool> started, CancellationToken cancellationToken)
     {

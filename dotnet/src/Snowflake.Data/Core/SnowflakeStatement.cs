@@ -151,8 +151,9 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         try
         {
             using var statement = await CreateNativeStatementAsync(ctx, asyncExecution: false, cancellationToken).ConfigureAwait(false);
-            // TODO(SNOW-4382583): upload array bindings above CLIENT_STAGE_ARRAY_BINDING_THRESHOLD to a stage before executing.
-            var request = statement.BuildExecuteQueryRequest();
+            using var bindings = ctx.Bindings.Length == 0 ? null : new BindingsBufferHandle(ctx.Bindings);
+            // TODO(SNOW-4382600): upload array bindings above CLIENT_STAGE_ARRAY_BINDING_THRESHOLD to a stage before executing.
+            var request = statement.BuildExecuteQueryRequest(bindings?.ToProto());
             var response = await _driverService.StatementExecuteQueryAsync(request, cancellationToken).ConfigureAwait(false);
             var resultSet = GetSingleResult(response);
             using var resultSetHandle = new NativeResultSetHandle(_driverService, resultSet.ResultSetHandle, _logger);
@@ -179,12 +180,13 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         try
         {
             using var statement = await CreateNativeStatementAsync(ctx, asyncExecution: false, cancellationToken).ConfigureAwait(false);
+            using var bindings = ctx.Bindings.Length == 0 ? null : new BindingsBufferHandle(ctx.Bindings);
 
             if (ctx.DescribeOnly)
-                return await DescribeAsync(statement, cancellationToken).ConfigureAwait(false);
+                return await DescribeAsync(statement, bindings, cancellationToken).ConfigureAwait(false);
 
-            // TODO(SNOW-4382583): upload array bindings above CLIENT_STAGE_ARRAY_BINDING_THRESHOLD to a stage before executing.
-            var request = statement.BuildExecuteQueryRequest();
+            // TODO(SNOW-4382600): upload array bindings above CLIENT_STAGE_ARRAY_BINDING_THRESHOLD to a stage before executing.
+            var request = statement.BuildExecuteQueryRequest(bindings?.ToProto());
             var response = await _driverService.StatementExecuteQueryAsync(request, cancellationToken).ConfigureAwait(false);
             var resultSet = GetSingleResult(response);
             SetLastQueryId(resultSet.ResultDescriptor.QueryId);
@@ -201,7 +203,9 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         try
         {
             using var statement = await CreateNativeStatementAsync(ctx, asyncExecution: true, cancellationToken).ConfigureAwait(false);
-            var request = statement.BuildExecuteQueryRequest();
+            using var bindings = ctx.Bindings.Length == 0 ? null : new BindingsBufferHandle(ctx.Bindings);
+            // TODO(SNOW-4382600): upload array bindings above CLIENT_STAGE_ARRAY_BINDING_THRESHOLD to a stage before executing.
+            var request = statement.BuildExecuteQueryRequest(bindings?.ToProto());
             var response = await _driverService.StatementExecuteQueryAsync(request, cancellationToken).ConfigureAwait(false);
             var resultSet = GetSingleResult(response);
             using var resultSetHandle = new NativeResultSetHandle(_driverService, resultSet.ResultSetHandle, _logger);
@@ -272,9 +276,9 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         }
     }
 
-    private async Task<DbDataReader> DescribeAsync(NativeStatementHandle statement, CancellationToken cancellationToken)
+    private async Task<DbDataReader> DescribeAsync(NativeStatementHandle statement, BindingsBufferHandle? bindings, CancellationToken cancellationToken)
     {
-        var request = statement.BuildPrepareRequest();
+        var request = statement.BuildPrepareRequest(bindings?.ToProto());
         var response = await _driverService.StatementPrepareAsync(request, cancellationToken).ConfigureAwait(false);
         var prepared = response.Result;
         SetLastQueryId(prepared.QueryId);

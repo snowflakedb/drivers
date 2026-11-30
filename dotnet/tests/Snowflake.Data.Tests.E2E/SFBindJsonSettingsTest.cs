@@ -26,7 +26,7 @@ public sealed class SFBindJsonSettingsTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldBindArraysWhenJsonTypeNameHandlingIsAutoAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4382600): array binding
         Skip.FutureMilestone();
 
         var restoreJsonDefaultSettings = SetJsonDefaultSettingsWithTypeNameHandlingAuto();

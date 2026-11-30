@@ -25,14 +25,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [InlineData("ARROW")]
     public async Task ShouldSelectWithoutBindingAsync(string resultFormat)
     {
+        // TODO(SNOW-4429197): multi-statement execution
+        Skip.FutureMilestone();
+
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
 
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
         var testDate = "2020-03-11 12:34:56 +0000";
         var testTime = "12:34:56";
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -97,14 +98,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [InlineData("ARROW")]
     public async Task ShouldReadMultipleResultSetsWithAsyncReaderAsync(string resultFormat)
     {
+        // TODO(SNOW-4429197): multi-statement execution
+        Skip.FutureMilestone();
+
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
 
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, resultFormat);
 
@@ -141,14 +143,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [InlineData("ARROW")]
     public async Task ShouldSelectWithBindingAsync(string resultFormat)
     {
+        // TODO(SNOW-4429197): multi-statement execution
+        Skip.FutureMilestone();
+
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
 
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, resultFormat);
 
@@ -187,14 +190,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [InlineData("ARROW")]
     public async Task ShouldExecuteMixedQueryTypesWithBindingAsync(string resultFormat)
     {
+        // TODO(SNOW-4429197): multi-statement execution
+        Skip.FutureMilestone();
+
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
 
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -260,8 +264,9 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldExecuteMixedQueryTypesWithBindingWhenMultiStatementCountIsZeroAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -331,14 +336,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [InlineData("ARROW")]
     public async Task ShouldReturnTotalRowsAffectedFromMultiStatementExecuteNonQueryAsync(string resultFormat)
     {
+        // TODO(SNOW-4429197): multi-statement execution
+        Skip.FutureMilestone();
+
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
 
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -375,14 +381,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [InlineData("ARROW")]
     public async Task ShouldReportRowsAffectedForAllQueryTypesAsync(string resultFormat)
     {
+        // TODO(SNOW-4429197): multi-statement execution
+        Skip.FutureMilestone();
+
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
 
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -465,14 +472,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [InlineData("ARROW")]
     public async Task ShouldHonorMultiStatementCountFromSessionAndParameterAsync(string resultFormat)
     {
+        // TODO(SNOW-4429197): multi-statement execution
+        Skip.FutureMilestone();
+
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
 
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, resultFormat);
 
@@ -529,14 +537,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [InlineData("ARROW")]
     public async Task ShouldReturnResultSetForAllQueryTypesAsync(string resultFormat)
     {
+        // TODO(SNOW-4429197): multi-statement execution
+        Skip.FutureMilestone();
+
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
 
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -592,14 +601,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [InlineData("ARROW")]
     public async Task ShouldExecuteMultipleUseStatementsAsync(string resultFormat)
     {
+        // TODO(SNOW-4429197): multi-statement execution
+        Skip.FutureMilestone();
+
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
 
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, resultFormat);
         var schema = CurrentSchema(conn);
@@ -632,14 +642,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [InlineData("ARROW")]
     public async Task ShouldSelectWithMultiStatementCountZeroAsync(string resultFormat)
     {
+        // TODO(SNOW-4429197): multi-statement execution
+        Skip.FutureMilestone();
+
         if (resultFormat == "JSON")
         {
             // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
             Skip.FutureMilestone();
         }
 
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, resultFormat);
 

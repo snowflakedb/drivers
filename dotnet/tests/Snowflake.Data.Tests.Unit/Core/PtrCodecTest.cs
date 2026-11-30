@@ -4,12 +4,12 @@ using Snowflake.Data.Interop;
 namespace Snowflake.Data.Tests.Core;
 
 [Trait("Category", "Unit")]
-public sealed class ArrowPtrCodecTest
+public sealed class PtrCodecTest
 {
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void TestAddressIsEncodedAsEightLittleEndianBytes()
     {
-        var encoded = ArrowPtrCodec.Encode64(0x0102_0304);
+        var encoded = PtrCodec.Encode64(0x0102_0304);
 
         Assert.Equal([0x04, 0x03, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00], encoded.ToByteArray());
     }
@@ -17,7 +17,7 @@ public sealed class ArrowPtrCodecTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void TestZeroAddressIsEncodedAsEightZeroBytes()
     {
-        var encoded = ArrowPtrCodec.Encode64(0);
+        var encoded = PtrCodec.Encode64(0);
 
         Assert.Equal(new byte[sizeof(ulong)], encoded.ToByteArray());
     }
@@ -27,7 +27,7 @@ public sealed class ArrowPtrCodecTest
     {
         var address = unchecked((nint)(nuint)0x8000_0010u);
 
-        var encoded = ArrowPtrCodec.Encode64(address);
+        var encoded = PtrCodec.Encode64(address);
 
         Assert.Equal(0x0000_0000_8000_0010UL, BinaryPrimitives.ReadUInt64LittleEndian(encoded.Span));
     }
@@ -38,7 +38,7 @@ public sealed class ArrowPtrCodecTest
         nint address = -16;
         var expected = nint.Size == sizeof(uint) ? 0x0000_0000_FFFF_FFF0UL : 0xFFFF_FFFF_FFFF_FFF0UL;
 
-        var encoded = ArrowPtrCodec.Encode64(address);
+        var encoded = PtrCodec.Encode64(address);
 
         Assert.Equal(expected, BinaryPrimitives.ReadUInt64LittleEndian(encoded.Span));
     }
@@ -49,15 +49,15 @@ public sealed class ArrowPtrCodecTest
     [InlineData(-16)]
     public void TestDecode64ReturnsAddressEncode64Wrote(int address)
     {
-        var encoded = ArrowPtrCodec.Encode64(address);
+        var encoded = PtrCodec.Encode64(address);
 
-        Assert.Equal((nint)address, ArrowPtrCodec.Decode64(encoded.Span));
+        Assert.Equal((nint)address, PtrCodec.Decode64(encoded.Span));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void TestDecode64RejectsFewerThanEightBytes()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => _ = ArrowPtrCodec.Decode64(new byte[sizeof(ulong) - 1]));
+        Assert.Throws<ArgumentOutOfRangeException>(() => _ = PtrCodec.Decode64(new byte[sizeof(ulong) - 1]));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -68,9 +68,9 @@ public sealed class ArrowPtrCodecTest
         var encoded = bytes.ToArray();
 
         if (nint.Size == sizeof(uint))
-            Assert.Throws<ArgumentOutOfRangeException>(() => _ = ArrowPtrCodec.Decode64(encoded));
+            Assert.Throws<ArgumentOutOfRangeException>(() => _ = PtrCodec.Decode64(encoded));
         else
-            Assert.Equal(unchecked((nint)0x0000_0001_0000_0010L), ArrowPtrCodec.Decode64(encoded));
+            Assert.Equal(unchecked((nint)0x0000_0001_0000_0010L), PtrCodec.Decode64(encoded));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -81,7 +81,7 @@ public sealed class ArrowPtrCodecTest
     {
         var bytes = nint.Size == sizeof(int) ? BitConverter.GetBytes(address) : BitConverter.GetBytes((long)address);
 
-        Assert.Equal((nint)address, ArrowPtrCodec.Decode(bytes));
+        Assert.Equal((nint)address, PtrCodec.Decode(bytes));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -89,6 +89,6 @@ public sealed class ArrowPtrCodecTest
     {
         var otherWidth = nint.Size == sizeof(int) ? sizeof(long) : sizeof(int);
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => _ = ArrowPtrCodec.Decode(new byte[otherWidth]));
+        Assert.Throws<ArgumentOutOfRangeException>(() => _ = PtrCodec.Decode(new byte[otherWidth]));
     }
 }

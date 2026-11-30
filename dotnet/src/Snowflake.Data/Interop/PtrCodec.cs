@@ -10,7 +10,7 @@ namespace Snowflake.Data.Interop;
 /// An address the driver sends to sf_core is 8 bytes, little-endian, zero-extended. The address of an Arrow C stream
 /// sf_core allocates and returns is its pointer's native-width, native-endian bytes: 4 bytes in a 32-bit process.
 /// </remarks>
-internal static class ArrowPtrCodec
+internal static class PtrCodec
 {
     /// <summary>Encodes <paramref name="address"/> in the 8-byte form sf_core reads.</summary>
     internal static ByteString Encode64(nint address)

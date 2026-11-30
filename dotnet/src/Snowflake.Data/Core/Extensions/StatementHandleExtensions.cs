@@ -15,11 +15,11 @@ internal static class StatementHandleExtensions
         internal StatementSetSqlQueryRequest BuildSetSqlQueryRequest(string sql) =>
             new() { StmtHandle = handle.Handle, Query = sql };
 
-        internal StatementExecuteQueryRequest BuildExecuteQueryRequest() =>
-            new() { StmtHandle = handle.Handle };
+        internal StatementExecuteQueryRequest BuildExecuteQueryRequest(QueryBindings? bindings) =>
+            new() { StmtHandle = handle.Handle, Bindings = bindings };
 
-        internal StatementPrepareRequest BuildPrepareRequest() =>
-            new() { StmtHandle = handle.Handle };
+        internal StatementPrepareRequest BuildPrepareRequest(QueryBindings? bindings) =>
+            new() { StmtHandle = handle.Handle, Bindings = bindings };
 
         internal StatementReleaseRequest BuildReleaseRequest() =>
             new() { StmtHandle = handle.Handle };

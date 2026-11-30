@@ -330,7 +330,6 @@ public class IntTest : IClassFixture<ITFixture>
     [InlineData("BYTEINT")]
     public async Task ShouldInsertIntegerUsingParameterBindingForIntAndSynonymsAsync(string intType)
     {
-        Skip.FutureMilestone("Commands with bound parameters are not implemented (SNOW-4382583)");
         long[] testValues = [0, -2147483648, 2147483647, 9223372036854775807];
 
         // Given Snowflake client is logged in
@@ -381,7 +380,9 @@ public class IntTest : IClassFixture<ITFixture>
     [InlineData("BYTEINT")]
     public async Task ShouldInsertAndSelectIntegersFromTableUsingBatchParameterBindingForIntAndSynonymsAsync(string intType)
     {
-        Skip.FutureMilestone("Bound parameters, including array binding, are not implemented (SNOW-4382583, SNOW-4382600)");
+        // TODO(SNOW-4382600): array binding
+        Skip.FutureMilestone();
+
         long[] testValues = [0, 42, -2147483648, 2147483647, 9223372036854775807];
 
         // Given Snowflake client is logged in

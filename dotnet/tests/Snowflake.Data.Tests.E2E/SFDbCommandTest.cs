@@ -70,7 +70,7 @@ public sealed class SFDbCommandTest : LiveE2ETestBase
     [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
     public async Task ShouldPropagateExternalCancellationDuringBindStageUploadAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4382600): stage binding
         Skip.FutureMilestone();
 
         var tableName = $"SFDBCOMMANDTEST_{Guid.NewGuid():N}";

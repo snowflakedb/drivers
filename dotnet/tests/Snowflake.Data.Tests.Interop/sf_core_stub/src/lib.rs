@@ -10,6 +10,7 @@
 //! | `echo_increment` | Return request bytes with each byte incremented by 1 (wrapping), status 0 |
 //! | `delay_ms:N`     | Sleep N milliseconds, then return request bytes unchanged, status 0       |
 //! | `block`          | Park on a condvar until `sf_core_api_cancel` signals it                   |
+//! | `block_unwind`   | Like `block`, then park again until `sf_stub_release_unwinding` is called |
 //! | `error:N`        | Return request bytes unchanged, status N                                  |
 //! | `null_ptr`       | Fire callback with ptr=null, len=0, status 0 (malformed response)         |
 //! | `huge_len`       | Fire callback with valid ptr but len=usize::MAX, status 0 (overflow)      |
@@ -47,6 +48,8 @@ static LOG_CALLBACK: OnceLock<CLogCallback> = OnceLock::new();
 
 static LAST_GENERATED_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
 
+static UNWINDING_RELEASED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
 /// Counts live allocated response buffers. Decremented by `sf_core_free_buffer`.
 static CURRENTLY_ALLOCATED_RESPONSES_COUNT: AtomicI64 = AtomicI64::new(0);
 
@@ -68,6 +71,7 @@ enum Action {
     EchoIncrement,
     DelayMs(u64),
     Block,
+    BlockThenUnwind,
     Error(usize),
     NullPtr,
     HugeLen,
@@ -85,6 +89,7 @@ fn parse_action(method: *const c_char) -> Action {
 
     match s {
         "block" => return Action::Block,
+        "block_unwind" => return Action::BlockThenUnwind,
         "null_ptr" => return Action::NullPtr,
         "huge_len" => return Action::HugeLen,
         _ => {
@@ -187,7 +192,7 @@ pub unsafe extern "C" fn sf_core_api_call_proto(
             std::thread::sleep(Duration::from_millis(ms));
             0
         }
-        Action::Block => {
+        Action::Block | Action::BlockThenUnwind => {
             panic!("Sync callers don't have a cancel handle");
         }
         Action::Error(code) => code,
@@ -281,6 +286,15 @@ pub unsafe extern "C" fn sf_core_api_call_proto_async(
                     .wait_while(guard, |cancelled| !*cancelled)
                     .unwrap_or_else(|p| p.into_inner())
             }
+            Action::BlockThenUnwind => {
+                let (lock, cvar) = gate.as_ref();
+                let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                let cancelled = *cvar
+                    .wait_while(guard, |cancelled| !*cancelled)
+                    .unwrap_or_else(|p| p.into_inner());
+                wait_until_unwinding_released();
+                cancelled
+            }
             Action::DelayMs(ms) => {
                 let (lock, cvar) = gate.as_ref();
                 let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -350,6 +364,15 @@ pub unsafe extern "C" fn sf_core_api_call_proto_async(
     handle
 }
 
+fn wait_until_unwinding_released() {
+    let (lock, cvar) = &UNWINDING_RELEASED;
+    let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut released = cvar
+        .wait_while(guard, |released| !*released)
+        .unwrap_or_else(|p| p.into_inner());
+    *released = false;
+}
+
 /// Free a buffer previously returned by `sf_core_api_call_proto`.
 /// Decrements the leak counter.
 #[unsafe(no_mangle)]
@@ -385,6 +408,14 @@ pub unsafe extern "C" fn sf_core_api_cancel(async_handle: u64) {
 // ---------------------------------------------------------------------------
 // Test-control exports
 // ---------------------------------------------------------------------------
+
+/// Lets one `block_unwind` call that has been cancelled fire its callback.
+#[unsafe(no_mangle)]
+pub extern "C" fn sf_stub_release_unwinding() {
+    let (lock, cvar) = &UNWINDING_RELEASED;
+    *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+    cvar.notify_all();
+}
 
 /// Returns the current live allocation count.
 ///

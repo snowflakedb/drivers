@@ -745,7 +745,7 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldInsertWithArrayBindingAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4382600): array binding
         Skip.FutureMilestone();
 
         var tableName = $"SFDBCOMMANDASYNCTEST_{Guid.NewGuid():N}";
@@ -755,7 +755,7 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldInsertWithArrayBindingFromMultipleThreadsAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4382600): array binding
         Skip.FutureMilestone();
 
         var t1TableName = $"SFDBCOMMANDASYNCTEST_1_{Guid.NewGuid():N}";
@@ -770,7 +770,7 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReturnInsertedRowCountFromExecuteScalarAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4382600): array binding
         Skip.FutureMilestone();
 
         var tableName = $"SFDBCOMMANDASYNCTEST_{Guid.NewGuid():N}";
