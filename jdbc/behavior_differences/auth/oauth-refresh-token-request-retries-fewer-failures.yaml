@@ -1,24 +1,20 @@
-name: "OAuth refresh-token request retries fewer failures"
-status: unknown
+name: "OAuth refresh-token request is not resent after a failure where the identity provider may have used the token"
+status: allowed
 type: bugfix
-reviewed: false
+reviewed: true
 is_breaking_change: false
 impact: low
 old_driver_behavior: |
-  The token request goes through the driver's normal HTTP retry for every grant
-  and retries HTTP 408, 429 and 5xx inside the login or authentication timeout.
-  A refresh token that the IdP already used is sent again.
+  Every OAuth token request, including refresh, is retried on HTTP 408, 429, 5xx and network errors
+  until the login timeout. After a failed refresh, the cached refresh token is deleted (when credential
+  caching is on) and browser login starts.
 new_driver_behavior: |
-  Client credentials and authorization code retry HTTP 408, 429 and 5xx,
-  timeouts, connection errors, and a response body cut off mid-read, on the
-  connection's shared login retry schedule (6 attempts, 250 ms base,
-  decorrelated jitter, 16 s cap) and inside the authentication timeout. A
-  refresh-token request retries only a connection that was never made and HTTP
-  429 and 503; after any other status, a timeout, or a cut-off body the failure
-  is reported at once. When a resent authorization code is rejected with
-  `invalid_grant` after an earlier failure, the error says the first request may
-  have used the code instead of showing the bare `invalid_grant`.
+  A refresh-token request is retried only when the connection was never made or on HTTP 429 or
+  503. After any failure the driver starts browser login at once. The cached token is kept after a
+  connect failure or HTTP 429 or 503, and deleted when the identity provider rejects it.
 description: |
-  A rotating refresh token that the IdP already used is rejected when it is
-  replayed, and the IdP may revoke the whole token family, so the new driver does
-  not resend it after a failure where the IdP may have used it.
+  Identity providers that rotate refresh tokens may revoke the whole token family if a used token
+  is replayed.
+status_rationale: |
+  Accepted. Resending a rotating refresh token can revoke the user's tokens, and login still
+  succeeds through the browser fallback on both drivers.

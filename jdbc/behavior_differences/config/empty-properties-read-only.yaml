@@ -1,14 +1,16 @@
 name: "SnowflakeDriver.EMPTY_PROPERTIES is read-only"
-status: unknown
+status: allowed
 type: api_incompatibility
-reviewed: false
+reviewed: true
 is_breaking_change: true
 impact: low
 old_driver_behavior: |
-  `SnowflakeDriver.EMPTY_PROPERTIES` is an ordinary mutable `Properties` instance. A caller
-  can add entries to it.
+  `SnowflakeDriver.EMPTY_PROPERTIES` is a mutable `Properties` instance.
 new_driver_behavior: |
-  `SnowflakeDriver.EMPTY_PROPERTIES` is empty and every mutating call throws
-  `UnsupportedOperationException`.
+  `SnowflakeDriver.EMPTY_PROPERTIES` is always empty; every `Properties` mutator (`put`,
+  `setProperty`, `putAll`, `remove`, `clear`, ...), including on a `clone()`,
+  throws `UnsupportedOperationException`.
 description: |
-  Code that passes the constant to `connect` is unaffected. Code that writes to it fails.
+  Passing it to `connect` is unaffected. Copy it into a new `Properties` before adding entries.
+status_rationale: |
+  Accepted. A modifiable shared constant lets one caller's entries leak to every other user.

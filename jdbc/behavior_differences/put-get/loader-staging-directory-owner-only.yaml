@@ -1,16 +1,15 @@
-name: "Loader API local staging directories are mode 0700 on POSIX instead of following the process umask"
-status: unknown
+name: "Loader API local staging batch directories are owner-only (0700) on POSIX systems"
+status: allowed
 type: enhancement
-reviewed: false
+reviewed: true
 is_breaking_change: false
 impact: low
 old_driver_behavior: |
-  The batch directory under `<java.io.tmpdir>/snowflake/stage/<table>/<operation>/` is created
-  with the mode the process umask produces, for example `0755`.
+  The batch directory is created with the mode the process umask produces, for example `0755`.
 new_driver_behavior: |
-  The batch directory is created with mode `0700` on file systems that support POSIX
-  permissions. Its parents keep the umask-derived mode. On other file systems, such as
-  Windows, nothing changes.
+  The batch directory is created with mode `0700` on POSIX file systems, so other OS users cannot
+  read staged CSV files. Nothing changes on Windows.
 description: |
-  The location, file names and the error raised when the directory cannot be created are
-  unchanged.
+  File names and errors are unchanged.
+status_rationale: |
+  Accepted. Only the loading process needs to read staged table data.

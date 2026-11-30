@@ -1,17 +1,15 @@
-name: "FIPS Linux jars ship glibc natives only"
-status: unknown
+name: "FIPS jars do not run on musl Linux (Alpine)"
+status: allowed
 type: api_incompatibility
-reviewed: false
+reviewed: true
 is_breaking_change: true
 impact: low
 old_driver_behavior: |
-  `snowflake-jdbc-fips` is a pure-Java fat jar. It has no native library and no glibc or
-  musl split.
+  `snowflake-jdbc-fips` runs on any Linux JVM, including Alpine/musl.
 new_driver_behavior: |
-  Standard `snowflake-jdbc-native` Linux classifiers bundle both gnu and musl
-  `jdbc_bridge` libraries. The FIPS classifiers bundle only the gnu (glibc) library.
-  Alpine / musl hosts load no bundled native from the FIPS jars and fail unless
-  `CORE_PATH` or `jdbc.library.path` points at a consumer-built FIPS library.
+  The FIPS jars carry only glibc natives (glibc 2.28 or later). On a host detected as musl, connect fails with error
+  200900 (SQLSTATE `08001`). The standard jars carry both.
 description: |
-  musl is outside the current FIPS build matrix. Alpine users of the FIPS jars cannot
-  rely on the bundled native. A non-FIPS musl `.so` is not shipped inside a `-fips` jar.
+  Alpine users who need FIPS move to a glibc-based image.
+status_rationale: |
+  Accepted. The FIPS module is built and validated only on glibc, so no musl FIPS native ships.

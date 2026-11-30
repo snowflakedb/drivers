@@ -1,23 +1,21 @@
-name: "Reused REST HTTP client keeps the initial macOS/Windows OS system proxy"
-status: unknown
-type: bug
-reviewed: false
-is_breaking_change: true
+name: "With use_proxy_env=true, the OS system proxy is read once per reused HTTP client"
+status: allowed
+type: enhancement
+reviewed: true
+is_breaking_change: false
 impact: low
 old_driver_behavior: |
-  Proxy settings come from connection properties or JVM system properties
-  (`http.proxyHost`, `https.proxyHost`, `java.net.useSystemProxies`) rather
-  than `use_proxy_env`.
+  There is no `use_proxy_env` property. With `-Djava.net.useSystemProxies=true`, the macOS or
+  Windows system proxy is looked up on every request.
 new_driver_behavior: |
-  One driver instance reuses its most recent REST HTTP client across
-  connections with equal TLS, explicit-proxy, proxy-environment-variable, and
-  connect-timeout settings. When a caller opts in with `use_proxy_env=true`
-  and proxy environment variables are unset, the macOS or Windows OS system
-  proxy is read once when the client is built and is not re-read on reused
-  connections. Mid-process OS system proxy changes take effect only when
-  another transport setting changes, the process restarts, or
+  `java.net.useSystemProxies` is ignored. With `use_proxy_env=true` (default false) and no proxy
+  environment variables, the OS system proxy is read when the HTTP client is built. Connections
+  with the same TLS, proxy and connect-timeout settings reuse that client, so a later OS proxy
+  change is not picked up until the settings change, the JVM restarts, or
   `SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE=true` is set.
 description: |
-  JDBC defaults `use_proxy_env` to false, so default configurations are
-  unaffected. Environment-variable proxy changes still build a new client,
-  and Linux does not query an OS proxy store.
+  Without `use_proxy_env=true` the OS system proxy is no longer used. Explicit proxy settings
+  (`useProxy`, `proxyHost`, `http.useProxy`) are unaffected.
+status_rationale: |
+  Accepted. Reusing one HTTP client keeps connections warm, and only the opt-in
+  `use_proxy_env=true` reads the OS proxy.

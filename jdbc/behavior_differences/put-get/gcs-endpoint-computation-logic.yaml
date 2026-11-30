@@ -1,20 +1,20 @@
-name: "GCS endpoint comes from GS when it sends one"
-status: unknown
+name: "Snowflake can choose the GCS storage endpoint"
+status: allowed
 type: enhancement
-reviewed: false
+reviewed: true
 is_breaking_change: false
 impact: low
 old_driver_behavior: |
-  The driver computes the GCS endpoint itself, with client-side logic that includes hardcoded
-  region checks (such as `me-central2` always using the regional endpoint) and environment-variable
-  overrides for virtual-hosted URLs.
+  The driver uses the stage's `endPoint` when present, otherwise computes the host from
+  `useRegionalUrl`, `useVirtualUrl` and the region (`me-central2` is always regional).
+  `SNOWFLAKE_GCS_FORCE_VIRTUAL_STYLE_DOMAINS=true` forces bucket-in-host URLs. It does not declare
+  the `GCS_ENDPOINT_IN_STAGE_LOCATIONINFO` login capability.
 new_driver_behavior: |
-  The driver declares the `GCS_ENDPOINT_IN_STAGE_LOCATIONINFO` login capability. When GS returns an
-  `endPoint` in the stage info, the driver builds the URL from `endPoint` and `useVirtualUrl`;
-  otherwise it computes the endpoint itself, the same way it did before. The driver does not read a
-  `SNOWFLAKE_GCS_FORCE_VIRTUAL_STYLE_DOMAINS` environment variable.
+  The driver declares `GCS_ENDPOINT_IN_STAGE_LOCATIONINFO` so Snowflake can return `endPoint`, and
+  uses it when present. Otherwise it computes the host as before, except `useVirtualUrl` takes
+  precedence over a regional host. `SNOWFLAKE_GCS_FORCE_VIRTUAL_STYLE_DOMAINS` is ignored.
 description: |
-  There are several valid ways of constructing a URL to access a specific blob in a GCS bucket.
-  The appropriate one depends on the stage being accessed, including account policies and network
-  configuration. GS can select the endpoint by returning it in stage info; when it does not, the
-  driver falls back to its own computation.
+  The right GCS URL depends on account policies and network configuration, so Snowflake chooses it.
+status_rationale: |
+  Accepted. Snowflake knows which endpoint a stage needs and sends `useVirtualUrl` where
+  bucket-in-host URLs are required, so the environment override is not carried over.

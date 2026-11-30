@@ -1,62 +1,27 @@
-name: "snowflake-jdbc error codes for core-raised failures, interrupts and malformed results are not raised"
-status: unknown
+name: "Many snowflake-jdbc error codes are never raised"
+status: allowed
 type: api_incompatibility
-reviewed: false
+reviewed: true
 is_breaking_change: true
-impact: low
+impact: medium
 old_driver_behavior: |
-  Each failure below throws its own `ErrorCode`, with that code's vendor code and SQLSTATE.
-  - Authentication and session setup: `CONNECTION_ERROR` (200002), `IDP_CONNECTION_ERROR`
-    (200039), `IDP_INCORRECT_DESTINATION` (200040), `AUTHENTICATOR_REQUEST_TIMEOUT` (200062),
-    `OKTA_MFA_NOT_SUPPORTED`, `INVALID_OKTA_USERNAME`, `INVALID_OR_UNSUPPORTED_PRIVATE_KEY`,
-    `FAILED_TO_GENERATE_JWT`, `INVALID_CONNECTION_URL` (external browser), and the OAuth flow
-    errors `OAUTH_AUTHORIZATION_CODE_FLOW_ERROR`, `OAUTH_CLIENT_CREDENTIALS_FLOW_ERROR` and
-    `OAUTH_REFRESH_TOKEN_FLOW_ERROR`.
-  - Connection properties: `MISSING_SERVER_URL`, `MISSING_CONNECTION_PROPERTY`,
-    `TOO_MANY_SESSION_PARAMETERS`, `INVALID_TLS_VERSION`, `UNKNOWN_CERT_REVOCATION_CHECK_MODE`
-    and `BOTH_OCSP_AND_CERT_REVOCATION_CHECK`.
-  - PUT and GET: `COMPRESSION_TYPE_NOT_KNOWN`, `FAIL_LIST_FILES`, `FILE_IS_DIRECTORY`,
-    `PATH_NOT_DIRECTORY`, `FILE_TRANSFER_ERROR`, `DOWNLOAD_ERROR`, `UPLOAD_ERROR`,
-    `AWS_CLIENT_ERROR` and `AZURE_SERVICE_ERROR`.
-  - Transport and protocol: `BAD_RESPONSE` (200022), `OCSP_GENERAL_ERROR`, `HTTP_GENERAL_ERROR`
-    and `INVALID_STATE`.
-  - Interrupts and concurrency: a thread interrupt while waiting for results or chunks throws
-    `INTERRUPTED` (200003, SQLSTATE `57014`), and starting a second query on a statement that is
-    still running throws `STATEMENT_ALREADY_RUNNING_QUERY`.
-  - Results: `MAX_RESULT_LIMIT_EXCEEDED` when the server truncates a result,
-    `CLIENT_SIDE_SORTING_NOT_SUPPORTED` when client-side sorting meets offline chunks,
-    `INVALID_STRUCT_DATA` when a structured value cannot be parsed or converted,
-    `ROW_DOES_NOT_EXIST` for a fixed-view result with no current row,
-    `CHILD_RESULT_IDS_AND_TYPES_DIFFERENT_SIZES` when a multi-statement response lists a different
-    number of child ids and types, and `NO_VALID_DATA` (SQLSTATE `02000`) from `ParameterMetaData`
-    when the server returned inconsistent bind metadata.
+  Failures in login, connection properties, PUT/GET, server responses, interrupts and result
+  handling throw dedicated `ErrorCode`s, for example `CONNECTION_ERROR`,
+  `MISSING_CONNECTION_PROPERTY`, `FILE_IS_DIRECTORY`, `BAD_RESPONSE`, `INTERRUPTED` (SQLSTATE
+  `57014`), `STATEMENT_ALREADY_RUNNING_QUERY`, `MAX_RESULT_LIMIT_EXCEEDED` and `NO_VALID_DATA`.
 new_driver_behavior: |
-  The constants exist in `ErrorCode` and the listed failures do not raise them.
-  - An authentication, session, connection-property, PUT/GET or HTTP failure has vendor code `0`
-    unless Snowflake returned a vendor code, and a null SQLSTATE unless Snowflake returned one or
-    rejected the login, which reports `08001` as snowflake-jdbc does.
-  - A missing `user` or `password` raises `MISSING_USERNAME` (200011) or `MISSING_PASSWORD`
-    (200012) with a message that names the missing parameter instead of `Missing user name.` or
-    `Missing password.`. A missing `user` raises `MISSING_USERNAME` for every authenticator,
-    including key-pair and `externalbrowser`; snowflake-jdbc raises it only for password, Okta and
-    MFA authentication. Two conflicting aliases of one property in a `Properties` object raise
-    `DUPLICATE_CONNECTION_PROPERTY_SPECIFIED`.
-  - A missing file raises `FILE_NOT_FOUND`, an unsupported compression
-    `COMPRESSION_TYPE_NOT_SUPPORTED`, an upload or download I/O failure
-    `FILE_OPERATION_UPLOAD_ERROR` or `FILE_OPERATION_DOWNLOAD_ERROR`, and a network I/O failure
-    `NETWORK_ERROR`.
-  - `Statement.cancel()` cancels the running query, which fails with `QUERY_CANCELED` (200005,
-    SQLSTATE `57014`) as in snowflake-jdbc. A thread interrupt while waiting for results throws
-    an exception without the `INTERRUPTED` vendor code, and a second execution on a running
-    statement is not rejected.
-  - `getObject` does not return structured values, and a result set has no client-side sorting or
-    fixed-view form. `ParameterMetaData` does not throw for inconsistent bind metadata. A
-    multi-statement response with fewer type ids than child ids is accepted.
+  The constants exist but those failures do not raise them. Login, connection-property and
+  response failures have vendor code `0` and no SQLSTATE unless Snowflake or the core sets one
+  (for example `HYT00` for timeouts); a login Snowflake rejects still reports `08001`. A missing
+  `user` or `password` raises `MISSING_USERNAME` or `MISSING_PASSWORD`. PUT/GET I/O failures raise
+  `FILE_OPERATION_UPLOAD_ERROR`, `FILE_OPERATION_DOWNLOAD_ERROR` or `IO_ERROR`.
+  `Thread.interrupt()` does not end a result wait, a second execution on a running statement waits
+  and runs, and truncated results, client-side sorting and structured-type accessors are not
+  supported.
 description: |
-  `sf_core` performs authentication, validation, transfers and HTTP, and reports a coarse error
-  kind that the wrapper does not map onto these constants. `ParameterMetaData` is built from the
-  bind list alone, and a multi-statement child without a type id takes its kind from the child's
-  descriptor. Code that compares `getErrorCode()` with one of the constants, branches on its
-  SQLSTATE, recognizes an interrupted wait through SQLSTATE `57014`, or expects an error from a
-  malformed or truncated server response never matches. The failure is still reported, with the
-  message of the underlying error, or the response is accepted.
+  Code that matches on the vendor codes above no longer matches. A failure that still occurs is
+  reported with the underlying message. Truncated results, malformed multi-statement metadata and
+  a second execution on a running statement succeed.
+status_rationale: |
+  Accepted. The native layer reports a coarser failure kind than the Java wrapper maps, and the
+  result checks belong to features the driver does not implement.

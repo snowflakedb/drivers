@@ -1,14 +1,16 @@
-name: "submitTelemetry(null) throws SQLException instead of IllegalArgumentException"
-status: unknown
+name: "submitTelemetry(null) throws SnowflakeSQLException instead of IllegalArgumentException"
+status: allowed
 type: api_incompatibility
-reviewed: false
-is_breaking_change: false
+reviewed: true
+is_breaking_change: true
 impact: low
 old_driver_behavior: |
   `SnowflakeConnection.submitTelemetry(null)` throws `IllegalArgumentException`.
 new_driver_behavior: |
-  `SnowflakeConnection.submitTelemetry(null)` throws `SQLException`, because the generated
-  connection decorator wraps every runtime exception.
+  It throws `SnowflakeSQLException` ("jsonPayload must not be null"), with no SQLSTATE and vendor
+  code `0`.
 description: |
-  Code that catches `IllegalArgumentException` around `submitTelemetry` does not see the
-  failure. Code that already catches `SQLException` is unaffected.
+  A `catch (IllegalArgumentException)` no longer matches; `catch (SQLException)` does.
+status_rationale: |
+  Accepted. The new driver reports errors from public JDBC methods as `SQLException`, and no other
+  input changes behavior.
