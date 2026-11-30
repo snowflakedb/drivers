@@ -580,9 +580,14 @@ class CoreDriver:
         return self.client.statement_set_options(request)
 
     def statement_execute_query(
-        self, stmt_handle: StatementHandle, bindings: QueryBindings | None = None
+        self,
+        stmt_handle: StatementHandle,
+        bindings: QueryBindings | None = None,
+        timeout_seconds: int | None = None,
     ) -> ExecuteQueryResponse:
-        request = StatementExecuteQueryRequest(stmt_handle=stmt_handle, bindings=bindings)
+        request = StatementExecuteQueryRequest(
+            stmt_handle=stmt_handle, bindings=bindings, timeout_seconds=timeout_seconds
+        )
         return self.client.statement_execute_query(request)
 
     def statement_execute_async(
@@ -935,10 +940,13 @@ class AsyncCoreDriver:
         )
 
     async def statement_execute_query(
-        self, stmt_handle: StatementHandle, bindings: QueryBindings | None = None
+        self,
+        stmt_handle: StatementHandle,
+        bindings: QueryBindings | None = None,
+        timeout_seconds: int | None = None,
     ) -> ExecuteQueryResponse:
         return await self.client.statement_execute_query(
-            StatementExecuteQueryRequest(stmt_handle=stmt_handle, bindings=bindings)
+            StatementExecuteQueryRequest(stmt_handle=stmt_handle, bindings=bindings, timeout_seconds=timeout_seconds)
         )
 
     async def statement_execute_async(

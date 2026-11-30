@@ -120,6 +120,11 @@ So a query that "ignores" a short `login_timeout` is working as designed — set
 `query_timeout` for query duration. A hang during external-browser login is bounded
 by `authentication_timeout`, not `login_timeout`.
 
+For one query, `cursor.execute(sql, timeout=n)` sends `STATEMENT_TIMEOUT_IN_SECONDS=n`
+with that query only. The server cancels a query that runs longer, and `execute()`
+raises `ProgrammingError` with errno 630 and SQLSTATE `57014`. The 4.x connector
+cancelled from the client instead and raised errno 604 with the same SQLSTATE.
+
 Legacy kwargs fan out onto these (each emits a `DeprecationWarning`, and an
 explicitly set target wins):
 

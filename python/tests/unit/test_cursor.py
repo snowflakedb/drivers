@@ -7,6 +7,7 @@ import ctypes
 import io
 import json
 import uuid
+import warnings
 
 from decimal import Decimal
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -3768,6 +3769,116 @@ class TestParamsAliasAndForceQmark:
         assert request.bindings is not None  # flag survived to inner execute()
         sql_request = mock_core_client.statement_set_sql_query.call_args.args[0]
         assert sql_request.query == "INSERT INTO t VALUES (%s)"  # not interpolated
+
+
+class TestExecuteTimeout:
+    """execute(timeout=...) sets the per-query timeout on the core request."""
+
+    @pytest.fixture
+    def cursor(self, mock_core_client):
+        conn = MagicMock()
+        conn.conn_handle = ConnectionHandle(id=1)
+        conn.is_closed.return_value = False
+        conn.paramstyle = ParamStyle.QMARK
+        mock_core_client.statement_new.return_value.stmt_handle = StatementHandle(id=1)
+        execute_result = MagicMock()
+        execute_result.columns = []
+        execute_result.HasField = MagicMock(return_value=False)
+        execute_result.sql_state = "00000"
+        mock_core_client.statement_execute_query.return_value.result = execute_result
+        cur = SnowflakeCursor(conn)
+        yield cur
+        cur.close()
+
+    @pytest.mark.parametrize(
+        ("timeout", "expected"),
+        [(5, 5), (0.2, 1), (2.5, 3), (2**40, 2**32 - 1), (float("inf"), 2**32 - 1)],
+    )
+    def test_positive_timeout_is_sent_as_timeout_seconds(self, cursor, mock_core_client, timeout, expected):
+        cursor.execute("SELECT 1", timeout=timeout)
+
+        request = mock_core_client.statement_execute_query.call_args.args[0]
+        assert request.HasField("timeout_seconds")
+        assert request.timeout_seconds == expected
+
+    @pytest.mark.parametrize("timeout", [None, 0, -1, float("-inf"), float("nan")])
+    def test_missing_or_non_positive_timeout_sends_no_override(self, cursor, mock_core_client, timeout):
+        cursor.execute("SELECT 1", timeout=timeout)
+
+        request = mock_core_client.statement_execute_query.call_args.args[0]
+        assert not request.HasField("timeout_seconds")
+
+    def test_unknown_public_kwarg_warns(self, cursor, mock_core_client):
+        with pytest.warns(UserWarning, match=r"execute\(\) ignored unsupported keyword arguments \['no_such_option'\]"):
+            cursor.execute("SELECT 1", no_such_option=True)
+
+        mock_core_client.statement_execute_query.assert_called_once()
+
+    def test_unknown_public_kwarg_warning_points_at_the_caller(self, cursor):
+        with pytest.warns(UserWarning, match="no_such_option") as recorded:
+            cursor.execute("SELECT 1", no_such_option=True)
+
+        assert [w.filename for w in recorded] == [__file__]
+
+    def test_underscore_kwarg_does_not_warn(self, cursor, mock_core_client):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cursor.execute("SELECT 1", _dataframe_ast="ast", timeout=5)
+
+        mock_core_client.statement_execute_query.assert_called_once()
+
+
+class TestAsyncExecuteTimeout:
+    """Async parity: execute(timeout=...) reaches the core request as timeout_seconds."""
+
+    @pytest.fixture
+    def cursor(self, no_native_stream_ops):
+        conn = MagicMock()
+        conn.is_closed.return_value = False
+        return AsyncSnowflakeCursor(conn)
+
+    @pytest.mark.parametrize(("timeout", "expected"), [(5, 5), (2.5, 3), (None, None), (0, None)])
+    def test_timeout_is_forwarded(self, cursor, timeout, expected):
+        execute = AsyncMock(return_value=cursor)
+        with patch.object(cursor, "_execute", new=execute), patch.object(cursor, "reset", new=AsyncMock()):
+            asyncio.run(cursor.execute("SELECT 1", timeout=timeout))
+
+        assert execute.call_args.kwargs["timeout_seconds"] == expected
+
+    def test_unknown_public_kwarg_warns(self, cursor):
+        with (
+            patch.object(cursor, "_execute", new=AsyncMock(return_value=cursor)),
+            patch.object(cursor, "reset", new=AsyncMock()),
+            pytest.warns(UserWarning, match=r"\['no_such_option'\]"),
+        ):
+            asyncio.run(cursor.execute("SELECT 1", no_such_option=True))
+
+    def test_unknown_public_kwarg_warning_points_at_the_caller(self, cursor):
+        with (
+            patch.object(cursor, "_execute", new=AsyncMock(return_value=cursor)),
+            patch.object(cursor, "reset", new=AsyncMock()),
+            pytest.warns(UserWarning, match="no_such_option") as recorded,
+        ):
+
+            async def user_code():
+                await cursor.execute("SELECT 1", no_such_option=True)
+
+            asyncio.run(user_code())
+
+        assert [w.filename for w in recorded if issubclass(w.category, UserWarning)] == [__file__]
+
+    def test_async_core_client_sends_timeout_seconds(self):
+        client = MagicMock()
+        client.statement_execute_query = AsyncMock()
+        old = async_core_driver._client
+        async_core_driver.client = client
+        try:
+            asyncio.run(async_core_driver.statement_execute_query(StatementHandle(id=1), None, timeout_seconds=7))
+        finally:
+            async_core_driver.client = old
+
+        request = client.statement_execute_query.call_args.args[0]
+        assert request.timeout_seconds == 7
 
 
 class TestExecuteStripsSurroundingWhitespace:
