@@ -26,9 +26,6 @@ public sealed class SFReusableChunkTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReadRowsWithDelCharacterAsync()
     {
-        // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-        Skip.FutureMilestone();
-
         const int TestRowCount = 10000;
         var ct = TestContext.Current.CancellationToken;
         var tableName = $"REUSABLE_CHUNK_{Guid.NewGuid():N}";

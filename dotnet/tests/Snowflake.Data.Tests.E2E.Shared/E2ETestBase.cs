@@ -31,4 +31,6 @@ public abstract class LiveE2ETestBase : E2ETestBase
         : base(fixture, output)
     {
     }
+
+    protected static string ResultFormat => TestResultFormat.Current;
 }

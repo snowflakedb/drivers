@@ -76,9 +76,6 @@ public sealed class StructuredTypesTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldSelectAllUnstructuredTypesObjectAsync()
     {
-        // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-        Skip.FutureMilestone();
-
         // TODO(SNOW-4382584): SnowflakeDbDataReader.GetObject<T> for structured types
         Skip.FutureMilestone();
 
@@ -149,9 +146,6 @@ public sealed class StructuredTypesTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldSelectAllUnstructuredTypesObjectIntoNullableFieldsAsync()
     {
-        // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-        Skip.FutureMilestone();
-
         // TODO(SNOW-4382584): SnowflakeDbDataReader.GetObject<T> for structured types
         Skip.FutureMilestone();
 
@@ -222,9 +216,6 @@ public sealed class StructuredTypesTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldSelectNullIntoUnstructuredTypesObjectAsync()
     {
-        // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-        Skip.FutureMilestone();
-
         // TODO(SNOW-4382584): SnowflakeDbDataReader.GetObject<T> for structured types
         Skip.FutureMilestone();
 
@@ -288,9 +279,6 @@ public sealed class StructuredTypesTest : LiveE2ETestBase
     [MemberData(nameof(DateTimeConversionCases))]
     public async Task ShouldSelectDateTimeAsync(string dbValue, string dbType, DateTime? expectedRaw, DateTime expected)
     {
-        // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-        Skip.FutureMilestone();
-
         // TODO(SNOW-4382584): SnowflakeDbDataReader.GetObject<T> for structured types
         Skip.FutureMilestone();
 
@@ -312,9 +300,6 @@ public sealed class StructuredTypesTest : LiveE2ETestBase
         DateTime? expectedRaw,
         DateTimeOffset expected)
     {
-        // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-        Skip.FutureMilestone();
-
         // TODO(SNOW-4382584): SnowflakeDbDataReader.GetObject<T> for structured types
         Skip.FutureMilestone();
 

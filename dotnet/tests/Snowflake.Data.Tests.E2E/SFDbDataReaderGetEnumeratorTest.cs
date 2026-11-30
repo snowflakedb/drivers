@@ -12,19 +12,12 @@ public sealed class SFDbDataReaderGetEnumeratorTest : LiveE2ETestBase
     {
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldEnumerateAllRowsAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldEnumerateAllRowsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         var tableName = UniqueTableName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             await CreateAndPopulateTestTableAsync(conn, tableName, TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -48,19 +41,11 @@ public sealed class SFDbDataReaderGetEnumeratorTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReturnEmptyEnumeratorWhenNoRowsAreReturnedAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReturnEmptyEnumeratorWhenNoRowsAreReturnedAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         var tableName = UniqueTableName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             await CreateAndPopulateTestTableAsync(conn, tableName, TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -79,19 +64,11 @@ public sealed class SFDbDataReaderGetEnumeratorTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldCastEnumeratedRowsToDataRecordsAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldCastEnumeratedRowsToDataRecordsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         var tableName = UniqueTableName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             await CreateAndPopulateTestTableAsync(conn, tableName, TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -109,19 +86,11 @@ public sealed class SFDbDataReaderGetEnumeratorTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldNotEnterForEachLoopWhenResultIsEmptyAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldNotEnterForEachLoopWhenResultIsEmptyAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         var tableName = UniqueTableName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             await CreateAndPopulateTestTableAsync(conn, tableName, TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -141,19 +110,11 @@ public sealed class SFDbDataReaderGetEnumeratorTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldThrowNotSupportedExceptionWhenEnumeratorIsResetAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldThrowNotSupportedExceptionWhenEnumeratorIsResetAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         var tableName = UniqueTableName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             await CreateAndPopulateTestTableAsync(conn, tableName, TestContext.Current.CancellationToken).ConfigureAwait(false);

@@ -32,28 +32,20 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
             GetDriverVersionProperty().SetValue(null, _originalDriverVersion);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectDecfloatLiteralAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldSelectDecfloatLiteralAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): DECFLOAT GetDataTypeName/GetValue conversion
         Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT 123.456::DECFLOAT AS decfloat_value";
 
         using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.Equal("DECFLOAT", reader.GetDataTypeName(0));
         Assert.Equal(typeof(string), reader.GetFieldType(0));
@@ -67,28 +59,20 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         Assert.False(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadHighPrecisionDecfloatAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadHighPrecisionDecfloatAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): DECFLOAT GetValue conversion
         Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT 1234567890.123456789::DECFLOAT AS high_precision";
 
         using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
 
@@ -99,26 +83,19 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         Assert.False(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadNullDecfloatAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadNullDecfloatAsync()
     {
         Skip.FutureMilestone("TODO SNOW-4483010 next milestone");
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT NULL::DECFLOAT AS null_decfloat";
 
         using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
         Assert.True(reader.IsDBNull(0));
@@ -127,28 +104,20 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         Assert.False(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadNegativeDecfloatAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadNegativeDecfloatAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): DECFLOAT GetValue conversion
         Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT -987.654::DECFLOAT AS negative_value";
 
         using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
 
@@ -159,28 +128,20 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         Assert.False(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadZeroDecfloatAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadZeroDecfloatAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): DECFLOAT GetValue conversion
         Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT 0::DECFLOAT AS zero_value";
 
         using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
 
@@ -191,28 +152,20 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         Assert.False(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadDecfloatWithLargePositiveExponentAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadDecfloatWithLargePositiveExponentAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): DECFLOAT GetValue conversion
         Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT 1.23e10::DECFLOAT AS large_value";
 
         using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
 
@@ -223,28 +176,20 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         Assert.False(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadDecfloatWithSmallNegativeExponentAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadDecfloatWithSmallNegativeExponentAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): DECFLOAT GetValue conversion
         Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT 1.5e-3::DECFLOAT AS small_value";
 
         using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
 
@@ -255,17 +200,9 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         Assert.False(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadDecfloatColumnFromTableAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadDecfloatColumnFromTableAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): DECFLOAT GetDataTypeName/GetValue conversion
         Skip.FutureMilestone();
 
@@ -273,7 +210,7 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
             using (var create = conn.CreateCommand())
             {
                 create.CommandText = $"CREATE OR REPLACE TABLE {tableName} (col_decfloat DECFLOAT)";
@@ -287,7 +224,7 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
             cmd.CommandText = $"SELECT col_decfloat FROM {tableName} ORDER BY col_decfloat NULLS LAST";
 
             using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.Equal("DECFLOAT", reader.GetDataTypeName(0));
 
@@ -310,22 +247,14 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadMultipleDecfloatColumnsAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadMultipleDecfloatColumnsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): DECFLOAT GetDataTypeName/GetValue conversion
         Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"SELECT
@@ -334,7 +263,7 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
                         3.3::DECFLOAT AS col3";
 
         using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.Equal(3, reader.FieldCount);
         for (var i = 0; i < 3; i++)
@@ -351,33 +280,25 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         Assert.False(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadDecfloatWithCurrentDriverVersionAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadDecfloatWithCurrentDriverVersionAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): DECFLOAT GetValue conversion
         Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT 123.456::DECFLOAT AS decfloat_value";
 
         using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         var dataTypeName = reader.GetDataTypeName(0);
         var fieldType = reader.GetFieldType(0);
 
-        Console.WriteLine($"Result format: {resultFormat}");
+        Console.WriteLine($"Result format: {ResultFormat}");
         Console.WriteLine($"DataTypeName: {dataTypeName}");
         Console.WriteLine($"FieldType: {fieldType}");
 
@@ -392,17 +313,9 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         Assert.False(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadDecfloatWithOlderDriverVersionAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadDecfloatWithOlderDriverVersionAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): DECFLOAT GetValue conversion
         Skip.FutureMilestone();
 
@@ -411,18 +324,18 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
         Console.WriteLine($"Driver version set to: {versionProp.GetValue(null)}");
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT 123.456::DECFLOAT AS decfloat_value";
 
         using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         var dataTypeName = reader.GetDataTypeName(0);
         var fieldType = reader.GetFieldType(0);
 
-        Console.WriteLine($"Result format: {resultFormat}");
+        Console.WriteLine($"Result format: {ResultFormat}");
         Console.WriteLine($"DataTypeName: {dataTypeName}");
         Console.WriteLine($"FieldType: {fieldType}");
 

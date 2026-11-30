@@ -832,24 +832,15 @@ public sealed class SFBindTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
-    [InlineData("JSON", "DATE", null, DbType.Date, FormatYmd, null)]
-    [InlineData("JSON", "TIME", null, DbType.Time, FormatHms, null)]
-    [InlineData("JSON", "TIME", 6, DbType.Time, FormatHmsf, null)]
-    [InlineData("JSON", "TIMESTAMP_NTZ", 6, DbType.DateTime, FormatYmdHms, null)]
-    [InlineData("JSON", "TIMESTAMP_TZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
-    [InlineData("JSON", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
-    [InlineData("ARROW", "DATE", null, DbType.Date, FormatYmd, null)]
-    [InlineData("ARROW", "TIME", null, DbType.Time, FormatHms, null)]
-    [InlineData("ARROW", "TIME", 6, DbType.Time, FormatHmsf, null)]
-    [InlineData("ARROW", "TIMESTAMP_NTZ", 6, DbType.DateTime, FormatYmdHms, null)]
-    [InlineData("ARROW", "TIMESTAMP_TZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
-    [InlineData("ARROW", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
-    [InlineData("JSON", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Europe/Warsaw")]
-    [InlineData("JSON", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Asia/Tokyo")]
-    [InlineData("ARROW", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Europe/Warsaw")]
-    [InlineData("ARROW", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Asia/Tokyo")]
+    [InlineData("DATE", null, DbType.Date, FormatYmd, null)]
+    [InlineData("TIME", null, DbType.Time, FormatHms, null)]
+    [InlineData("TIME", 6, DbType.Time, FormatHmsf, null)]
+    [InlineData("TIMESTAMP_NTZ", 6, DbType.DateTime, FormatYmdHms, null)]
+    [InlineData("TIMESTAMP_TZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
+    [InlineData("TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
+    [InlineData("TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Europe/Warsaw")]
+    [InlineData("TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Asia/Tokyo")]
     public async Task ShouldBindDateTimeAsync(
-        string resultFormat,
         string columnType,
         int? columnPrecision,
         DbType bindingType,
@@ -858,12 +849,6 @@ public sealed class SFBindTest : LiveE2ETestBase
     {
         // TODO(SNOW-4382600): stage binding
         Skip.FutureMilestone();
-
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         string[] timestamps =
         {
@@ -881,7 +866,7 @@ public sealed class SFBindTest : LiveE2ETestBase
         using var conn = await OpenConnectionAsync("poolingEnabled=false", TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
-            ExecuteNonQuery(conn, $"alter session set DOTNET_QUERY_RESULT_FORMAT = {resultFormat}");
+            ExecuteNonQuery(conn, $"alter session set DOTNET_QUERY_RESULT_FORMAT = {ResultFormat}");
             if (!string.IsNullOrEmpty(timeZone))
                 ExecuteNonQuery(conn, $"alter session set TIMEZONE = '{timeZone}'");
 

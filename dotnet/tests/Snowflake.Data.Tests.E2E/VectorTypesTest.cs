@@ -23,23 +23,16 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     {
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectIntVectorFromTableAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectIntVectorFromTableAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
         var tableName = $"VECTOR_TYPES_{Guid.NewGuid():N}";
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         try
         {
@@ -91,23 +84,16 @@ public sealed class VectorTypesTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectFloatVectorFromTableAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectFloatVectorFromTableAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
         var tableName = $"VECTOR_TYPES_{Guid.NewGuid():N}";
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         try
         {
@@ -159,22 +145,15 @@ public sealed class VectorTypesTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectIntVectorAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectIntVectorAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = "SELECT [1, 2, 3]::VECTOR(INT, 3) as vec;";
         using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -188,22 +167,15 @@ public sealed class VectorTypesTest : LiveE2ETestBase
         Assert.Equal(3, arr[2]);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectIntVectorWithMinAndMax32BitValuesAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectIntVectorWithMinAndMax32BitValuesAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = string.Format(
             CultureInfo.InvariantCulture,
@@ -222,23 +194,16 @@ public sealed class VectorTypesTest : LiveE2ETestBase
         Assert.Equal(int.MaxValue, arr[1]);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldThrowExceptionForInvalidValueForIntVectorAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldThrowExceptionForInvalidValueForIntVectorAsync()
     {
         Skip.When(IsJenkins(), "Test is skipped on Jenkins.");
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         // TODO(SNOW-4382591): SnowflakeDbException construction for server errors
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = "SELECT [1.1]::VECTOR(INT, 3) as vec;";
 
@@ -252,22 +217,14 @@ public sealed class VectorTypesTest : LiveE2ETestBase
             $"Unexpected message: {thrown.Message}");
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldThrowExceptionForInvalidIdentifierForIntVectorAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldThrowExceptionForInvalidIdentifierForIntVectorAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382591): SnowflakeDbException construction for server errors
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = "SELECT [A, B, C]::VECTOR(INT, 3) as vec;";
 
@@ -277,22 +234,15 @@ public sealed class VectorTypesTest : LiveE2ETestBase
         Assert.Contains("invalid identifier", thrown.Message);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectFloatVectorAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectFloatVectorAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = "SELECT [1.1,2.22,3.333]::VECTOR(FLOAT, 3) as vec;";
         using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -306,23 +256,17 @@ public sealed class VectorTypesTest : LiveE2ETestBase
         Assert.Equal(3.333f, arr[2]);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectFloatVectorWithLargeFloatValuesAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectFloatVectorWithLargeFloatValuesAsync()
     {
         Skip.When(IsJenkins(), "Test is skipped on Jenkins.");
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = string.Format(
             CultureInfo.InvariantCulture,
@@ -342,22 +286,15 @@ public sealed class VectorTypesTest : LiveE2ETestBase
             Assert.InRange(arr[1], 9E+37, float.MaxValue);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectFloatVectorWithNoDecimalsAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectFloatVectorWithNoDecimalsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = "SELECT [1,2,3]::VECTOR(FLOAT, 3) as vec;";
         using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -371,22 +308,15 @@ public sealed class VectorTypesTest : LiveE2ETestBase
         Assert.Equal(3f, arr[2]);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectFloatVectorWithGreaterThanSixDigitPrecisionAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectFloatVectorWithGreaterThanSixDigitPrecisionAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = "SELECT [1.123456789,2.123456789,3.123456789]::VECTOR(FLOAT, 3) as vec;";
         using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -400,22 +330,14 @@ public sealed class VectorTypesTest : LiveE2ETestBase
         Assert.Equal(3.123457f, arr[2]);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldThrowExceptionForInvalidIdentifierForFloatVectorAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldThrowExceptionForInvalidIdentifierForFloatVectorAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382591): SnowflakeDbException construction for server errors
         Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
-        using var conn = await OpenConnectionAsync(resultFormat, ct).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = "SELECT [A, B, C]::VECTOR(FLOAT, 3) as vec;";
 

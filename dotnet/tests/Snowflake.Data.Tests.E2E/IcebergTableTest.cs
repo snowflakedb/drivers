@@ -69,17 +69,10 @@ public sealed class IcebergTableTest : LiveE2ETestBase
     {
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public void ShouldInsertPlainText(string resultFormat)
+    [SnowflakeFact]
+    public void ShouldInsertPlainText()
     {
         Skip.When(true, NotInCiScope);
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
         // TODO(SNOW-4382582): GetBoolean/GetFloat on SnowflakeDbDataReader
         Skip.FutureMilestone();
 
@@ -88,7 +81,7 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         try
         {
             CreateIcebergTable(conn, icebergTable);
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
 
             ExecuteNonQuery(
                 conn,
@@ -131,24 +124,18 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public void ShouldInsertWithValueBinding(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public void ShouldInsertWithValueBinding()
     {
         Skip.When(true, NotInCiScope);
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
         try
         {
             CreateIcebergTable(conn, icebergTable);
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
 
             InsertSingleRow(conn, icebergTable, I32, I64, Dec, Dbl, Flt, Txt, B1, B0, _dt, _tm, _ntz, _ltz, _bi);
 
@@ -183,17 +170,11 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public void ShouldUpdateWithValueBinding(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public void ShouldUpdateWithValueBinding()
     {
         Skip.When(true, NotInCiScope);
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         var i32 = I32 * 2;
         var i64 = I32;
@@ -214,7 +195,7 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         try
         {
             CreateIcebergTable(conn, icebergTable);
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
             InsertSingleRow(conn, icebergTable, I32, I64, Dec, Dbl, Flt, Txt, B1, B0, _dt, _tm, _ntz, _ltz, _bi);
 
             using (var cmd = CreateCommand(
@@ -271,17 +252,11 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public void ShouldJoinIcebergAndHybridTables(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public void ShouldJoinIcebergAndHybridTables()
     {
         Skip.When(true, NotInCiScope);
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         var hybridTable = UniqueTableName("DOTNET_TEST_DATA_HY");
@@ -292,7 +267,7 @@ public sealed class IcebergTableTest : LiveE2ETestBase
             CreateHybridTable(conn, hybridTable);
             InsertManyRows(conn, icebergTable, 10, I32, I64, Dec, Dbl, Flt, Txt, B1, B0, _dt, _tm, _ntz, _ltz, _bi);
             InsertHybridTableData(conn, hybridTable);
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
 
             var sql = $@"select i.nu1,i.nu2,i.nu3,i.nu4,i.f,i.tx,i.bt,i.bf,i.dt,i.tm,i.ntz,i.ltz,i.bi, h.id,h.nu,h.tx2
                              from {icebergTable} i
@@ -365,17 +340,10 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public void ShouldDeleteRowsMatchingBinding(string resultFormat)
+    [SnowflakeFact]
+    public void ShouldDeleteRowsMatchingBinding()
     {
         Skip.When(true, NotInCiScope);
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
@@ -383,7 +351,7 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         {
             CreateIcebergTable(conn, icebergTable);
             InsertManyRows(conn, icebergTable, 100, I32, I64, Dec, Dbl, Flt, Txt, B1, B0, _dt, _tm, _ntz, _ltz, _bi);
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
 
             using var cmd = CreateCommand(conn, $"delete from {icebergTable} where nu1 = ?");
             AddParameter(cmd, "1", DbType.Int32, I32);
@@ -400,17 +368,10 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public void ShouldDeleteAllRows(string resultFormat)
+    [SnowflakeFact]
+    public void ShouldDeleteAllRows()
     {
         Skip.When(true, NotInCiScope);
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
@@ -418,7 +379,7 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         {
             CreateIcebergTable(conn, icebergTable);
             InsertManyRows(conn, icebergTable, 100, I32, I64, Dec, Dbl, Flt, Txt, B1, B0, _dt, _tm, _ntz, _ltz, _bi);
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
 
             using var cmd = CreateCommand(conn, $"delete from {icebergTable}");
             using var removed = cmd.ExecuteReader();
@@ -434,17 +395,11 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public void ShouldReadIcebergTableInMultiStatement(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public void ShouldReadIcebergTableInMultiStatement()
     {
         Skip.When(true, NotInCiScope);
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
@@ -452,7 +407,7 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         {
             CreateIcebergTable(conn, icebergTable);
             InsertSingleRow(conn, icebergTable, I32, I64, Dec, Dbl, Flt, Txt, B1, B0, _dt, _tm, _ntz, _ltz, _bi);
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
 
             using var cmd = CreateCommand(
                 conn,
@@ -490,24 +445,18 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public void ShouldBatchInsertLargeDataWithNulls(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public void ShouldBatchInsertLargeDataWithNulls()
     {
         Skip.When(true, NotInCiScope);
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
         try
         {
             CreateIcebergTable(conn, icebergTable);
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
             InsertManyRowsWithNulls(
                 conn,
                 icebergTable,
@@ -549,23 +498,17 @@ public sealed class IcebergTableTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public void ShouldReadStructuredTypesAsJsonString(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public void ShouldReadStructuredTypesAsJsonString()
     {
         Skip.When(true, NotInCiScope);
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         var icebergTable = UniqueTableName("DOTNET_TEST_DATA_IB");
         using var conn = OpenConnection();
         try
         {
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
             CreateIcebergTable(conn, icebergTable);
             var sql = $@"insert into {icebergTable} ({SqlColumnsStructureTypes})
                             select
