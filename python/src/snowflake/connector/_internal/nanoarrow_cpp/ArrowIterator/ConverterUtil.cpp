@@ -14,6 +14,7 @@
 #include "FloatConverter.hpp"
 #include "IntConverter.hpp"
 #include "IntervalConverter.hpp"
+#include "IpAddressConverter.hpp"
 #include "MapConverter.hpp"
 #include "ObjectConverter.hpp"
 #include "SnowflakeType.hpp"
@@ -385,6 +386,11 @@ std::shared_ptr<sf::IColumnConverter> getConverterFromSchema(ArrowSchema* schema
 
     case SnowflakeType::Type::DECFLOAT: {
       converter = std::make_shared<sf::DecFloatConverter>(*array, schemaView, *context, useNumpy);
+      break;
+    }
+
+    case SnowflakeType::Type::IPADDRESS: {
+      converter = std::make_shared<sf::IpAddressConverter>(array);
       break;
     }
 

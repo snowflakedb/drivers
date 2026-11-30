@@ -16,6 +16,7 @@ std::unordered_map<std::string, SnowflakeType::Type> SnowflakeType::m_strEnumInd
     {"FLOAT", SnowflakeType::Type::REAL},
     {"INTERVAL_YEAR_MONTH", SnowflakeType::Type::INTERVAL_YEAR_MONTH},
     {"INTERVAL_DAY_TIME", SnowflakeType::Type::INTERVAL_DAY_TIME},
+    {"IPADDRESS", SnowflakeType::Type::IPADDRESS},
     {"MAP", SnowflakeType::Type::MAP},
     {"OBJECT", SnowflakeType::Type::OBJECT},
     {"REAL", SnowflakeType::Type::REAL},

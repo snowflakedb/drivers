@@ -27,6 +27,8 @@ MAP = 17
 FILE = 18
 INTERVAL_YEAR_MONTH = 19
 INTERVAL_DAY_TIME = 20
+# snowflake-connector-python's FIELD_TYPES ends at INTERVAL_DAY_TIME; codes from here on are not defined there.
+IPADDRESS = 21
 
 # Mapping from Snowflake type name to type code
 SNOWFLAKE_TYPE_TO_CODE = {
@@ -72,6 +74,7 @@ SNOWFLAKE_TYPE_TO_CODE = {
     "FILE": FILE,
     "INTERVAL_YEAR_MONTH": INTERVAL_YEAR_MONTH,
     "INTERVAL_DAY_TIME": INTERVAL_DAY_TIME,
+    "IPADDRESS": IPADDRESS,
 }
 
 # Python type name to Snowflake type name mapping.
@@ -136,4 +139,5 @@ FIELD_ID_TO_NAME: dict[int, str] = {
     FILE: "FILE",
     INTERVAL_YEAR_MONTH: "INTERVAL_YEAR_MONTH",
     INTERVAL_DAY_TIME: "INTERVAL_DAY_TIME",
+    IPADDRESS: "IPADDRESS",
 }

@@ -23,6 +23,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from ipaddress import IPv4Address, IPv6Address
 from typing import Any
 
 from .._common.extras import MissingOptionalDependency
@@ -117,6 +118,7 @@ if not isinstance(np, MissingOptionalDependency):
     _NUMPY_FLOAT_TYPES = (np.float16, np.float32, np.float64)
 
 _FLOAT_TYPES: tuple[type, ...] = (float,) + _NUMPY_FLOAT_TYPES
+_IP_ADDRESS_TYPES: tuple[type, ...] = (IPv4Address, IPv6Address)
 
 
 def _is_numeric(value: Any) -> bool:
@@ -301,6 +303,8 @@ class BindingConverterBase:
             converted = str(value)
         elif isinstance(value, str):
             converted = value
+        elif isinstance(value, _IP_ADDRESS_TYPES):
+            converted = str(value)
         elif _is_binary(value):
             converted = binascii.hexlify(value).decode("utf-8")
         else:
@@ -584,6 +588,8 @@ class ClientSideBindingConverter:
             return value
         elif isinstance(value, str):
             return value
+        elif isinstance(value, _IP_ADDRESS_TYPES):
+            return str(value)
         elif _is_binary(value):
             return value
         elif isinstance(value, datetime):

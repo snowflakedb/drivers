@@ -1,0 +1,18 @@
+name: "IPADDRESS columns are returned as ipaddress objects"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  IPADDRESS columns are returned as `str`, and `cursor.description` reports them as TEXT
+  (type code 2). `FIELD_TYPES` has no IPADDRESS entry.
+new_driver_behavior: |
+  When the server returns native IPADDRESS result metadata, row fetches return
+  `ipaddress.IPv4Address` / `ipaddress.IPv6Address` (`None` for NULL), and
+  `cursor.description` reports type code 21 (`IPADDRESS`). `fetch_arrow_all()` and
+  `fetch_pandas_all()` keep the canonical text as `str`. `IPv4Address` / `IPv6Address` values
+  can be bound as parameters and are sent as their canonical text.
+description: |
+  Code that compares fetched IPADDRESS values with strings, or checks the TEXT type code,
+  needs `str(value)` or the IPADDRESS type code.

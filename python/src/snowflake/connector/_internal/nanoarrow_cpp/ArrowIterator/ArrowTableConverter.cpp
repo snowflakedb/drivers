@@ -74,6 +74,7 @@ void ArrowTableConverter::convertIfNeeded(ArrowSchema* columnSchema,
     case SnowflakeType::Type::REAL:
     case SnowflakeType::Type::TEXT:
     case SnowflakeType::Type::INTERVAL_YEAR_MONTH:
+    case SnowflakeType::Type::IPADDRESS:
     case SnowflakeType::Type::VARIANT:
     case SnowflakeType::Type::VECTOR:
       break;

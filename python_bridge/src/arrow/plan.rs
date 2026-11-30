@@ -66,6 +66,7 @@ pub(crate) enum SnowflakeFieldType {
     },
     Real,
     Decfloat,
+    IpAddress,
     Vector {
         element_type: VectorElementType,
         column_size: u32,
@@ -99,6 +100,7 @@ impl SnowflakeFieldType {
             Self::Binary { .. } => "BINARY",
             Self::Real => "REAL",
             Self::Decfloat => "DECFLOAT",
+            Self::IpAddress => "IPADDRESS",
             Self::Vector { .. } => "VECTOR",
             Self::IntervalYearMonth { .. } => "INTERVAL_YEAR_MONTH",
             Self::IntervalDayTime => "INTERVAL_DAY_TIME",
@@ -164,6 +166,7 @@ impl SnowflakeFieldType {
             }
             "REAL" => Ok(Self::Real),
             "DECFLOAT" => Ok(Self::Decfloat),
+            "IPADDRESS" => Ok(Self::IpAddress),
             // Utf8 JSON stays semi-structured text. A physical Arrow Map is ArrowMap.
             "OBJECT" | "ARRAY" | "VARIANT" => {
                 reject_nested_arrow_type(logical_type, field.data_type())?;
@@ -510,6 +513,18 @@ mod tests {
         )]);
         let plan = LogicalPlan::from_schema(&schema).unwrap();
         assert_eq!(plan.field_types, vec![SnowflakeFieldType::Decfloat]);
+    }
+
+    #[test]
+    fn from_schema_plans_ipaddress() {
+        let schema = Schema::new(vec![field_with_metadata(
+            "ip",
+            DataType::Utf8,
+            logical_meta("IPADDRESS", &[]),
+        )]);
+        let plan = LogicalPlan::from_schema(&schema).unwrap();
+        assert_eq!(plan.field_types, vec![SnowflakeFieldType::IpAddress]);
+        assert_eq!(plan.field_types[0].logical_type_name(), "IPADDRESS");
     }
 
     #[test]

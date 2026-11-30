@@ -259,6 +259,15 @@ pub fn create_field_with_type(
                     .with_metadata(metadata),
             )
         }
+        RowType::IpAddress { name, nullable } => {
+            let mut metadata = HashMap::new();
+            metadata.insert("logicalType".to_string(), "IPADDRESS".to_string());
+            metadata.insert("nullable".to_string(), nullable.to_string());
+            Ok(
+                Field::new(name, data_type.unwrap_or(DataType::Utf8), *nullable)
+                    .with_metadata(metadata),
+            )
+        }
         RowType::IntervalYearMonth {
             name,
             nullable,
@@ -1035,6 +1044,18 @@ mod tests {
             Some(&"FILE".to_string())
         );
         assert_eq!(field.data_type(), &DataType::Utf8);
+    }
+
+    #[test]
+    fn test_ip_address_field_is_utf8_with_ipaddress_logical_type() {
+        let field = create_field(&RowType::ip_address("ip_col", true)).unwrap();
+
+        assert_eq!(
+            field.metadata().get("logicalType"),
+            Some(&"IPADDRESS".to_string())
+        );
+        assert_eq!(field.data_type(), &DataType::Utf8);
+        assert!(field.is_nullable());
     }
 
     #[test]

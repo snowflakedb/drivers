@@ -5,6 +5,7 @@ mod date;
 mod decfloat;
 mod decode;
 mod interval;
+mod ipaddress;
 mod map;
 mod number;
 mod numpy;
@@ -43,6 +44,7 @@ use self::interval::{
     IntervalNumpyColumn, IntervalYearMonthColumn, IntervalYearMonthNumpyMMaterializer,
     IntervalYearMonthNumpyYMaterializer,
 };
+use self::ipaddress::IpAddressMaterializer;
 use self::map::MapColumn;
 use self::number::{
     NumberColumn, NumberI64Column, NumberMaterializer, NumberNumpyFloatMaterializer,
@@ -67,6 +69,7 @@ pub(crate) enum Column {
     Real(TypedColumn<Float64Array, SnowflakeReal, RealMaterializer>),
     RealNumpy(TypedColumn<Float64Array, SnowflakeReal, RealNumpyMaterializer>),
     Text(TypedColumn<StringArray, SnowflakeText, TextMaterializer>),
+    IpAddress(TypedColumn<StringArray, SnowflakeText, IpAddressMaterializer>),
     Binary(TypedColumn<BinaryArray, SnowflakeBinary, BinaryMaterializer>),
     Decfloat(TypedColumn<StructArray, SnowflakeDecfloat, DecfloatMaterializer>),
     DecfloatNumpy(TypedColumn<StructArray, SnowflakeDecfloat, DecfloatNumpyMaterializer>),
@@ -98,6 +101,7 @@ impl Column {
             Self::Real(column) => column.to_py(py, row),
             Self::RealNumpy(column) => column.to_py(py, row),
             Self::Text(column) => column.to_py(py, row),
+            Self::IpAddress(column) => column.to_py(py, row),
             Self::Binary(column) => column.to_py(py, row),
             Self::Decfloat(column) => column.to_py(py, row),
             Self::DecfloatNumpy(column) => column.to_py(py, row),

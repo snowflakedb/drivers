@@ -14,6 +14,7 @@ import time as time_module
 
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from ipaddress import IPv4Address, IPv6Address
 
 import numpy as np
 import pytest
@@ -84,6 +85,17 @@ class TestTypeMapping:
         st = time_module.strptime("30 Sep 01 11:20:30", "%d %b %y %H:%M:%S")
         snowflake_type, _ = JsonBindingConverter._convert_value(st)
         assert snowflake_type == "TIMESTAMP_NTZ"
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            (IPv4Address("192.168.0.1"), "192.168.0.1"),
+            (IPv6Address("2001:0db8:0000:0000:0000:0000:0000:0001"), "2001:db8::1"),
+        ],
+        ids=["ipv4", "ipv6"],
+    )
+    def test_ip_address_binds_as_canonical_text(self, value, expected):
+        assert JsonBindingConverter._convert_value(value) == ("TEXT", expected)
 
     def test_unknown_type_raises_programming_error(self):
         """Unrecognized types should raise instead of silently coercing to TEXT/str().
@@ -1179,6 +1191,17 @@ class TestProcessSingleParam:
     def test_time_produces_quoted_string(self):
         result = ClientSideBindingConverter.process_single_param(time(10, 30, 45))
         assert result == "'10:30:45'"
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            (IPv4Address("10.0.0.1"), "'10.0.0.1'"),
+            (IPv6Address("2001:db8::1"), "'2001:db8::1'"),
+        ],
+        ids=["ipv4", "ipv6"],
+    )
+    def test_ip_address_produces_quoted_string(self, value, expected):
+        assert ClientSideBindingConverter.process_single_param(value) == expected
 
 
 class TestProcessParamsPyformat:

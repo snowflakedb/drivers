@@ -1029,6 +1029,7 @@ impl TryFrom<&RowType> for query_types::RowType {
             "ARRAY" => Ok(query_types::RowType::array(&name, nullable)),
             "MAP" => Ok(query_types::RowType::map(&name, nullable)),
             "FILE" => Ok(query_types::RowType::file(&name, nullable)),
+            "IPADDRESS" => Ok(query_types::RowType::ip_address(&name, nullable)),
             "VARIANT" => Ok(query_types::RowType::variant(&name, nullable)),
             "INTERVAL_YEAR_MONTH" => {
                 let precision = value.precision.context(MissingParameterSnafu {
@@ -1710,6 +1711,20 @@ mod tests {
                 ref name,
                 nullable: true,
             } if name == "file_col"
+        ));
+    }
+
+    #[test]
+    fn test_ipaddress_type_maps_to_ip_address() {
+        let row_type = make_row_type("ip_col", "ipaddress", true);
+
+        let converted: crate::query_types::RowType = (&row_type).try_into().unwrap();
+        assert!(matches!(
+            converted,
+            crate::query_types::RowType::IpAddress {
+                ref name,
+                nullable: true,
+            } if name == "ip_col"
         ));
     }
 

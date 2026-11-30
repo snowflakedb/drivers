@@ -7,8 +7,40 @@ import json
 from collections.abc import Iterable
 from datetime import datetime, time
 from datetime import tzinfo as tzinfo_type
+from ipaddress import IPv4Address
 from math import isinf, isnan
 from typing import Any
+
+import pytest
+
+from snowflake.connector.constants import FIELD_ID_TO_NAME
+
+
+# Makes the server return native IPADDRESS result metadata instead of TEXT.
+NATIVE_IPADDRESS_SESSION = {"IPADDRESS_RESULT_COLUMN_TYPE": 2}
+
+
+def skip_unless_native_ipaddress(connection) -> None:
+    """Skip when the server still returns IPADDRESS columns as TEXT.
+
+    ``IPADDRESS_RESULT_COLUMN_TYPE`` ships in GS 10.41. Older deployments ignore
+    the session parameter and keep sending TEXT metadata, which is what the JDBC
+    IPADDRESS e2e suite already skips on.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT '10.0.0.1'::IPADDRESS")
+        if FIELD_ID_TO_NAME[cursor.description[0].type_code] != "IPADDRESS":
+            pytest.skip("server returns IPADDRESS columns as TEXT")
+
+
+IPADDRESS_LARGE_RESULT_SET_SIZE = 100_000
+IPADDRESS_LARGE_RESULT_FIRST_ADDRESS = IPv4Address("10.0.0.0")
+IPADDRESS_LARGE_RESULT_QUERY = (
+    "SELECT (10 || '.' || FLOOR(n / 65536) || '.' || (FLOOR(n / 256) % 256) || '.' || (n % 256))::IPADDRESS "
+    "FROM (SELECT ROW_NUMBER() OVER (ORDER BY seq8()) - 1 AS n "
+    f"FROM TABLE(GENERATOR(ROWCOUNT => {IPADDRESS_LARGE_RESULT_SET_SIZE}))) "
+    "ORDER BY n"
+)
 
 
 def parse_json_value(value: str | None) -> Any:

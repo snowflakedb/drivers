@@ -75,6 +75,10 @@ pub enum RowType {
         name: String,
         nullable: bool,
     },
+    IpAddress {
+        name: String,
+        nullable: bool,
+    },
     IntervalYearMonth {
         name: String,
         nullable: bool,
@@ -263,6 +267,13 @@ impl RowType {
 
     pub fn file(name: &str, nullable: bool) -> Self {
         RowType::File {
+            name: name.to_string(),
+            nullable,
+        }
+    }
+
+    pub fn ip_address(name: &str, nullable: bool) -> Self {
+        RowType::IpAddress {
             name: name.to_string(),
             nullable,
         }
