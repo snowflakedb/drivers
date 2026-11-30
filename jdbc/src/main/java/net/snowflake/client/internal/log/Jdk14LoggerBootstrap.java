@@ -19,8 +19,7 @@ public final class Jdk14LoggerBootstrap {
 
   /**
    * Activates JUL file logging when {@code tracing} is set and no external {@code
-   * java.util.logging.config.file} is in use. Client-config log path/level is applied when that
-   * support is ported.
+   * java.util.logging.config.file} is in use.
    */
   public static void initFromConnectionIfConfigured(Properties info) throws IOException {
     if (!"JUL".equals(SFLoggerFactory.getLoggerImplementationName())) {

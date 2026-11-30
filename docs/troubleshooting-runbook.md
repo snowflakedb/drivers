@@ -338,6 +338,11 @@ level to get file logging at `$HOME/snowflake_jdbc%u.log`:
 jdbc:snowflake://myaccount.snowflakecomputing.com/?TRACING=ALL
 ```
 
+**Easy Logging (`sf_client_config.json`, `SF_CLIENT_CONFIG_FILE`,
+`client_config_file`) is not supported.** Use troubleshooting mode
+([§1](#1-troubleshooting-logs)) for zero-code-change log collection, or
+configure JUL / SLF4J as above.
+
 ### 3.4 What each level buys you
 
 Applies to the native per-wrapper configuration above. Troubleshooting mode

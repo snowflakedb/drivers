@@ -62,6 +62,14 @@ selects JUL, with no warning.
   (`Jdk14LoggerBootstrap`). It is **skipped** if you supply your own
   `-Djava.util.logging.config.file=…` (your external JUL config wins) or if you
   switched `loggerImpl` to SLF4J.
+- **Easy Logging (`sf_client_config.json`) is not supported.** The driver does
+  not read `sf_client_config.json` (beside the JAR or in `~`), ignores
+  `SF_CLIENT_CONFIG_FILE`, and does not apply `client_config_file` (which is
+  logged as an unknown parameter). For zero-code-change log collection, use
+  troubleshooting mode ([Runbook §1](../../troubleshooting-runbook.md#1-troubleshooting-logs):
+  `SNOWFLAKE_TROUBLESHOOTING_ENABLED=true` + `SNOWFLAKE_TROUBLESHOOTING_REPORT_PATH`);
+  otherwise configure JUL (`TRACING` or `-Djava.util.logging.config.file`) or
+  SLF4J as above.
 
 > **There is no `sf.logLevel` property.** If you're carrying that over from older
 > notes, drop it — it does nothing here. Use `TRACING` (JUL) or your SLF4J backend.
@@ -185,6 +193,10 @@ Walk the two selectors above, in order:
    file setup)?
 3. **SLF4J path:** is a backend on the classpath, and is the `net.snowflake`
    logger level low enough?
+4. **Easy Logging (`sf_client_config.json` / `SF_CLIENT_CONFIG_FILE` / `client_config_file`)?**
+   Not supported — the file and environment variable are ignored. Switch to
+   troubleshooting mode ([Runbook §1](../../troubleshooting-runbook.md#1-troubleshooting-logs)),
+   `TRACING`, `-Djava.util.logging.config.file`, or SLF4J.
 
 ---
 

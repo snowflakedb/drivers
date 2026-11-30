@@ -1,0 +1,29 @@
+name: "Easy Logging (sf_client_config.json) is not supported"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  On connection open, the old driver searches for an Easy Logging configuration file
+  (`sf_client_config.json`) in this order: the `client_config_file` connection property,
+  the `SF_CLIENT_CONFIG_FILE` environment variable, the directory containing the driver JAR,
+  and the user's home directory. When found and `java.util.logging` is active without an
+  external `java.util.logging.config.file`, the driver applies `common.log_level` and
+  `common.log_path` (defaulting to `<home>/jdbc/snowflake_jdbc%u.log`, or `STDOUT`),
+  warns on overly broad config-file or log-directory permissions, and fails the connection
+  when an explicit path is missing or the JSON is invalid.
+new_driver_behavior: |
+  The new driver does not support Easy Logging. `SF_CLIENT_CONFIG_FILE` and
+  `sf_client_config.json` files beside the JAR or in the user's home directory are ignored
+  without error or warning. Passing `client_config_file` as a connection property does not
+  read any config file or fail on an invalid path; the parameter is treated as an unknown
+  parameter.
+description: |
+  To capture driver logs without changing application code, set
+  `SNOWFLAKE_TROUBLESHOOTING_ENABLED=true` and `SNOWFLAKE_TROUBLESHOOTING_REPORT_PATH` in
+  the JVM environment. For standard Java logging, pass the `TRACING` connection property
+  (under the default JUL backend), supply `-Djava.util.logging.config.file`, or switch to
+  SLF4J with `-Dnet.snowflake.jdbc.loggerImpl=net.snowflake.client.log.SLF4JLogger` and
+  configure levels and appenders in the host logging framework. The removal of the
+  `setClientConfigFile` DataSource setter is recorded separately in BD#31.
