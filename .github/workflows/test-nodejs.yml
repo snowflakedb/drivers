@@ -215,8 +215,75 @@ jobs:
           registry-cache-hit: ${{ steps.rust-cache.outputs.registry-cache-hit }}
           target-cache-hit: ${{ steps.rust-cache.outputs.target-cache-hit }}
 
+  nodejs_fips_tests:
+    if: inputs.run_nodejs
+    name: Node.js FIPS mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      # npm 10.x (the version bundled with Node 22) crashes on `npm install`
+      # with "Cannot read properties of null (reading 'edgesOut')". npm 11
+      # does not hit it. https://github.com/npm/cli/issues/9787
+      # TODO: Remove this once npm fixes the bug, so the build runs on the npm that
+      # ships with Node — matching how most users install the driver.
+      - name: Upgrade npm
+        run: ./scripts/retry_on_network_error.sh npm -- npm install -g npm@11
+
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
+
+      - name: Setup FIPS build environment
+        uses: ./.github/actions/setup-fips-build-env
+
+      # A separate key from the Node.js test job: that job builds without the
+      # fips feature, and the two jobs save their caches in parallel.
+      - name: Restore Rust cache
+        id: rust-cache
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: restore
+          shared-key: "nodejs-fips"
+
+      # No lockfile, so node_modules is not cached, same as the Node.js test job.
+      - name: Install dependencies
+        run: ../scripts/retry_on_network_error.sh npm -- npm install
+        working-directory: nodejs
+
+      - name: Run FIPS e2e tests
+        run: npm run test:e2e-fips -- --reporter=default --reporter=junit --outputFile=reports/nodejs-e2e-fips.xml
+        working-directory: nodejs
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nodejs-fips-tests
+          path: nodejs/reports/*
+          retention-days: 14
+
+      - name: Save Rust cache
+        if: always()
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: save
+          slim-mode: aggressive
+          shared-key: "nodejs-fips"
+          registry-cache-hit: ${{ steps.rust-cache.outputs.registry-cache-hit }}
+          target-cache-hit: ${{ steps.rust-cache.outputs.target-cache-hit }}
+
   nodejs-status:
-    needs: [nodejs_tests, nodejs_tests_reference]
+    needs: [nodejs_tests, nodejs_tests_reference, nodejs_fips_tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -227,20 +294,22 @@ jobs:
 
           NEW_RESULT="${{ needs.nodejs_tests.result }}"
           REFERENCE_RESULT="${{ needs.nodejs_tests_reference.result }}"
+          FIPS_RESULT="${{ needs.nodejs_fips_tests.result }}"
 
           # Check if any job failed or was cancelled. This must run before the
           # "tests skipped" check below: a failure in an upstream job can cause
           # a downstream job to be auto-skipped, which would otherwise be
           # misread as "no relevant changes detected" and pass.
-          if [[ "$NEW_RESULT" =~ ^(failure|cancelled)$ || "$REFERENCE_RESULT" =~ ^(failure|cancelled)$ ]]; then
+          if [[ "$NEW_RESULT" =~ ^(failure|cancelled)$ || "$REFERENCE_RESULT" =~ ^(failure|cancelled)$ || "$FIPS_RESULT" =~ ^(failure|cancelled)$ ]]; then
             echo "✗ Node.js CI FAILED or CANCELLED"
             echo "  - Node.js Tests (new): $NEW_RESULT"
             echo "  - Node.js Reference (old): $REFERENCE_RESULT"
+            echo "  - Node.js FIPS mode: $FIPS_RESULT"
             exit 1
           fi
 
           # Check if tests were skipped (only reachable once nothing above failed/cancelled)
-          if [[ "$NEW_RESULT" == "skipped" && "$REFERENCE_RESULT" == "skipped" ]]; then
+          if [[ "$NEW_RESULT" == "skipped" && "$REFERENCE_RESULT" == "skipped" && "$FIPS_RESULT" == "skipped" ]]; then
             # Driver CI only invokes this workflow for drivers it selected, so a
             # skip here means the gating is broken rather than "nothing to do".
             if [[ "${{ inputs.run_nodejs }}" == "true" ]]; then
@@ -256,4 +325,5 @@ jobs:
           echo "✓ Node.js jobs were RUN and PASSED"
           echo "  - Node.js Tests (new): $NEW_RESULT"
           echo "  - Node.js Reference (old): $REFERENCE_RESULT"
+          echo "  - Node.js FIPS mode: $FIPS_RESULT"
           exit 0

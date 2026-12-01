@@ -1,3 +1,4 @@
+import { getFips } from 'node:crypto';
 import type * as CoreBinary from './binary-types.generated.js';
 import { getLibcDetails } from './libc_details.js';
 
@@ -46,6 +47,13 @@ function getCore(): typeof CoreBinary {
 }
 
 const core = getCore();
+
+if (getFips() === 1 && !core.getFipsStatus().isFips) {
+  // TODO(SNOW-4646740): Add a Snowflake documentation how to use FIPS NodeJS driver and link it in error message.
+  throw new Error(
+    'Node.js runs in FIPS mode, but the Snowflake native library is not a FIPS build.',
+  );
+}
 
 // Users get these from the package exactly as is, under the same names.
 // A change to them in the native core changes the public API of the package.

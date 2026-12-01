@@ -47,7 +47,6 @@ export default defineConfig({
           environment: 'node',
           include: ['tests/unit/**/*.test.ts'],
           testTimeout: 1_000,
-          hookTimeout: 180_000,
           globalSetup: ['./tests/setup/unit.ts'],
         },
       },
@@ -69,10 +68,11 @@ export default defineConfig({
         extends: true,
         test: {
           name: { label: 'e2e', color: 'magenta' },
+          env: { SNOWFLAKE_TEST_NODEJS_FIPS: 'false' },
           environment: 'node',
           include: ['tests/e2e/**/*.test.ts'],
-          // TODO: review timeout value - it's quite high but
-          // protexts against flakiness when warehouse is being
+          // TODO(SNOW-4646741): review timeout value - it's quite high but
+          // protects against flakiness when warehouse is being
           // resumed after a pause
           testTimeout: 120_000,
           hookTimeout: 180_000,
@@ -86,9 +86,22 @@ export default defineConfig({
           env: { SNOWFLAKE_NODEJS_E2E_USE_OLD_DRIVER: '1' },
           environment: 'node',
           include: ['tests/e2e/**/*.test.ts'],
+          // TODO(SNOW-4646741): review timeout value - it's quite high but
+          // protects against flakiness when warehouse is being
+          // resumed after a pause
           testTimeout: 120_000,
           hookTimeout: 180_000,
           globalSetup: ['./tests/setup/e2e.ts'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: { label: 'e2e-fips', color: 'green' },
+          env: { SNOWFLAKE_TEST_NODEJS_FIPS: 'true' },
+          environment: 'node',
+          include: ['tests/e2e/fips.test.ts'],
+          globalSetup: ['./tests/setup/e2e-fips.ts'],
         },
       },
     ],

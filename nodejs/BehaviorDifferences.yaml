@@ -3720,21 +3720,45 @@ behavior_differences:
       sends traffic through that proxy.
 
   167:
-    name: 'snowflake.getFipsStatus() reports whether the native library uses a FIPS crypto module'
+    name: 'FIPS mode depends on the native library build, not on the Node.js crypto settings'
     status: allowed
-    type: enhancement
+    type: api_incompatibility
     reviewed: true
-    is_breaking_change: false
+    is_breaking_change: true
     impact: low
     old_driver_behavior: |
-      There is no getFipsStatus(). The driver uses the Node.js crypto module, so FIPS mode
-      follows the Node.js settings.
+      The driver uses the Node.js crypto module, so FIPS mode follows the Node.js settings
+      (--enable-fips, --force-fips, crypto.setFips()). There is no getFipsStatus().
     new_driver_behavior: |
-      snowflake.getFipsStatus() returns FipsStatus, { isFips: boolean }. It needs no
-      connection and makes no network call. The prebuilt addons are not FIPS builds today,
-      so they return { isFips: false }.
+      The Node.js FIPS settings do not change the crypto the driver uses. Whether the driver
+      uses a FIPS crypto module depends on how its native library was built.
+      - snowflake.getFipsStatus() returns { isFips: boolean } for the loaded native library. It
+        needs no connection and makes no network call. The published addons return
+        { isFips: false }.
+      - When Node.js is already in FIPS mode as the driver loads (crypto.getFips() returns 1) and
+        the native library is not a FIPS build, loading the driver throws
+        `Error: Node.js runs in FIPS mode, but the Snowflake native library is not a FIPS build.`
+      - crypto.setFips(true) called after the driver has loaded does not throw.
+    description: |
+      The old driver does its cryptography through the Node.js crypto module, so turning on
+      FIPS mode in Node.js also applied to the driver. The new driver does TLS, key-pair
+      signing and file encryption in its native library, which links its own crypto module
+      (AWS-LC) instead of using Node.js crypto. The Node.js FIPS switch cannot reach that code.
+      A process that asked Node.js for FIPS mode would therefore run the driver's crypto
+      without FIPS. To avoid that, loading the driver fails when Node.js is in FIPS mode and
+      the native library is not a FIPS build.
+
+      Where this stands today: the native library can be built with FIPS crypto, but that
+      build is not published, and how users will install it is not decided yet. Until then,
+      a process that starts Node.js in FIPS mode cannot load the driver.
+
+      FIPS support is not complete. This entry will be updated when a FIPS build of the native
+      library is published and documented.
     status_rationale: |
-      A new method. The old driver has no equivalent, so no existing code changes.
+      The old way of enabling FIPS cannot work in the new driver, because the Node.js FIPS
+      settings do not apply to the native library's crypto. Failing on load is safer than
+      running non-FIPS crypto in a process that asked for FIPS. getFipsStatus() is a new method
+      that lets users check which build they loaded.
 
   168:
     name: 'The OAuth identity provider error text differs'
