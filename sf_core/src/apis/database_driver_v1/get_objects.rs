@@ -756,6 +756,35 @@ async fn execute_show(
     sql: &str,
     show_cancel: ShowCancel,
 ) -> Result<Vec<Vec<(String, String)>>, ApiError> {
+    match execute_rows(conn_ptr, sql, show_cancel).await {
+        Err(err) => {
+            let log_query_text = conn_ptr
+                .lock()
+                .await
+                .query_transport_parameters()
+                .await
+                .is_ok_and(|params| params.log_query_text);
+            map_execute_show_error(err, sql, log_query_text)
+        }
+        rows => rows,
+    }
+}
+
+/// Executes `sql` and returns rows as `Vec<Vec<(column_name, value)>>`, with
+/// every failure propagated. For driver-internal statements such as the `ls`
+/// behind XP-mode PUT/GET.
+pub(crate) async fn execute_sql_rows(
+    conn_ptr: &Arc<Mutex<Connection>>,
+    sql: &str,
+) -> Result<Vec<Vec<(String, String)>>, ApiError> {
+    execute_rows(conn_ptr, sql, None).await
+}
+
+async fn execute_rows(
+    conn_ptr: &Arc<Mutex<Connection>>,
+    sql: &str,
+    show_cancel: ShowCancel,
+) -> Result<Vec<Vec<(String, String)>>, ApiError> {
     let (query_parameters, http_client, retry_policy, prefetch_config, xp_backend) = {
         let conn = conn_ptr.lock().await;
         let http_client = conn
@@ -840,12 +869,7 @@ async fn execute_show(
         None => submit.await,
     };
 
-    let response = match response {
-        Ok(resp) => resp,
-        Err(err) => {
-            return map_execute_show_error(err, &sql_owned, query_parameters.log_query_text);
-        }
-    };
+    let response = response?;
 
     // Reuse the canonical reader, which downloads and concatenates external
     // result chunks for every rowset shape (JSON/Arrow, single/multi-chunk).

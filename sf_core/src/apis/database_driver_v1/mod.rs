@@ -31,6 +31,7 @@ mod stage_transfer;
 pub(crate) mod statement;
 mod stream_transfer;
 pub(crate) mod validation;
+mod xp_stage_listing;
 #[cfg(test)]
 mod xp_stage_test_support;
 

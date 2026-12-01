@@ -97,6 +97,10 @@ impl SnowflakeBackend for StageBackend {
     ) -> BackendResult<String> {
         Ok(self.listing.to_string())
     }
+
+    fn has_stage_listing(&self) -> bool {
+        true
+    }
 }
 
 /// A driver with `presets` whose single connection is served by `backend`

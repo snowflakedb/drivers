@@ -25,14 +25,14 @@ use super::result_set::{
     ExecuteQueryResult, ResultSetInfo, resolve_reader_ctx, response_to_descriptor,
 };
 use super::stream_transfer::UploadStreamTarget;
+use super::xp_stage_listing::XpStageBackend;
 use crate::apis::operation_ctx::OperationCtx;
 use crate::config::retry::RetryPolicy;
 use crate::file_manager::{self, ByteSource, MultipartParams, SourceCompressionParam, StageInfo};
 use crate::handle_manager::Handle;
 use crate::rest::snowflake::query_response::{self, RowsetData};
-use crate::xp_backend::SnowflakeBackend;
+use crate::xp_backend::stage_listing::NESTED_STAGE_PREFIX;
 
-const SNOWFLAKE_NESTED_STAGE_PREFIX: &str = "snow://";
 const FILE_URI_PREFIX: &str = "file://";
 const MAX_PARALLEL: i64 = 99;
 
@@ -134,7 +134,7 @@ impl Default for XpPutOptions {
 /// `finish`.
 #[derive(Clone)]
 pub(super) struct XpStreamUpload {
-    backend: Arc<dyn SnowflakeBackend>,
+    xp: XpStageBackend,
     destination: StreamDestination,
     options: XpPutOptions,
 }
@@ -201,7 +201,7 @@ fn unquote(name: &str) -> String {
 /// stage name or a `snow://` URL.
 fn normalize_stage_location(name: &str) -> String {
     let unquoted = unquote(name);
-    if unquoted.starts_with('@') || unquoted.starts_with(SNOWFLAKE_NESTED_STAGE_PREFIX) {
+    if unquoted.starts_with('@') || unquoted.starts_with(NESTED_STAGE_PREFIX) {
         unquoted
     } else {
         format!("@{unquoted}")
@@ -230,10 +230,7 @@ fn gs_stage_ref(stage_location: &str) -> String {
     } else {
         stage
     };
-    if stage.starts_with('@')
-        || stage.starts_with(SNOWFLAKE_NESTED_STAGE_PREFIX)
-        || stage.starts_with('/')
-    {
+    if stage.starts_with('@') || stage.starts_with(NESTED_STAGE_PREFIX) || stage.starts_with('/') {
         stage.to_string()
     } else {
         format!("@{stage}")
@@ -258,7 +255,7 @@ fn sql_stage_operand(stage_location: &str) -> String {
     let stage = stage_location.trim();
     if stage.starts_with('\'')
         || stage.starts_with('@')
-        || stage.starts_with(SNOWFLAKE_NESTED_STAGE_PREFIX)
+        || stage.starts_with(NESTED_STAGE_PREFIX)
         || stage.starts_with('/')
     {
         stage.to_string()
@@ -354,8 +351,9 @@ impl DatabaseDriverV1 {
     async fn xp_backend_for(
         &self,
         conn: &Arc<Mutex<Connection>>,
-    ) -> Result<Option<Arc<dyn SnowflakeBackend>>, ApiError> {
-        conn.lock().await.xp_backend_arc().context(QuerySnafu)
+    ) -> Result<Option<XpStageBackend>, ApiError> {
+        let backend = conn.lock().await.xp_backend_arc().context(QuerySnafu)?;
+        Ok(backend.map(|backend| XpStageBackend::new(backend, conn.clone())))
     }
 
     async fn xp_transfer_result(
@@ -390,7 +388,7 @@ impl DatabaseDriverV1 {
                 .context(InvalidArgumentSnafu {
                     argument: "Connection handle not found",
                 })?;
-            let Some(backend) = self.xp_backend_for(&conn).await? else {
+            let Some(xp) = self.xp_backend_for(&conn).await? else {
                 let sql = render_put_sql(&local_file_name, &stage_location, &options);
                 return self
                     .stage_transfer_via_statement(operation_ctx, conn_handle, sql)
@@ -425,7 +423,7 @@ impl DatabaseDriverV1 {
             let rowset_data = upload_files_via_xp_backend(
                 &upload_data,
                 &settings.retry_policy,
-                backend.as_ref(),
+                &xp,
                 operation_ctx,
             )
             .await
@@ -463,7 +461,7 @@ impl DatabaseDriverV1 {
                 .context(InvalidArgumentSnafu {
                     argument: "Connection handle not found",
                 })?;
-            let Some(backend) = self.xp_backend_for(&conn).await? else {
+            let Some(xp) = self.xp_backend_for(&conn).await? else {
                 let sql = render_get_sql(&stage_location, &target_directory, &options);
                 return self
                     .stage_transfer_via_statement(operation_ctx, conn_handle, sql)
@@ -473,7 +471,7 @@ impl DatabaseDriverV1 {
             let _session_guard = self.lock_session_if_needed(&conn).await;
             options.check_for_xp_get()?;
             let stage = normalize_stage_location(&stage_location);
-            let src_locations = list_stage_files_via_xp_backend(&stage, backend.as_ref())
+            let src_locations = list_stage_files_via_xp_backend(&stage, &xp)
                 .await
                 .context(QueryResponseProcessSnafu)?;
             if src_locations.is_empty() {
@@ -507,7 +505,7 @@ impl DatabaseDriverV1 {
             let rowset_data = download_files_via_xp_backend(
                 download_data,
                 &settings.retry_policy,
-                backend.as_ref(),
+                &xp,
                 operation_ctx,
             )
             .await
@@ -531,7 +529,7 @@ impl DatabaseDriverV1 {
         stage_location: &str,
         options: StageTransferOptions,
     ) -> Result<UploadStreamTarget, ApiError> {
-        let Some(backend) = self.xp_backend_for(conn).await? else {
+        let Some(xp) = self.xp_backend_for(conn).await? else {
             let destination = parse_stream_destination(stage_location, StageNaming::Gs)?;
             return Ok(UploadStreamTarget::Sql(render_stream_put_sql(
                 &destination,
@@ -539,7 +537,7 @@ impl DatabaseDriverV1 {
             )));
         };
         Ok(UploadStreamTarget::Xp(XpStreamUpload {
-            backend,
+            xp,
             destination: parse_stream_destination(stage_location, StageNaming::Xp)?,
             options: options.resolve_for_xp_put()?,
         }))
@@ -581,14 +579,10 @@ impl DatabaseDriverV1 {
             put_tempdir: settings.put_tempdir,
             transfer: settings.transport.transfer.clone(),
         };
-        let rowset_data = upload_stream_via_xp_backend(
-            source,
-            single,
-            &settings.retry_policy,
-            upload.backend.as_ref(),
-        )
-        .await
-        .context(QueryResponseProcessSnafu)?;
+        let rowset_data =
+            upload_stream_via_xp_backend(source, single, &settings.retry_policy, &upload.xp)
+                .await
+                .context(QueryResponseProcessSnafu)?;
         self.xp_transfer_result(&conn, TransferDirection::Upload, rowset_data)
             .await
     }

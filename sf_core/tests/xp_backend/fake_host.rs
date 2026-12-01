@@ -36,6 +36,12 @@ pub struct HostState {
     calls: Mutex<Vec<Call>>,
     /// Body returned by `execute_query` and `get_query_result`.
     query_response: Mutex<Option<String>>,
+    /// `execute_query` bodies for SQL starting with a prefix, checked before
+    /// `query_response`.
+    query_responses_by_prefix: Mutex<Vec<(String, String)>>,
+    /// The next `execute_query` for SQL starting with a prefix fails with the
+    /// code and message.
+    query_failures_by_prefix: Mutex<Vec<(String, i32, String)>>,
     /// Body returned by `authenticate`.
     session_info: Mutex<Option<String>>,
     /// Body returned by `get_session_parameters` and `get_query_status`.
@@ -77,6 +83,23 @@ impl HostState {
 
     pub fn set_query_response(&self, body: impl Into<String>) {
         *self.query_response.lock().unwrap() = Some(body.into());
+    }
+
+    /// Body `execute_query` returns for SQL starting with `prefix`.
+    pub fn set_query_response_for(&self, prefix: impl Into<String>, body: impl Into<String>) {
+        self.query_responses_by_prefix
+            .lock()
+            .unwrap()
+            .push((prefix.into(), body.into()));
+    }
+
+    /// The next `execute_query` for SQL starting with `prefix` fails.
+    pub fn fail_next_query_for(&self, prefix: impl Into<String>, code: i32, message: &str) {
+        self.query_failures_by_prefix.lock().unwrap().push((
+            prefix.into(),
+            code,
+            message.to_string(),
+        ));
     }
 
     pub fn set_session_info(&self, body: impl Into<String>) {
@@ -316,11 +339,32 @@ unsafe extern "C" fn execute_query(
     // Same for every callback below.
     unsafe {
         let host = state(host_state);
-        host.record("execute_query", borrow_str(sql), borrow_str(params_json));
+        let sql_text = borrow_str(sql);
+        host.record("execute_query", sql_text.clone(), borrow_str(params_json));
         if let Some(code) = maybe_fail(host, error_out) {
             return code;
         }
-        let body = host.query_response.lock().unwrap().clone();
+        let failure = sql_text.as_deref().and_then(|sql| {
+            let mut failures = host.query_failures_by_prefix.lock().unwrap();
+            let index = failures
+                .iter()
+                .position(|(prefix, _, _)| sql.starts_with(prefix.as_str()))?;
+            Some(failures.remove(index))
+        });
+        if let Some((_, code, message)) = failure {
+            (*error_out).code = code;
+            (*error_out).message = host_strdup(&message);
+            return code;
+        }
+        let scripted = sql_text.and_then(|sql| {
+            host.query_responses_by_prefix
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(prefix, _)| sql.starts_with(prefix.as_str()))
+                .map(|(_, body)| body.clone())
+        });
+        let body = scripted.or_else(|| host.query_response.lock().unwrap().clone());
         serve(body, "query response", result_out, error_out)
     }
 }

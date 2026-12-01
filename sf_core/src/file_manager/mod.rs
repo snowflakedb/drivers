@@ -1015,7 +1015,7 @@ fn preprocess_file_before_upload(
 
 /// Uploads a prepared source through the registered XP backend.
 ///
-/// With `overwrite=false` the destination is looked up with `list_stage_files`
+/// With `overwrite=false` the destination is looked up through the stage lister
 /// and an existing file is skipped with a reported size of 0. Otherwise the
 /// reported size is the `padded_file_size` the backend stored.
 async fn upload_to_xp_backend_or_skip(
@@ -1038,7 +1038,8 @@ async fn upload_to_xp_backend_or_skip(
             ))
             .context(XpBackendTransferSnafu);
         }
-        let listing = backend
+        let lister = tx.lister.context(XpBackendMissingSnafu)?;
+        let listing = lister
             .list_stage_files(&destination, true)
             .await
             .context(XpBackendTransferSnafu)?;
@@ -1072,17 +1073,17 @@ async fn upload_to_xp_backend_or_skip(
     ))
 }
 
-/// Lists the files under `stage_location` through `backend`, prefix match. Each
+/// Lists the files under `stage_location` through `lister`, prefix match. Each
 /// name is a full stage path in the form of `stage_location`.
-pub async fn list_xp_backend_stage_files(
-    backend: &dyn crate::xp_backend::SnowflakeBackend,
+pub(crate) async fn list_xp_backend_stage_files(
+    lister: &dyn crate::xp_backend::StageLister,
     stage_location: &str,
 ) -> Result<Vec<String>, FileManagerError> {
     #[derive(serde::Deserialize)]
     struct StageFile {
         name: String,
     }
-    let listing = backend
+    let listing = lister
         .list_stage_files(stage_location, false)
         .await
         .context(XpBackendTransferSnafu)?;

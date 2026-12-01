@@ -193,6 +193,7 @@ snafu = "0.8.7"
 error_trace = { path = "../error_trace" }
 sf_params_spec = { path = "../sf_params_spec" }
 glob = "0.3.3"
+regex = "1.11"
 
 # CRL and TLS dependencies
 rustls = { version = "0.23.20", features = ["aws_lc_rs"] }
@@ -408,6 +409,10 @@ path = "tests/xp_backend_mode_xp_unregistered.rs"
 [[test]]
 name = "xp_backend_mode_xp_stage_download"
 path = "tests/xp_backend_mode_xp_stage_download.rs"
+
+[[test]]
+name = "xp_backend_mode_xp_ls_listing"
+path = "tests/xp_backend_mode_xp_ls_listing.rs"
 
 [[test]]
 name = "e2e_tests"

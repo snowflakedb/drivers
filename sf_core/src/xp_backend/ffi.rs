@@ -1193,6 +1193,10 @@ impl SnowflakeBackend for CBackendAdapter {
         guard(OP, || require_payload(payload, OP))
     }
 
+    fn has_stage_listing(&self) -> bool {
+        self.list_stage_files.is_some()
+    }
+
     async fn download_query_chunk(
         &self,
         url: &str,
@@ -1758,6 +1762,27 @@ mod tests {
 
         assert_eq!(err.code, error_codes::UNSUPPORTED);
         assert!(err.message.contains("download_query_chunk"));
+    }
+
+    unsafe extern "C" fn unreachable_listing(
+        _ctx: *mut c_void,
+        _stage_location: *const c_char,
+        _is_exact_match: i32,
+        _result_out: *mut *mut c_char,
+        _error_out: *mut SfCoreFfiError,
+    ) -> i32 {
+        unreachable!("has_stage_listing must not call the host")
+    }
+
+    #[test]
+    fn has_stage_listing_reports_whether_the_callback_is_set() {
+        let mut callbacks = minimal_callbacks();
+        let without = CBackendAdapter::new(&callbacks).expect("callbacks should be valid");
+        assert!(!without.has_stage_listing());
+
+        callbacks.list_stage_files = Some(unreachable_listing);
+        let with = CBackendAdapter::new(&callbacks).expect("callbacks should be valid");
+        assert!(with.has_stage_listing());
     }
 
     #[test]

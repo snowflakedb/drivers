@@ -892,6 +892,9 @@ pub struct TransferCtx<'a> {
     /// The registered XP backend. Set for [`LocationType::XpBackend`] stages and
     /// `None` for every cloud transfer.
     pub(crate) backend: Option<&'a dyn crate::xp_backend::SnowflakeBackend>,
+    /// Lists stage files for [`LocationType::XpBackend`] transfers. Set
+    /// together with `backend`.
+    pub(crate) lister: Option<&'a dyn crate::xp_backend::StageLister>,
 }
 
 impl<'a> TransferCtx<'a> {
@@ -918,13 +921,20 @@ impl<'a> TransferCtx<'a> {
             s3_client_cache: None,
             http_client_cache: None,
             backend: None,
+            lister: None,
         }
     }
 
-    /// Joins the registered XP backend for [`LocationType::XpBackend`] transfers.
-    pub(crate) fn with_backend(self, backend: &'a dyn crate::xp_backend::SnowflakeBackend) -> Self {
+    /// Joins the registered XP backend and its stage lister for
+    /// [`LocationType::XpBackend`] transfers.
+    pub(crate) fn with_xp_backend(
+        self,
+        backend: &'a dyn crate::xp_backend::SnowflakeBackend,
+        lister: &'a dyn crate::xp_backend::StageLister,
+    ) -> Self {
         Self {
             backend: Some(backend),
+            lister: Some(lister),
             ..self
         }
     }

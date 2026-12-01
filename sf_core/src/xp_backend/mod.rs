@@ -24,6 +24,7 @@ mod connection_settings;
 pub mod ffi;
 pub(crate) mod registry;
 mod response_compat;
+pub(crate) mod stage_listing;
 pub(crate) use connection_settings::seed_settings_for_host_backend;
 pub(crate) use registry::XpSlot;
 pub(crate) use response_compat::deserialize_lenient_i64;
@@ -202,6 +203,12 @@ pub trait SnowflakeBackend: Send + Sync {
         Err(BackendError::unsupported("list_stage_files"))
     }
 
+    /// Whether the host serves `list_stage_files`. Without it, XP-mode PUT and
+    /// GET list the stage with `ls` through `execute_query`.
+    fn has_stage_listing(&self) -> bool {
+        false
+    }
+
     async fn download_query_chunk(
         &self,
         _url: &str,
@@ -209,6 +216,17 @@ pub trait SnowflakeBackend: Send + Sync {
     ) -> BackendResult<Vec<u8>> {
         Err(BackendError::unsupported("download_query_chunk"))
     }
+}
+
+/// Lists the files XP-mode PUT and GET act on, in the JSON form
+/// [`SnowflakeBackend::list_stage_files`] returns.
+#[async_trait]
+pub(crate) trait StageLister: Send + Sync {
+    async fn list_stage_files(
+        &self,
+        stage_location: &str,
+        is_exact_match: bool,
+    ) -> BackendResult<String>;
 }
 
 #[cfg(test)]

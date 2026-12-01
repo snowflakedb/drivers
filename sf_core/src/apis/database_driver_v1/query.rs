@@ -2,6 +2,7 @@ use super::ColumnMetadata;
 use super::connection::{Connection, RefreshContext};
 use super::error::{ApiError, QueryResponseProcessSnafu};
 use super::global_state::{PutGetResultsetFlavor, WrapperPresets};
+use super::xp_stage_listing::XpStageBackend;
 use crate::apis::operation_ctx::OperationCtx;
 use crate::arrow_utils::ArrowUtilsError;
 use crate::arrow_utils::{boxed_arrow_reader, create_schema};
@@ -267,42 +268,42 @@ pub(super) async fn build_and_upload_stream(
     Ok(RowsetData::Upload(vec![result]))
 }
 
-/// Uploads the files matched by `upload_data` through `backend`.
+/// Uploads the files matched by `upload_data` through `xp`.
 pub(super) async fn upload_files_via_xp_backend(
     upload_data: &file_manager::UploadData,
     retry_policy: &RetryPolicy,
-    backend: &dyn crate::xp_backend::SnowflakeBackend,
+    xp: &XpStageBackend,
     operation_ctx: Option<&OperationCtx>,
 ) -> Result<RowsetData, QueryResponseProcessingError> {
     let transfer_ctx =
         file_manager::TransferCtx::new(None, operation_ctx.map(OperationCtx::cleanup_scope))
-            .with_backend(backend);
+            .with_xp_backend(xp.backend(), xp);
     let results = upload_files(upload_data, retry_policy, transfer_ctx)
         .await
         .context(FileUploadSnafu)?;
     Ok(RowsetData::Upload(results))
 }
 
-/// Lists the files under `stage_location` through `backend`.
+/// Lists the files under `stage_location` through `xp`.
 pub(super) async fn list_stage_files_via_xp_backend(
     stage_location: &str,
-    backend: &dyn crate::xp_backend::SnowflakeBackend,
+    xp: &XpStageBackend,
 ) -> Result<Vec<String>, QueryResponseProcessingError> {
-    file_manager::list_xp_backend_stage_files(backend, stage_location)
+    file_manager::list_xp_backend_stage_files(xp, stage_location)
         .await
         .context(FileDownloadSnafu)
 }
 
-/// Downloads the files named by `download_data` through `backend`.
+/// Downloads the files named by `download_data` through `xp`.
 pub(super) async fn download_files_via_xp_backend(
     download_data: file_manager::DownloadData,
     retry_policy: &RetryPolicy,
-    backend: &dyn crate::xp_backend::SnowflakeBackend,
+    xp: &XpStageBackend,
     operation_ctx: Option<&OperationCtx>,
 ) -> Result<RowsetData, QueryResponseProcessingError> {
     let transfer_ctx =
         file_manager::TransferCtx::new(None, operation_ctx.map(OperationCtx::cleanup_scope))
-            .with_backend(backend);
+            .with_xp_backend(xp.backend(), xp);
     let results = download_files(download_data, retry_policy, transfer_ctx)
         .await
         .context(FileDownloadSnafu)?;
@@ -320,14 +321,14 @@ pub(super) async fn open_download_stream_via_xp_backend(
         .context(FileDownloadSnafu)
 }
 
-/// Uploads one in-memory or spooled `source` through `backend`.
+/// Uploads one in-memory or spooled `source` through `xp`.
 pub(super) async fn upload_stream_via_xp_backend(
     source: ByteSource,
     single: SingleUploadData,
     retry_policy: &RetryPolicy,
-    backend: &dyn crate::xp_backend::SnowflakeBackend,
+    xp: &XpStageBackend,
 ) -> Result<RowsetData, QueryResponseProcessingError> {
-    let transfer_ctx = file_manager::TransferCtx::default().with_backend(backend);
+    let transfer_ctx = file_manager::TransferCtx::default().with_xp_backend(xp.backend(), xp);
     let result = upload_prepared_source(source, single, retry_policy, transfer_ctx)
         .await
         .context(FileUploadSnafu)?;
