@@ -281,11 +281,20 @@ jobs:
             Pop-Location
           }
 
+      # The generated CTest files hold absolute paths under this job's
+      # workspace. This step records the workspace path so that a test job
+      # whose workspace is on another drive can rewrite them.
+      - name: Record build workspace
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: $env:GITHUB_WORKSPACE.Replace('\', '/') | Set-Content -NoNewline -Path odbc_tests/cmake-build/build-workspace.txt
+
       - name: Upload C++ test harness artifact
         uses: actions/upload-artifact@v7
         with:
           name: odbc-tests-cpp-${{ matrix.vcpkg_triplet }}
           path: |
+            odbc_tests/cmake-build/build-workspace.txt
             odbc_tests/cmake-build/**/*.exe
             odbc_tests/cmake-build/**/*.dll
             odbc_tests/cmake-build/**/*.cmake
@@ -368,6 +377,27 @@ jobs:
         with:
           name: odbc-tests-cpp-${{ matrix.vcpkg_triplet }}
           path: odbc_tests/cmake-build
+
+      # Windows runners put the workspace on C: or D: today. When this job's drive
+      # differs from the build job's, the CTest files point at the build job's
+      # paths, so they are rewritten to this job's workspace.
+      - name: Relocate C++ test harness (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $built = Get-Content -Raw -Path odbc_tests/cmake-build/build-workspace.txt
+          $here = $env:GITHUB_WORKSPACE.Replace('\', '/')
+          if ($built -eq $here) { exit 0 }
+          Write-Output "Relocating the C++ test harness from $built to $here"
+          $pairs = @(@($built, $here), @($built.Replace('/', '\'), $here.Replace('/', '\')))
+          $files = Get-ChildItem -Path odbc_tests/cmake-build -Recurse -File -Include *.cmake, CMakeCache.txt, DartConfiguration.tcl
+          foreach ($file in $files) {
+            $text = [System.IO.File]::ReadAllText($file.FullName)
+            $new = $text
+            foreach ($p in $pairs) { $new = $new.Replace($p[0], $p[1]) }
+            if ($new -ne $text) { [System.IO.File]::WriteAllText($file.FullName, $new) }
+          }
 
       - name: Restore test dependencies cache
         id: test-deps-cache

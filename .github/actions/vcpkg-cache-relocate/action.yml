@@ -1,0 +1,45 @@
+name: Relocate a restored vcpkg cache to C:\vcpkg
+description: >
+  actions/cache stores C:\vcpkg\installed\<triplet> relative to the saving
+  runner's workspace (C:\a\<repo>\<repo> today), so a hit on a runner whose
+  workspace is on D: lands in D:\vcpkg. This copies it to C:\vcpkg. Output
+  `ok` is "true" when C:\vcpkg\installed\<triplet>\lib exists afterwards, and
+  "false" when the hit restored no usable files, so the caller installs.
+
+inputs:
+  triplet:
+    description: "vcpkg triplet, for example arm64-windows-static-md"
+    required: true
+  cache-key:
+    description: "Key of the restored cache entry, named in the warning when the entry is unusable"
+    required: true
+
+outputs:
+  ok:
+    description: '"true" when C:\vcpkg\installed\<triplet>\lib exists'
+    value: ${{ steps.relocate.outputs.ok }}
+
+runs:
+  using: composite
+  steps:
+    - name: Copy restored vcpkg files to C:\vcpkg
+      id: relocate
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $want = "C:\vcpkg\installed\${{ inputs.triplet }}"
+        if (Test-Path "$want\lib") { echo "ok=true" >> $env:GITHUB_OUTPUT; exit 0 }
+        $drive = Split-Path -Qualifier $env:GITHUB_WORKSPACE
+        $landed = "$drive\vcpkg\installed\${{ inputs.triplet }}"
+        if (-not (Test-Path "$landed\lib")) {
+          Write-Output "::warning::vcpkg cache hit, but neither $want nor $landed has a lib directory; installing instead. actions/cache does not replace an entry after a hit, so every run reinstalls until the entry is deleted: gh cache delete ${{ inputs.cache-key }}"
+          echo "ok=false" >> $env:GITHUB_OUTPUT
+          exit 0
+        }
+        Write-Output "Cache restored to $landed; copying to $want"
+        if (Test-Path $want) { Remove-Item -Recurse -Force $want }
+        New-Item -ItemType Directory -Force -Path (Split-Path $want) | Out-Null
+        # Move-Item cannot move a directory to another volume.
+        Copy-Item -Recurse -Path $landed -Destination $want
+        Remove-Item -Recurse -Force $landed
+        echo "ok=true" >> $env:GITHUB_OUTPUT

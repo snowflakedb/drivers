@@ -20,6 +20,7 @@ on:
       - '.github/workflows/_build-python-wheels.yml'
       - '.github/actions/setup-msvc/**'
       - '.github/actions/setup-windows-openssl/**'
+      - '.github/actions/vcpkg-cache-relocate/**'
       - '.github/actions/cargo-cache/**'
       - 'ci/test_matrix/**'
   workflow_dispatch:
