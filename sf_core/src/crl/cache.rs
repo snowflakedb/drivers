@@ -38,6 +38,8 @@ const PROBE_PREFIX: &str = ".crl-probe-";
 /// every 30 minutes, so a one-hour floor still reaps orphans promptly relative
 /// to their (unbounded) lifetime while never threatening a live writer.
 const ORPHAN_AGE_THRESHOLD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const MIN_REFRESH_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_REFRESH_DELAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone)]
 pub struct CachedCrl {
@@ -401,6 +403,20 @@ impl CrlCache {
         }
     }
 
+    fn next_refresh_delay(entry: &CachedCrl, now: DateTime<Utc>) -> Option<std::time::Duration> {
+        let remaining = (entry.expires_at - now).to_std().ok()?;
+        if remaining <= MIN_REFRESH_RETRY {
+            return None;
+        }
+        let delay = Self::compute_half_life_duration(entry, now)?;
+        let delay = if delay.is_zero() {
+            remaining / 2
+        } else {
+            delay
+        };
+        Some(delay.clamp(MIN_REFRESH_RETRY, MAX_REFRESH_DELAY))
+    }
+
     #[cfg(test)]
     pub(crate) fn test_put_outcome(
         &self,
@@ -426,7 +442,7 @@ impl CrlCache {
         url: &str,
     ) {
         if let Ok(Some(entry)) = self.get_from_memory_cache(url).await
-            && let Some(dur) = Self::compute_half_life_duration(&entry, Utc::now())
+            && let Some(dur) = Self::next_refresh_delay(&entry, Utc::now())
         {
             if let Some(old) = keys.remove(url) {
                 let _ = dq.remove(&old);
@@ -525,7 +541,7 @@ impl CrlCache {
                         && let Ok(cache) = memory.lock()
                     {
                         for (url, entry) in cache.iter() {
-                            if let Some(dur) = Self::compute_half_life_duration(entry, Utc::now()) {
+                            if let Some(dur) = Self::next_refresh_delay(entry, Utc::now()) {
                                 let key = dq.insert(url.clone(), dur);
                                 keys.insert(url.clone(), key);
                             }
@@ -1022,12 +1038,18 @@ impl CrlCache {
         if let Some(memory) = &self.memory_cache
             && let Ok(mut cache) = memory.lock()
         {
-            if let Some(prev) = cache.get(&cached_crl.url)
-                && !self.should_replace_cached_crl(prev, &cached_crl)
-            {
-                return Ok(());
+            match cache.get_mut(&cached_crl.url) {
+                Some(prev) if prev.crl == cached_crl.crl => {
+                    prev.download_time = prev.download_time.max(cached_crl.download_time);
+                    prev.expires_at = prev.expires_at.max(cached_crl.expires_at);
+                }
+                Some(prev) if !self.should_replace_cached_crl(prev, &cached_crl) => {
+                    return Ok(());
+                }
+                _ => {
+                    cache.insert(url_key.clone(), cached_crl);
+                }
             }
-            cache.insert(url_key.clone(), cached_crl);
         }
         let tx = {
             let guard = self.scheduler_tx.lock_recover();
@@ -1659,7 +1681,7 @@ mod tests {
         let future = Utc::now() + chrono::Duration::hours(1);
 
         let high = CachedCrl {
-            crl: vec![],
+            crl: vec![1],
             download_time: Utc::now(),
             url: url.clone(),
             expires_at: future,
@@ -1714,6 +1736,67 @@ mod tests {
         assert_eq!(got.crl_number, Some(20));
     }
 
+    #[tokio::test]
+    async fn should_advance_download_time_when_the_same_crl_is_put_again() {
+        let signed_der = crl_fixture(CrlBytes::Signed {
+            revoked_serials: vec![],
+        })
+        .await
+        .crl_der;
+        let cache = CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache");
+        let now = Utc::now();
+        let crl = |url: &str, crl_number, bytes: &[u8], download_time| CachedCrl {
+            crl: bytes.to_vec(),
+            download_time,
+            url: url.to_string(),
+            expires_at: now + chrono::Duration::days(7),
+            crl_number,
+        };
+        let cached = |url: &str| cache.get_cached(url).expect("ok").expect("present");
+        let downloaded = |url: &str| cached(url).download_time;
+        let earlier = now - chrono::Duration::hours(10);
+
+        let numbered = "http://example/numbered.crl";
+        cache.put(crl(numbered, Some(20), b"a", earlier)).unwrap();
+        cache
+            .put(crl(
+                numbered,
+                Some(19),
+                b"b",
+                now - chrono::Duration::hours(1),
+            ))
+            .unwrap();
+        assert_eq!(downloaded(numbered), earlier);
+        cache.put(crl(numbered, Some(20), b"a", now)).unwrap();
+        assert_eq!(downloaded(numbered), now);
+        cache
+            .put(crl(
+                numbered,
+                Some(20),
+                b"c",
+                now + chrono::Duration::hours(1),
+            ))
+            .unwrap();
+        assert_eq!(downloaded(numbered), now);
+        assert_eq!(cached(numbered).crl, b"a");
+
+        let unnumbered = "http://example/unnumbered.crl";
+        cache
+            .put(crl(unnumbered, None, &signed_der, earlier))
+            .unwrap();
+        cache
+            .put(CachedCrl {
+                expires_at: now + chrono::Duration::days(8),
+                ..crl(unnumbered, None, &signed_der, now)
+            })
+            .unwrap();
+        assert_eq!(downloaded(unnumbered), now);
+        assert_eq!(
+            cached(unnumbered).expires_at,
+            now + chrono::Duration::days(8)
+        );
+    }
+
     #[test]
     fn half_life_helpers_work_before_and_after_threshold() {
         let now = Utc::now();
@@ -1749,6 +1832,95 @@ mod tests {
             CrlCache::compute_half_life_duration(&entry, now + chrono::Duration::seconds(1)),
             Some(std::time::Duration::from_secs(0))
         );
+    }
+
+    #[test]
+    fn should_bound_the_next_refresh_delay() {
+        use chrono::Duration as Age;
+        use std::time::Duration;
+
+        let now = Utc::now();
+        let delay = |downloaded_ago: Age, expires_in: Age| {
+            CrlCache::next_refresh_delay(
+                &CachedCrl {
+                    crl: vec![],
+                    download_time: now - downloaded_ago,
+                    url: "http://example/crl".to_string(),
+                    expires_at: now + expires_in,
+                    crl_number: Some(1),
+                },
+                now,
+            )
+        };
+
+        assert_eq!(
+            delay(Age::hours(1), Age::hours(3)),
+            Some(Duration::from_secs(3600))
+        );
+        assert_eq!(
+            delay(Age::hours(3), Age::hours(1)),
+            Some(Duration::from_secs(1800))
+        );
+        assert_eq!(
+            delay(Age::hours(3), Age::seconds(90)),
+            Some(MIN_REFRESH_RETRY)
+        );
+        assert_eq!(delay(Age::hours(3), Age::seconds(60)), None);
+        assert_eq!(
+            delay(Age::zero(), Age::seconds(90)),
+            Some(MIN_REFRESH_RETRY)
+        );
+        assert_eq!(delay(Age::zero(), Age::seconds(60)), None);
+        assert_eq!(delay(Age::hours(3), Age::hours(-1)), None);
+        assert_eq!(delay(Age::zero(), Age::days(3650)), Some(MAX_REFRESH_DELAY));
+    }
+
+    #[tokio::test]
+    async fn should_back_off_when_a_refresh_leaves_the_entry_unchanged() {
+        use std::time::Duration;
+
+        let cache = CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache");
+        let now = Utc::now();
+        let mut dq = tokio_util::time::DelayQueue::new();
+        let mut keys = HashMap::new();
+        let tolerance = Duration::from_secs(5);
+
+        for (url, expires_in, expected) in [
+            (
+                "http://example/hours.crl",
+                chrono::Duration::hours(4),
+                Duration::from_secs(2 * 60 * 60),
+            ),
+            (
+                "http://example/seconds.crl",
+                chrono::Duration::seconds(90),
+                MIN_REFRESH_RETRY,
+            ),
+        ] {
+            cache
+                .put(CachedCrl {
+                    crl: vec![],
+                    download_time: now - chrono::Duration::hours(20),
+                    url: url.to_string(),
+                    expires_at: now + expires_in,
+                    crl_number: Some(1),
+                })
+                .expect("put");
+            let before = tokio::time::Instant::now();
+
+            cache.reschedule_url(&mut dq, &mut keys, url).await;
+
+            let key = keys
+                .get(url)
+                .expect("reschedule_url should schedule the entry");
+            let delay = dq.deadline(key) - before;
+            assert!(
+                delay >= MIN_REFRESH_RETRY
+                    && delay + tolerance >= expected
+                    && delay <= expected + tolerance,
+                "{url}: expected about {expected:?}, scheduled after {delay:?}"
+            );
+        }
     }
 
     #[test]
