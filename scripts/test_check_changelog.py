@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts" / "check_changelog.py"
+INTERNAL_REPO = "snowflake-eng" + "/drivers"
 UPCOMING = "# Changelog\n\n## Upcoming Release\n\nIn-progress notes are files under `changelog/unreleased/`.\n"
 
 
@@ -35,7 +36,7 @@ def _fragment(*, bd_line: str | None = None, category: str = "breaking") -> str:
     header = [f"category: {category}"]
     if bd_line is not None:
         header.append(bd_line)
-    return "---\n" + "\n".join(header) + "\n---\n\n- Changed X. (snowflakedb/drivers#1)\n"
+    return "---\n" + "\n".join(header) + f"\n---\n\n- Changed X. ({INTERNAL_REPO}#1)\n"
 
 
 def _entry(status: str) -> str:
@@ -144,7 +145,7 @@ class ValidateBdCitationsTests(unittest.TestCase):
         )
         self._write(
             "dotnet/CHANGELOG.md",
-            UPCOMING + "\n## v1.0.0\n\nBreaking changes:\n\n- Changed X. (snowflakedb/drivers#1)\n",
+            UPCOMING + f"\n## v1.0.0\n\nBreaking changes:\n\n- Changed X. ({INTERNAL_REPO}#1)\n",
         )
 
         self.assertEqual(self._errors(), [])
@@ -223,7 +224,7 @@ class ValidateBdCitationsTests(unittest.TestCase):
 
         self.assertEqual(
             (self.root / "dotnet" / "CHANGELOG.md").read_text(encoding="utf-8"),
-            UPCOMING + "\n## v1.0.0\n\nBreaking changes:\n\n- Changed X. (snowflakedb/drivers#1)\n",
+            UPCOMING + f"\n## v1.0.0\n\nBreaking changes:\n\n- Changed X. ({INTERNAL_REPO}#1)\n",
         )
 
 
@@ -243,7 +244,7 @@ class CheckBulletLinksTests(unittest.TestCase):
         return findings.errors, findings.warnings
 
     def test_well_formed_bullet_passes_in_every_mode(self) -> None:
-        text = _bugfix("- Fixed X. (snowflakedb/drivers#7)")
+        text = _bugfix(f"- Fixed X. ({INTERNAL_REPO}#7)")
         for pr_number, strict in ((None, False), (None, True), (7, False)):
             with self.subTest(pr_number=pr_number, strict=strict):
                 self.assertEqual(self._check(text, pr_number=pr_number, strict=strict), ([], []))
@@ -251,11 +252,11 @@ class CheckBulletLinksTests(unittest.TestCase):
     def test_missing_link_warns_locally(self) -> None:
         self.assertEqual(
             self._check(_bugfix("- Fixed X.")),
-            ([], ["c/changelog/unreleased/x.md:5: bullet has no (snowflakedb/drivers#N) link at the end; CI rejects it"]),
+            ([], [f"c/changelog/unreleased/x.md:5: bullet has no ({INTERNAL_REPO}#N) link at the end; CI rejects it"]),
         )
 
     def test_tbd_warns_locally_and_fails_when_strict(self) -> None:
-        text = _bugfix("- Fixed X. (snowflakedb/drivers#TBD)")
+        text = _bugfix(f"- Fixed X. ({INTERNAL_REPO}#TBD)")
         message = "c/changelog/unreleased/x.md:5: bullet cites #TBD instead of a pull request number"
 
         self.assertEqual(self._check(text), ([], [f"{message}; CI rejects it"]))
@@ -268,7 +269,7 @@ class CheckBulletLinksTests(unittest.TestCase):
             (
                 [
                     "c/changelog/unreleased/x.md:5: cites snowflakedb/drivers#7; cite "
-                    "snowflakedb/drivers#N, the pull request number in this repository"
+                    f"{INTERNAL_REPO}#N, the pull request number in this repository"
                 ],
                 [],
             ),
@@ -276,32 +277,32 @@ class CheckBulletLinksTests(unittest.TestCase):
 
     def test_text_after_the_link_is_an_error(self) -> None:
         self.assertEqual(
-            self._check(_bugfix("- Fixed X (snowflakedb/drivers#7).")),
-            (["c/changelog/unreleased/x.md:5: bullet must end with its (snowflakedb/drivers#N) link"], []),
+            self._check(_bugfix(f"- Fixed X ({INTERNAL_REPO}#7).")),
+            ([f"c/changelog/unreleased/x.md:5: bullet must end with its ({INTERNAL_REPO}#N) link"], []),
         )
 
     def test_added_fragment_must_cite_this_pull_request(self) -> None:
-        text = _bugfix("- Fixed X. (snowflakedb/drivers#7)")
+        text = _bugfix(f"- Fixed X. ({INTERNAL_REPO}#7)")
 
         self.assertEqual(
             self._check(text, pr_number=8),
-            (["c/changelog/unreleased/x.md:5: cites snowflakedb/drivers#7, but this pull request is #8"], []),
+            ([f"c/changelog/unreleased/x.md:5: cites {INTERNAL_REPO}#7, but this pull request is #8"], []),
         )
         self.assertEqual(self._check(text, added=False, pr_number=8), ([], []))
 
     def test_link_on_a_wrapped_line_counts_but_not_on_a_sub_bullet(self) -> None:
-        wrapped = _bugfix("- Fixed X when the session", "  expires. (snowflakedb/drivers#7)")
-        sub_bullet = _bugfix("- Fixed X:", "  - in Y. (snowflakedb/drivers#7)")
+        wrapped = _bugfix("- Fixed X when the session", f"  expires. ({INTERNAL_REPO}#7)")
+        sub_bullet = _bugfix("- Fixed X:", f"  - in Y. ({INTERNAL_REPO}#7)")
 
         self.assertEqual(self._check(wrapped, strict=True), ([], []))
         self.assertEqual(
             self._check(sub_bullet, strict=True),
-            (["c/changelog/unreleased/x.md:5: bullet has no (snowflakedb/drivers#N) link at the end"], []),
+            ([f"c/changelog/unreleased/x.md:5: bullet has no ({INTERNAL_REPO}#N) link at the end"], []),
         )
 
     def test_bullet_without_a_past_tense_verb_only_warns(self) -> None:
         self.assertEqual(
-            self._check(_bugfix("- `Execute` now retries. (snowflakedb/drivers#7)"), strict=True),
+            self._check(_bugfix(f"- `Execute` now retries. ({INTERNAL_REPO}#7)"), strict=True),
             (
                 [],
                 [
@@ -313,7 +314,7 @@ class CheckBulletLinksTests(unittest.TestCase):
         for verb in ("Bumped", "Kept", "Built", "Rewrote"):
             with self.subTest(verb=verb):
                 self.assertEqual(
-                    self._check(_bugfix(f"- {verb} X. (snowflakedb/drivers#7)")), ([], [])
+                    self._check(_bugfix(f"- {verb} X. ({INTERNAL_REPO}#7)")), ([], [])
                 )
 
 
@@ -333,7 +334,7 @@ class ValidatePrLinksTests(unittest.TestCase):
         self.addCleanup(env_patch.stop)
         self._git("init", "-q", "-b", "main")
         self._write("python/changelog/unreleased/old.md", _bugfix("- Fixed old. (snowflakedb/drivers#1)"))
-        self._write("python/changelog/unreleased/edited.md", _bugfix("- Fixed edited. (snowflakedb/drivers#2)"))
+        self._write("python/changelog/unreleased/edited.md", _bugfix(f"- Fixed edited. ({INTERNAL_REPO}#2)"))
         self._git("add", "-A")
         self._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
 
@@ -346,10 +347,10 @@ class ValidatePrLinksTests(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def test_checks_only_added_and_modified_fragments(self) -> None:
-        self._write("python/changelog/unreleased/new.md", _bugfix("- Fixed new. (snowflakedb/drivers#5)"))
+        self._write("python/changelog/unreleased/new.md", _bugfix(f"- Fixed new. ({INTERNAL_REPO}#5)"))
         self._write(
             "python/changelog/unreleased/edited.md",
-            _bugfix("- Fixed edited wording. (snowflakedb/drivers#2)", "- Fixed more."),
+            _bugfix(f"- Fixed edited wording. ({INTERNAL_REPO}#2)", "- Fixed more."),
         )
 
         findings = self.mod.validate_pr_links(self.root, "main", pr_number=6, strict=False)
@@ -357,8 +358,8 @@ class ValidatePrLinksTests(unittest.TestCase):
         self.assertEqual(
             sorted(findings.errors),
             [
-                "python/changelog/unreleased/edited.md:6: bullet has no (snowflakedb/drivers#N) link at the end",
-                "python/changelog/unreleased/new.md:5: cites snowflakedb/drivers#5, but this pull request is #6",
+                f"python/changelog/unreleased/edited.md:6: bullet has no ({INTERNAL_REPO}#N) link at the end",
+                f"python/changelog/unreleased/new.md:5: cites {INTERNAL_REPO}#5, but this pull request is #6",
             ],
         )
         self.assertEqual(findings.warnings, [])

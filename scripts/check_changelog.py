@@ -910,8 +910,12 @@ def validate_against_base(root: Path, base: str) -> list[str]:
     return errors
 
 
-_PR_LINK_END_RE = re.compile(r"\(snowflakedb/drivers#(?P<number>\d+)\)\s*$")
-_PR_LINK_RE = re.compile(r"\(snowflakedb/drivers#\d+\)")
+# The org is joined at runtime: the public mirror rewrites the literal
+# `snowflakedb/drivers` to `snowflakedb/drivers`, which would make the internal
+# and public link patterns identical.
+_INTERNAL_REPO = "snowflake-eng" + "/drivers"
+_PR_LINK_END_RE = re.compile(rf"\({re.escape(_INTERNAL_REPO)}#(?P<number>\d+)\)\s*$")
+_PR_LINK_RE = re.compile(rf"\({re.escape(_INTERNAL_REPO)}#\d+\)")
 _PUBLIC_LINK_RE = re.compile(r"snowflakedb/drivers#\d+")
 _TBD_LINK_RE = re.compile(r"#TBD\b", re.I)
 _IRREGULAR_PAST_TENSE: frozenset[str] = frozenset(
@@ -980,19 +984,19 @@ def check_bullet_links(
         public = _PUBLIC_LINK_RE.search(bullet)
         if public is not None:
             errors.append(
-                f"{where}: cites {public.group()}; cite snowflakedb/drivers#N, "
+                f"{where}: cites {public.group()}; cite {_INTERNAL_REPO}#N, "
                 "the pull request number in this repository"
             )
             continue
         match = _PR_LINK_END_RE.search(bullet)
         if match is None:
             if _PR_LINK_RE.search(bullet):
-                errors.append(f"{where}: bullet must end with its (snowflakedb/drivers#N) link")
+                errors.append(f"{where}: bullet must end with its ({_INTERNAL_REPO}#N) link")
                 continue
             reason = (
                 "cites #TBD instead of a pull request number"
                 if _TBD_LINK_RE.search(bullet)
-                else "has no (snowflakedb/drivers#N) link at the end"
+                else f"has no ({_INTERNAL_REPO}#N) link at the end"
             )
             if strict:
                 errors.append(f"{where}: bullet {reason}")
@@ -1002,7 +1006,7 @@ def check_bullet_links(
         cited = int(match.group("number"))
         if added and pr_number is not None and cited != pr_number:
             errors.append(
-                f"{where}: cites snowflakedb/drivers#{cited}, "
+                f"{where}: cites {_INTERNAL_REPO}#{cited}, "
                 f"but this pull request is #{pr_number}"
             )
     return LinkFindings(errors, warnings)
