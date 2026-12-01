@@ -1,15 +1,17 @@
 #[cfg(feature = "native-arrow")]
 mod arrow;
 
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use futures::FutureExt;
 use proto_utils::{CancellableTransport, ProtoError, Transport};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes};
-use pyo3_async_runtimes::tokio::future_into_py;
+use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use sf_core::apis::database_driver_v1::{DriverProviders, WrapperPresets};
 use sf_core::config::rest_parameters::BrowserOpenFn;
+use sf_core::config::toml_loader::FilePermissionCheck;
 use sf_core::handle_manager::Handle;
 use sf_core::logging::{CallbackLayer, LogManager, LoggingConfig, NormalizedEvent};
 use sf_core::perf_timing;
@@ -27,8 +29,18 @@ pub(crate) fn initialized_bridge() -> Option<&'static Bridge> {
     BRIDGE.get()
 }
 
+pub(crate) fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    std::panic::catch_unwind(get_runtime)
+        .map_err(|_| "failed to build the tokio runtime".to_owned())
+}
+
+fn bridge_log_guard() -> Option<tracing::dispatcher::DefaultGuard> {
+    BRIDGE
+        .get()
+        .map(|bridge| tracing::dispatcher::set_default(&bridge.dispatch))
+}
+
 pub(crate) struct Bridge {
-    pub(crate) runtime: tokio::runtime::Runtime,
     pub(crate) transport: RustTransport,
     pub(crate) dispatch: tracing::dispatcher::Dispatch,
 }
@@ -46,10 +58,6 @@ impl Bridge {
             ..Default::default()
         };
         Self {
-            runtime: tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("Failed to create tokio runtime"),
             transport: RustTransport::new_with(providers),
             dispatch,
         }
@@ -85,10 +93,10 @@ fn python_log_callback(logger_callback: &Py<PyAny>, event: NormalizedEvent) {
     .inspect_err(|_| eprintln!("python log callback panicked"));
 }
 
-/// Initialize the core state: logging, tokio runtime, and transport.
+/// Initialize the core state: logging and transport.
 ///
-/// Called by the Python connector at import time, before any API call.
-/// Must be called before any other function.
+/// Called by the Python connector at import time, before any proto call. Starts
+/// no threads: the tokio runtime is built by the first call that needs it.
 ///
 /// Returns `(status, troubleshooting_enabled)` where:
 /// - `status`: `0` = success, non-zero = failure
@@ -102,8 +110,6 @@ fn init(_py: Python, logger_callback: Py<PyAny>) -> (u32, bool) {
     // Detail stays on stderr via expect messages; Python raises from the status.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let bridge = BRIDGE.get_or_init(|| Bridge::new(logger_callback));
-        // Register Bridge's runtime with pyo3-async-runtimes, otherwise it lazily builds a pool
-        let _ = pyo3_async_runtimes::tokio::init_with_runtime(&bridge.runtime);
         (0, bridge.transport.is_troubleshooting())
     }))
     .unwrap_or_else(|_| {
@@ -168,10 +174,11 @@ fn call_proto<'py>(
                 return (2, b"init was not called".to_vec());
             };
             let _logging_guard = tracing::dispatcher::set_default(&bridge.dispatch);
-            match bridge
-                .runtime
-                .block_on(bridge.transport.handle_message(&api, &method, request))
-            {
+            let runtime = match runtime() {
+                Ok(runtime) => runtime,
+                Err(e) => return (2, e.into_bytes()),
+            };
+            match runtime.block_on(bridge.transport.handle_message(&api, &method, request)) {
                 Ok(bytes) => (0, bytes),
                 Err(ProtoError::Application(e)) => (1, e),
                 Err(ProtoError::Transport(e)) => (2, e.into_bytes()),
@@ -195,6 +202,7 @@ fn call_proto_async<'py>(
     method: &str,
     request: &[u8],
 ) -> PyResult<Bound<'py, PyAny>> {
+    let runtime = runtime().map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
     // No bridge → return a ready future with status 2, same as the sync path
     let Some(bridge) = BRIDGE.get() else {
         return future_into_py(py, async { Ok((2, b"init was not called".to_vec())) });
@@ -207,7 +215,7 @@ fn call_proto_async<'py>(
     let (handle, cancel_token) = bridge.transport.register();
 
     let dispatch = bridge.dispatch.clone();
-    let join_handle = bridge.runtime.spawn(
+    let join_handle = runtime.spawn(
         async move {
             std::panic::AssertUnwindSafe(
                 bridge
@@ -242,8 +250,8 @@ fn call_proto_async<'py>(
 /// `connection_init`. The return value is ignored; a raised exception fails the
 /// login with the exception text.
 ///
-/// Returns `0` on success, `1` for an unknown connection handle, and `2` when
-/// `init` was not called.
+/// Returns `0` on success, `1` for an unknown connection handle, `2` when
+/// `init` was not called, and `3` when the tokio runtime could not be built.
 #[pyfunction]
 fn connection_set_browser_opener(
     py: Python,
@@ -253,6 +261,9 @@ fn connection_set_browser_opener(
 ) -> u32 {
     let Some(bridge) = BRIDGE.get() else {
         return 2;
+    };
+    let Ok(runtime) = runtime() else {
+        return 3;
     };
     let opener: BrowserOpenFn = Arc::new(move |url: &str| {
         Python::attach(|py| {
@@ -268,7 +279,7 @@ fn connection_set_browser_opener(
     };
     py.detach(|| {
         let _logging_guard = tracing::dispatcher::set_default(&bridge.dispatch);
-        match bridge.runtime.block_on(
+        match runtime.block_on(
             bridge
                 .transport
                 .database_driver()
@@ -337,6 +348,51 @@ fn split_sql_script(
         .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
 }
 
+#[pyfunction]
+fn config_get_paths() -> PyResult<(String, String)> {
+    let _logging_guard = bridge_log_guard();
+    let paths = sf_core::config::path_resolver::get_config_paths()
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
+    let (Some(config_file), Some(connections_file)) = (paths.config_file, paths.connections_file)
+    else {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err(
+            "Configuration file paths are unavailable",
+        ));
+    };
+    Ok((
+        config_file.to_string_lossy().into_owned(),
+        connections_file.to_string_lossy().into_owned(),
+    ))
+}
+
+#[pyfunction]
+#[pyo3(signature = (config_file, connections_file, skip_permissions))]
+fn config_load_all_sections(
+    py: Python<'_>,
+    config_file: Option<&str>,
+    connections_file: Option<&str>,
+    skip_permissions: bool,
+) -> PyResult<String> {
+    let permission_check = if skip_permissions {
+        FilePermissionCheck::UnsafeDisabled
+    } else {
+        FilePermissionCheck::Enabled
+    };
+    let config_file = config_file.map(PathBuf::from);
+    let connections_file = connections_file.map(PathBuf::from);
+    py.detach(|| {
+        let _logging_guard = bridge_log_guard();
+        sf_core::config::config_manager::load_all_config_json(
+            config_file,
+            connections_file,
+            permission_check,
+        )
+        .map(|config| config.to_string())
+        .map_err(|e| e.to_string())
+    })
+    .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+}
+
 #[pymodule(gil_used = false)]
 fn sf_core_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(init, m)?)?;
@@ -349,6 +405,8 @@ fn sf_core_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(reset_perf_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(native_arrow_enabled, m)?)?;
     m.add_function(wrap_pyfunction!(split_sql_script, m)?)?;
+    m.add_function(wrap_pyfunction!(config_get_paths, m)?)?;
+    m.add_function(wrap_pyfunction!(config_load_all_sections, m)?)?;
     #[cfg(feature = "native-arrow")]
     m.add_class::<ArrowStreamIterator>()?;
     #[cfg(feature = "native-arrow")]

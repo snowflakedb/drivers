@@ -324,6 +324,50 @@ pub fn load_all_config_merged_toml_with_paths(
     Ok(merged)
 }
 
+pub fn load_all_config_json(
+    config_file: Option<std::path::PathBuf>,
+    connections_file: Option<std::path::PathBuf>,
+    permission_check: FilePermissionCheck,
+) -> Result<serde_json::Value, ConfigError> {
+    let paths = if config_file.is_some() || connections_file.is_some() {
+        ConfigPaths {
+            config_file,
+            connections_file,
+        }
+    } else {
+        get_config_paths()?
+    };
+    let merged = load_all_config_merged_toml_with_paths(&paths, permission_check)?;
+    Ok(toml_value_to_json(&merged))
+}
+
+/// Recursively convert a TOML value into a JSON value, preserving all nesting.
+///
+/// Used to hand the full merged config document to Python via `json.loads`.
+/// Unlike a scalar-only flattening, nested tables (e.g. `[cli.plugins.<name>]`)
+/// and arrays are carried through intact.
+fn toml_value_to_json(value: &toml::Value) -> serde_json::Value {
+    match value {
+        toml::Value::String(s) => serde_json::Value::String(s.clone()),
+        toml::Value::Integer(i) => serde_json::Value::Number((*i).into()),
+        toml::Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        toml::Value::Boolean(b) => serde_json::Value::Bool(*b),
+        // TOML datetimes have no JSON counterpart; emit their RFC 3339 string.
+        toml::Value::Datetime(dt) => serde_json::Value::String(dt.to_string()),
+        toml::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(toml_value_to_json).collect())
+        }
+        toml::Value::Table(table) => serde_json::Value::Object(
+            table
+                .iter()
+                .map(|(k, v)| (k.clone(), toml_value_to_json(v)))
+                .collect(),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,6 +617,34 @@ account = "myaccount"
             table["connections"]["testconn"]["account"].as_str(),
             Some("myaccount")
         );
+    }
+
+    #[test]
+    fn test_load_all_config_json_keeps_nesting_and_scalar_types() {
+        let temp_dir = TempDir::new().unwrap();
+        write_config(
+            &temp_dir,
+            "config.toml",
+            r#"
+[proxy]
+host = "proxy.example.com"
+port = 8080
+
+[cli.plugins.first]
+enabled = true
+"#,
+        );
+
+        let json = load_all_config_json(
+            Some(temp_dir.path().join("config.toml")),
+            None,
+            FilePermissionCheck::Enabled,
+        )
+        .unwrap();
+
+        assert_eq!(json["proxy"]["host"], "proxy.example.com");
+        assert_eq!(json["proxy"]["port"], 8080);
+        assert_eq!(json["cli"]["plugins"]["first"]["enabled"], true);
     }
 
     #[test]

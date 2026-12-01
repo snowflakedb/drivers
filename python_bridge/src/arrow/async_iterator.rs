@@ -73,6 +73,7 @@ impl AsyncArrowStreamIterator {
         use_dict_result: bool,
         use_numpy: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
+        crate::runtime().map_err(PyRuntimeError::new_err)?;
         future_into_py(py, async move {
             let Some(bridge) = initialized_bridge() else {
                 return Err(PyRuntimeError::new_err("init was not called"));

@@ -22,7 +22,7 @@ use crate::rest::snowflake::workload_identity;
 use crate::sensitive::SensitiveString;
 use converter::{
     ToProtobuf, column_metadata_to_row_type, core_validation_issue_to_proto,
-    proto_options_to_hashmap, reader_to_arrow_stream_ptr, toml_value_to_json,
+    proto_options_to_hashmap, reader_to_arrow_stream_ptr,
 };
 use error_trace::ErrorTrace;
 use snafu::{OptionExt, ResultExt};
@@ -1338,29 +1338,19 @@ impl DatabaseDriver for DatabaseDriverImpl {
         &self,
         input: ConfigLoadAllSectionsRequest,
     ) -> Result<ConfigLoadAllSectionsResponse, DriverException> {
-        let paths = if input.config_file.is_some() || input.connections_file.is_some() {
-            path_resolver::ConfigPaths {
-                config_file: input.config_file.map(std::path::PathBuf::from),
-                connections_file: input.connections_file.map(std::path::PathBuf::from),
-            }
-        } else {
-            path_resolver::get_config_paths()
-                .context(ConfigurationSnafu)
-                .to_protobuf()?
-        };
         let permission_check = if input.skip_permissions {
             FilePermissionCheck::UnsafeDisabled
         } else {
             FilePermissionCheck::Enabled
         };
-        let merged_toml =
-            config_manager::load_all_config_merged_toml_with_paths(&paths, permission_check)
-                .context(ConfigurationSnafu)
-                .to_protobuf()?;
-
-        let nested_json = toml_value_to_json(&merged_toml);
-        let config_json = serde_json::to_string(&nested_json)
-            .map_err(|e| internal_error(format!("Failed to serialize config to JSON: {e}")))?;
+        let config_json = config_manager::load_all_config_json(
+            input.config_file.map(std::path::PathBuf::from),
+            input.connections_file.map(std::path::PathBuf::from),
+            permission_check,
+        )
+        .context(ConfigurationSnafu)
+        .to_protobuf()?
+        .to_string();
 
         Ok(ConfigLoadAllSectionsResponse { config_json })
     }

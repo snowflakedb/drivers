@@ -1,10 +1,10 @@
 """Type stubs for the sf_core_python native extension (auto-generated)."""
 
 def init(logger_callback: object) -> tuple[int, bool]:
-    """Initialize the core state: logging, tokio runtime, and transport.
+    """Initialize the core state: logging and transport.
 
-    Called by the Python connector at import time, before any API call.
-    Must be called before any other function.
+    Called by the Python connector at import time, before any proto call. Starts
+    no threads: the tokio runtime is built by the first call that needs it.
 
     Returns `(status, troubleshooting_enabled)` where:
     - `status`: `0` = success, non-zero = failure
@@ -53,8 +53,8 @@ def connection_set_browser_opener(conn_id: int, conn_magic: int, opener: object)
     `connection_init`. The return value is ignored; a raised exception fails the
     login with the exception text.
 
-    Returns `0` on success, `1` for an unknown connection handle, and `2` when
-    `init` was not called.
+    Returns `0` on success, `1` for an unknown connection handle, `2` when
+    `init` was not called, and `3` when the tokio runtime could not be built.
     """
     ...
 
@@ -88,5 +88,11 @@ def split_sql_script(sql: str, delimiter: str, remove_comments: bool) -> list[tu
     An unterminated quote, block comment, or dollar quote keeps the rest of
     the script in that statement. An empty delimiter raises `ValueError`.
     """
+    ...
+
+def config_get_paths() -> tuple[str, str]:
+    ...
+
+def config_load_all_sections(config_file: str | None, connections_file: str | None, skip_permissions: bool) -> str:
     ...
 

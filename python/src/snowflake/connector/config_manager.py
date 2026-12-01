@@ -17,9 +17,8 @@ from typing import Any, Literal, NamedTuple, TypeVar
 
 import tomlkit
 
-from ._internal.api_client.client_api import core_driver
+from ._core import sf_core_python
 from ._internal.logging import get_logger
-from ._internal.protobuf_gen.proto_exception import ProtoApplicationException
 from .errors import ConfigManagerError, ConfigSourceError, MissingConfigOptionError
 from .errors import Error as DriverError
 
@@ -64,26 +63,12 @@ def _populate_tomlkit(target: Any, source: dict[str, Any]) -> None:
             target.add(key, value)
 
 
-def _extract_error_msg(exc: Exception) -> str:
-    """Extract the raw error message from a proto or PEP 249 exception."""
-    if hasattr(exc, "message"):
-        return str(exc.message)
-    if hasattr(exc, "raw_msg"):
-        return str(exc.raw_msg)
-    return str(exc)
-
-
 def _translate_core_error(
     exc: Exception,
     file_path: Path | None = None,
 ) -> DriverError:
-    """Translate a Rust core DriverException into the appropriate Python error.
-
-    Maps sf_core error messages to backward-compatible Python exception types.
-    Accepts both raw ``ProtoApplicationException`` and PEP 249 ``Error``
-    subclasses (produced by the error_handler in the generated client).
-    """
-    msg = _extract_error_msg(exc)
+    """Translate the ``RuntimeError`` raised by ``sf_core_python`` into a backward-compatible Python error."""
+    msg = str(exc)
 
     if "parse TOML" in msg or "Failed to parse" in msg or "Failed to read config file" in msg:
         display_path = str(file_path) if file_path else "unknown"
@@ -244,13 +229,13 @@ class ConfigManager:
         connections_file = self._get_connections_file_path()
 
         try:
-            response = core_driver.config_load_all_sections(
-                config_file=str(self.file_path),
-                connections_file=str(connections_file) if connections_file is not None else None,
-                skip_permissions=skip_file_permissions_check,
+            config_json = sf_core_python.config_load_all_sections(
+                str(self.file_path),
+                str(connections_file) if connections_file is not None else None,
+                skip_file_permissions_check,
             )
-        except (ProtoApplicationException, DriverError) as e:
-            msg = _extract_error_msg(e)
+        except RuntimeError as e:
+            msg = str(e)
             if "permission denied" in msg.lower():
                 # OS-level read failure (e.g. restrictive parent-directory permissions).
                 # Silently return empty cache — the process simply can't see this file.
@@ -262,7 +247,7 @@ class ConfigManager:
                 return
             raise _translate_core_error(e, self.file_path) from e
 
-        nested_config: dict[str, Any] = json.loads(response.config_json) if response.config_json else {}
+        nested_config: dict[str, Any] = json.loads(config_json) if config_json else {}
 
         for slice_info in self._slices:
             _slice_path, slice_options, slice_section = slice_info
@@ -331,15 +316,11 @@ class ConfigManager:
 
 
 def _get_config_paths_from_core() -> tuple[Path, Path]:
-    """Retrieve config file paths from sf_core via protobuf."""
-    response = core_driver.config_get_paths()
-    return Path(response.config_file), Path(response.connections_file)
+    """Retrieve config file paths from sf_core."""
+    config_file, connections_file = sf_core_python.config_get_paths()
+    return Path(config_file), Path(connections_file)
 
 
-# TODO: These paths are resolved at import time via an RPC to sf_core, which
-# introduces I/O during module import. This can fail or hang if the native
-# transport isn't available yet. Consider lazily resolving paths on first access
-# (e.g., via a module-level getter or descriptor) with a safe fallback.
 CONFIG_FILE, CONNECTIONS_FILE = _get_config_paths_from_core()
 
 CONFIG_MANAGER = ConfigManager(

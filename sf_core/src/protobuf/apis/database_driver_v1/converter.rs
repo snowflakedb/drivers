@@ -585,33 +585,6 @@ impl From<crate::rest::snowflake::QueryStatusResult> for ConnectionGetQueryStatu
 // Setting / config conversions
 // ---------------------------------------------------------------------------
 
-/// Recursively convert a TOML value into a JSON value, preserving all nesting.
-///
-/// Used to hand the full merged config document to Python via `json.loads`.
-/// Unlike a scalar-only flattening, nested tables (e.g. `[cli.plugins.<name>]`)
-/// and arrays are carried through intact.
-pub(super) fn toml_value_to_json(value: &toml::Value) -> serde_json::Value {
-    match value {
-        toml::Value::String(s) => serde_json::Value::String(s.clone()),
-        toml::Value::Integer(i) => serde_json::Value::Number((*i).into()),
-        toml::Value::Float(f) => serde_json::Number::from_f64(*f)
-            .map(serde_json::Value::Number)
-            .unwrap_or(serde_json::Value::Null),
-        toml::Value::Boolean(b) => serde_json::Value::Bool(*b),
-        // TOML datetimes have no JSON counterpart; emit their RFC 3339 string.
-        toml::Value::Datetime(dt) => serde_json::Value::String(dt.to_string()),
-        toml::Value::Array(arr) => {
-            serde_json::Value::Array(arr.iter().map(toml_value_to_json).collect())
-        }
-        toml::Value::Table(table) => serde_json::Value::Object(
-            table
-                .iter()
-                .map(|(k, v)| (k.clone(), toml_value_to_json(v)))
-                .collect(),
-        ),
-    }
-}
-
 pub(super) fn config_setting_to_setting(cs: ConfigSetting) -> Option<Setting> {
     match cs.value? {
         config_setting::Value::StringValue(s) => Some(Setting::String(s)),

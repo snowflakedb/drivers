@@ -29,6 +29,7 @@ BrowserCallback = Callable[[str], object]
 _SET_OPENER_ERRORS = {
     1: "the connection handle is not known to the core",
     2: "the native core was not initialized",
+    3: "the native runtime could not be started",
 }
 
 
