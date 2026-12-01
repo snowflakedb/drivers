@@ -73,7 +73,7 @@ impl AsyncArrowStreamIterator {
         use_dict_result: bool,
         use_numpy: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        crate::runtime().map_err(PyRuntimeError::new_err)?;
+        crate::runtime::runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
         future_into_py(py, async move {
             let Some(bridge) = initialized_bridge() else {
                 return Err(PyRuntimeError::new_err("init was not called"));
@@ -99,6 +99,7 @@ impl AsyncArrowStreamIterator {
     /// Downloads the next non-empty batch into the buffer. Returns `False` at
     /// end of stream. This is the only method that performs I/O.
     fn next_batch<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        crate::runtime::runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
         let inner = Arc::clone(&self.inner);
         future_into_py(py, async move { inner.lock().await.refill().await })
     }

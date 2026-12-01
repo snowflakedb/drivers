@@ -5,6 +5,7 @@ from __future__ import annotations
 import abc
 import ctypes
 import math
+import os
 import re
 import sys
 import uuid
@@ -83,6 +84,7 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
     # Set by subclass ``__init__`` before ``super().__init__()``.
     _connection: Connection | AsyncConnection
     _closed: bool
+    _owner_pid: int
     _messages: list[tuple[type[Error], ErrorDetails]]
     _errorhandler: StructuredErrorHandler
     _arraysize: int
@@ -94,6 +96,7 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
 
     def __init__(self) -> None:
         self._closed = False
+        self._owner_pid = os.getpid()
         self._messages = []
         self._errorhandler = Error.default_errorhandler
 

@@ -10,6 +10,8 @@ import os
 import signal
 import time
 
+from collections.abc import Callable
+
 
 def tokio_workers() -> int:
     count = 0
@@ -53,3 +55,13 @@ def wait_for_child(pid: int, timeout: float = 30) -> int:
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     raise SystemExit("child hung")
+
+
+def fork_and_run(child_main: Callable[[], None], timeout: float = 30) -> int:
+    pid = os.fork()
+    if pid == 0:
+        try:
+            child_main()
+        finally:
+            os._exit(0)
+    return wait_for_child(pid, timeout)

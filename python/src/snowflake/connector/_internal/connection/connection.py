@@ -86,6 +86,7 @@ class ConnectionMixin(ErrorHandlerMixin):
     _connection_info: Any
     _client_param_telemetry_enabled: bool
     conn_handle: ConnectionHandle | None
+    _owner_pid: int | None
 
     # Concrete subclasses set the default cursor class returned by ``cursor()``
     # (the sync vs. async ``SnowflakeCursor``); kept off the shared mixin so
@@ -103,6 +104,7 @@ class ConnectionMixin(ErrorHandlerMixin):
         self._messages = []
         self._errorhandler = Error.default_errorhandler
         self._client_param_telemetry_enabled = True
+        self._owner_pid = None
 
         if config is not None:
             if kwargs:

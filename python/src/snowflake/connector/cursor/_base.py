@@ -20,6 +20,7 @@ from .._internal.arrow_stream_utils import (
     create_table_iterator_from_result_set,
 )
 from .._internal.binding_converters import ParamStyle
+from .._internal.connection.decorators import raise_if_inherited_through_fork
 from .._internal.converting_iterator import wrap_row_iterator
 from .._internal.cursor import (
     Args,
@@ -752,6 +753,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         # Consciously skip @requires_open_cursor_not_connection and
         # @with_prefetch_hook on fetch hot paths - both checks live here.
         # fetchone carries an inline copy of these checks.
+        raise_if_inherited_through_fork(self._owner_pid)
         if self._closed:
             raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
         if self._prefetch_hook is not None:
@@ -769,6 +771,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         """
         # Per-row hot path: keeps _prepare_fetch inline.
         try:
+            raise_if_inherited_through_fork(self._owner_pid)
             if self._closed:
                 raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
             if self._prefetch_hook is not None:

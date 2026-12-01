@@ -127,3 +127,27 @@ def test_children_that_grow_their_heap_and_connect_do_not_crash_or_hang_the_pare
     assert summary["exit_codes"] == [0, 0], proc.stdout
     assert [child["outcome"] for child in children] == ["raised", "raised"], proc.stdout
     assert len({child["pid"] for child in children} | {summary["parent"]}) == 3, proc.stdout
+
+
+@needs_fork
+def test_forked_child_of_a_process_that_used_the_core_raises_programming_error() -> None:
+    proc = _run_script("forked_child_after_core_use.py")
+
+    assert proc.returncode == 0, f"stdout={proc.stdout!r}\nstderr={proc.stderr!r}"
+    lines = proc.stdout.splitlines()
+    assert len(lines) == 4, proc.stdout
+    assert lines[-1].startswith("parent ok "), proc.stdout
+    parent_pid = lines[-1].split()[-1]
+    for name, line in zip(("sync", "async", "connect"), lines[:3], strict=True):
+        assert line.startswith(f"{name} ProgrammingError True "), proc.stdout
+        assert f"first used in process {parent_pid}" in line, line
+        assert "fork() has to happen before the connector is used for the first time" in line, line
+
+
+@needs_fork
+@pytest.mark.parametrize("fork_delay", [0.0, 0.0005, 0.001, 0.002, 0.003, 0.004, 0.006])
+def test_child_forked_during_the_first_core_call_of_another_thread_does_not_hang(fork_delay: float) -> None:
+    proc = _run_script("fork_during_first_core_call.py", str(fork_delay))
+
+    assert proc.returncode == 0, f"stdout={proc.stdout!r}\nstderr={proc.stderr!r}"
+    assert proc.stdout.strip() in ("ok", "programming_error"), proc.stdout

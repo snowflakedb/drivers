@@ -32,6 +32,8 @@ def call_proto(api: str, method: str, request: bytes) -> tuple[int, bytes]:
     - `0` — success
     - `1` — application error (response holds the error payload)
     - `2` — transport error (including panics / missing init caught at this boundary)
+
+    Raises `ProgrammingError` in a process forked after the core was first used.
     """
     ...
 
@@ -39,7 +41,9 @@ async def call_proto_async(api: str, method: str, request: bytes) -> object:
     """Async proto API call. Returns a Python awaitable → `(status_code, response)`.
 
     Same contract as [`call_proto`]: always returns `(u32, bytes)`, never raises
-    for protocol-level failures.
+    for protocol-level failures. Raises `ProgrammingError` in a process forked
+    after the core was first used, and `RuntimeError` when the tokio runtime
+    could not be built.
 
     Python cancel drops the awaitable which fires the CancellationToken.
     """
@@ -55,6 +59,7 @@ def connection_set_browser_opener(conn_id: int, conn_magic: int, opener: object)
 
     Returns `0` on success, `1` for an unknown connection handle, `2` when
     `init` was not called, and `3` when the tokio runtime could not be built.
+    Raises `ProgrammingError` in a process forked after the core was first used.
     """
     ...
 

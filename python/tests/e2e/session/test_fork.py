@@ -85,3 +85,22 @@ def test_children_forked_after_config_read_can_connect_and_query(parameters_file
     children, summary = lines[:-1], lines[-1]
     assert summary["exit_codes"] == [0, 0], result.stdout
     assert [child["value"] for child in children] == ["I'm a fork"] * 2, result.stdout
+
+
+@needs_fork
+@pytest.mark.skip_reference(reason="Fork handling belongs to the universal driver's native core")
+@pytest.mark.timeout(300)
+def test_connect_in_a_child_forked_after_the_parent_connected_raises_programming_error(parameters_file: Path) -> None:
+    # Given the connector has been used to connect and query in the parent process
+    # When the parent forks and the child tries to connect again
+    result = _run_script("connect_after_fork.py", str(parameters_file))
+
+    # Then the child gets a ProgrammingError that names the parent and says when to fork
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    child, parent = (json.loads(line) for line in result.stdout.splitlines())
+    assert (child["module"], child["type"]) == ("snowflake.connector.errors", "ProgrammingError"), result.stdout
+    assert f"first used in process {parent['parent']}" in child["message"], result.stdout
+    assert "fork() has to happen before the connector is used for the first time" in child["message"], result.stdout
+
+    # And the parent keeps working
+    assert (parent["before"], parent["after"], parent["child_exit_code"]) == (1, 2, 0), result.stdout

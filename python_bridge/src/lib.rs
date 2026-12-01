@@ -1,5 +1,6 @@
 #[cfg(feature = "native-arrow")]
 mod arrow;
+mod runtime;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -8,7 +9,7 @@ use futures::FutureExt;
 use proto_utils::{CancellableTransport, ProtoError, Transport};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes};
-use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
+use pyo3_async_runtimes::tokio::future_into_py;
 use sf_core::apis::database_driver_v1::{DriverProviders, WrapperPresets};
 use sf_core::config::rest_parameters::BrowserOpenFn;
 use sf_core::config::toml_loader::FilePermissionCheck;
@@ -21,17 +22,13 @@ use tracing::instrument::WithSubscriber;
 
 #[cfg(feature = "native-arrow")]
 use crate::arrow::{ArrowStreamIterator, ArrowStreamTableIterator, AsyncArrowStreamIterator};
+use crate::runtime::{BUILD_FAILED, RuntimeUnavailable, runtime};
 
 static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 
 #[cfg(feature = "native-arrow")]
 pub(crate) fn initialized_bridge() -> Option<&'static Bridge> {
     BRIDGE.get()
-}
-
-pub(crate) fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
-    std::panic::catch_unwind(get_runtime)
-        .map_err(|_| "failed to build the tokio runtime".to_owned())
 }
 
 fn bridge_log_guard() -> Option<tracing::dispatcher::DefaultGuard> {
@@ -158,41 +155,48 @@ fn log_event(
 /// - `0` — success
 /// - `1` — application error (response holds the error payload)
 /// - `2` — transport error (including panics / missing init caught at this boundary)
+///
+/// Raises `ProgrammingError` in a process forked after the core was first used.
 #[pyfunction]
 fn call_proto<'py>(
     py: Python<'py>,
     api: &str,
     method: &str,
     request: &[u8],
-) -> (u32, Bound<'py, PyBytes>) {
+) -> PyResult<(u32, Bound<'py, PyBytes>)> {
+    let Some(bridge) = BRIDGE.get() else {
+        return Ok((2, PyBytes::new(py, b"init was not called")));
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(RuntimeUnavailable::BuildFailed) => {
+            return Ok((2, PyBytes::new(py, BUILD_FAILED.as_bytes())));
+        }
+        Err(unavailable) => return Err(unavailable.into_py_err(py)),
+    };
     let api = api.to_owned();
     let method = method.to_owned();
     let request = request.to_vec();
     let (code, bytes) = py.detach(|| {
-        std::panic::catch_unwind(|| {
-            let Some(bridge) = BRIDGE.get() else {
-                return (2, b"init was not called".to_vec());
-            };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _logging_guard = tracing::dispatcher::set_default(&bridge.dispatch);
-            let runtime = match runtime() {
-                Ok(runtime) => runtime,
-                Err(e) => return (2, e.into_bytes()),
-            };
             match runtime.block_on(bridge.transport.handle_message(&api, &method, request)) {
                 Ok(bytes) => (0, bytes),
                 Err(ProtoError::Application(e)) => (1, e),
                 Err(ProtoError::Transport(e)) => (2, e.into_bytes()),
             }
-        })
+        }))
         .unwrap_or_else(|_| (2, b"sf_core panic in call_proto".to_vec()))
     });
-    (code, PyBytes::new(py, &bytes))
+    Ok((code, PyBytes::new(py, &bytes)))
 }
 
 /// Async proto API call. Returns a Python awaitable → `(status_code, response)`.
 ///
 /// Same contract as [`call_proto`]: always returns `(u32, bytes)`, never raises
-/// for protocol-level failures.
+/// for protocol-level failures. Raises `ProgrammingError` in a process forked
+/// after the core was first used, and `RuntimeError` when the tokio runtime
+/// could not be built.
 ///
 /// Python cancel drops the awaitable which fires the CancellationToken.
 #[pyfunction]
@@ -202,7 +206,7 @@ fn call_proto_async<'py>(
     method: &str,
     request: &[u8],
 ) -> PyResult<Bound<'py, PyAny>> {
-    let runtime = runtime().map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+    let runtime = runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
     // No bridge → return a ready future with status 2, same as the sync path
     let Some(bridge) = BRIDGE.get() else {
         return future_into_py(py, async { Ok((2, b"init was not called".to_vec())) });
@@ -252,18 +256,21 @@ fn call_proto_async<'py>(
 ///
 /// Returns `0` on success, `1` for an unknown connection handle, `2` when
 /// `init` was not called, and `3` when the tokio runtime could not be built.
+/// Raises `ProgrammingError` in a process forked after the core was first used.
 #[pyfunction]
 fn connection_set_browser_opener(
     py: Python,
     conn_id: i64,
     conn_magic: i64,
     opener: Py<PyAny>,
-) -> u32 {
+) -> PyResult<u32> {
     let Some(bridge) = BRIDGE.get() else {
-        return 2;
+        return Ok(2);
     };
-    let Ok(runtime) = runtime() else {
-        return 3;
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(RuntimeUnavailable::BuildFailed) => return Ok(3),
+        Err(unavailable) => return Err(unavailable.into_py_err(py)),
     };
     let opener: BrowserOpenFn = Arc::new(move |url: &str| {
         Python::attach(|py| {
@@ -277,7 +284,7 @@ fn connection_set_browser_opener(
         id: conn_id as u64,
         magic: conn_magic as u64,
     };
-    py.detach(|| {
+    Ok(py.detach(|| {
         let _logging_guard = tracing::dispatcher::set_default(&bridge.dispatch);
         match runtime.block_on(
             bridge
@@ -288,7 +295,7 @@ fn connection_set_browser_opener(
             Ok(()) => 0,
             Err(_) => 1,
         }
-    })
+    }))
 }
 
 /// Returns True if perf_timing feature is compiled in.

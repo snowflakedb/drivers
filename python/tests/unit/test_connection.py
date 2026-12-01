@@ -2,8 +2,10 @@
 Unit tests for Connection.
 """
 
+import asyncio
 import json
 import logging
+import os
 import warnings
 
 from unittest.mock import MagicMock, patch
@@ -2125,3 +2127,70 @@ class TestProcessParamsQmarks:
     def test_unsupported_type_raises_programming_error(self, connection):
         with pytest.raises(ProgrammingError):
             connection._process_params_qmarks([object()])
+
+
+class TestConnectionInheritedThroughFork:
+    """A connection or cursor copied into a forked child is closed there and never reaches the core."""
+
+    FORK_ERROR = r"opened in process \d+, and this process \(\d+\) was created from it by fork\(\)"
+
+    @pytest.fixture
+    def inherited(self, connection, mock_db_api):
+        connection._owner_pid = os.getpid() + 1
+        mock_db_api.reset_mock()
+        return connection
+
+    def test_cursor_raises_programming_error(self, inherited):
+        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
+            inherited.cursor()
+
+    def test_cursor_created_before_fork_raises_on_execute_and_fetch(self, connection, mock_db_api):
+        cursor = connection.cursor()
+        connection._owner_pid = cursor._owner_pid = os.getpid() + 1
+        mock_db_api.reset_mock()
+
+        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
+            cursor.execute("SELECT 1")
+        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
+            cursor.fetchone()
+        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
+            cursor.fetchall()
+        mock_db_api.statement_new.assert_not_called()
+
+    def test_is_closed_without_core_call(self, inherited, mock_db_api):
+        assert inherited.is_closed()
+        mock_db_api.connection_is_closed.assert_not_called()
+
+    def test_close_sends_nothing_to_core(self, inherited, mock_db_api):
+        inherited.close()
+
+        mock_db_api.connection_close.assert_not_called()
+        mock_db_api.connection_release.assert_not_called()
+        mock_db_api.database_release.assert_not_called()
+
+    def test_context_manager_exit_keeps_the_original_error(self, inherited, mock_db_api):
+        with pytest.raises(ValueError, match="original"):
+            with inherited:
+                raise ValueError("original")
+        mock_db_api.connection_close.assert_not_called()
+
+    def test_async_connection_cursor_raises_and_close_sends_nothing(self, mock_async_db_api):
+        from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
+
+        conn = AsyncConnection(user="test_user", account="test_account")
+        asyncio.run(conn.connect())
+        conn._owner_pid = os.getpid() + 1
+
+        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
+            conn.cursor()
+        asyncio.run(conn.close())
+        mock_async_db_api.connection_close.assert_not_called()
+        mock_async_db_api.connection_release.assert_not_called()
+
+    def test_async_connection_is_owned_by_the_process_that_connects(self, mock_async_db_api):
+        from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
+
+        conn = AsyncConnection(user="test_user", account="test_account")
+        assert conn._owner_pid is None
+        asyncio.run(conn.connect())
+        assert conn._owner_pid == os.getpid()

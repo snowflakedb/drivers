@@ -27,6 +27,7 @@ from ..._internal.connection import (
     requires_open,
     validate_query_id,
 )
+from ..._internal.connection.decorators import is_inherited_through_fork
 from ..._internal.connection.freezable_proxy import ConnectionInfoProxy as _ConnectionInfoProxy
 from ..._internal.connection.freezable_proxy import SessionParametersProxy as _SessionParametersProxy
 from ..._internal.decorators import (
@@ -182,6 +183,7 @@ class Connection(ConnectionMixin):
 
         self.conn_handle = conn_handle
         self.db_handle = db_handle
+        self._owner_pid = os.getpid()
         self._ever_opened = True
         self._session_parameters = _SessionParametersProxy(conn_handle)
         self._connection_info = _ConnectionInfoProxy(conn_handle)
@@ -366,6 +368,8 @@ class Connection(ConnectionMixin):
         # allocates a handle in __init__ and does not need this guard.
         if self.conn_handle is None:
             return self._ever_opened
+        if is_inherited_through_fork(self._owner_pid):
+            return True
         try:
             response = core_driver.connection_is_closed(conn_handle=self.conn_handle)
             return bool(response.is_closed)
