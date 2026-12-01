@@ -5,7 +5,7 @@ using Snowflake.Data.Interfaces;
 namespace Snowflake.Data.Tests;
 
 [Trait("Category", "Unit")]
-public sealed class QueryStatusTest
+public sealed class QueryStatusClassificationTest
 {
     [SnowflakeFact]
     public void IsOpen_ReflectsConnectionStateWithoutConnecting()
