@@ -1,3 +1,5 @@
+use std::io::Write;
+
 use arrow::array::{
     Array, ArrayRef, ArrowPrimitiveType, Decimal128Array, Int8Array, Int16Array, Int32Array,
     Int64Array, PrimitiveArray, StructArray,
@@ -7,7 +9,7 @@ use chrono::NaiveDateTime;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyNone, PyTuple};
+use pyo3::types::{PyNone, PyString};
 use sf_types::{
     NullValueSnafu, ReadArrowError, ReadArrowType, SnowflakeFixed, read_scaled_timestamp,
     read_scaled_timestamp_nanos, read_struct_timestamp, read_struct_timestamp_nanos,
@@ -142,22 +144,20 @@ pub(super) fn py_decimal_from_coeff_exp<'py>(
     coefficient: i128,
     exponent: i32,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let sign = u8::from(coefficient.is_negative());
-    let mut digits = [0u8; 39];
-    let mut n = coefficient.unsigned_abs();
-    let mut start = digits.len();
-    if n == 0 {
-        start -= 1;
-    } else {
-        while n > 0 {
-            start -= 1;
-            digits[start] = (n % 10) as u8;
-            n /= 10;
-        }
-    }
-    let coeff = PyTuple::new(py, digits[start..].iter().copied())?;
-    // CPython has no PyDecimal C API today; this constructs Decimal((sign, digits, exponent)).
-    decimal_type(py)?.call1(((sign, coeff, exponent),))
+    const BUF_LEN: usize = 56;
+    let mut buf = [0u8; BUF_LEN];
+    let len = {
+        let mut cursor = &mut buf[..];
+        write!(cursor, "{coefficient}E{exponent}")
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        BUF_LEN - cursor.len()
+    };
+    let text =
+        std::str::from_utf8(&buf[..len]).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    // Decimal(str) is deliberate. As of CPython 3.15 (December 2026), Decimal((sign, digits,
+    // exp)) formats the tuple back into a string and runs the same parser, so the string
+    // form is faster, and there is no public C API that builds a Decimal directly.
+    decimal_type(py)?.call1((PyString::new(py, text),))
 }
 
 fn decimal_type(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
