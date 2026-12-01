@@ -1,0 +1,14 @@
+name: "SQL_C_CHAR SQLGetData in parts fills BufferLength-1 bytes even when a double-byte character straddles the boundary"
+status: unknown
+type: bugfix
+reviewed: false
+impact: high
+is_breaking_change: true
+old_driver_behavior: |
+  When the driver converts SQL_C_CHAR output to a double-byte ANSI code page (code page 932 on Japanese Windows, or an EUC-JP / Shift_JIS locale on Linux) and an intermediate SQLGetData part would end on the lead byte of a character, it writes only BufferLength-2 bytes plus the NUL terminator and returns SQL_NO_TOTAL, carrying the whole character into the next part. Callers that advance by BufferLength-1 bytes per truncated part, as ADO does, leave the NUL inside the reassembled value and lose everything after it.
+new_driver_behavior: |
+  Converts the whole value to the ANSI code page first and returns exactly BufferLength-1 bytes per truncated part, splitting the double-byte character across parts, and reports the remaining byte length instead of SQL_NO_TOTAL. Fixed-stride reassembly recovers the value.
+description: |
+  Spec reference: SQLGetData "Retrieving Data with SQLGetData" step 5 truncates character data to BufferLength less the null-termination character. https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function#retrieving-data-with-sqlgetdata
+  The "Getting Long Data" sample assumes a full buffer whenever SQL_NO_TOTAL is returned. https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/getting-long-data
+  Applications that decode each part independently can now see a part that ends with a lead byte and must decode after concatenating.

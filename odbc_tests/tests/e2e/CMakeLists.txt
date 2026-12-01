@@ -147,6 +147,16 @@ add_odbc_test(e2e_types_map_to_long_varchar types/map_to_long_varchar.cpp)
 add_odbc_test(e2e_types_default_varchar_binary_size types/default_varchar_binary_size.cpp)
 add_odbc_test(e2e_types_string_conversion_to_c_binary types/string_conversion_to_c_binary.cpp)
 add_odbc_test(e2e_types_string_conversion_to_c_char types/string_conversion_to_c_char.cpp)
+if(WIN32)
+  # Separate executable so only this process runs under code page 932 (types/cp932.manifest).
+  add_executable(e2e_types_string_conversion_to_c_char_cp932
+    types/string_conversion_to_c_char_cp932.cpp types/cp932.manifest)
+  target_link_libraries(e2e_types_string_conversion_to_c_char_cp932
+    PRIVATE Catch2::Catch2WithMain ODBC::ODBC common Threads::Threads)
+  target_include_directories(e2e_types_string_conversion_to_c_char_cp932 PRIVATE ${picojson_SOURCE_DIR})
+  catch_discover_tests(e2e_types_string_conversion_to_c_char_cp932
+    TEST_PREFIX "e2e_types_string_conversion_to_c_char_cp932: " ADD_TAGS_AS_LABELS)
+endif()
 add_odbc_test(e2e_types_string_conversion_to_c_integer types/string_conversion_to_c_integer.cpp)
 add_odbc_test(e2e_types_string_conversion_to_c_interval types/string_conversion_to_c_interval.cpp)
 add_odbc_test(e2e_types_string_conversion_to_c_numeric types/string_conversion_to_c_numeric.cpp)
