@@ -1,0 +1,17 @@
+name: "workload_identity_aws_use_outbound_token selects the AWS GetWebIdentityToken flow from the connection string"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  The AWS provider calls `sts:GetWebIdentityToken` only when the environment variable
+  `SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN` is true. A `workload_identity_aws_use_outbound_token`
+  key in the connection string is not recognized and the pre-signed `GetCallerIdentity` flow
+  stays in use.
+new_driver_behavior: |
+  `workload_identity_aws_use_outbound_token=true` in the connection string selects the
+  `sts:GetWebIdentityToken` flow, in addition to the environment variable.
+rationale: |
+  The shared core exposes the opt-in as a connection parameter for every wrapper, so an
+  application does not have to change the process environment.

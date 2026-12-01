@@ -625,6 +625,41 @@ mod tests {
     }
 
     #[test]
+    fn dotnet_legacy_wif_keys_resolve_to_canonical_parameters() {
+        let legacy = [
+            (
+                "workload_impersonation_path",
+                "sa@project.iam.gserviceaccount.com",
+            ),
+            ("workload_identity_host", "sts.example.com"),
+        ];
+
+        for wrapper in [Wrapper::DotNet, Wrapper::Odbc, Wrapper::NodeJs] {
+            let options = legacy
+                .iter()
+                .map(|(key, value)| (key.to_string(), Setting::String(value.to_string())))
+                .collect();
+
+            let (resolved, issues) = resolve_options(wrapper, options);
+
+            let resolves = wrapper == Wrapper::DotNet;
+            assert_eq!(
+                resolved.contains_key("workload_identity_impersonation_path"),
+                resolves,
+                "{wrapper:?}"
+            );
+            assert_eq!(resolved.contains_key("wif_host"), resolves, "{wrapper:?}");
+            assert_eq!(
+                issues
+                    .iter()
+                    .any(|i| i.code == ValidationCode::UnknownParameter),
+                !resolves,
+                "{wrapper:?}: {issues:?}"
+            );
+        }
+    }
+
+    #[test]
     fn use_core_arrow_is_known_for_python() {
         let mut options = HashMap::new();
         options.insert("use_core_arrow".to_string(), Setting::Bool(true));

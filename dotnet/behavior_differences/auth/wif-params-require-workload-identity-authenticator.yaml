@@ -1,0 +1,24 @@
+name: "A workload-identity setting under another authenticator fails the connection instead of being ignored"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `workload_identity_provider`, `workload_identity_entra_resource`,
+  `workload_identity_impersonation_path` (or its legacy key `workload_impersonation_path`) and
+  `workload_identity_host` (or `wif_host`) are read only when the authenticator is
+  `WORKLOAD_IDENTITY`. A password login that also sets `workload_identity_provider=AWS`
+  connects.
+new_driver_behavior: |
+  With any other authenticator, a non-empty `workload_identity_provider`,
+  `workload_identity_entra_resource`, `workload_identity_azure_client_id`,
+  `workload_identity_impersonation_path` (including `workload_impersonation_path`) or `wif_host`
+  (including `workload_identity_host`), or `workload_identity_aws_use_outbound_token` set to
+  true, fails Open() before any network call. The message names the setting and states that
+  the authenticator is not WORKLOAD_IDENTITY.
+rationale: |
+  sf_core rejects workload-identity settings that cannot take effect for every wrapper,
+  because ignoring a setting that selects a credential source hides a misconfiguration. JDBC
+  and Node.js accepted the same difference, so .NET matches the other wrappers instead of
+  keeping the old behavior behind a wrapper preset.

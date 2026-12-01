@@ -1,0 +1,18 @@
+name: "Azure workload identity authenticates with the AKS federated token when the pod provides one"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  The Azure provider requests a managed identity token from the Azure Functions endpoint
+  (`IDENTITY_ENDPOINT`, `IDENTITY_HEADER`) or from IMDS. It does not use the Kubernetes
+  service-account token that the AKS workload identity webhook projects into a pod.
+new_driver_behavior: |
+  When `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_FEDERATED_TOKEN_FILE` are set, the
+  Azure provider exchanges the projected token with Entra ID instead of calling IMDS.
+rationale: |
+  The shared core implements the Azure token sources for every wrapper. A pod that carries
+  these environment variables authenticated as the node's managed identity on the old driver
+  and authenticates as the pod's federated identity on the new driver. Those are different
+  principals, so a Snowflake user that is bound to the managed identity stops matching.

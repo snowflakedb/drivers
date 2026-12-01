@@ -2703,6 +2703,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "workloadIdentityImpersonationPath"),
             Alias::scoped(Wrapper::NodeJs, "workloadIdentityImpersonationPath").exclusive(),
+            Alias::scoped(Wrapper::DotNet, "workload_impersonation_path"),
         ])
         .value_type(ValueType::String)
         .sensitive(false)
@@ -2732,6 +2733,7 @@ static PARAM_DEFS: &[ParamDef] = &[
             Alias::scoped(Wrapper::Jdbc, "workloadIdentityHost"),
             Alias::scoped(Wrapper::Jdbc, "workload_identity_host"),
             Alias::scoped(Wrapper::Python, "workload_identity_host"),
+            Alias::scoped(Wrapper::DotNet, "workload_identity_host"),
             Alias::scoped(Wrapper::NodeJs, "wifHost").exclusive(),
             Alias::scoped(Wrapper::NodeJs, "workloadIdentityHost").exclusive(),
         ])
@@ -3547,7 +3549,16 @@ mod tests {
             ("networkTimeout", "request_timeout", &[Jdbc]),
             ("wifHost", "wif_host", &[Jdbc, NodeJs]),
             ("workloadIdentityHost", "wif_host", &[Jdbc, NodeJs]),
-            ("workload_identity_host", "wif_host", &[Jdbc, Python]),
+            (
+                "workload_identity_host",
+                "wif_host",
+                &[Jdbc, Python, DotNet],
+            ),
+            (
+                "workload_impersonation_path",
+                "workload_identity_impersonation_path",
+                &[DotNet],
+            ),
         ];
         for (alias, expected_canonical, owners) in scoped_cases {
             for wrapper in [Odbc, Jdbc, Python, NodeJs, DotNet] {
