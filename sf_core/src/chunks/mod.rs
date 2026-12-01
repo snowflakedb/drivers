@@ -537,15 +537,15 @@ pub struct InitialChunkData {
 /// GCS on GCP) may serve gzip-compressed data without setting that header, so
 /// we detect the gzip magic bytes and decompress explicitly when needed.
 ///
-/// With a `read_timeout`, each attempt may wait that long for the response
-/// headers and for each body frame. A body that stalls or breaks off retries
-/// the whole GET with backoff, up to the retry policy's `max_attempts`. Each of
-/// those attempts also runs `execute_with_retry` with the same policy, so a mix
-/// of status or header failures and body stalls can issue up to `max_attempts`
-/// squared GETs. [`get_chunk_data`] uses [`RetryPolicy::default`]; the prefetch
-/// pipeline calls [`get_chunk_data_with_policy`] with [`RetryPolicy::chunk_download`].
-/// Without a `read_timeout`, there is no inactivity timer and a body failure is
-/// not retried.
+/// A body that breaks off retries the whole GET with backoff, up to the retry
+/// policy's `max_attempts`. With a `read_timeout`, each attempt may also wait
+/// only that long for the response headers and for each body frame, and a
+/// stall is retried the same way; without one there is no inactivity timer.
+/// Each of those attempts also runs `execute_with_retry` with the same policy,
+/// so a mix of status or header failures and body failures can issue up to
+/// `max_attempts` squared GETs. [`get_chunk_data`] uses [`RetryPolicy::default`];
+/// the prefetch pipeline calls [`get_chunk_data_with_policy`] with
+/// [`RetryPolicy::chunk_download`].
 pub async fn get_chunk_data(
     client: Client,
     chunk: ChunkDownloadData,
@@ -571,11 +571,6 @@ pub(super) async fn get_chunk_data_with_policy(
     if let Some(timeout) = read_timeout {
         http_ctx = http_ctx.with_response_timeout(timeout);
     }
-    let max_attempts = if read_timeout.is_some() {
-        policy.max_attempts
-    } else {
-        1
-    };
     let uncompressed_size = usize::try_from(chunk.uncompressed_size).unwrap_or(0);
     let build_request = || client.get(chunk.url.as_str()).headers(headers.clone());
 
@@ -592,7 +587,7 @@ pub(super) async fn get_chunk_data_with_policy(
         .await
         {
             Ok(bytes) => break bytes,
-            Err(ChunkAttemptError::Retryable(error)) if attempt < max_attempts => {
+            Err(ChunkAttemptError::Retryable(error)) if attempt < policy.max_attempts => {
                 let reason = if matches!(error, ChunkError::ChunkReadTimeout { .. }) {
                     "no data before the read timeout"
                 } else {
@@ -602,6 +597,7 @@ pub(super) async fn get_chunk_data_with_policy(
                     attempt,
                     path = chunk.url.split(['?', '#']).next().unwrap_or(""),
                     reason,
+                    %error,
                     "Retrying chunk download"
                 );
                 sleep_ms = next_delay_ms(sleep_ms, &policy.backoff);
@@ -642,7 +638,9 @@ where
             Ok(r) => r,
             Err(e) => {
                 let error = match e {
-                    HttpError::Transport { source, .. } => CommunicationSnafu.into_error(source),
+                    HttpError::Transport { source, .. } => {
+                        CommunicationSnafu.into_error(source.without_url())
+                    }
                     HttpError::ResponseTimeout { timeout, .. } => ChunkReadTimeoutSnafu {
                         read_timeout: timeout,
                     }
@@ -705,7 +703,11 @@ where
                 })?,
             None => response.chunk().await,
         };
-        let Some(frame) = next.context(CommunicationSnafu).map_err(Retryable)? else {
+        let Some(frame) = next
+            .map_err(reqwest::Error::without_url)
+            .context(CommunicationSnafu)
+            .map_err(Retryable)?
+        else {
             return Ok(bytes);
         };
         append_chunk_bytes(&mut bytes, &frame).map_err(Fatal)?;
@@ -1594,20 +1596,85 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_chunk_data_without_read_timeout_does_not_retry_a_broken_body() {
+    async fn get_chunk_data_without_read_timeout_retries_a_broken_body() {
         let body = served_body();
         let (url, accepted) =
             chunk_server(vec![Serve::CloseMidBody, Serve::Full], body.clone()).await;
 
+        let bytes = fetch_served(url, &body, None)
+            .await
+            .expect("the retried GET should return the full body");
+
+        assert_eq!(bytes, body);
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn get_chunk_data_without_read_timeout_fails_once_every_body_breaks() {
+        let body = served_body();
+        let (url, accepted) = chunk_server(vec![Serve::CloseMidBody], body.clone()).await;
+
         let error = fetch_served(url, &body, None)
             .await
-            .expect_err("a body cut short should fail when no read timeout is set");
+            .expect_err("a body that is always cut short should fail the download");
 
         assert!(
             matches!(error, ChunkError::Communication { .. }),
             "unexpected error: {error:?}"
         );
-        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        assert_eq!(accepted.load(Ordering::SeqCst), TEST_MAX_ATTEMPTS as usize);
+    }
+
+    #[tokio::test]
+    async fn get_chunk_data_body_error_names_its_cause_without_the_chunk_url() {
+        let body = served_body();
+        let (url, _) = chunk_server(vec![Serve::CloseMidBody], body.clone()).await;
+
+        let error = fetch_served(format!("{url}?X-Amz-Signature=chunk-secret"), &body, None)
+            .await
+            .expect_err("a body that is always cut short should fail the download");
+
+        assert!(
+            matches!(error, ChunkError::Communication { .. }),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "Failed to communicate with Snowflake to get chunk data: \
+             error decoding response body: error reading a body from connection: \
+             end of file before message length reached"
+        );
+        assert!(!format!("{error:?}").contains("chunk-secret"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn get_chunk_data_send_error_names_its_cause_without_the_chunk_url() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let body = served_body();
+
+        let error = fetch_served(
+            format!("http://{addr}/chunk?X-Amz-Signature=chunk-secret"),
+            &body,
+            None,
+        )
+        .await
+        .expect_err("a refused connection should fail the download");
+
+        let message = error.to_string();
+        assert!(
+            matches!(error, ChunkError::Communication { .. }),
+            "unexpected error: {error:?}"
+        );
+        assert!(
+            message.starts_with(
+                "Failed to communicate with Snowflake to get chunk data: \
+                 error sending request: client error (Connect): tcp connect error: "
+            ),
+            "{message}"
+        );
+        assert!(!format!("{error:?}").contains("chunk-secret"), "{error:?}");
     }
 
     #[tokio::test]

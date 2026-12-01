@@ -13,8 +13,8 @@ new_driver_behavior: |
   Result chunk downloads time out after 30 seconds without data while waiting for response
   headers or between body reads, configurable via `chunk_download_read_timeout` in seconds
   (or an explicitly set `retry_timeout` / `socket_timeout` when `chunk_download_read_timeout`
-  is unset). `0` or a negative value disables the timer and also disables retries of a body
-  that fails mid-download. Timed-out or interrupted chunk downloads retry up to
+  is unset). `0` or a negative value disables the timer. Timed-out or interrupted chunk
+  downloads retry up to
   `retry_max_attempts` total attempts (default 6) using the `retry_backoff_*` backoff curve.
 description: |
   A result chunk that stalls for 7 to 30 seconds is retried after 7 seconds in the old
@@ -22,5 +22,6 @@ description: |
   keeps receiving data continues past 30 seconds. Both the inactivity timeout and the
   attempt limit are now configurable. `connect(socket_timeout=N)` fans out to
   `retry_timeout` and therefore to the chunk inactivity timeout when
-  `chunk_download_read_timeout` is unset. `retry_timeout=0` disables the timer and body
-  retries; the old driver always retried up to 10 times.
+  `chunk_download_read_timeout` is unset. `retry_timeout=0` disables the timer, while an
+  interrupted body still retries up to `retry_max_attempts` total attempts; the old driver
+  retried up to 10 times.

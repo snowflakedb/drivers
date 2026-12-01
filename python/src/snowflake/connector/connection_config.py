@@ -54,8 +54,8 @@ class ConnectionConfig(ConnectionConfigMixin):
 
     chunk_download_read_timeout: int | None = None
     """Seconds a result chunk download may receive no data, while waiting for the response or between body reads, before
-    the download is retried. 0 or a negative value disables the timer, and a body that fails is not retried. When unset,
-    an explicit retry_timeout applies, otherwise 30.
+    the download is retried. 0 or a negative value disables the timer. When unset, an explicit retry_timeout applies,
+    otherwise 30.
     """
 
     client_app_id: str | None = None
