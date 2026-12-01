@@ -13,6 +13,7 @@ use once_cell::sync::OnceCell;
 use reqwest::{Client, ClientBuilder};
 use snafu::ResultExt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
@@ -349,7 +350,7 @@ pub(crate) async fn build_rest_client(
     need_diag_config: bool,
 ) -> Result<(Client, Option<Arc<rustls::ClientConfig>>), TlsError> {
     let (builder, diagnostic) =
-        build_rest_client_builder(spec, crl_manager, roots, need_diag_config).await?;
+        build_rest_client_builder(spec, crl_manager, roots, need_diag_config, None).await?;
     Ok((builder.build().context(ClientBuildSnafu)?, diagnostic))
 }
 
@@ -360,6 +361,7 @@ pub(crate) async fn build_rest_client_builder(
     crl_manager: &ConnectionCrl,
     roots: &RootStoreProvider,
     need_diag_config: bool,
+    post_quantum_retry: Option<Arc<AtomicBool>>,
 ) -> Result<(ClientBuilder, Option<Arc<rustls::ClientConfig>>), TlsError> {
     let snapshot = roots
         .prepare_native(needs_native_roots(
@@ -369,7 +371,13 @@ pub(crate) async fn build_rest_client_builder(
             crl_manager.has_cache(),
         ))
         .await?;
-    build_rest_client_builder_from_snapshot(spec, crl_manager, &snapshot, need_diag_config)
+    build_rest_client_builder_from_snapshot(
+        spec,
+        crl_manager,
+        &snapshot,
+        need_diag_config,
+        post_quantum_retry,
+    )
 }
 
 fn build_rest_client_from_snapshot(
@@ -379,7 +387,7 @@ fn build_rest_client_from_snapshot(
     need_diag_config: bool,
 ) -> Result<(Client, Option<Arc<rustls::ClientConfig>>), TlsError> {
     let (builder, diagnostic) =
-        build_rest_client_builder_from_snapshot(spec, crl_manager, roots, need_diag_config)?;
+        build_rest_client_builder_from_snapshot(spec, crl_manager, roots, need_diag_config, None)?;
     Ok((builder.build().context(ClientBuildSnafu)?, diagnostic))
 }
 
@@ -388,16 +396,18 @@ fn build_rest_client_builder_from_snapshot(
     crl_manager: &ConnectionCrl,
     roots: &RootStoreSnapshot<'_>,
     need_diag_config: bool,
+    post_quantum_retry: Option<Arc<AtomicBool>>,
 ) -> Result<(ClientBuilder, Option<Arc<rustls::ClientConfig>>), TlsError> {
     let ClientSpec {
         tls,
         proxy,
         connect_timeout,
     } = spec;
-    let traffic = traffic_rustls_config(tls, crl_manager, roots, ClientAlpn::Default)?;
+    let mut traffic = traffic_rustls_config(tls, crl_manager, roots, ClientAlpn::Default)?;
     let diagnostic = need_diag_config
         .then(|| diagnostic_rustls_config(tls, &traffic, roots))
         .transpose()?;
+    watch_post_quantum_retry(&mut traffic, tls.key_share_order, post_quantum_retry);
     let mut builder = proxy
         .apply(apply_http_pool_settings(Client::builder()))?
         .use_preconfigured_tls(traffic);
@@ -635,17 +645,44 @@ fn handshake_provider(
 /// post-quantum hints, so a server that negotiated ML-KEM through a
 /// HelloRetryRequest does not get a post-quantum-first ClientHello on the next
 /// connection.
-// TODO(SNOW-4546334): report handshakes where the server forces a post-quantum HelloRetryRequest.
 fn apply_key_share_order(config: &mut rustls::ClientConfig, spec: &TlsSpec) {
     if spec.key_share_order == KeyShareOrder::ClassicalFirst {
-        config.resumption = rustls::client::Resumption::store(Arc::new(ClassicalKxHints(
-            Arc::new(rustls::client::ClientSessionMemoryCache::new(256)),
-        )));
+        config.resumption = classical_kx_hints(None);
     }
 }
 
+/// A classical-first ClientHello carries no post-quantum key share, so a
+/// post-quantum group can only be negotiated through a HelloRetryRequest. This
+/// sets `retried` when that happens on a connection made with `config`.
+///
+/// rustls reports the group on the ServerHello, before certificate
+/// verification, so a handshake that later fails still sets `retried`: the
+/// post-quantum ClientHello was already sent. Connections made after the
+/// caller stops reading `retried` keep setting it.
+fn watch_post_quantum_retry(
+    config: &mut rustls::ClientConfig,
+    key_share_order: KeyShareOrder,
+    retried: Option<Arc<AtomicBool>>,
+) {
+    if let Some(retried) = retried
+        && key_share_order == KeyShareOrder::ClassicalFirst
+    {
+        config.resumption = classical_kx_hints(Some(retried));
+    }
+}
+
+fn classical_kx_hints(post_quantum_retry: Option<Arc<AtomicBool>>) -> rustls::client::Resumption {
+    rustls::client::Resumption::store(Arc::new(ClassicalKxHints {
+        store: Arc::new(rustls::client::ClientSessionMemoryCache::new(256)),
+        post_quantum_retry,
+    }))
+}
+
 #[derive(Debug)]
-struct ClassicalKxHints(Arc<dyn rustls::client::ClientSessionStore>);
+struct ClassicalKxHints {
+    store: Arc<dyn rustls::client::ClientSessionStore>,
+    post_quantum_retry: Option<Arc<AtomicBool>>,
+}
 
 impl rustls::client::ClientSessionStore for ClassicalKxHints {
     fn set_kx_hint(
@@ -654,7 +691,9 @@ impl rustls::client::ClientSessionStore for ClassicalKxHints {
         group: rustls::NamedGroup,
     ) {
         if !is_post_quantum(group) {
-            self.0.set_kx_hint(server_name, group);
+            self.store.set_kx_hint(server_name, group);
+        } else if let Some(retried) = &self.post_quantum_retry {
+            retried.store(true, Ordering::Relaxed);
         }
     }
 
@@ -662,7 +701,7 @@ impl rustls::client::ClientSessionStore for ClassicalKxHints {
         &self,
         server_name: &rustls::pki_types::ServerName<'_>,
     ) -> Option<rustls::NamedGroup> {
-        self.0.kx_hint(server_name)
+        self.store.kx_hint(server_name)
     }
 
     fn set_tls12_session(
@@ -670,18 +709,18 @@ impl rustls::client::ClientSessionStore for ClassicalKxHints {
         server_name: rustls::pki_types::ServerName<'static>,
         value: rustls::client::Tls12ClientSessionValue,
     ) {
-        self.0.set_tls12_session(server_name, value);
+        self.store.set_tls12_session(server_name, value);
     }
 
     fn tls12_session(
         &self,
         server_name: &rustls::pki_types::ServerName<'_>,
     ) -> Option<rustls::client::Tls12ClientSessionValue> {
-        self.0.tls12_session(server_name)
+        self.store.tls12_session(server_name)
     }
 
     fn remove_tls12_session(&self, server_name: &rustls::pki_types::ServerName<'static>) {
-        self.0.remove_tls12_session(server_name);
+        self.store.remove_tls12_session(server_name);
     }
 
     fn insert_tls13_ticket(
@@ -689,14 +728,14 @@ impl rustls::client::ClientSessionStore for ClassicalKxHints {
         server_name: rustls::pki_types::ServerName<'static>,
         value: rustls::client::Tls13ClientSessionValue,
     ) {
-        self.0.insert_tls13_ticket(server_name, value);
+        self.store.insert_tls13_ticket(server_name, value);
     }
 
     fn take_tls13_ticket(
         &self,
         server_name: &rustls::pki_types::ServerName<'static>,
     ) -> Option<rustls::client::Tls13ClientSessionValue> {
-        self.0.take_tls13_ticket(server_name)
+        self.store.take_tls13_ticket(server_name)
     }
 }
 
@@ -1390,6 +1429,7 @@ mod tests {
                 &CrlManager::new().connection_crl(),
                 &RootStoreProvider::new(),
                 false,
+                None,
             )
             .await
             .expect("builder");
@@ -1559,6 +1599,34 @@ mod tests {
             second.handshake_kind(),
             Some(rustls::HandshakeKind::Resumed)
         );
+    }
+
+    #[test]
+    fn should_flag_a_post_quantum_hello_retry_only_on_classical_first() {
+        for (groups, prefer_post_quantum, expected) in [
+            (vec![NamedGroup::X25519MLKEM768], false, true),
+            (expected_groups(false), false, false),
+            (vec![NamedGroup::X25519MLKEM768], true, false),
+        ] {
+            let server = test_server(&groups, &[&rustls::version::TLS13]);
+            let tls_config = TlsConfig {
+                prefer_post_quantum,
+                ..Default::default()
+            };
+            let mut config = Arc::unwrap_or_clone(verified_config(&tls_config, &server));
+            let retried = Arc::new(AtomicBool::new(false));
+            watch_post_quantum_retry(
+                &mut config,
+                KeyShareOrder::from_prefer_post_quantum(prefer_post_quantum),
+                Some(retried.clone()),
+            );
+            handshake(&Arc::new(config), &server).expect("handshake");
+            assert_eq!(
+                retried.load(Ordering::Relaxed),
+                expected,
+                "groups={groups:?} prefer_post_quantum={prefer_post_quantum}"
+            );
+        }
     }
 
     #[test]

@@ -12,7 +12,6 @@ use crate::crl::TcpRetransmitStat;
 use crate::utils::sync::MutexRecoverExt;
 
 static WATCHED: AtomicBool = AtomicBool::new(false);
-
 #[cfg(target_os = "macos")]
 const RETRANSMIT_UNIT: &str = "bytes";
 #[cfg(not(target_os = "macos"))]
@@ -83,6 +82,7 @@ pub(crate) struct Watch {
     prefer_post_quantum: bool,
     before: HashSet<SocketKey>,
     peers: Arc<PeerRecorder>,
+    post_quantum_retry: Arc<AtomicBool>,
     crl: ConnectionCrl,
 }
 
@@ -92,10 +92,10 @@ impl Drop for Watch {
     }
 }
 
-/// Starts watching the TCP connections a Snowflake login opens. Only the first
-/// login in a process is watched; later logins, and platforms without
-/// per-connection TCP counters, get `None` and the login client keeps reqwest's
-/// default resolver.
+/// Starts watching the TCP connections a Snowflake login opens, and whether its
+/// handshake needed a post-quantum HelloRetryRequest. Only the first login in a
+/// process is watched; later logins, and platforms without per-connection TCP
+/// counters, get `None` and the login client keeps reqwest's default resolver.
 pub(crate) async fn watch(prefer_post_quantum: bool, crl: &ConnectionCrl) -> Option<Watch> {
     if cfg!(not(any(target_os = "linux", target_os = "macos"))) {
         return None;
@@ -116,6 +116,7 @@ impl Watch {
             prefer_post_quantum,
             before,
             peers: Arc::default(),
+            post_quantum_retry: Arc::default(),
             crl: crl.clone(),
         })
     }
@@ -124,28 +125,51 @@ impl Watch {
         self.peers.clone()
     }
 
+    pub(crate) fn post_quantum_retry(&self) -> Arc<AtomicBool> {
+        self.post_quantum_retry.clone()
+    }
+
     pub(crate) async fn finish(self) {
         let _ = tokio::task::spawn_blocking(move || self.report()).await;
     }
 
     fn report(self) {
+        let retried = self.post_quantum_retry.load(Ordering::Relaxed);
+        let warned = self.report_tcp(retried);
+        if retried {
+            if !warned {
+                tracing::info!(
+                    "The server requested a post-quantum TLS key share via HelloRetryRequest, \
+                     adding one handshake round-trip; tls_prefer_post_quantum=true avoids the \
+                     retry."
+                );
+            }
+            self.crl.stats().record_post_quantum_hello_retry();
+        }
+    }
+
+    fn report_tcp(&self, retried: bool) -> bool {
         let peers = self.peers.finish();
         if peers.is_empty() {
-            return;
+            return false;
         }
         let opened = opened_sockets(&self.before, &peers);
-        let Some(stat) = summarize(&opened) else {
-            return;
+        let Some(stat) = summarize(&opened, self.prefer_post_quantum, retried) else {
+            return false;
         };
-        tracing::warn!("{}", warning(&stat, self.prefer_post_quantum));
+        tracing::warn!("{}", warning(&stat));
         self.crl.stats().record_tcp(stat);
+        true
     }
 }
 
-fn warning(stat: &TcpRetransmitStat, prefer_post_quantum: bool) -> String {
-    let hint = if prefer_post_quantum {
+fn warning(stat: &TcpRetransmitStat) -> String {
+    let hint = if stat.prefer_post_quantum {
         " Post-quantum TLS handshakes send larger packets; if this path drops large \
          packets, tls_prefer_post_quantum=false avoids sending them first."
+    } else if stat.post_quantum_hello_retry {
+        " The server requested a post-quantum key share, so the larger post-quantum \
+         handshake was sent after a retry; tls_prefer_post_quantum=false cannot avoid it."
     } else {
         ""
     };
@@ -164,7 +188,11 @@ fn opened_sockets(before: &HashSet<SocketKey>, peers: &HashSet<IpAddr>) -> Vec<T
         .collect()
 }
 
-fn summarize(opened: &[TcpStats]) -> Option<TcpRetransmitStat> {
+fn summarize(
+    opened: &[TcpStats],
+    prefer_post_quantum: bool,
+    post_quantum_hello_retry: bool,
+) -> Option<TcpRetransmitStat> {
     let lossy_connections = opened.iter().filter(|s| s.retransmits > 0).count();
     (lossy_connections > 0).then(|| TcpRetransmitStat {
         connections: opened.len(),
@@ -172,6 +200,8 @@ fn summarize(opened: &[TcpStats]) -> Option<TcpRetransmitStat> {
         retransmits: opened.iter().map(|s| s.retransmits).sum(),
         retransmit_unit: RETRANSMIT_UNIT,
         min_mss: opened.iter().map(|s| s.mss).min().unwrap_or_default(),
+        prefer_post_quantum,
+        post_quantum_hello_retry,
     })
 }
 
@@ -336,36 +366,49 @@ mod tests {
     #[test]
     fn should_sum_retransmits_over_the_new_connections() {
         assert_eq!(
-            summarize(&[stats(0, 1448), stats(3, 1380), stats(1, 1448)]),
+            summarize(
+                &[stats(0, 1448), stats(3, 1380), stats(1, 1448)],
+                false,
+                true
+            ),
             Some(TcpRetransmitStat {
                 connections: 3,
                 lossy_connections: 2,
                 retransmits: 4,
                 retransmit_unit: RETRANSMIT_UNIT,
                 min_mss: 1380,
+                prefer_post_quantum: false,
+                post_quantum_hello_retry: true,
             })
         );
     }
 
     #[test]
-    fn should_hint_post_quantum_only_when_preferred() {
-        let stat = summarize(&[stats(2, 1448), stats(0, 1448)]).expect("lossy");
-        let plain = warning(&stat, false);
+    fn should_hint_at_post_quantum_only_when_it_was_sent() {
+        let lossy = [stats(2, 1448), stats(0, 1448)];
+        let plain = warning(&summarize(&lossy, false, false).expect("lossy"));
         assert!(
             plain.starts_with("1 of 2 new TCP connections opened for login retransmitted data"),
             "{plain}"
         );
         assert!(!plain.contains("tls_prefer_post_quantum"), "{plain}");
         assert!(
-            warning(&stat, true)
+            warning(&summarize(&lossy, true, false).expect("lossy"))
                 .ends_with("tls_prefer_post_quantum=false avoids sending them first."),
+        );
+        assert!(
+            warning(&summarize(&lossy, false, true).expect("lossy"))
+                .ends_with("tls_prefer_post_quantum=false cannot avoid it."),
         );
     }
 
     #[test]
     fn should_not_report_connections_without_retransmits() {
-        assert_eq!(summarize(&[stats(0, 1448), stats(0, 1380)]), None);
-        assert_eq!(summarize(&[]), None);
+        assert_eq!(
+            summarize(&[stats(0, 1448), stats(0, 1380)], false, false),
+            None
+        );
+        assert_eq!(summarize(&[], false, false), None);
     }
 
     #[tokio::test]
@@ -406,5 +449,29 @@ mod tests {
         assert!(opened.len() >= 2, "client and accepted sockets: {opened:?}");
         assert!(opened.iter().all(|s| s.mss > 0), "{opened:?}");
         drop(client);
+    }
+
+    #[tracing_test::traced_test]
+    #[test]
+    fn should_log_info_and_record_post_quantum_hello_retry_only_when_retried() {
+        for retried in [false, true] {
+            let crl = crate::crl::CrlManager::new().connection_crl();
+            let watch = Watch {
+                prefer_post_quantum: false,
+                before: HashSet::new(),
+                peers: Arc::default(),
+                post_quantum_retry: Arc::new(AtomicBool::new(retried)),
+                crl: crl.clone(),
+            };
+            watch.report();
+            assert_eq!(
+                matches!(
+                    crl.pending_stats().as_slice(),
+                    [crate::crl::Parked::PostQuantumHelloRetry { .. }]
+                ),
+                retried
+            );
+            assert_eq!(logs_contain("via HelloRetryRequest"), retried);
+        }
     }
 }

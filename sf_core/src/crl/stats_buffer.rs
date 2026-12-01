@@ -27,6 +27,8 @@ pub(crate) struct TcpRetransmitStat {
     /// `segments` on Linux, `bytes` on macOS.
     pub retransmit_unit: &'static str,
     pub min_mss: u32,
+    pub prefer_post_quantum: bool,
+    pub post_quantum_hello_retry: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +36,9 @@ pub(crate) enum Parked {
     Crl(CrlStat),
     Tcp {
         stat: TcpRetransmitStat,
+        timestamp_ms: i64,
+    },
+    PostQuantumHelloRetry {
         timestamp_ms: i64,
     },
 }
@@ -49,10 +54,11 @@ enum State {
     Discarded,
 }
 
-/// Telemetry events recorded before a session exists (such as `client_crl_stats`
-/// and `client_tcp_retransmits`), for one connection or every connection that
-/// shares its client. [`super::ConnectionCrl`] clones share this buffer.
-/// A discarded buffer drops later records until a session attaches.
+/// Telemetry events recorded before a session exists (such as `client_crl_stats`,
+/// `client_tcp_retransmits`, and `client_tls_post_quantum_hello_retry`), for one
+/// connection or every connection that shares its client. [`super::ConnectionCrl`]
+/// clones share this buffer. A discarded buffer drops later records until a
+/// session attaches.
 #[derive(Clone)]
 pub(crate) struct PreSessionStatsBuffer {
     state: Arc<Mutex<State>>,
@@ -103,6 +109,12 @@ impl PreSessionStatsBuffer {
     pub(crate) fn record_tcp(&self, stat: TcpRetransmitStat) {
         self.park_or_send(Parked::Tcp {
             stat,
+            timestamp_ms: now_ms(),
+        });
+    }
+
+    pub(crate) fn record_post_quantum_hello_retry(&self) {
+        self.park_or_send(Parked::PostQuantumHelloRetry {
             timestamp_ms: now_ms(),
         });
     }
@@ -188,6 +200,9 @@ fn push(telemetry: &SessionTelemetry, telemetry_id: u64, record: &Parked) {
         Parked::Tcp { stat, timestamp_ms } => {
             push_tcp(telemetry, telemetry_id, stat, *timestamp_ms)
         }
+        Parked::PostQuantumHelloRetry { timestamp_ms } => {
+            push_post_quantum_hello_retry(telemetry, telemetry_id, *timestamp_ms)
+        }
     }
 }
 
@@ -224,6 +239,19 @@ fn push_tcp(
         "retransmits": stat.retransmits,
         "retransmit_unit": stat.retransmit_unit,
         "min_mss": stat.min_mss,
+        "prefer_post_quantum": stat.prefer_post_quantum,
+        "post_quantum_hello_retry": stat.post_quantum_hello_retry,
+    });
+    telemetry.add_log(telemetry_id, message.to_string(), timestamp_ms);
+}
+
+fn push_post_quantum_hello_retry(
+    telemetry: &SessionTelemetry,
+    telemetry_id: u64,
+    timestamp_ms: i64,
+) {
+    let message = serde_json::json!({
+        "type": "client_tls_post_quantum_hello_retry",
     });
     telemetry.add_log(telemetry_id, message.to_string(), timestamp_ms);
 }
@@ -365,6 +393,8 @@ mod tests {
             retransmits: 3,
             retransmit_unit: "segments",
             min_mss: 1380,
+            prefer_post_quantum: false,
+            post_quantum_hello_retry: true,
         });
         assert!(matches!(buffer.pending().as_slice(), [Parked::Tcp { .. }]));
         let telemetry = disconnected_session_telemetry(1);
@@ -379,6 +409,27 @@ mod tests {
                 "retransmits": 3,
                 "retransmit_unit": "segments",
                 "min_mss": 1380,
+                "prefer_post_quantum": false,
+                "post_quantum_hello_retry": true,
+            })
+        );
+    }
+
+    #[test]
+    fn should_park_post_quantum_hello_retry_until_flush() {
+        let buffer = PreSessionStatsBuffer::new();
+        buffer.record_post_quantum_hello_retry();
+        assert!(matches!(
+            buffer.pending().as_slice(),
+            [Parked::PostQuantumHelloRetry { .. }]
+        ));
+        let telemetry = disconnected_session_telemetry(1);
+        assert_eq!(telemetry.buffer_len(1), 0);
+        buffer.flush_to(&telemetry, 1);
+        assert_eq!(
+            flushed_message(&telemetry, 1),
+            serde_json::json!({
+                "type": "client_tls_post_quantum_hello_retry",
             })
         );
     }

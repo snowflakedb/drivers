@@ -535,12 +535,15 @@ impl DatabaseDriverV1 {
                     timeout_config.connect_timeout,
                 )
                 .context(TlsClientCreationSnafu)?;
+                let post_quantum_retry =
+                    tcp_watch.as_ref().map(tcp_stats::Watch::post_quantum_retry);
                 let (http_client, diag_rustls, rest_crl) = if effective_diag.is_some() {
                     let (mut builder, diag_rustls) = crate::tls::client::build_rest_client_builder(
                         &spec,
                         &connection_crl,
                         &self.root_store_provider,
                         true,
+                        post_quantum_retry,
                     )
                     .await
                     .context(TlsClientCreationSnafu)?;
@@ -562,7 +565,11 @@ impl DatabaseDriverV1 {
                         .rest_client_slot
                         .get_or_init(spec, crl, |spec| async move {
                             let (mut builder, _) = crate::tls::client::build_rest_client_builder(
-                                &spec, crl, roots, false,
+                                &spec,
+                                crl,
+                                roots,
+                                false,
+                                post_quantum_retry,
                             )
                             .await?;
                             if let Some(resolver) = resolver {
