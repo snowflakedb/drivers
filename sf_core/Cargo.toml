@@ -197,7 +197,6 @@ regex = "1.11"
 
 # CRL and TLS dependencies
 rustls = { version = "0.23.20", features = ["aws_lc_rs"] }
-rustls-pemfile = "2.2.0"
 rustls-native-certs = "0.8"
 # Exact pin. The crates.io 0.103.16 crate requires aws-lc-rs ^1.18; the
 # workspace patch supplies 0.103.13 plus that release's distrusted-SPKI check

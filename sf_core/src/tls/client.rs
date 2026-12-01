@@ -1050,11 +1050,14 @@ impl rustls::client::danger::ServerCertVerifier for NoVerifyCertVerifier {
 
 /// Convert PEM certificate data to rustls RootCertStore
 pub fn create_root_store_from_pem(pem_data: &[u8]) -> Result<rustls::RootCertStore, TlsError> {
-    use std::io::Cursor;
+    use rustls::pki_types::pem::PemObject;
     let mut root_store = rustls::RootCertStore::empty();
-    let mut cursor = Cursor::new(pem_data);
-    let certs = rustls_pemfile::certs(&mut cursor)
+    let certs = rustls::pki_types::CertificateDer::pem_reader_iter(std::io::Cursor::new(pem_data))
         .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| match err {
+            rustls::pki_types::pem::Error::Io(source) => source,
+            other => std::io::Error::new(std::io::ErrorKind::InvalidData, other),
+        })
         .context(PemParseSnafu)?;
     ensure_pem_not_empty(&certs)?;
     for cert in certs {
