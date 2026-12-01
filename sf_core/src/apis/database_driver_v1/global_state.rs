@@ -85,7 +85,7 @@ pub struct WrapperPresets {
     /// outside 0–9.
     pub put_compress_level_default: u32,
     /// When true, GET of a staged path that matches no object returns an empty
-    /// result set (legacy snowflake-jdbc and ODBC). When false, it errors with
+    /// result set (legacy snowflake-jdbc, ODBC and .NET). When false, it errors with
     /// `RemoteFileNotFound` (Python and core).
     pub legacy_empty_get_on_missing: bool,
     /// When true, the client `enablePutGet` property and the server
@@ -234,6 +234,7 @@ impl WrapperPresets {
         Self {
             configuration_flavor: Wrapper::DotNet,
             put_get_resultset_flavor: PutGetResultsetFlavor::DotNet,
+            legacy_empty_get_on_missing: true,
             trace_encoding: TraceEncoding::Distinct,
             ..Self::default()
         }
@@ -876,9 +877,10 @@ mod tests {
     }
 
     #[test]
-    fn odbc_and_jdbc_return_empty_get_on_missing() {
+    fn odbc_jdbc_and_dotnet_return_empty_get_on_missing() {
         assert!(WrapperPresets::jdbc().legacy_empty_get_on_missing);
         assert!(WrapperPresets::odbc().legacy_empty_get_on_missing);
+        assert!(WrapperPresets::dotnet().legacy_empty_get_on_missing);
         assert!(!WrapperPresets::python().legacy_empty_get_on_missing);
         assert!(!WrapperPresets::default().legacy_empty_get_on_missing);
     }

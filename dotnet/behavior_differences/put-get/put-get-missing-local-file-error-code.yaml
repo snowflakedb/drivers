@@ -1,0 +1,16 @@
+name: "PUT of a nonexistent local file raises a different error than the old driver"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The new driver reports the failure with the error message produced by shared core
+  ("File does not exist"). Core supplies no vendor code for it, so the driver wraps it as an
+  internal error (`SFError.INTERNAL_ERROR`) instead of the old driver's file-system IO error.
+old_driver_behavior: |
+  `PUT` of a nonexistent local file throws `SnowflakeDbException` with `ErrorCode` 270058 (IO operation
+  failed), a null `SqlState`, and a message that contains "Could not find file".
+new_driver_behavior: |
+  `PUT` of a nonexistent local file throws `SnowflakeDbException` with `ErrorCode` 270001 (internal
+  error), no `SqlState`, and a message that contains "File does not exist".
