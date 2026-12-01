@@ -226,6 +226,6 @@ mod tests {
         builder
             .stats()
             .record("https://snowflake.com/ca.crl", None, None, None, None);
-        assert_eq!(shared.pending_crl_stats().len(), 1);
+        assert_eq!(shared.pending_stats().len(), 1);
     }
 }

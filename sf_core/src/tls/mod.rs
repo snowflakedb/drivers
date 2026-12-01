@@ -8,6 +8,7 @@ pub mod crl_verifier;
 pub mod crypto_module;
 pub mod error;
 pub mod revocation;
+pub(crate) mod tcp_stats;
 #[cfg(test)]
 pub mod test_helpers;
 pub mod x509_utils;

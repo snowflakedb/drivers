@@ -348,6 +348,19 @@ pub(crate) async fn build_rest_client(
     roots: &RootStoreProvider,
     need_diag_config: bool,
 ) -> Result<(Client, Option<Arc<rustls::ClientConfig>>), TlsError> {
+    let (builder, diagnostic) =
+        build_rest_client_builder(spec, crl_manager, roots, need_diag_config).await?;
+    Ok((builder.build().context(ClientBuildSnafu)?, diagnostic))
+}
+
+/// Like [`build_rest_client`], but stops before `.build()` so the caller can
+/// set further HTTP options on the builder.
+pub(crate) async fn build_rest_client_builder(
+    spec: &ClientSpec,
+    crl_manager: &ConnectionCrl,
+    roots: &RootStoreProvider,
+    need_diag_config: bool,
+) -> Result<(ClientBuilder, Option<Arc<rustls::ClientConfig>>), TlsError> {
     let snapshot = roots
         .prepare_native(needs_native_roots(
             spec.tls.verify_certificates,
@@ -356,7 +369,7 @@ pub(crate) async fn build_rest_client(
             crl_manager.has_cache(),
         ))
         .await?;
-    build_rest_client_from_snapshot(spec, crl_manager, &snapshot, need_diag_config)
+    build_rest_client_builder_from_snapshot(spec, crl_manager, &snapshot, need_diag_config)
 }
 
 fn build_rest_client_from_snapshot(
@@ -365,6 +378,17 @@ fn build_rest_client_from_snapshot(
     roots: &RootStoreSnapshot<'_>,
     need_diag_config: bool,
 ) -> Result<(Client, Option<Arc<rustls::ClientConfig>>), TlsError> {
+    let (builder, diagnostic) =
+        build_rest_client_builder_from_snapshot(spec, crl_manager, roots, need_diag_config)?;
+    Ok((builder.build().context(ClientBuildSnafu)?, diagnostic))
+}
+
+fn build_rest_client_builder_from_snapshot(
+    spec: &ClientSpec,
+    crl_manager: &ConnectionCrl,
+    roots: &RootStoreSnapshot<'_>,
+    need_diag_config: bool,
+) -> Result<(ClientBuilder, Option<Arc<rustls::ClientConfig>>), TlsError> {
     let ClientSpec {
         tls,
         proxy,
@@ -380,8 +404,7 @@ fn build_rest_client_from_snapshot(
     if let Some(ct) = connect_timeout {
         builder = builder.connect_timeout(*ct);
     }
-    let client = builder.build().context(ClientBuildSnafu)?;
-    Ok((client, diagnostic))
+    Ok((builder, diagnostic))
 }
 
 /// The rustls config a client built from `spec` sends traffic with. Explicit
@@ -1339,6 +1362,43 @@ mod tests {
                 ..Default::default()
             },
             ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn should_resolve_through_the_login_resolver_on_every_client_path() {
+        let mut cases = vec![
+            (CertRevocationCheckMode::Disabled, true),
+            (CertRevocationCheckMode::Enabled, true),
+        ];
+        if cfg!(not(feature = "fips")) {
+            cases.push((CertRevocationCheckMode::Disabled, false));
+        }
+        for (check_mode, verify_certificates) in cases {
+            let recorder = Arc::new(super::super::tcp_stats::PeerRecorder::default());
+            let spec = ClientSpec::resolve(
+                &post_quantum_config(false, check_mode.clone(), verify_certificates),
+                None,
+                None,
+            )
+            .expect("spec");
+            let (builder, _) = build_rest_client_builder(
+                &spec,
+                &CrlManager::new().connection_crl(),
+                &RootStoreProvider::new(),
+                false,
+            )
+            .await
+            .expect("builder");
+            let client = builder
+                .dns_resolver(recorder.clone())
+                .build()
+                .expect("client");
+            let _ = client.get("http://localhost:1/").send().await;
+            assert!(
+                !recorder.snapshot().is_empty(),
+                "check_mode={check_mode:?} verify_certificates={verify_certificates}"
+            );
         }
     }
 

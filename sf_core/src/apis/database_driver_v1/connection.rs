@@ -46,6 +46,7 @@ use crate::rest::snowflake::{
 use crate::sensitive::SensitiveString;
 use crate::stage_binding::{AtomicStageState, StageState};
 use crate::tls::config::ProxyConfig;
+use crate::tls::tcp_stats;
 use crate::xp_backend::{SnowflakeBackend, XpSlot};
 use std::time::Duration;
 use std::{collections::HashMap, sync::Arc};
@@ -526,33 +527,48 @@ impl DatabaseDriverV1 {
                 };
 
                 let connection_crl = self.crl_manager.connection_crl();
+                let tcp_watch =
+                    tcp_stats::watch(config.tls.prefer_post_quantum, &connection_crl).await;
+                let spec = crate::tls::client_spec::ClientSpec::resolve(
+                    &config.tls,
+                    Some(&config.proxy),
+                    timeout_config.connect_timeout,
+                )
+                .context(TlsClientCreationSnafu)?;
                 let (http_client, diag_rustls, rest_crl) = if effective_diag.is_some() {
-                    let (client, diag_rustls) =
-                        crate::tls::client::build_tls_client_and_rustls_config(
-                            &config.tls,
-                            Some(&config.proxy),
-                            connection_crl.clone(),
-                            self.root_store_provider.clone(),
-                            timeout_config.connect_timeout,
-                            true,
-                        )
-                        .await
+                    let (mut builder, diag_rustls) = crate::tls::client::build_rest_client_builder(
+                        &spec,
+                        &connection_crl,
+                        &self.root_store_provider,
+                        true,
+                    )
+                    .await
+                    .context(TlsClientCreationSnafu)?;
+                    if let Some(watch) = &tcp_watch {
+                        builder = builder.dns_resolver(watch.resolver());
+                    }
+                    let client = builder
+                        .build()
+                        .context(crate::tls::error::ClientBuildSnafu)
                         .context(TlsClientCreationSnafu)?;
                     (client, diag_rustls, connection_crl.clone())
                 } else {
-                    let spec = crate::tls::client_spec::ClientSpec::resolve(
-                        &config.tls,
-                        Some(&config.proxy),
-                        timeout_config.connect_timeout,
-                    )
-                    .context(TlsClientCreationSnafu)?;
-                    let (crl, roots) = (&connection_crl, &self.root_store_provider);
+                    let (crl, roots, resolver) = (
+                        &connection_crl,
+                        &self.root_store_provider,
+                        tcp_watch.as_ref().map(tcp_stats::Watch::resolver),
+                    );
                     let (client, rest_crl) = self
                         .rest_client_slot
                         .get_or_init(spec, crl, |spec| async move {
-                            crate::tls::client::build_rest_client(&spec, crl, roots, false)
-                                .await
-                                .map(|(client, _)| client)
+                            let (mut builder, _) = crate::tls::client::build_rest_client_builder(
+                                &spec, crl, roots, false,
+                            )
+                            .await?;
+                            if let Some(resolver) = resolver {
+                                builder = builder.dns_resolver(resolver);
+                            }
+                            builder.build().context(crate::tls::error::ClientBuildSnafu)
                         })
                         .await
                         .context(TlsClientCreationSnafu)?;
@@ -660,6 +676,9 @@ impl DatabaseDriverV1 {
                 } else {
                     login_fut.await
                 };
+                if let Some(watch) = tcp_watch {
+                    watch.finish().await;
+                }
 
                 // ---- Diagnostics: post-connect ----------------------------------
                 if let Some(mut runner) = diag_runner.take() {
@@ -778,7 +797,7 @@ impl DatabaseDriverV1 {
                             tracing::warn!(
                                 "Skipping telemetry: http_client not set after connection init"
                             );
-                            connection_crl.discard_crl_stats();
+                            connection_crl.discard_stats();
                             drop(conn);
                             return Ok(());
                         };
@@ -807,8 +826,8 @@ impl DatabaseDriverV1 {
                         }
 
                         if let Some(telemetry) = self.session_telemetry() {
-                            connection_crl.flush_crl_stats(telemetry, telemetry_id);
-                            rest_crl.flush_crl_stats(telemetry, telemetry_id);
+                            connection_crl.flush_stats(telemetry, telemetry_id);
+                            rest_crl.flush_stats(telemetry, telemetry_id);
                         }
 
                         let env_info = conn
@@ -830,7 +849,7 @@ impl DatabaseDriverV1 {
                         let _guard = init_span.enter();
                         crate::telemetry::record_session_init(&env_info);
                     } else {
-                        connection_crl.discard_crl_stats();
+                        connection_crl.discard_stats();
                     }
 
                     if keep_alive {

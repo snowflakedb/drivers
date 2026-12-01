@@ -4,7 +4,7 @@ use crate::crl::error::{
     CrlDistributionPointSnafu, CrlDownloadSnafu, CrlError, InvalidCrlSignatureSnafu,
     MutexPoisonedSnafu, TlsConfigBuildSnafu, VerificationTaskSnafu,
 };
-use crate::crl::stats_buffer::CrlStatsBuffer;
+use crate::crl::stats_buffer::PreSessionStatsBuffer;
 use crate::http::retry::{HttpContext, HttpError, execute_bytes_with_retry_capped};
 #[cfg(any(test, feature = "test-utils"))]
 use crate::tls::RootStoreProvider;
@@ -701,7 +701,7 @@ impl CrlCache {
         issuer_der: Option<&[u8]>,
         issuer_candidates: Option<&[&[u8]]>,
         root_store: Option<Arc<rustls::RootCertStore>>,
-        crl_stats: Option<&CrlStatsBuffer>,
+        crl_stats: Option<&PreSessionStatsBuffer>,
     ) -> Result<crate::tls::revocation::RevocationOutcome, crate::tls::revocation::RevocationError>
     {
         use crate::tls::revocation::RevocationOutcome;
@@ -2713,7 +2713,7 @@ mod tests {
 
         fn one_stat(&self) -> serde_json::Value {
             let telemetry = super::super::stats_buffer::disconnected_session_telemetry(1);
-            self.crl.flush_crl_stats(&telemetry, 1);
+            self.crl.flush_stats(&telemetry, 1);
             let messages = telemetry.raw_log_messages(1);
             let [message] = messages.as_slice() else {
                 panic!("expected one client_crl_stats event, got {messages:?}");
