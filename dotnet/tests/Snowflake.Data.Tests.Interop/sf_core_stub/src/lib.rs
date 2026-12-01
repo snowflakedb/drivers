@@ -21,6 +21,7 @@
 //! | export              | behavior                                                                 |
 //! |---------------------|--------------------------------------------------------------------------|
 //! | `sf_stub_emit_log`  | Invoke the `sf_core_init_dotnet` log callback on a worker thread and join it |
+//! | `sf_core_log_event` | Invoke the same callback synchronously and return 1 when none is registered |
 //!
 //! # Leak counter
 //!
@@ -168,6 +169,22 @@ pub extern "C" fn sf_stub_emit_log(
         Ok(status) => status,
         Err(_) => 2,
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sf_core_log_event(
+    level: u32,
+    message: *const c_char,
+    file: *const c_char,
+    line: u32,
+    function: *const c_char,
+    logger_name: *const c_char,
+) -> u32 {
+    let Some(callback) = LOG_CALLBACK.get().copied() else {
+        return 1;
+    };
+    // SAFETY: the caller keeps the C strings valid for this synchronous call.
+    unsafe { callback(level, message, file, line, function, logger_name) }
 }
 
 /// Synchronous proto call.  Behavior driven by the `method` string.

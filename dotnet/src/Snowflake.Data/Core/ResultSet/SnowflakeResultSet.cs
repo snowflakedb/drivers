@@ -313,7 +313,7 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
             return null;
 
         _logger.LogDebug("Fetching the next batch of query {QueryId}", _descriptor.QueryId);
-        using var activity = LoggerAndTelemetryStubs.StartActivity(TelemetryActivities.DataReaderFetchBatch);
+        using var activity = TelemetryStub.StartActivity(TelemetryActivities.DataReaderFetchBatch);
         try
         {
             var batch = _batches.Next();
@@ -333,7 +333,7 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
             return null;
 
         _logger.LogDebug("Fetching the next batch of query {QueryId}", _descriptor.QueryId);
-        using var activity = LoggerAndTelemetryStubs.StartActivity(TelemetryActivities.DataReaderFetchBatchAsync);
+        using var activity = TelemetryStub.StartActivity(TelemetryActivities.DataReaderFetchBatchAsync);
         try
         {
             var batch = await _batches.NextAsync(cancellationToken).ConfigureAwait(false);

@@ -10,13 +10,13 @@ namespace Snowflake.Data.Tests.Interop.Logging;
 [Trait("Category", "Logging")]
 public abstract class LoggingProviderStubScenarios : IDisposable
 {
-    private static readonly (uint WireLevel, LogLevel Expected)[] DistinctWireLevels =
+    private static readonly (uint WireLevel, LogLevel Expected)[] WireLevels =
     [
         (0, LogLevel.Error),
         (1, LogLevel.Warning),
         (2, LogLevel.Information),
         (3, LogLevel.Debug),
-        (4, LogLevel.Trace),
+        (4, LogLevel.Debug),
     ];
 
     private readonly ILogger _previous;
@@ -31,21 +31,21 @@ public abstract class LoggingProviderStubScenarios : IDisposable
     public void Dispose() => CustomLoggerHolder.Set(_previous);
 
     [SnowflakeFact]
-    public void DeliversEveryWireLevelDistinctly()
+    public void MapsEveryWireLevelOntoILoggerLevel()
     {
         using var session = Factory.Start(LogLevel.Trace);
         SnowflakeDbLoggerConfig.SetCustomLogger(session.Logger);
 
-        foreach (var (wireLevel, _) in DistinctWireLevels)
+        foreach (var (wireLevel, _) in WireLevels)
             Assert.Equal(0u, Emit(wireLevel, "payload"));
 
         Assert.Equal(
-            DistinctWireLevels.Select(pair => (pair.Expected, "[core.rs:10] payload")).ToArray(),
+            WireLevels.Select(pair => (pair.Expected, "[core.rs:10] payload")).ToArray(),
             session.GetEvents().Select(evt => (evt.Level, evt.Message)).ToArray());
     }
 
     [SnowflakeFact]
-    public void DebugMinimumKeepsDebugAndDropsTrace()
+    public void DebugMinimumKeepsLevelsThreeAndFourAsDebug()
     {
         using var session = Factory.Start(LogLevel.Debug);
         SnowflakeDbLoggerConfig.SetCustomLogger(session.Logger);
@@ -53,9 +53,9 @@ public abstract class LoggingProviderStubScenarios : IDisposable
         Assert.Equal(0u, Emit(3, "debug-event"));
         Assert.Equal(0u, Emit(4, "trace-event"));
 
-        var evt = Assert.Single(session.GetEvents());
-        Assert.Equal(LogLevel.Debug, evt.Level);
-        Assert.Equal("[core.rs:10] debug-event", evt.Message);
+        Assert.Equal(
+            [(LogLevel.Debug, "[core.rs:10] debug-event"), (LogLevel.Debug, "[core.rs:10] trace-event")],
+            session.GetEvents().Select(evt => (evt.Level, evt.Message)).ToArray());
     }
 
     [SnowflakeFact]

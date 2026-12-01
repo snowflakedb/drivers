@@ -5,7 +5,8 @@ namespace Snowflake.Data.Interop;
 /// </summary>
 internal unsafe interface ISfCoreInterop
 {
-    void Initialize();
+    /// <returns>Whether sf_core runs in troubleshooting mode.</returns>
+    bool Initialize();
 
     nuint CallProto(string api, string method, byte* request, nuint requestLen, byte** response, nuint* responseLen);
 
@@ -14,4 +15,6 @@ internal unsafe interface ISfCoreInterop
     void CallProtoCancel(ulong asyncHandle);
 
     void CallFreeBuffer(byte* buffer, nuint responseLen);
+
+    uint LogEvent(uint level, string message, string loggerName);
 }

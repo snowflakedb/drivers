@@ -7,6 +7,7 @@ using Snowflake.Data.Core;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Interfaces;
+using Snowflake.Data.Logging;
 using Snowflake.Data.Telemetry;
 
 namespace Snowflake.Data.Client;
@@ -31,7 +32,7 @@ public sealed class SnowflakeDbCommand : DbCommand
 
     private volatile ISnowflakeStatement? _statement;
 
-    public SnowflakeDbCommand() : this(null, LoggerAndTelemetryStubs.GetLogger<SnowflakeDbCommand>())
+    public SnowflakeDbCommand() : this(null, LoggerProvider.GetLogger<SnowflakeDbCommand>())
     {
     }
 
@@ -147,7 +148,7 @@ public sealed class SnowflakeDbCommand : DbCommand
     public override void Cancel()
     {
         _logger.LogDebug("Executing {Method}", nameof(Cancel));
-        using var activity = LoggerAndTelemetryStubs.StartActivity(TelemetryActivities.CommandCancel);
+        using var activity = TelemetryStub.StartActivity(TelemetryActivities.CommandCancel);
 
         // Doesn't create a statement: there is nothing to cancel before the first execution.
         _statement?.Cancel();
@@ -328,7 +329,7 @@ public sealed class SnowflakeDbCommand : DbCommand
     private T Run<T>(string method, string activityName, Func<Activity?, T> operation)
     {
         _logger.LogDebug("Executing {Method}", method);
-        using var activity = LoggerAndTelemetryStubs.StartActivity(activityName);
+        using var activity = TelemetryStub.StartActivity(activityName);
         try
         {
             var result = operation(activity);
@@ -350,7 +351,7 @@ public sealed class SnowflakeDbCommand : DbCommand
     private async Task<T> RunAsync<T>(string method, string activityName, Func<Activity?, CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
     {
         _logger.LogDebug("Executing {Method}", method);
-        using var activity = LoggerAndTelemetryStubs.StartActivity(activityName);
+        using var activity = TelemetryStub.StartActivity(activityName);
         try
         {
             var result = await operation(activity, cancellationToken).ConfigureAwait(false);

@@ -56,12 +56,24 @@ internal unsafe class SfCoreNativeMethods : ISfCoreInterop
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories | DllImportSearchPath.AssemblyDirectory)]
     public static extern void sf_core_api_cancel(ulong asyncHandle);
 
-    public void Initialize()
+    [DllImport(LibName, EntryPoint = "sf_core_log_event", CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories | DllImportSearchPath.AssemblyDirectory)]
+    public static extern uint sf_core_log_event(
+        uint level,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string message,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string file,
+        uint line,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string function,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string loggerName);
+
+    public bool Initialize()
     {
         var result = sf_core_init_dotnet(LogCallbackPtr);
 
         if (result.Status != 0)
             throw new InvalidOperationException($"sf_core_init_dotnet failed with code {result.Status}. Check stderr for details.");
+
+        return result.TroubleshootingEnabled != 0;
     }
 
     public nuint CallProto(string api, string method, byte* request, nuint requestLen, byte** response, nuint* responseLen) => sf_core_api_call_proto(api, method, request, requestLen, response, responseLen);
@@ -71,5 +83,8 @@ internal unsafe class SfCoreNativeMethods : ISfCoreInterop
     public void CallProtoCancel(ulong asyncHandle) => sf_core_api_cancel(asyncHandle);
 
     public void CallFreeBuffer(byte* buffer, nuint responseLen) => sf_core_free_buffer(buffer, responseLen);
+
+    public uint LogEvent(uint level, string message, string loggerName) =>
+        sf_core_log_event(level, message, "", 0, "", loggerName);
 }
 #endif

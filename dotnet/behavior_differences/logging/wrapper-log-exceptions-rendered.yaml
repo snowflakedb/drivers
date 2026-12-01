@@ -1,0 +1,33 @@
+name: "A custom ILogger receives the driver's logged exceptions, EventIds, and Critical level"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  A custom ILogger never receives a logged exception. The driver passes it as an
+  unused message-format argument, so the ILogger sees a null Exception, EventId 0,
+  state holding only {OriginalFormat}, and a message without the exception text.
+  Only Easy Logging's console and file appenders write the exception, as its
+  regex-masked ToString(). The driver logs at Trace, Debug, Information, Warning,
+  and Error; it never logs Critical.
+new_driver_behavior: |
+  A custom ILogger receives the level, EventId, and template state of each driver
+  log event, including Critical. The Exception it receives is the original one at
+  Debug and Trace, and at Error and Critical when every exception in the chain is
+  one the driver defines. Otherwise it receives a LoggedException whose Message,
+  StackTrace, and ToString name each exception's type and carry the message only
+  for exceptions the driver defines; at Information and Warning it has no stack
+  frames. Information and Warning, and Error and Critical with a foreign
+  exception, also log the original exception as a separate Debug event when Debug
+  is enabled.
+description: |
+  Driver ILogger<T> events round-trip through sf_core_log_event as text, and the
+  structured event is handed back to the host on the same thread. Events that sf_core
+  itself logs reach the ILogger as text, with EventId 0 and a null Exception.
+rationale: |
+  Passing the exception as the ILogger Exception argument is the
+  Microsoft.Extensions.Logging contract that structured providers read. The new
+  driver does not regex-mask log text, so the message of a third-party exception,
+  which may embed secrets, reaches the ILogger only at Debug, as the shared logging
+  guidelines require.

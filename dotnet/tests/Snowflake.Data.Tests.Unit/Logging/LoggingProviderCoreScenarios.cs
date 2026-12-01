@@ -44,7 +44,7 @@ public abstract class LoggingProviderCoreScenarios : IDisposable
         await _server.OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         var events = session.GetEvents();
-        Assert.Contains(events, evt => evt.Level == LogLevel.Trace);
+        Assert.Contains(events, evt => evt.Level == LogLevel.Debug);
         Assert.DoesNotContain(
             events,
             evt => MockedLoginServer.ForbiddenSecrets.Any(secret => evt.Message.Contains(secret, StringComparison.Ordinal)));

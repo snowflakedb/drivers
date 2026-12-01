@@ -17,7 +17,7 @@ use crate::crl::CrlManager;
 use crate::fs_adapter::{FsAdapter, RealFs};
 use crate::governor::{Governor, process_governor};
 use crate::handle_manager::{Handle, HandleManager};
-use crate::logging::{LogManager, TraceEncoding};
+use crate::logging::LogManager;
 use crate::rest::snowflake::prompt_lock::PromptLockMap;
 use crate::telemetry::platform_detection::{DetectionConfig, PlatformDetector};
 use crate::telemetry::session_telemetry::SessionTelemetry;
@@ -124,10 +124,6 @@ pub struct WrapperPresets {
     /// `retry_timeout` overrides it; when `None`, chunk downloads have no
     /// inactivity timer and `retry_timeout` does not apply to them.
     pub chunk_download_read_timeout_default: Option<Duration>,
-    /// TRACE encoding for the log callback installed at init.
-    /// [`Self::dotnet`] uses [`TraceEncoding::Distinct`]; the other constructors
-    /// fold TRACE into DEBUG.
-    pub trace_encoding: TraceEncoding,
 }
 
 impl Default for WrapperPresets {
@@ -156,7 +152,6 @@ impl Default for WrapperPresets {
             validate_session_token: true,
             use_proxy_env_default: false,
             chunk_download_read_timeout_default: None,
-            trace_encoding: TraceEncoding::FoldIntoDebug,
         }
     }
 }
@@ -194,7 +189,6 @@ impl WrapperPresets {
             chunk_download_read_timeout_default: Some(Duration::from_secs(
                 DEFAULT_CHUNK_DOWNLOAD_READ_TIMEOUT_SECS,
             )),
-            trace_encoding: TraceEncoding::FoldIntoDebug,
         }
     }
 
@@ -235,7 +229,6 @@ impl WrapperPresets {
             configuration_flavor: Wrapper::DotNet,
             put_get_resultset_flavor: PutGetResultsetFlavor::DotNet,
             legacy_empty_get_on_missing: true,
-            trace_encoding: TraceEncoding::Distinct,
             ..Self::default()
         }
     }
@@ -839,23 +832,6 @@ mod tests {
             WrapperPresets::dotnet().configuration_flavor,
             Wrapper::DotNet
         );
-    }
-
-    #[test]
-    fn only_dotnet_reports_trace_separately() {
-        assert_eq!(
-            WrapperPresets::dotnet().trace_encoding,
-            TraceEncoding::Distinct
-        );
-        for presets in [
-            WrapperPresets::python(),
-            WrapperPresets::jdbc(),
-            WrapperPresets::odbc(),
-            WrapperPresets::nodejs(),
-            WrapperPresets::default(),
-        ] {
-            assert_eq!(presets.trace_encoding, TraceEncoding::FoldIntoDebug);
-        }
     }
 
     #[test]

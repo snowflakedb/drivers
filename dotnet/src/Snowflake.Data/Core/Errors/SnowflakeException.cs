@@ -9,11 +9,23 @@ namespace Snowflake.Data.Core.Errors;
 /// </summary>
 internal abstract class SnowflakeException : Exception, ISnowflakeException
 {
+    private string? _logMessage;
+
     private protected SnowflakeException(string message, string? queryId, Exception? innerException)
         : base(message, innerException)
     {
         QueryId = queryId;
     }
+
+    /// <summary>The message without the sf_core root cause; the logs render this one.</summary>
+    internal string LogMessage
+    {
+        get => _logMessage ?? Message;
+        private set => _logMessage = value;
+    }
+
+    /// <summary>Whether <see cref="Exception.Message"/> carries sf_core root cause text that <see cref="LogMessage"/> omits.</summary>
+    internal bool CarriesRootCause => _logMessage is not null && _logMessage != Message;
 
     /// <summary>Snowflake query ID the failure belongs to, when known.</summary>
     internal string? QueryId { get; set; }
@@ -33,16 +45,24 @@ internal abstract class SnowflakeException : Exception, ISnowflakeException
         var error = exception.Error;
         var queryId = error.HasQueryId ? error.QueryId : null;
         var message = MessageWithRootCause(error);
+        var carrier = Build(error, message, queryId);
+        if (message != error.Message)
+            carrier.LogMessage = Build(error, error.Message, queryId).Message;
 
+        return carrier;
+    }
+
+    internal static SnowflakeException FromCore(TransportException exception) =>
+        new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, exception, exception.Message);
+
+    private static SnowflakeException Build(DriverException error, string message, string? queryId)
+    {
         // TODO(SNOW-4382591): map ErrorKind and the remaining DriverException fields onto the final exception contract.
         if (error.HasVendorCode)
             return new SnowflakeServerException(error.HasSqlState ? error.SqlState : null, error.VendorCode, message, queryId);
 
         return new SnowflakeDriverException(SFError.INTERNAL_ERROR, queryId, message);
     }
-
-    internal static SnowflakeException FromCore(TransportException exception) =>
-        new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, exception, exception.Message);
 
     private static string MessageWithRootCause(DriverException error)
     {

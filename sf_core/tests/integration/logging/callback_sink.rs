@@ -137,3 +137,44 @@ fn sf_core_log_event_delivers_wrapper_events() {
     assert_eq!(event.level, 2, "INFO level should map to 2");
     assert_eq!(event.logger_name, "snowflake.connector.cursor._base");
 }
+
+#[test]
+fn sf_core_log_event_folds_trace_into_debug_on_dotnet() {
+    let _serial = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    CAPTURED.lock().unwrap().clear();
+
+    let cb: CLogCallback = test_callback;
+    let init = sf_core::logging::c_api::sf_core_init_dotnet(cb);
+    assert_eq!(init.status, 0);
+
+    let message = c"wrapper trace";
+    let file = c"";
+    let function = c"";
+    let logger_name = c"Snowflake.Data.Client.SnowflakeDbCommand";
+
+    unsafe {
+        assert_eq!(
+            sf_core::logging::c_api::sf_core_log_event(
+                4,
+                message.as_ptr(),
+                file.as_ptr(),
+                0,
+                function.as_ptr(),
+                logger_name.as_ptr(),
+            ),
+            0,
+            "sf_core_log_event should return 0 on success"
+        );
+    }
+
+    let events = CAPTURED.lock().unwrap();
+    let event = events
+        .iter()
+        .find(|e| e.message.contains("wrapper trace"))
+        .expect("callback should have received the wrapper event");
+    assert_eq!(event.level, 3, "level 4 should arrive as DEBUG");
+    assert_eq!(
+        event.logger_name,
+        "Snowflake.Data.Client.SnowflakeDbCommand"
+    );
+}

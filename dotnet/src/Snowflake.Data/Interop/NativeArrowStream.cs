@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Snowflake.Data.Compatibility;
 using Snowflake.Data.Core;
 using Snowflake.Data.Interop.Handles;
+using Snowflake.Data.Logging;
 using Snowflake.Data.Proto;
 
 namespace Snowflake.Data.Interop;
@@ -32,7 +33,7 @@ internal sealed unsafe class NativeArrowStream : SafeHandle
     private int _busy;
     private int _disposed;
 
-    internal NativeArrowStream() : this(LoggerAndTelemetryStubs.GetLogger<NativeArrowStream>())
+    internal NativeArrowStream() : this(LoggerProvider.GetLogger<NativeArrowStream>())
     {
     }
 
@@ -42,7 +43,7 @@ internal sealed unsafe class NativeArrowStream : SafeHandle
     /// struct allocated.
     /// </summary>
     /// <exception cref="ArgumentException">The stream is already released.</exception>
-    internal NativeArrowStream(nint streamPtr) : this(streamPtr, LoggerAndTelemetryStubs.GetLogger<NativeArrowStream>(), false)
+    internal NativeArrowStream(nint streamPtr) : this(streamPtr, LoggerProvider.GetLogger<NativeArrowStream>(), false)
     {
     }
 

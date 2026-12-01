@@ -11,6 +11,7 @@ using Snowflake.Data.Interfaces;
 using Snowflake.Data.Interop;
 using Snowflake.Data.Interop.Extensions;
 using Snowflake.Data.Interop.Handles;
+using Snowflake.Data.Logging;
 using Snowflake.Data.Proto;
 using Snowflake.Data.Proto.Errors;
 using Snowflake.Data.Telemetry;
@@ -65,7 +66,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
             new QueryStatusPoller(new DatabaseDriverServiceClient(SfCoreTransport.Instance), QueryResultsRetryConfig.GetDefault),
             new DatabaseDriverServiceClient(SfCoreTransport.Instance),
             ResultSetReaderFactory.Instance,
-            LoggerAndTelemetryStubs.GetLogger<SnowflakeStatement>())
+            LoggerProvider.GetLogger<SnowflakeStatement>())
     {
     }
 

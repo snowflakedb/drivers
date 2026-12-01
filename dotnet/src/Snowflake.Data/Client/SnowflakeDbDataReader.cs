@@ -179,7 +179,7 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
         if (_resultSet.IsClosed)
             return;
 
-        using var activity = LoggerAndTelemetryStubs.StartActivity(TelemetryActivities.DataReaderClose);
+        using var activity = TelemetryStub.StartActivity(TelemetryActivities.DataReaderClose);
         _resultSet.Close();
         activity?.SetSuccess();
     }

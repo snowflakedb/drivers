@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Snowflake.Data;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.Errors;
+using Snowflake.Data.Logging;
 
 namespace Snowflake.Data.Core.Session;
 
@@ -65,7 +66,7 @@ internal static class ConnectionPoolConfigParser
 
     private static readonly Regex s_timeoutFormat = new(@"^(-)?[0-9]{1,10}[mM]?[sS]?$", RegexOptions.CultureInvariant);
 
-    private static readonly ILogger s_logger = LoggerAndTelemetryStubs.GetLogger<LogCategory>();
+    private static readonly ILogger s_logger = LoggerProvider.GetLogger<LogCategory>();
 
     /// <summary>Reads the pool settings in <paramref name="connectionString"/>.</summary>
     /// <exception cref="SnowflakeDriverException">A pool setting is invalid, or the connection string cannot be parsed.</exception>

@@ -21,7 +21,8 @@ It builds a single `tracing_subscriber::Registry` and installs it as the global 
 The registry fans out to a stack of layers:
 
 - core file layer, via `tracing-appender`, when a log path is configured,
-- optional wrapper sink (app sink - `Python CallbackLayer` / `JDBC SFLoggerLayer`),
+- optional wrapper sink (app sink: Python `CallbackLayer`, JDBC `SFLoggerLayer`,
+  .NET `LogCallbackProvider`),
 - OpenTelemetry OTLP layer (disabled by default; enabled via `open_telemetry` in
   `LoggingConfig`),
 - Snowflake in-band telemetry layer (when a session registry is present),
@@ -45,16 +46,19 @@ so core and wrapper logs share one pipeline that the host application controls.
   `net.snowflake.client.CoreLogger`; wrapper round-trip events carry their
   originating logger name and are delivered onto it (see below).
 - **ODBC** - no wrapper sink. The core writes to a file when a log path is configured.
+- **.NET** - at `sf_core_init_dotnet`, the wrapper registers `LogCallbackProvider`.
+  Core events land on the `ILogger` held by `CustomLoggerHolder`.
 
 ---
 
 ## Wrapper logs round-tripping through core
 
-Wrapper logs share the single core pipeline instead of bypassing it. Python and
-JDBC use a `CoreLogger` that gates locally, crosses an FFI/JNI boundary carrying
-`logger_name`, re-emits on the `sf_wrapper` target, and hands the record back to
-the host logging framework. ODBC is Rust-native and emits `tracing` events
-directly on the core `LogManager` dispatch.
+Python, JDBC, ODBC, and .NET wrapper logs share the single core pipeline instead
+of bypassing it. Python and JDBC use a `CoreLogger` that gates locally, crosses
+an FFI/JNI boundary carrying `logger_name`, re-emits on the `sf_wrapper` target,
+and hands the record back to the host logging framework. ODBC is Rust-native and
+emits `tracing` events directly on the core `LogManager` dispatch. .NET uses
+`LoggerProvider` and `sf_core_log_event` (see .NET below).
 
 **Levels.** DEBUG is the finest level every wrapper supports. Outbound, each
 `CoreLogger` clamps to DEBUG. Inbound, core wire levels **3 and higher** (DEBUG,
@@ -157,6 +161,62 @@ ODBC emits `tracing` events directly on the shared core pipeline:
 4. With `LogPath` configured in `sf.odbc.ini`, the file layer is the sink;
    there is no app sink. Core and wrapper events share one format and filtering policy.
 
+### .NET
+
+.NET funnels wrapper `ILogger<T>` instances through `LoggerProvider.GetLogger`.
+Each logger gates on `CustomLoggerHolder.Current.IsEnabled`, formats the
+message, and sends it to core.
+
+The flow for one wrapper log call:
+
+1. `LoggerProvider` gates on the registered host `ILogger` and formats the
+   template; with no custom logger nothing is sent. When `sf_core_init_dotnet`
+   reports troubleshooting mode, every level is sent to core, as in the other
+   wrappers, and the host still receives only the levels it enables. File, line,
+   and function are omitted (same as JDBC).
+2. It calls `sf_core_log_event` with the wire level, the flattened message, and
+   `logger_name` (`typeof(T).FullName`). Critical is sent as ERROR (wire 0) and
+   Trace as DEBUG (wire 3), the same encoding the other wrappers use.
+3. Core re-emits it on the `sf_wrapper` target, so every core layer sees the
+   flattened text.
+4. `LogCallbackProvider` delivers onto `CustomLoggerHolder`. Core events arrive
+   as text with a `[file:line]` prefix; wire levels 3 and higher are Debug.
+
+**Structured delivery.** sf_core calls the log callback for a wrapper event on
+the thread that sent it, before `sf_core_log_event` returns. While the call is
+in flight, `WrapperLogCorrelation` holds the event's original level, `EventId`,
+state, formatter, and host exception in a thread-static slot. When the callback
+receives a wrapper event whose logger name and text match, it delivers that
+structured event instead of the text, so the host sees the original level
+(including Critical and Trace), `EventId`, and template values. An event that
+does not match is delivered as text.
+
+**Exceptions.** The rendering depends on who wrote the exception, because the
+host cannot mask free text. Exceptions the driver defines (`SnowflakeException`,
+`SnowflakeDbException`) log type and message; any other exception, including
+`ServiceException`, `TransportException`, and BCL types, logs its type only.
+Inner exceptions, and each item of an `AggregateException`, follow the same rule
+and are joined with ` ---> `. Error and Critical add the stack frames;
+Information and Warning do not. Debug and Trace append `Exception.ToString()`.
+
+The host receives the original exception at Debug and Trace, and at Error and
+Critical when every exception in the chain is the driver's. Otherwise it
+receives a `LoggedException` whose `Message`, `StackTrace`, and `ToString` carry
+the rendered text, which starts with the logged exception's type name.
+Information and Warning, and Error and Critical with a foreign exception, also
+send a DEBUG event carrying the original exception when DEBUG is enabled.
+
+**Initialization / fallback.** `sf_core_log_event` is not called until
+`SfCoreTransport` has initialized the native library (the first proto call).
+A non-zero status or a thrown P/Invoke delivers the same structured event
+directly to `CustomLoggerHolder.Current`, so constructors that log before
+connect still emit.
+
+**Configuration.** Call `SnowflakeDbLoggerConfig.SetCustomLogger` with any
+`ILogger`, including one from `ILoggerFactory` (Console, Serilog, NLog, log4net).
+`ResetCustomLogger` restores the no-op logger. With no custom logger, both
+core and wrapper events are dropped.
+
 ---
 
 ## In-band telemetry
@@ -201,17 +261,18 @@ Level filtering is **per output**, not a single global gate. The core owns the
   wrapper log events (see "In-band telemetry" above).
 - Other core layers have their own filters (e.g. stderr accepts ERROR only).
 
-**Wrapper sink** (Python `CallbackLayer`, JDBC `SFLoggerLayer`):
+**Wrapper sink** (Python `CallbackLayer`, JDBC `SFLoggerLayer`, .NET `LogCallbackProvider`):
 
 - The core invokes the wrapper callback for each tracing event that reaches this layer.
-- Neither app sink has a tracing target or level filter: events from `sf_core`,
-  `sf_wrapper`, and tracing-enabled dependencies reach the Python or JDBC
-  callback.
-- JDBC maps Rust TRACE to Java DEBUG. For non-wrapper DEBUG/TRACE events,
+- Neither Python nor JDBC app sink has a tracing target or level filter: events from
+  `sf_core`, `sf_wrapper`, and tracing-enabled dependencies reach the Python or JDBC
+  callback. .NET's callback likewise has no tracing-side filter; it gates on
+  `CustomLoggerHolder.Current.IsEnabled`.
+- JDBC maps Rust TRACE to Java DEBUG, and .NET to `LogLevel.Debug`. For non-wrapper DEBUG/TRACE events,
   `SFLoggerLayer` checks `isDebugEnabled()` before normalizing fields or
   allocating the Java message; disabled events stop there.
 - The **wrapper** applies its own level and routing rules before anything reaches the host
-  application (Python `isEnabledFor`, JDBC JUL/SLF4J config).
+  application (Python `isEnabledFor`, JDBC JUL/SLF4J config, .NET `ILogger.IsEnabled`).
 
 These filters are independent: tightening the file-layer level does not reduce what the
 wrapper sink receives, and wrapper log config does not affect core file output.

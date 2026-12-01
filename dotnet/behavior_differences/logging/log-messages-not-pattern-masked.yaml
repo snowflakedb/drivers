@@ -1,0 +1,39 @@
+name: "Log messages and logged exceptions are not regex-masked"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  Every log message is run through a process-wide SecretDetector before it reaches a
+  custom ILogger or Easy Logging. Matches for AWS keys and tokens, query-string
+  credential parameters, PEM private keys, token and assertion values, and
+  password-like fields are replaced with fixed masks such as ****, XXXX, or .....
+  Logged exceptions reach only Easy Logging, whose appenders write the exception's
+  ToString() after the same masking.
+new_driver_behavior: |
+  Messages reach the registered ILogger without pattern masking. A secret that
+  appears only as free text, such as inside a server error message, is not masked.
+  Logged exceptions are not masked either; the message of an exception the driver
+  does not define reaches the ILogger only at Debug.
+description: |
+  Credentials that the shared core holds as sensitive values, or embeds in URLs, do not
+  appear in log text. The core removes them before the wrapper receives the message.
+rationale: |
+  The shared core redacts at the source for every wrapper, and no wrapper of the new
+  driver applies SecretDetector-style pattern matching on log messages. A wrapper-side
+  mask on the log text was not carried over because a regex mask over free text is a
+  best-effort filter that misses secrets whose shape it does not know, and the text it
+  would cover is mostly text the driver does not author. The driver instead limits which
+  free text it logs:
+  - A message template contains values the driver defines, not server or third-party text.
+  - An exception whose type the driver does not define is logged as its type name below
+    Debug; its message reaches the ILogger only in a Debug event.
+  - The sf_core root cause of an error is appended to the message of the exception thrown
+    to the caller, but the logged form of that exception omits it below Debug. At Warning
+    and Error the ILogger receives the exception type, the sf_core message and, at Error,
+    the stack; the original exception, with the root cause, arrives in a Debug event.
+  - Query text is not logged unless log_query_text is on; the core then warns about the risk.
+  The message of a server error reaches the ILogger at Error by default. It can contain
+  parts of the statement, such as an object name or a literal, even while log_query_text is
+  off. The application already receives the same text in the exception thrown to it.

@@ -13,8 +13,18 @@ internal static unsafe class LogCallbackProvider
     {
         try
         {
-            var logLevel = ToLogLevel(level);
             var logger = CustomLoggerHolder.Current;
+            if (WrapperLogCorrelation.HasPending)
+            {
+                var pendingLoggerName = PtrToStringUtf8(loggerName);
+                if (pendingLoggerName.Length != 0
+                    && WrapperLogCorrelation.TryDeliver(logger, PtrToStringUtf8(message), pendingLoggerName))
+                {
+                    return 0;
+                }
+            }
+
+            var logLevel = ToLogLevel(level);
             if (!logger.IsEnabled(logLevel))
                 return 0;
 
@@ -39,7 +49,6 @@ internal static unsafe class LogCallbackProvider
         0 => LogLevel.Error,
         1 => LogLevel.Warning,
         2 => LogLevel.Information,
-        3 => LogLevel.Debug,
-        _ => LogLevel.Trace,
+        _ => LogLevel.Debug,
     };
 }
