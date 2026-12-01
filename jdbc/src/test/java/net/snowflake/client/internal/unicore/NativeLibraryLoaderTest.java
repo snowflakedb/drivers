@@ -19,6 +19,11 @@ class NativeLibraryLoaderTest {
   }
 
   @Test
+  void shouldMapWindowsAarch64ToMavenClassifier() {
+    assertEquals("windows-aarch_64", NativeLibraryLoader.mavenClassifier("windows", "aarch64"));
+  }
+
+  @Test
   void shouldNameMissingNativeResourceAndSuggestedClassifier() {
     String message =
         NativeLibraryLoader.missingNativeMessage(
