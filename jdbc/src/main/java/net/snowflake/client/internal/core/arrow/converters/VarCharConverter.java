@@ -22,7 +22,12 @@ public class VarCharConverter extends AbstractArrowVectorConverter {
   private final Column varCharVector;
 
   public VarCharConverter(Column valueVector, int columnIndex, DataConversionContext context) {
-    super(SnowflakeType.TEXT.name(), valueVector, columnIndex, context);
+    this(SnowflakeType.TEXT.name(), valueVector, columnIndex, context);
+  }
+
+  protected VarCharConverter(
+      String logicalTypeStr, Column valueVector, int columnIndex, DataConversionContext context) {
+    super(logicalTypeStr, valueVector, columnIndex, context);
     this.varCharVector = valueVector;
   }
 

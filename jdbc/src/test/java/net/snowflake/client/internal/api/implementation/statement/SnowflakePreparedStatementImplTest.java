@@ -21,6 +21,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.Field;
+import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -607,6 +609,39 @@ public class SnowflakePreparedStatementImplTest {
 
       verify(clob).getSubString(1, 5);
       verify(ps).setString(1, "hello");
+    }
+  }
+
+  @Test
+  void shouldBindTypedInetAddressAsHostAddressText() throws Exception {
+    InetAddress value = InetAddress.getByAddress(new byte[] {(byte) 192, (byte) 168, 0, 1});
+    try (SnowflakePreparedStatementImpl ps = createPreparedStatement("INSERT INTO t VALUES (?)")) {
+      ps.setObject(1, value, Types.VARCHAR);
+      assertEquals("192.168.0.1", boundParameterValue(ps, 1));
+      ps.setObject(1, value, Types.VARCHAR, 0);
+      assertEquals("192.168.0.1", boundParameterValue(ps, 1));
+    }
+  }
+
+  private static String boundParameterValue(SnowflakePreparedStatementImpl ps, int index)
+      throws Exception {
+    Field field = SnowflakePreparedStatementImpl.class.getDeclaredField("parameterValues");
+    field.setAccessible(true);
+    @SuppressWarnings("unchecked")
+    Map<Integer, PreparedStatementBindingSerializer.ParameterValue> values =
+        (Map<Integer, PreparedStatementBindingSerializer.ParameterValue>) field.get(ps);
+    return (String) values.get(index).value();
+  }
+
+  @Test
+  void shouldBindInetAddressAsHostAddressText() throws Exception {
+    try (SnowflakePreparedStatementImpl ps =
+        spy(createPreparedStatement("INSERT INTO t VALUES (?, ?)"))) {
+      ps.setObject(1, InetAddress.getByName("192.168.0.1"));
+      ps.setObject(2, InetAddress.getByName("2001:db8::1"));
+
+      verify(ps).setString(1, "192.168.0.1");
+      verify(ps).setString(2, "2001:db8:0:0:0:0:0:1");
     }
   }
 

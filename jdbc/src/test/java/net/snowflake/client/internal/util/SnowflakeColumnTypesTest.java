@@ -99,6 +99,15 @@ class SnowflakeColumnTypesTest {
   }
 
   @Test
+  void shouldMapIpAddressToJdbcOtherWithIpAddressTypeName() {
+    ColumnTypeInfo info =
+        SnowflakeColumnTypes.getSnowflakeType("ipaddress", null, null, Types.NUMERIC, false, false);
+    assertEquals(Types.OTHER, info.getColumnType());
+    assertEquals("IPADDRESS", info.getExtColTypeName());
+    assertEquals(SnowflakeType.IPADDRESS, info.getSnowflakeType());
+  }
+
+  @Test
   void shouldReportUnknownInternalTypeAsJdbcOtherWithExtName() {
     ColumnTypeInfo info =
         SnowflakeColumnTypes.getSnowflakeType(

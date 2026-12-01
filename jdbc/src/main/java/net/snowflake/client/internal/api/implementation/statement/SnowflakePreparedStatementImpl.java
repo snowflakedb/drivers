@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.io.Reader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.InetAddress;
 import java.net.URL;
 import java.sql.Array;
 import java.sql.Blob;
@@ -412,6 +413,11 @@ public class SnowflakePreparedStatementImpl extends SnowflakeStatementImpl
       setBytes(parameterIndex, (byte[]) x);
       return;
     }
+    if (x instanceof InetAddress) {
+      // InetAddress.toString() is "/192.168.0.1" or "hostname/address", which ?::IPADDRESS rejects.
+      setParameter(parameterIndex, bindType, ((InetAddress) x).getHostAddress());
+      return;
+    }
     setParameter(parameterIndex, bindType, x);
   }
 
@@ -425,6 +431,11 @@ public class SnowflakePreparedStatementImpl extends SnowflakeStatementImpl
     }
     if (x instanceof String) {
       setString(parameterIndex, (String) x);
+      return;
+    }
+    if (x instanceof InetAddress) {
+      // Bound as text; the server casts it to IPADDRESS.
+      setString(parameterIndex, ((InetAddress) x).getHostAddress());
       return;
     }
     if (x instanceof Boolean) {

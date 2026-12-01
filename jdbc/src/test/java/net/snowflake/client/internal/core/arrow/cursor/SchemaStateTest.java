@@ -141,4 +141,20 @@ public class SchemaStateTest {
       assertFalse(schema.hasCachedConverter(2));
     }
   }
+
+  @Test
+  public void shouldMapIpAddressToOtherType() throws Exception {
+    Map<String, String> metadata = new HashMap<>();
+    metadata.put("logicalType", "IPADDRESS");
+    try (Column vector = ColumnBuilder.of("ip_col", Column.PhysicalKind.UTF8, metadata);
+        ColumnBatch root = ColumnBatch.of(vector)) {
+      ColumnBuilder.set(vector, 0, "10.0.0.1".getBytes(StandardCharsets.UTF_8));
+      ColumnBuilder.setValueCount(vector, 1);
+      root.setRowCount(1);
+
+      SchemaState schema = new SchemaState(root);
+      assertArrayEquals(new int[] {Types.OTHER}, schema.getColumnTypes());
+      assertNotNull(schema.getConverter(1, root));
+    }
+  }
 }
