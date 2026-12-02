@@ -45,7 +45,6 @@ on:
         value: ${{ jobs.detect.outputs.no_build_impact }}
       # "Should run" outputs — GHA always runs ALL unit tests; these flags
       # control whether to run at all (skip when only unrelated files changed).
-      # Per-feature test selection is handled by Buildkite via ci/select_tests.py.
       run_dotnet:
         description: "True if dotnet tests should run"
         value: ${{ jobs.detect.outputs.run_dotnet }}
@@ -402,7 +401,6 @@ jobs:
               - 'ci/select_tests.py'
               - 'ci/test-matrix.yml'
               - 'ci/test_revocation.sh'
-              - 'ci/upload_test_results.sh'
               - 'ci/test_matrix/generate_matrix.py'
               - 'ci/test_matrix/test_generate_matrix.py'
               - 'ci/test_matrix/mappings/__init__.py'
