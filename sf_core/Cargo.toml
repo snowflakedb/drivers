@@ -99,6 +99,9 @@ reqwest = { version = "0.12.23", default-features = false, features = ["json", "
 # 0.4.18 has neither problem. A later release, including a security update,
 # keeps the empty-frame limit unless upstream changes it.
 h2 = "=0.4.18"
+# Floor for transitive `reqwest` dep: <0.1.20 pulls `system-configuration` 0.6,
+# which panics on macOS when `SCDynamicStore` is unavailable (e.g. sandboxes).
+hyper-util = { version = "0.1.20", default-features = false }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.143", features = ["raw_value"] }
 futures = "0.3"
