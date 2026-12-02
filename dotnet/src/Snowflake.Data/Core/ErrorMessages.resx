@@ -138,4 +138,7 @@
   <data name="QUERY_RESULT_FETCH_FAILED" xml:space="preserve">
     <value>Failed to fetch the query result (status {1}): {0}</value>
   </data>
+  <data name="CONNECTION_ALREADY_OPEN" xml:space="preserve">
+    <value>The connection is already open. Close it before opening it again.</value>
+  </data>
 </root>

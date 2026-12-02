@@ -1,0 +1,32 @@
+name: "A failed Open reports the sf_core message without the 'Unable to connect.' prefix"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The shared core reports why opening the connection failed, and the new driver passes that
+  message through. A failure of no narrower kind is a `SnowflakeConnectionException` with SQL
+  state 08006, the value the old driver uses for the same failures. An sf_core error is not kept
+  as the inner exception because its message carries the error trace, request ID and parameter
+  values, which stay out of public exceptions.
+old_driver_behavior: |
+  A failure of `Open` or `OpenAsync` that is not already a `SnowflakeDbException` is wrapped in a
+  `SnowflakeDbException` with SQL state 08006 and error code 270001, and the wrapped exception
+  is its inner exception. The error text differs between the two methods:
+  - `Open`: "Snowflake Internal Error: Unable to connect. {cause}", where `{cause}` is the
+    message of the wrapped exception.
+  - `OpenAsync`: "Snowflake Internal Error: Unable to connect", without the cause.
+new_driver_behavior: |
+  A failure of no narrower kind is a `SnowflakeConnectionException` with SQL state 08006, error
+  code 270001 and the error text "Snowflake Internal Error: {reason}" from both `Open` and
+  `OpenAsync`. For an sf_core error, `{reason}` is the message sf_core reports, followed by its
+  root cause when the message does not already contain it, and there is no inner exception. For
+  any other failure, `{reason}` is the message of that failure, which is the inner exception.
+
+  A failure of a narrower kind keeps its own error code and SQL state and is thrown as that kind:
+  - Snowflake rejecting the login is a `SnowflakeAuthenticationException` with the error code
+    and SQL state the server reports.
+  - A missing or invalid connection setting is a `SnowflakeConfigurationException` with no SQL state.
+  - A malformed connection string is a `SnowflakeConfigurationException` with error code 270008,
+    no SQL state, and the `ArgumentException` that rejected it as its inner exception.

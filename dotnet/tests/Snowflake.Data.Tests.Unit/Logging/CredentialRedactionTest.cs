@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
+using Snowflake.Data.Client;
 using Snowflake.Data.Logging;
-using Snowflake.Data.Proto;
 
 namespace Snowflake.Data.Tests.Logging;
 
@@ -48,14 +48,13 @@ public sealed class CredentialRedactionTest : IDisposable
         var logger = new RecordingLogger { MinLevel = LogLevel.Trace };
         SnowflakeDbLoggerConfig.SetCustomLogger(logger);
 
-        var exception = await Assert.ThrowsAsync<ServiceException>(() =>
+        var exception = await Assert.ThrowsAsync<SnowflakeAuthenticationException>(() =>
                 _server.OpenConnectionAsync(
                     $"user=wiremock_login_failure_390100;password={FailedLoginPassword}",
                     TestContext.Current.CancellationToken))
             .ConfigureAwait(false);
 
-        Assert.True(exception.Error.HasVendorCode);
-        Assert.Equal(390100, exception.Error.VendorCode);
+        Assert.Equal(390100, exception.ErrorCode);
         Assert.DoesNotContain(FailedLoginPassword, exception.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(
             logger.Events,

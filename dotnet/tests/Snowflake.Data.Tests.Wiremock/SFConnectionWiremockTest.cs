@@ -155,9 +155,6 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
     [InlineData(false)]
     public async Task ShouldBeClosedIfConnectionFailsAsync(bool isAsync)
     {
-        // TODO(SNOW-4382591): SnowflakeDbException
-        Skip.FutureMilestone();
-
         using var connection = Fixture.Factory.Create(
             Output,
             $"ACCOUNT=testaccount;user=testuser;password=fake;{LoginTimeoutKey()}=5;{MaxHttpRetriesSetting(0)};");

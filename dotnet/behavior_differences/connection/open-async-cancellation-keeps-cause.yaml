@@ -1,0 +1,19 @@
+name: "A cancelled OpenAsync keeps what stopped it as the inner exception of the TaskCanceledException"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The inner exception tells the caller which cancellation stopped the open, for example the
+  `OperationCanceledException` that carries the caller's token. An sf_core error is not kept,
+  because its message carries the error trace, request ID and parameter values, which stay out
+  of public exceptions.
+old_driver_behavior: |
+  A cancelled `OpenAsync` throws `TaskCanceledException` with the message
+  "Connecting was cancelled" and no inner exception.
+new_driver_behavior: |
+  A cancelled `OpenAsync` throws `TaskCanceledException` with the message
+  "Connecting was cancelled". Its inner exception is the `OperationCanceledException` or the
+  transport failure that stopped the open. When sf_core reported the cancellation as an error,
+  there is no inner exception.

@@ -47,6 +47,7 @@ public enum SFError
     [SFError(ErrorCode = 270073)] DATA_READER_NO_CURRENT_ROW,
     [SFError(ErrorCode = 270074)] DATA_READER_FETCH_IN_PROGRESS,
     [SFError(ErrorCode = 270075)] QUERY_RESULT_FETCH_FAILED,
+    [SFError(ErrorCode = 270076)] CONNECTION_ALREADY_OPEN,
     [SFError(ErrorCode = 390111)] SESSION_GONE,
     [SFError(ErrorCode = 390120)] EXT_AUTHN_DENIED,
     [SFError(ErrorCode = 390123)] EXT_AUTHN_LOCKED,
