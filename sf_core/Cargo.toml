@@ -176,21 +176,21 @@ proto_utils = { path = "../proto_utils", optional = true }
 # `telemetry/platform_detection/aws.rs`, which passes no provider at all.
 # `file_manager/s3_transfer.rs` is unaffected either way; it supplies explicit
 # Snowflake-issued credentials.
-aws-sdk-s3 = { version = "1.106.0", default-features = false, features = ["rt-tokio"] }
-aws-sdk-sts = { version = "1.96.0", default-features = false, features = ["rt-tokio"] }
-aws-config = { version = "1.8.12", default-features = false, features = ["rt-tokio", "credentials-process"] }
-aws-runtime = { version = "1.5.18", default-features = false }
-aws-smithy-runtime = { version = "1.9.8", default-features = false, features = ["client"] }
-aws-credential-types = "1.2.11"
-# Enables `ByteStream::from_body_1_x` so the S3 PUT path can stream a custom
+aws-sdk-s3 = { version = "1.144.0", default-features = false, features = ["rt-tokio"] }
+aws-sdk-sts = { version = "1.113.0", default-features = false, features = ["rt-tokio"] }
+aws-config = { version = "1.11.0", default-features = false, features = ["rt-tokio", "credentials-process"] }
+aws-runtime = { version = "1.9.1", default-features = false }
+aws-smithy-runtime = { version = "1.14.0", default-features = false, features = ["client"] }
+aws-credential-types = "1.3.0"
+# `SdkBody::from_body_1_x` lets the S3 PUT path stream a custom
 # (lazily-encrypting) http-body without buffering ciphertext.
-aws-smithy-types = { version = "1.3", features = ["http-body-1-x"] }
+aws-smithy-types = "1.6.2"
 # aws-smithy-http-client's own TLS API exposes no min/max protocol-version knob,
 # no CRL hook, and no custom root store, so it cannot honour the connection's
 # full `TlsConfig`. Instead of a second HTTP stack, `tls::aws_http_client` adapts
 # the shared reqwest transport (the one Azure/GCS use) to smithy's `HttpClient`
 # trait — hence only the smithy runtime-api trait surface is needed here.
-aws-smithy-runtime-api = { version = "1.9", features = ["client", "http-1x"] }
+aws-smithy-runtime-api = { version = "1.15.0", features = ["client", "http-1x"] }
 
 snafu = "0.8.7"
 error_trace = { path = "../error_trace" }
@@ -265,7 +265,6 @@ const-oid = "0.9"
 dirs = "5.0"
 dunce = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
-lru = "0.12"
 chrono = { version = "0.4", features = ["serde"] }
 url = "2.5"
 html-escape = "0.2"
