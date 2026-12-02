@@ -199,6 +199,7 @@ async fn a_host_without_list_stage_files_gets_the_listing_through_ls() {
     failed_ls_keeps_its_error_code(&fixture).await;
     backslash_in_the_stage_path(&fixture).await;
     multi_file_put_checks_each_target(&fixture).await;
+    get_with_pattern(&fixture).await;
 
     assert_eq!(
         host.operation_count("list_stage_files"),
@@ -397,5 +398,35 @@ async fn multi_file_put_checks_each_target(fixture: &Fixture) {
     assert_eq!(
         host.uploaded_blob("@~/put/b.csv").map(|(bytes, _)| bytes),
         Some(b"put-b".to_vec())
+    );
+}
+
+#[cfg(target_os = "linux")]
+async fn get_with_pattern(fixture: &Fixture) {
+    let host = fixture.host;
+    host.set_query_response_for(
+        r"ls '@pat/dir' PATTERN = '.*a\.csv'",
+        ls_response(&["pat/dir/a.csv"]),
+    );
+    host.set_stream_body("@pat/dir/a.csv", b"pat-a".to_vec());
+
+    let mark = host.call_count();
+    let dir = tempfile::tempdir().expect("tempdir");
+    fixture
+        .driver
+        .connection_stage_download(
+            None,
+            fixture.conn,
+            "@pat/dir".to_string(),
+            dir.path().display().to_string(),
+            StageTransferOptions::new([("PATTERN".to_string(), r"'.*a\.csv'".to_string())]),
+        )
+        .await
+        .expect("GET with PATTERN should list through ls");
+    assert_eq!(read(&dir, "a.csv"), b"pat-a");
+    assert_eq!(
+        fixture.queries_since(mark),
+        [r"ls '@pat/dir' PATTERN = '.*a\.csv'", "desc stage pat"],
+        "the pattern reaches the server's ls as written"
     );
 }

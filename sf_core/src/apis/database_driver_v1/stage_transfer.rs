@@ -73,22 +73,20 @@ impl StageTransferOptions {
         Ok(resolved)
     }
 
-    /// Checks the options an XP download honors. A non-empty `PATTERN` is not
-    /// supported, and other names are ignored.
-    fn check_for_xp_get(&self) -> Result<(), ApiError> {
+    /// Checks the options an XP download honors and returns its `PATTERN` as a
+    /// SQL string literal. Other names are ignored.
+    fn resolve_for_xp_get(&self) -> Result<Option<String>, ApiError> {
+        let mut pattern = None;
         for (name, value) in &self.0 {
             match name.to_ascii_uppercase().as_str() {
                 "PARALLEL" => validate_parallel(value)?,
                 "PATTERN" if !value.trim().is_empty() => {
-                    return NotImplementedSnafu {
-                        feature: "GET with PATTERN in stored procedures",
-                    }
-                    .fail();
+                    pattern = Some(sql_string_literal(value.trim())?);
                 }
                 _ => {}
             }
         }
-        Ok(())
+        Ok(pattern)
     }
 }
 
@@ -181,6 +179,63 @@ fn parse_stream_destination(
         }
         .fail(),
     }
+}
+
+/// `raw` as a SQL string literal: a single- or dollar-quoted value as written,
+/// so the server reads its escapes as it would in the SQL; a bare value quoted
+/// with `\` and `'` escaped, so the server reads it unchanged.
+///
+/// The literal is spliced into an `ls` statement, so a quoted value must be
+/// exactly one literal: one that closes early and continues the statement is
+/// rejected.
+fn sql_string_literal(raw: &str) -> Result<String, ApiError> {
+    let dollar_quoted = raw.len() >= 4 && raw.starts_with("$$") && raw.ends_with("$$");
+    let well_formed = if dollar_quoted {
+        raw[2..].find("$$") == Some(raw.len() - 4)
+    } else if is_single_quoted(raw) {
+        is_one_single_quoted_literal(raw)
+    } else {
+        return Ok(format!(
+            "'{}'",
+            raw.replace('\\', "\\\\").replace('\'', "''")
+        ));
+    };
+    if !well_formed {
+        return InvalidArgumentSnafu {
+            argument: "PATTERN must be a single string literal".to_string(),
+        }
+        .fail();
+    }
+    Ok(raw.to_string())
+}
+
+/// Whether `raw` is one `'...'` literal, reading `\x` and `''` as escapes.
+fn is_one_single_quoted_literal(raw: &str) -> bool {
+    let Some(inner) = raw.strip_prefix('\'') else {
+        return false;
+    };
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if chars.next().is_none() {
+                    return false;
+                }
+            }
+            '\'' => {
+                let rest = chars.as_str();
+                if rest.is_empty() {
+                    return true;
+                }
+                if !rest.starts_with('\'') {
+                    return false;
+                }
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn is_single_quoted(name: &str) -> bool {
@@ -469,9 +524,9 @@ impl DatabaseDriverV1 {
             };
 
             let _session_guard = self.lock_session_if_needed(&conn).await;
-            options.check_for_xp_get()?;
+            let pattern = options.resolve_for_xp_get()?;
             let stage = normalize_stage_location(&stage_location);
-            let src_locations = list_stage_files_via_xp_backend(&stage, &xp)
+            let src_locations = list_stage_files_via_xp_backend(&stage, pattern.as_deref(), &xp)
                 .await
                 .context(QueryResponseProcessSnafu)?;
             if src_locations.is_empty() {
@@ -808,14 +863,44 @@ mod tests {
     }
 
     #[test]
-    fn xp_get_options_reject_a_pattern_and_a_malformed_parallel() {
-        let pattern = options(&[("pattern", "'.*[.]csv'")])
-            .check_for_xp_get()
-            .expect_err("a PATTERN must be rejected");
-        assert_eq!(pattern.kind(), ErrorKind::NotImplemented);
+    fn xp_get_options_keep_a_pattern_as_a_sql_literal() {
+        let literal = |value: &str| {
+            options(&[("pattern", value)])
+                .resolve_for_xp_get()
+                .expect("a PATTERN is accepted")
+        };
+        assert_eq!(literal(r"'.*a\.csv'").as_deref(), Some(r"'.*a\.csv'"));
+        assert_eq!(literal("$$.*a$$").as_deref(), Some("$$.*a$$"));
+        assert_eq!(literal(".*it's").as_deref(), Some("'.*it''s'"));
+        assert_eq!(literal(r".*a\.csv").as_deref(), Some(r"'.*a\\.csv'"));
+        assert_eq!(literal(r"a\").as_deref(), Some(r"'a\\'"));
+        assert_eq!(literal(r"'it\'s'").as_deref(), Some(r"'it\'s'"));
+        assert_eq!(literal("'it''s'").as_deref(), Some("'it''s'"));
+        assert_eq!(literal("''").as_deref(), Some("''"));
+    }
+
+    #[test]
+    fn xp_get_options_reject_a_pattern_that_is_not_one_literal() {
+        for value in [
+            "'x' or 'y'",
+            "'a'; select 'b'",
+            r"'abc\'",
+            "'''",
+            "$$a$$ || $$b$$",
+            "$$a$$$",
+        ] {
+            let err = options(&[("pattern", value)])
+                .resolve_for_xp_get()
+                .expect_err(value);
+            assert_eq!(err.kind(), ErrorKind::InvalidArgument, "{value}");
+        }
+    }
+
+    #[test]
+    fn xp_get_options_reject_a_malformed_parallel() {
         for (name, value) in [("PARALLEL", "0"), ("PARALLEL", "100"), ("parallel", "four")] {
             let err = options(&[(name, value)])
-                .check_for_xp_get()
+                .resolve_for_xp_get()
                 .expect_err("a malformed PARALLEL must be rejected");
             assert_eq!(err.kind(), ErrorKind::InvalidArgument);
         }
@@ -829,8 +914,8 @@ mod tests {
                 ("parallel", "4"),
                 ("NOT_A_GET_OPTION", "x")
             ])
-            .check_for_xp_get()
-            .is_ok()
+            .resolve_for_xp_get()
+            .is_ok_and(|pattern| pattern.is_none())
         );
     }
 

@@ -26,7 +26,8 @@ use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
 use sf_core::apis::database_driver_v1::{
-    AsyncArrowBatchFetcher, DatabaseDriverV1, ErrorKind, ExecuteQueryResult, StageTransferOptions,
+    AsyncArrowBatchFetcher, DatabaseDriverV1, DriverProviders, ErrorKind, ExecuteQueryResult,
+    StageTransferOptions, WrapperPresets,
 };
 #[cfg(target_os = "linux")]
 use sf_core::config::settings::Setting;
@@ -52,8 +53,8 @@ use sf_core::xp_backend::ffi::{
 use fake_host::{HostState, callbacks_for};
 #[cfg(target_os = "linux")]
 use fixtures::{
-    MONITORING_RUNNING_RESPONSE, SECRET_PASSWORD, SELECT_ONE_RESPONSE, SESSION_INFO,
-    login_parameters, query_parameters, result_rows, set_running_inside_xp,
+    MONITORING_RUNNING_RESPONSE, SECRET_PASSWORD, SELECT_ONE_RESPONSE, SESSION_INFO, connect,
+    execute_csv_bind, login_parameters, query_parameters, result_rows, set_running_inside_xp,
 };
 
 #[cfg(target_os = "linux")]
@@ -477,17 +478,7 @@ async fn xp_mode_registers_once_and_routes_query_and_login_to_the_host() {
     host.set_session_info(SESSION_INFO);
     host.set_query_response(SELECT_ONE_RESPONSE);
     let authenticate_before_init = host.operation_count("authenticate");
-    let db = driver.database_new();
-    driver.database_init(db).expect("database handle");
-    let conn = driver.connection_new();
-    driver
-        .connection_set_options(conn, HashMap::new(), false, None)
-        .await
-        .expect("host-backend placeholders should satisfy option validation");
-    driver
-        .connection_init(None, conn, db)
-        .await
-        .expect("connection_init should authenticate through the host");
+    let (db, conn) = connect(&driver).await;
     assert_eq!(
         host.operation_count("authenticate"),
         authenticate_before_init + 1,
@@ -835,6 +826,120 @@ async fn xp_mode_registers_once_and_routes_query_and_login_to_the_host() {
         calls_before_sql + 1,
         "PUT SQL must reach the host's execute_query like any other statement"
     );
+
+    // Stage binding: the CSV goes to the bind stage through `upload_stream`,
+    // never as a PUT sent to GS, and the query names that stage.
+    host.set_query_response(SELECT_ONE_RESPONSE);
+    let put_statements = || {
+        host.calls()
+            .iter()
+            .filter(|call| {
+                call.subject
+                    .as_deref()
+                    .is_some_and(|sql| sql.starts_with("PUT "))
+            })
+            .count()
+    };
+    let puts_before_bind = put_statements();
+    let csv = b"1,a\n2,b\n".to_vec();
+    execute_csv_bind(&driver, conn, &csv)
+        .await
+        .expect("stage binding should upload through the backend");
+    let insert = host
+        .last_call("execute_query")
+        .expect("the insert must reach the host");
+    let insert_params: serde_json::Value =
+        serde_json::from_str(insert.payload.as_deref().unwrap_or("{}")).expect("params json");
+    let bind_stage = insert_params["bind_stage"]
+        .as_str()
+        .expect("the insert must name the bind stage")
+        .to_string();
+    assert!(bind_stage.starts_with("@SYSTEM$BIND/"), "got {bind_stage}");
+    let (bind_bytes, _) = host
+        .uploaded_blob(&format!("{bind_stage}/0.gz"))
+        .expect("the CSV must be uploaded under the bind stage path");
+    let mut unzipped = Vec::new();
+    std::io::Read::read_to_end(
+        &mut flate2::read::GzDecoder::new(bind_bytes.as_slice()),
+        &mut unzipped,
+    )
+    .expect("bind CSV is gzipped as on GS");
+    assert_eq!(unzipped, csv);
+    assert_eq!(
+        put_statements(),
+        puts_before_bind,
+        "no PUT may be sent to GS in XP mode"
+    );
+
+    // A failed bind upload is a stage-binding error, which the wrapper answers
+    // by re-sending the binds inline. It leaves the stage usable for the next
+    // bind.
+    host.fail_next_upload_write(2003);
+    let upload_failure = execute_csv_bind(&driver, conn, &csv)
+        .await
+        .expect_err("a failed bind upload must fail the execute");
+    assert_eq!(upload_failure.kind(), ErrorKind::StageBinding);
+    execute_csv_bind(&driver, conn, &csv)
+        .await
+        .expect("the bind stage stays enabled after a failed upload");
+
+    // In a Snowpark stored procedure the bind stage is scoped, and Global
+    // Services takes a scoped temporary object only under Snowpark's naming.
+    host.set_session_info(SESSION_INFO.replace(
+        r#""TIMEZONE": "UTC""#,
+        r#""TIMEZONE": "UTC", "PYTHON_SNOWPARK_USE_SCOPED_TEMP_OBJECTS": "true""#,
+    ));
+    host.set_json_payload(
+        r#"{"AUTOCOMMIT":"true","TIMEZONE":"UTC","PYTHON_SNOWPARK_USE_SCOPED_TEMP_OBJECTS":"true"}"#,
+    );
+    let python_driver = DatabaseDriverV1::with_providers(DriverProviders {
+        wrapper_presets: WrapperPresets::python(),
+        xp_backend: driver
+            .xp_backend()
+            .expect("the backend is registered")
+            .cloned(),
+        ..Default::default()
+    });
+    let (scoped_db, scoped_conn) = connect(&python_driver).await;
+    execute_csv_bind(&python_driver, scoped_conn, &csv)
+        .await
+        .expect("scoped stage binding should upload through the backend");
+    let scoped_insert: serde_json::Value = serde_json::from_str(
+        host.last_call("execute_query")
+            .and_then(|call| call.payload)
+            .as_deref()
+            .unwrap_or("{}"),
+    )
+    .expect("params json");
+    let scoped_stage = scoped_insert["bind_stage"]
+        .as_str()
+        .expect("the insert must name the bind stage")
+        .to_string();
+    assert!(
+        scoped_stage.starts_with("@SNOWPARK_TEMP_STAGE_BIND/"),
+        "got {scoped_stage}"
+    );
+    assert!(
+        host.uploaded_blob(&format!("{scoped_stage}/0.gz"))
+            .is_some(),
+        "the CSV must be uploaded under the scoped bind stage"
+    );
+    assert!(
+        host.calls().iter().any(|call| call.subject.as_deref()
+            == Some(
+                "CREATE OR REPLACE SCOPED TEMPORARY STAGE SNOWPARK_TEMP_STAGE_BIND \
+                 file_format=(type=csv field_optionally_enclosed_by='\"' encoding='UTF8' escape_unenclosed_field=NONE)"
+            )),
+        "the scoped bind stage must be created under the Snowpark temp name"
+    );
+    python_driver
+        .connection_release(scoped_conn)
+        .expect("release connection");
+    python_driver
+        .database_release(scoped_db)
+        .expect("release database");
+    host.set_session_info(SESSION_INFO);
+    host.set_json_payload(r#"{"AUTOCOMMIT":"true","TIMEZONE":"UTC"}"#);
 
     // Multi-chunk result set: the initial inline row comes back with the
     // query response, and the remaining row is fetched from a URL the host

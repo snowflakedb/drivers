@@ -40,18 +40,16 @@ impl XpStageBackend {
         &self,
         stage_location: &str,
         is_exact_match: bool,
+        pattern: Option<&str>,
     ) -> BackendResult<String> {
         let (name_length, stage_type) = stage_name_length_and_type(stage_location)?;
         let stage_name: String = stage_location.chars().take(name_length).collect();
         let identifier_length =
             stage_identifier_length(&stage_name.chars().skip(1).collect::<String>());
 
-        let rows = execute_sql_rows(
-            &self.conn,
-            &format!("ls {}", normalize_stage_path(stage_location)),
-        )
-        .await
-        .map_err(listing_error)?;
+        let rows = execute_sql_rows(&self.conn, &ls_statement(stage_location, pattern))
+            .await
+            .map_err(listing_error)?;
         let stage_url = self.external_stage_url(&stage_name, stage_type).await;
 
         let mut entries = Vec::new();
@@ -104,7 +102,28 @@ impl StageLister for XpStageBackend {
                 .list_stage_files(stage_location, is_exact_match)
                 .await;
         }
-        self.list_with_ls(stage_location, is_exact_match).await
+        self.list_with_ls(stage_location, is_exact_match, None)
+            .await
+    }
+
+    async fn list_stage_files_matching(
+        &self,
+        stage_location: &str,
+        pattern: &str,
+    ) -> BackendResult<String> {
+        self.list_with_ls(stage_location, false, Some(pattern))
+            .await
+    }
+}
+
+/// `pattern` goes into the statement as written. It comes from the download's
+/// options resolution, which admits exactly one well-formed string literal, so
+/// it cannot extend the statement past the `PATTERN` clause.
+fn ls_statement(stage_location: &str, pattern: Option<&str>) -> String {
+    let path = normalize_stage_path(stage_location);
+    match pattern {
+        Some(pattern) => format!("ls {path} PATTERN = {pattern}"),
+        None => format!("ls {path}"),
     }
 }
 
@@ -206,5 +225,14 @@ mod tests {
             .expect_err("the host's error must be returned");
 
         assert_eq!(err, BackendError::unsupported("pattern listing"));
+    }
+
+    #[test]
+    fn ls_statement_adds_the_pattern_literal_as_written() {
+        assert_eq!(ls_statement("@st/dir", None), "ls '@st/dir'");
+        assert_eq!(
+            ls_statement("@st/dir", Some(r"'.*a\.csv'")),
+            r"ls '@st/dir' PATTERN = '.*a\.csv'"
+        );
     }
 }

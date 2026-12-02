@@ -519,14 +519,9 @@ impl Data {
 
     /// Build a `SingleUploadData` for an internal `SYSTEM$BIND` CSV upload.
     ///
-    /// Unlike user-facing PUT commands, `SYSTEM$BIND` uploads are internal
-    /// driver infrastructure: the upload result is never surfaced to the
-    /// application, so no wrapper flavor or compression-detection preset is
-    /// needed. Only `stage_info`, `encryption_material`, and `overwrite` are
-    /// read from the server response; everything else is fixed for this path:
-    /// - `filename` / `source` are always `"0"` (one CSV file per request)
-    /// - `auto_compress` is `true` (stage binding uses server-side compress)
-    /// - `source_compression` is `None` (CSV payload is sent uncompressed)
+    /// Only `stage_info`, `encryption_material`, `overwrite` and the multipart
+    /// knobs are read from the server response; the rest is fixed by
+    /// [`file_manager::SingleUploadData::bind_stage_csv`].
     ///
     /// `transport` supplies `StageInfo`'s TLS/proxy/CRL settings, which the
     /// wire-decoded response can't provide — see [`file_manager::StageTransport`].
@@ -547,28 +542,13 @@ impl Data {
             stage_info.use_s3_regional_url = true;
         }
 
-        let encryption_material = self.upload_encryption_material()?;
-
-        let overwrite = self.overwrite.unwrap_or(false);
-
-        Ok(file_manager::SingleUploadData {
-            // In-memory upload: `upload_in_memory_file` supplies the CSV bytes
-            // directly and ignores `source`; this only labels the logical source.
-            source: file_manager::ByteSource::Path("0".into()),
-            filename: "0".to_string(),
+        Ok(file_manager::SingleUploadData::bind_stage_csv(
             stage_info,
-            encryption_material,
-            auto_compress: true,
-            source_compression: SourceCompressionParam::None,
-            overwrite,
-            flavor: PutGetResultsetFlavor::default(),
-            legacy_odbc_compression_autodetect: false,
-            skip_upload_on_content_match: false,
-            multipart: self.resolved_multipart_params(),
-            put_compress_level: 9,
-            put_tempdir: None,
-            transfer: transport.transfer.clone(),
-        })
+            self.upload_encryption_material()?,
+            self.overwrite.unwrap_or(false),
+            self.resolved_multipart_params(),
+            transport.transfer.clone(),
+        ))
     }
 
     /// Encryption material is optional — SSE stages omit it from the response.

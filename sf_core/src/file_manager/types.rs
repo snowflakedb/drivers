@@ -154,6 +154,37 @@ pub struct SingleUploadData {
     pub transfer: TransferOp,
 }
 
+impl SingleUploadData {
+    /// The upload of one `SYSTEM$BIND` CSV payload. The result is never
+    /// surfaced to the application, so no wrapper flavor or
+    /// compression-detection preset applies. The payload is supplied in memory
+    /// as `"0"` and gzipped by the driver.
+    pub fn bind_stage_csv(
+        stage_info: StageInfo,
+        encryption_material: Option<EncryptionMaterial>,
+        overwrite: bool,
+        multipart: MultipartParams,
+        transfer: TransferOp,
+    ) -> Self {
+        Self {
+            source: ByteSource::Path("0".into()),
+            filename: "0".to_string(),
+            stage_info,
+            encryption_material,
+            auto_compress: true,
+            source_compression: SourceCompressionParam::None,
+            overwrite,
+            flavor: PutGetResultsetFlavor::default(),
+            legacy_odbc_compression_autodetect: false,
+            skip_upload_on_content_match: false,
+            multipart,
+            put_compress_level: 9,
+            put_tempdir: None,
+            transfer,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct DownloadData {
     pub src_locations: Vec<String>,
@@ -892,8 +923,8 @@ pub struct TransferCtx<'a> {
     /// The registered XP backend. Set for [`LocationType::XpBackend`] stages and
     /// `None` for every cloud transfer.
     pub(crate) backend: Option<&'a dyn crate::xp_backend::SnowflakeBackend>,
-    /// Lists stage files for [`LocationType::XpBackend`] transfers. Set
-    /// together with `backend`.
+    /// Lists stage files for [`LocationType::XpBackend`] transfers. `None` for
+    /// an XP transfer that never lists, such as an upload with overwrite.
     pub(crate) lister: Option<&'a dyn crate::xp_backend::StageLister>,
 }
 
@@ -935,6 +966,15 @@ impl<'a> TransferCtx<'a> {
         Self {
             backend: Some(backend),
             lister: Some(lister),
+            ..self
+        }
+    }
+
+    /// Joins the registered XP backend, without a stage lister, for an XP
+    /// transfer that never lists.
+    pub(crate) fn with_backend(self, backend: &'a dyn crate::xp_backend::SnowflakeBackend) -> Self {
+        Self {
+            backend: Some(backend),
             ..self
         }
     }

@@ -1073,20 +1073,27 @@ async fn upload_to_xp_backend_or_skip(
     ))
 }
 
-/// Lists the files under `stage_location` through `lister`, prefix match. Each
-/// name is a full stage path in the form of `stage_location`.
+/// Lists the files under `stage_location` through `lister`, prefix match,
+/// narrowed by `pattern` (a SQL string literal) when given. Each name is a full
+/// stage path in the form of `stage_location`.
 pub(crate) async fn list_xp_backend_stage_files(
     lister: &dyn crate::xp_backend::StageLister,
     stage_location: &str,
+    pattern: Option<&str>,
 ) -> Result<Vec<String>, FileManagerError> {
     #[derive(serde::Deserialize)]
     struct StageFile {
         name: String,
     }
-    let listing = lister
-        .list_stage_files(stage_location, false)
-        .await
-        .context(XpBackendTransferSnafu)?;
+    let listing = match pattern {
+        Some(pattern) => {
+            lister
+                .list_stage_files_matching(stage_location, pattern)
+                .await
+        }
+        None => lister.list_stage_files(stage_location, false).await,
+    }
+    .context(XpBackendTransferSnafu)?;
     let files: Vec<StageFile> = serde_json::from_str(&listing)
         .map_err(|e| {
             BackendError::protocol(format!(

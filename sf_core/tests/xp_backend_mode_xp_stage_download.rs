@@ -145,7 +145,8 @@ async fn xp_mode_downloads_stage_files_through_the_host() {
         .expect("an empty listing must fail the GET");
     assert_eq!(missing.kind(), ErrorKind::RemoteFileNotFound);
 
-    // PATTERN has no stored-procedure equivalent and is rejected before listing.
+    // PATTERN is listed through the server's `ls`, never the host's
+    // `list_stage_files`, which has no pattern argument.
     let listings_before_pattern = host.operation_count("list_stage_files");
     let pattern = driver
         .connection_stage_download(
@@ -157,11 +158,19 @@ async fn xp_mode_downloads_stage_files_through_the_host() {
         )
         .await
         .err()
-        .expect("PATTERN must be rejected");
-    assert_eq!(pattern.kind(), ErrorKind::NotImplemented);
+        .expect("the scripted ls returns no rows");
+    assert_eq!(pattern.kind(), ErrorKind::RemoteFileNotFound);
     assert_eq!(
         host.operation_count("list_stage_files"),
         listings_before_pattern
+    );
+    assert_eq!(
+        host.calls()
+            .iter()
+            .filter(|call| call.operation == "execute_query")
+            .filter_map(|call| call.subject.clone())
+            .rfind(|sql| sql.starts_with("ls ")),
+        Some("ls '@mystage' PATTERN = '.*[.]csv'".to_string()),
     );
 
     // A host error code surfaces as a query failure.

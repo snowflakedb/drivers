@@ -727,7 +727,8 @@ message ConnectionStageUploadResponse {
 // `stage_location` names a stage file or a prefix, interpreted as in
 // `ConnectionStageUploadRequest.stage_location`. `options` carries GET options
 // by name (`PARALLEL`, `PATTERN`), as in `ConnectionStageUploadRequest.options`.
-// A host backend does not support a non-empty `PATTERN`.
+// A host listing has no `PATTERN` argument, so a non-empty `PATTERN` is listed
+// through `ls`.
 message ConnectionStageDownloadRequest {
   ConnectionHandle conn_handle = 1;
   string stage_location = 2;

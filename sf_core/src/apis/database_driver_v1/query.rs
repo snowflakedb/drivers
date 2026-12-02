@@ -284,12 +284,14 @@ pub(super) async fn upload_files_via_xp_backend(
     Ok(RowsetData::Upload(results))
 }
 
-/// Lists the files under `stage_location` through `xp`.
+/// Lists the files under `stage_location` through `xp`, narrowed by `pattern`
+/// when given.
 pub(super) async fn list_stage_files_via_xp_backend(
     stage_location: &str,
+    pattern: Option<&str>,
     xp: &XpStageBackend,
 ) -> Result<Vec<String>, QueryResponseProcessingError> {
-    file_manager::list_xp_backend_stage_files(xp, stage_location)
+    file_manager::list_xp_backend_stage_files(xp, stage_location, pattern)
         .await
         .context(FileDownloadSnafu)
 }

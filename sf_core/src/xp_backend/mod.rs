@@ -227,6 +227,14 @@ pub(crate) trait StageLister: Send + Sync {
         stage_location: &str,
         is_exact_match: bool,
     ) -> BackendResult<String>;
+
+    /// Lists the files under `stage_location` that match `pattern`, a SQL
+    /// string literal. The host ABI takes no pattern, so this always runs `ls`.
+    async fn list_stage_files_matching(
+        &self,
+        stage_location: &str,
+        pattern: &str,
+    ) -> BackendResult<String>;
 }
 
 #[cfg(test)]
