@@ -1429,11 +1429,11 @@ impl DatabaseDriver for DatabaseDriverImpl {
         // — which each await a cloud metadata or IdP endpoint — `operation_ctx` is the only
         // thing that can end the call short of the endpoint answering. The OIDC
         // provider makes no request and so has nothing to observe.
-        let create = async {
+        let create = Box::pin(async {
             workload_identity::create_attestation(&client, None, &config, Some(roots))
                 .await
                 .context(WorkloadIdentityAttestationSnafu)
-        };
+        });
         let attestation = run_opt(operation_ctx, "wif_create_attestation", create)
             .await
             .to_protobuf()?;
