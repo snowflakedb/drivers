@@ -1,0 +1,10 @@
+name: "SQL_ATTR_CURRENT_CATALOG succeeds when the login schema no longer exists"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  When the schema named in the DSN no longer exists or is no longer accessible, setting SQL_ATTR_CURRENT_CATALOG to the DSN database returns SQL_ERROR with the server SQLSTATE 02000 and native error 2043, and leaves the session unchanged.
+new_driver_behavior: |
+  When the schema the session had after login no longer exists or is no longer accessible, setting SQL_ATTR_CURRENT_CATALOG to the login database succeeds and selects that database with its default schema.

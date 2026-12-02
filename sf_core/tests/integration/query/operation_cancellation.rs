@@ -2215,6 +2215,7 @@ async fn cancelling_an_in_flight_use_schema_aborts_it_server_side() {
         ConnectionUseSchemaRequest {
             conn_handle: Some(conn),
             schema: "SCH".to_string(),
+            database: None,
         }
         .encode_to_vec(),
     )

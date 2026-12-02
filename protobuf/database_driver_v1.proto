@@ -390,6 +390,9 @@ message ConnectionGetInfoResponse {
   // include_master_token.
   optional int64 session_token_expires_at_ms = 19;
   optional int64 master_token_expires_at_ms = 20;
+  // Schema most recently reported by the server for the session. Unlike
+  // `schema`, it is never filled in from the configured value.
+  optional string server_schema = 21;
 }
 
 message ConnectionGetObjectsRequest {
@@ -486,6 +489,9 @@ message ConnectionUseDatabaseResponse {
 message ConnectionUseSchemaRequest {
   ConnectionHandle conn_handle = 1;
   string schema = 2;
+  // Database that qualifies the schema. When unset or empty, the schema is
+  // qualified with the session's current database.
+  optional string database = 3;
 }
 
 message ConnectionUseSchemaResponse {

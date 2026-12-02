@@ -105,6 +105,7 @@ pub fn alloc_connection(env_id: HandleId) -> OdbcResult<sql::Handle> {
             cached_autocommit: crate::api::types::AutocommitValue::On,
             open_transaction: false,
             current_catalog: None,
+            login_namespace: crate::api::types::LoginNamespace::default(),
             metadata_id: false,
             driver_section: None,
             dsn_name: None,

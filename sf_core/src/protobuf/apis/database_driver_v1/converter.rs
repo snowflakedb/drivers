@@ -556,6 +556,7 @@ impl ConnectionGetInfoResponse {
             no_proxy: info.no_proxy,
             session_token_expires_at_ms: info.session_token_expires_at_ms,
             master_token_expires_at_ms: info.master_token_expires_at_ms,
+            server_schema: info.server_schema,
         }
     }
 }

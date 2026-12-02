@@ -273,7 +273,8 @@ impl DatabaseDriverV1 {
         }
     }
 
-    /// Execute `USE SCHEMA "<name>"` or `USE SCHEMA "<db>"."<name>"` when a session database is set.
+    /// Execute `USE SCHEMA "<name>"` or `USE SCHEMA "<db>"."<name>"`, where `<db>` is `database`
+    /// when given and non-empty, otherwise the session database when one is set.
     /// Schema and database names are escaped (internal `"` doubled).
     /// Cancelling aborts the submitted statement and leaves the session cache
     /// unchanged. The server may already have applied the change.
@@ -282,6 +283,7 @@ impl DatabaseDriverV1 {
         &self,
         operation_ctx: Option<&OperationCtx>,
         conn_handle: Handle,
+        database: Option<&str>,
         schema: &str,
     ) -> Result<(), ApiError> {
         let report = AbortReport::default();
@@ -289,7 +291,7 @@ impl DatabaseDriverV1 {
             operation_ctx,
             "connection_use_schema",
             &report,
-            Box::pin(self.use_schema(operation_ctx, &report, conn_handle, schema)),
+            Box::pin(self.use_schema(operation_ctx, &report, conn_handle, database, schema)),
         )
         .await
     }
@@ -299,6 +301,7 @@ impl DatabaseDriverV1 {
         operation_ctx: Option<&OperationCtx>,
         report: &AbortReport,
         conn_handle: Handle,
+        database: Option<&str>,
         schema: &str,
     ) -> Result<(), ApiError> {
         let schema = schema.trim();
@@ -321,7 +324,10 @@ impl DatabaseDriverV1 {
                         }
                         .fail();
                     }
-                    let database = resolve_session_database(&conn)?;
+                    let database = match explicit_database(database) {
+                        Some(db) => Some(db.to_string()),
+                        None => resolve_session_database(&conn)?,
+                    };
                     build_use_schema_sql(database.as_deref(), schema)
                 };
                 self.execute_session_sql(
@@ -2623,6 +2629,7 @@ pub struct ConnectionInfo {
     pub session_token_expires_at_ms: Option<i64>,
     /// The master token expiry in epoch milliseconds
     pub master_token_expires_at_ms: Option<i64>,
+    pub server_schema: Option<String>,
 }
 
 fn setting_as_display_string(setting: &Setting) -> Option<String> {
@@ -2686,6 +2693,10 @@ fn build_use_schema_sql(database: Option<&str>, schema: &str) -> String {
         }
         None => format!("USE SCHEMA \"{escaped_schema}\""),
     }
+}
+
+fn explicit_database(database: Option<&str>) -> Option<&str> {
+    database.map(str::trim).filter(|db| !db.is_empty())
 }
 
 fn resolve_session_database(conn: &Connection) -> Result<Option<String>, ApiError> {
@@ -2764,8 +2775,8 @@ impl DatabaseDriverV1 {
                     .database
                     .clone()
                     .or_else(|| get_session_or_setting(&conn, "DATABASE", param_names::DATABASE));
-                let schema = final_names
-                    .schema
+                let server_schema = final_names.schema.clone();
+                let schema = server_schema
                     .clone()
                     .or_else(|| get_session_or_setting(&conn, "SCHEMA", param_names::SCHEMA));
                 let warehouse = final_names
@@ -2812,6 +2823,7 @@ impl DatabaseDriverV1 {
                     no_proxy: proxy.no_proxy,
                     session_token_expires_at_ms,
                     master_token_expires_at_ms,
+                    server_schema,
                 })
             }
             None => InvalidArgumentSnafu {
@@ -4402,6 +4414,14 @@ mod tests {
     }
 
     #[test]
+    fn explicit_database_ignores_unset_and_blank_values() {
+        assert_eq!(explicit_database(None), None);
+        assert_eq!(explicit_database(Some("")), None);
+        assert_eq!(explicit_database(Some("  ")), None);
+        assert_eq!(explicit_database(Some(" MY_DB ")), Some("MY_DB"));
+    }
+
+    #[test]
     fn build_use_schema_sql_escapes_quotes() {
         assert_eq!(
             build_use_schema_sql(Some("DB\"1"), "SC\"2"),
@@ -5258,6 +5278,34 @@ mod tests {
 
         let info = ds.connection_get_info(handle).await.unwrap();
         assert_eq!(info.database, Some("final_db".into()));
+
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn connection_get_info_server_schema_ignores_configured_schema() {
+        let ds = DatabaseDriverV1::new();
+        let handle = ds.connection_new();
+        ds.connection_set_option(
+            handle,
+            "schema".into(),
+            Setting::String("configured_schema".into()),
+        )
+        .await
+        .unwrap();
+
+        let info = ds.connection_get_info(handle).await.unwrap();
+        assert_eq!(info.schema, Some("configured_schema".into()));
+        assert_eq!(info.server_schema, None);
+
+        if let Some(conn_ptr) = ds.connections.get_obj(handle) {
+            let conn = conn_ptr.lock().await;
+            conn.final_session_names.write().unwrap().schema = Some("FINAL_SCHEMA".into());
+        }
+
+        let info = ds.connection_get_info(handle).await.unwrap();
+        assert_eq!(info.schema, Some("FINAL_SCHEMA".into()));
+        assert_eq!(info.server_schema, Some("FINAL_SCHEMA".into()));
 
         ds.connection_release(handle).unwrap();
     }

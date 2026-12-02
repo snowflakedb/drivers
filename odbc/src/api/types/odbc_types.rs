@@ -1746,6 +1746,7 @@ impl Dbc {
         connection.state = ConnectionState::Disconnected {
             browse_params: None,
         };
+        connection.login_namespace = LoginNamespace::default();
         self.telemetry_connection_cache.store(None);
     }
 }
@@ -1773,6 +1774,7 @@ impl Dbc {
                 cached_autocommit: AutocommitValue::On,
                 open_transaction: false,
                 current_catalog: None,
+                login_namespace: LoginNamespace::default(),
                 metadata_id: false,
                 driver_section: None,
                 dsn_name: None,
@@ -1780,6 +1782,12 @@ impl Dbc {
             }),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoginNamespace {
+    pub database: Option<String>,
+    pub schema: Option<String>,
 }
 
 pub struct Connection {
@@ -1821,6 +1829,7 @@ pub struct Connection {
     /// this from the server per spec; the field is used to track the catalog for
     /// internal purposes (e.g. logging, future optimizations).
     pub current_catalog: Option<String>,
+    pub login_namespace: LoginNamespace,
     /// SQL_ATTR_METADATA_ID — identifier vs. pattern treatment for catalog functions (default false)
     pub metadata_id: bool,
     /// Value of the `DRIVER` keyword captured from the `SQLDriverConnect`

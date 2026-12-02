@@ -550,7 +550,12 @@ impl DatabaseDriver for DatabaseDriverImpl {
         tracing::Span::current().record("conn_handle", tracing::field::debug(&conn_handle));
         tracing::Span::current().record("schema", input.schema.trim());
         self.driver
-            .connection_use_schema(operation_ctx, conn_handle.into(), &input.schema)
+            .connection_use_schema(
+                operation_ctx,
+                conn_handle.into(),
+                input.database.as_deref(),
+                &input.schema,
+            )
             .await
             .to_protobuf()?;
         Ok(ConnectionUseSchemaResponse {})

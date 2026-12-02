@@ -1,0 +1,10 @@
+name: "SQL_ATTR_CURRENT_CATALOG reports 3D000 when the database does not exist"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  Setting SQL_ATTR_CURRENT_CATALOG to a database that no longer exists or is not accessible returns SQL_ERROR with the server SQLSTATE 02000 and native error 2043.
+new_driver_behavior: |
+  Setting SQL_ATTR_CURRENT_CATALOG to a database that no longer exists or is not accessible returns SQL_ERROR with SQLSTATE 3D000 (invalid catalog name). The native error and message are unchanged.
