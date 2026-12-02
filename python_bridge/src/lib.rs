@@ -70,7 +70,9 @@ impl Bridge {
 /// Uses `eprintln` on failure — must not use tracing here (would recurse into this sink).
 fn python_log_callback(logger_callback: &Py<PyAny>, event: NormalizedEvent) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        Python::attach(|py| {
+        // `try_attach` returns `None` only when the interpreter cannot be attached
+        // (e.g. finalizing or finalized); panics inside the closure still unwind to `catch_unwind`.
+        let _ = Python::try_attach(|py| {
             if let Err(e) = logger_callback.call(
                 py,
                 (
@@ -102,7 +104,7 @@ fn python_log_callback(logger_callback: &Py<PyAny>, event: NormalizedEvent) {
 /// If already initialised, returns success with the current troubleshooting flag
 /// without creating another [`Bridge`].
 #[pyfunction]
-fn init(_py: Python, logger_callback: Py<PyAny>) -> (u32, bool) {
+pub fn init(_py: Python, logger_callback: Py<PyAny>) -> (u32, bool) {
     // Prevent unwinding across the FFI boundary; any panic becomes status 1.
     // Detail stays on stderr via expect messages; Python raises from the status.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -122,7 +124,7 @@ fn init(_py: Python, logger_callback: Py<PyAny>) -> (u32, bool) {
 ///
 /// Returns `0` on success, `1` when the pipeline is uninitialised, and `2` if the body panics.
 #[pyfunction]
-fn log_event(
+pub fn log_event(
     level: u32,
     message: &str,
     file: &str,
