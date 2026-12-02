@@ -1,0 +1,18 @@
+name: "SnowflakeDbException.IsTransient is true for network failures and timeouts"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  sf_core reports whether a failure is a network I/O failure or a timeout. The new driver
+  exposes that through `DbException.IsTransient`, which retry policies written against ADO.NET
+  read to decide whether to retry.
+old_driver_behavior: |
+  `SnowflakeDbException` does not override `DbException.IsTransient`, so it is false for every
+  failure on .NET 6 and later.
+new_driver_behavior: |
+  On .NET 6 and later, `IsTransient` is true when sf_core reports a network I/O failure or a
+  timeout, and false otherwise. Failures the driver detects itself, server errors, an expired
+  `CommandTimeout` and cancellations are not transient. .NET Framework has no `IsTransient`
+  property.

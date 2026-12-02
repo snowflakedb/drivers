@@ -293,13 +293,13 @@ public class DataReaderTest : IClassFixture<ITFixture>
         }
 
         var newReader = Assert.IsType<SnowflakeDbDataReader>(reader);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDbException>(() => reader.GetInt32(0)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDbException>(() => reader.GetInt64(1)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDbException>(() => reader.GetInt64(2)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDbException>(() => reader.GetBoolean(2)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDbException>(() => reader.GetChar(3)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDbException>(() => reader.GetChar(4)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDbException>(() => newReader.GetTimeSpan(0)).ErrorCode);
+        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetInt32(0)).ErrorCode);
+        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetInt64(1)).ErrorCode);
+        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetInt64(2)).ErrorCode);
+        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetBoolean(2)).ErrorCode);
+        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetChar(3)).ErrorCode);
+        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetChar(4)).ErrorCode);
+        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => newReader.GetTimeSpan(0)).ErrorCode);
     }
 
     [SnowflakeFact]
@@ -360,6 +360,6 @@ public class DataReaderTest : IClassFixture<ITFixture>
             return;
         }
 
-        Assert.Equal(270003, Assert.Throws<SnowflakeDbException>(() => reader.GetValue(0)).ErrorCode);
+        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetValue(0)).ErrorCode);
     }
 }

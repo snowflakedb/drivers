@@ -211,6 +211,6 @@ public sealed class SFDbTransactionTest : LiveE2ETestBase
         var expectedType = TestDriver.Current == TestDriver.Kind.Old
             ? typeof(OldSnowflakeDbException)
             : typeof(NewSnowflakeDbException);
-        Assert.Equal(expectedType, exception.GetType());
+        Assert.IsAssignableFrom(expectedType, exception);
     }
 }

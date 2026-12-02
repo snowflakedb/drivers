@@ -113,7 +113,7 @@ public sealed class SFConnectionWithTomlTest : LiveE2ETestBase, IDisposable
         }
         else
         {
-            var current = Assert.IsType<NewSnowflakeDbException>(exception);
+            var current = Assert.IsAssignableFrom<NewSnowflakeDbException>(exception);
             Assert.Equal(expectedErrorCode, current.ErrorCode);
             Assert.Equal(expectedSqlState, current.SqlState);
         }

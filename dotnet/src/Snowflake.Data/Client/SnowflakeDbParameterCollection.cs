@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Data.Common;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.Errors;
 
 namespace Snowflake.Data.Client;
 
@@ -76,5 +77,5 @@ public sealed class SnowflakeDbParameterCollection : DbParameterCollection, IEnu
         _parameters[IndexOf(parameterName)] = ToSnowflakeParameter(value);
 
     private static SnowflakeDbParameter ToSnowflakeParameter(object value) =>
-        value as SnowflakeDbParameter ?? throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+        value as SnowflakeDbParameter ?? throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
 }

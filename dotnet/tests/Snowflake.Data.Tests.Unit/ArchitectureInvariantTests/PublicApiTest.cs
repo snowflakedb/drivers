@@ -348,7 +348,15 @@ public sealed class PublicApiTest
         "C:(String, SFError, Object[])",
         "C:(Exception, SFError, Object[])",
         "C:(Exception, String, SFError, Object[])",
+        "P:get_IsTransient()",
     ];
+
+    private static readonly HashSet<string> SnowflakeConnectionExceptionPublicApi =
+    [
+        $"P:get_{nameof(SnowflakeConnectionException.RequiresReauthentication)}()",
+    ];
+
+    private static readonly HashSet<string> SnowflakeDbExceptionSubclassPublicApi = [];
 
     private static readonly Dictionary<Type, HashSet<string>> PublicApiSurface = new()
     {
@@ -374,6 +382,13 @@ public sealed class PublicApiTest
         [typeof(SnowflakeDbDriver)] = SnowflakeDbDriverPublicApi,
         [typeof(SnowflakeFipsStatus)] = SnowflakeFipsStatusPublicApi,
         [typeof(SnowflakeDbException)] = SnowflakeDbExceptionPublicApi,
+        [typeof(SnowflakeConnectionException)] = SnowflakeConnectionExceptionPublicApi,
+        [typeof(SnowflakeAuthenticationException)] = SnowflakeDbExceptionSubclassPublicApi,
+        [typeof(SnowflakeConfigurationException)] = SnowflakeDbExceptionSubclassPublicApi,
+        [typeof(SnowflakeQueryException)] = SnowflakeDbExceptionSubclassPublicApi,
+        [typeof(SnowflakeFileTransferException)] = SnowflakeDbExceptionSubclassPublicApi,
+        [typeof(SnowflakeDataConversionException)] = SnowflakeDbExceptionSubclassPublicApi,
+        [typeof(SnowflakeNotSupportedException)] = SnowflakeDbExceptionSubclassPublicApi,
     };
 
     public static IEnumerable<object[]> PublicAreSurfaceKeys => PublicApiSurface.Keys.Select(x => new object[] { x });
@@ -403,6 +418,13 @@ public sealed class PublicApiTest
             typeof(SnowflakeDbDriver).FullName!,
             typeof(SnowflakeFipsStatus).FullName!,
             typeof(SnowflakeDbException).FullName!,
+            typeof(SnowflakeConnectionException).FullName!,
+            typeof(SnowflakeAuthenticationException).FullName!,
+            typeof(SnowflakeConfigurationException).FullName!,
+            typeof(SnowflakeQueryException).FullName!,
+            typeof(SnowflakeFileTransferException).FullName!,
+            typeof(SnowflakeDataConversionException).FullName!,
+            typeof(SnowflakeNotSupportedException).FullName!,
             typeof(SFError).FullName!,
             typeof(SFDataType).FullName!,
             typeof(ISnowflakeDbConnection).FullName!,

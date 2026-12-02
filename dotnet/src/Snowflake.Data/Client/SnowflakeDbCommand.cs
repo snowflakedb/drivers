@@ -83,7 +83,7 @@ public sealed class SnowflakeDbCommand : DbCommand
         set
         {
             if (value != CommandType.Text)
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
         }
     }
 
@@ -93,7 +93,7 @@ public sealed class SnowflakeDbCommand : DbCommand
         set
         {
             if (value)
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
         }
     }
 
@@ -104,7 +104,7 @@ public sealed class SnowflakeDbCommand : DbCommand
         set
         {
             if (value != UpdateRowSource.None)
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
         }
     }
 
@@ -120,16 +120,16 @@ public sealed class SnowflakeDbCommand : DbCommand
                     return;
 
                 // Unsetting connection not supported.
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
             }
 
             // Must be of type SnowflakeDbConnection.
             if (value is not SnowflakeDbConnection sfc)
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
 
             // Resetting connection not supported.
             if (field != null && field != sfc)
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
 
             field = sfc;
         }

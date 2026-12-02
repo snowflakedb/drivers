@@ -1385,7 +1385,7 @@ public sealed class SFBindTest : LiveE2ETestBase
         }
         else
         {
-            var current = Assert.IsType<NewSnowflakeDbException>(thrown);
+            var current = Assert.IsAssignableFrom<NewSnowflakeDbException>(thrown);
             Assert.Equal(errorCode, current.ErrorCode);
         }
     }

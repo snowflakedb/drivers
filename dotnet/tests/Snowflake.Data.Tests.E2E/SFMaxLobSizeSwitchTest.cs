@@ -50,6 +50,6 @@ public sealed class SFMaxLobSizeSwitchTest : LiveE2ETestBase
     {
         if (TestDriver.Current == TestDriver.Kind.Old)
             return Assert.Throws<OldSnowflakeDbException>(() => cmd.ExecuteReader());
-        return Assert.Throws<NewSnowflakeDbException>(() => cmd.ExecuteReader());
+        return Assert.ThrowsAny<NewSnowflakeDbException>(() => cmd.ExecuteReader());
     }
 }

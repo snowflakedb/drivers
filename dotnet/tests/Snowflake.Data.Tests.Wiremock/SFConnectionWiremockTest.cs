@@ -173,7 +173,7 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
     private static DbException AssertThrowsSnowflakeDbException(Action action) =>
         TestDriver.Current == TestDriver.Kind.Old
             ? Assert.Throws<OldSnowflakeDbException>(action)
-            : Assert.Throws<NewSnowflakeDbException>(action);
+            : Assert.ThrowsAny<NewSnowflakeDbException>(action);
 
     private static async Task<DbException> AssertThrowsSnowflakeDbExceptionAsync(
         Func<Task> action,
@@ -187,7 +187,7 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
     private static DbException AssertIsSnowflakeDbException(Exception exception) =>
         TestDriver.Current == TestDriver.Kind.Old
             ? Assert.IsType<OldSnowflakeDbException>(exception)
-            : Assert.IsType<NewSnowflakeDbException>(exception);
+            : Assert.IsAssignableFrom<NewSnowflakeDbException>(exception);
 
     private static bool IsSnowflakeDbException(Exception exception) =>
         exception is OldSnowflakeDbException or NewSnowflakeDbException;

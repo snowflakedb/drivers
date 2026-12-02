@@ -72,7 +72,7 @@ public sealed class SFConnectionIsolatedTest : E2ETestBase
     private static DbException AssertThrowsSnowflakeDbException(Action action) =>
         TestDriver.Current == TestDriver.Kind.Old
             ? Assert.Throws<OldSnowflakeDbException>(action)
-            : Assert.Throws<NewSnowflakeDbException>(action);
+            : Assert.ThrowsAny<NewSnowflakeDbException>(action);
 
     private static void AssertRequestTimedOutOrWasCancelled(DbException exception)
     {

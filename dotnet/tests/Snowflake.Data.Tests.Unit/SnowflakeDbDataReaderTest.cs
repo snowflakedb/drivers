@@ -266,7 +266,7 @@ public sealed class SnowflakeDbDataReaderTest
     {
         _resultSet.GetFieldValue<int>(0).Throws(new SnowflakeDriverException(SFError.INVALID_DATA_CONVERSION, null, "[value hidden]", "FIXED", "Int32"));
 
-        Assert.Equal(270003, Assert.Throws<SnowflakeDbException>(() => _reader.GetInt32(0)).ErrorCode);
+        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => _reader.GetInt32(0)).ErrorCode);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]

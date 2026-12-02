@@ -1856,7 +1856,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             return ((OldSnowflakeDbException)exception).ErrorCode;
         }
 
-        return Assert.IsType<NewSnowflakeDbException>(exception).ErrorCode;
+        return Assert.IsAssignableFrom<NewSnowflakeDbException>(exception).ErrorCode;
     }
 
     private static void MarkParameterAsTimestampLtz(DbParameter parameter)

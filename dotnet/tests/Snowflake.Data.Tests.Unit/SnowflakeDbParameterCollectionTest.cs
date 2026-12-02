@@ -61,7 +61,7 @@ public sealed class SnowflakeDbParameterCollectionTest
         var parameter = new SnowflakeDbParameter { ParameterName = "1" };
         _parameters.Add(parameter);
 
-        var exception = Assert.Throws<SnowflakeDbException>(() => PassOtherProviderParameterTo(member));
+        var exception = Assert.Throws<SnowflakeNotSupportedException>(() => PassOtherProviderParameterTo(member));
 
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), exception.ErrorCode);
         Assert.Same(parameter, Assert.Single(_parameters));

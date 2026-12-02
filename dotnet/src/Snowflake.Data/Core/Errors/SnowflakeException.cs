@@ -11,10 +11,13 @@ internal abstract class SnowflakeException : Exception, ISnowflakeException
 {
     private string? _logMessage;
 
-    private protected SnowflakeException(string message, string? queryId, Exception? innerException)
+    private protected SnowflakeException(string message, string? queryId, Exception? innerException, ErrorTraits traits)
         : base(message, innerException)
     {
         QueryId = queryId;
+        Category = traits.Category;
+        IsTransient = traits.IsTransient;
+        ReauthenticationRequired = traits.ReauthenticationRequired;
     }
 
     /// <summary>The message without the sf_core root cause; the logs render this one.</summary>
@@ -30,7 +33,25 @@ internal abstract class SnowflakeException : Exception, ISnowflakeException
     /// <summary>Snowflake query ID the failure belongs to, when known.</summary>
     internal string? QueryId { get; set; }
 
-    public abstract Exception ToPublicException();
+    /// <summary>The kind of failure, which selects the public exception type.</summary>
+    internal ErrorCategory Category { get; }
+
+    /// <summary>Whether retrying the operation that failed may succeed without any other change.</summary>
+    internal bool IsTransient { get; }
+
+    /// <summary>Whether the session cannot be renewed, so the caller has to open a new connection.</summary>
+    internal bool ReauthenticationRequired { get; }
+
+    /// <summary>The ANSI SQL state of the failure, when it has one.</summary>
+    internal abstract string? SqlState { get; }
+
+    /// <summary>The Snowflake vendor code of the failure.</summary>
+    internal abstract int VendorCode { get; }
+
+    /// <summary>The description of the failure the public exception carries.</summary>
+    internal abstract string PublicMessage { get; }
+
+    public virtual Exception ToPublicException() => PublicExceptionFactory.Create(this);
 
     /// <summary>Maps an error sf_core reported onto a carrier.</summary>
     /// <remarks>
@@ -45,9 +66,10 @@ internal abstract class SnowflakeException : Exception, ISnowflakeException
         var error = exception.Error;
         var queryId = error.HasQueryId ? error.QueryId : null;
         var message = MessageWithRootCause(error);
-        var carrier = Build(error, message, queryId);
+        var traits = ErrorClassification.TraitsOf(error);
+        var carrier = Build(error, message, queryId, traits);
         if (message != error.Message)
-            carrier.LogMessage = Build(error, error.Message, queryId).Message;
+            carrier.LogMessage = Build(error, error.Message, queryId, traits).Message;
 
         return carrier;
     }
@@ -55,14 +77,10 @@ internal abstract class SnowflakeException : Exception, ISnowflakeException
     internal static SnowflakeException FromCore(TransportException exception) =>
         new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, exception, exception.Message);
 
-    private static SnowflakeException Build(DriverException error, string message, string? queryId)
-    {
-        // TODO(SNOW-4382591): map ErrorKind and the remaining DriverException fields onto the final exception contract.
-        if (error.HasVendorCode)
-            return new SnowflakeServerException(error.HasSqlState ? error.SqlState : null, error.VendorCode, message, queryId);
-
-        return new SnowflakeDriverException(SFError.INTERNAL_ERROR, queryId, message);
-    }
+    private static SnowflakeException Build(DriverException error, string message, string? queryId, ErrorTraits traits) =>
+        error.HasVendorCode
+            ? new SnowflakeServerException(error.HasSqlState ? error.SqlState : null, error.VendorCode, message, queryId, traits)
+            : new SnowflakeDriverException(SFError.INTERNAL_ERROR, traits, queryId, null, message);
 
     private static string MessageWithRootCause(DriverException error)
     {

@@ -506,7 +506,7 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     {
         if (TestDriver.Current == TestDriver.Kind.Old)
             return Assert.IsType<OldSnowflakeDbException>(exception);
-        return Assert.IsType<NewSnowflakeDbException>(exception);
+        return Assert.IsAssignableFrom<NewSnowflakeDbException>(exception);
     }
 
     private static void AssertIsConnectionFailure(Exception exception)
@@ -538,7 +538,7 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
         if (TestDriver.Current == TestDriver.Kind.Old)
             Assert.IsType<HttpRequestException>(exception);
         else
-            Assert.IsType<NewSnowflakeDbException>(exception);
+            Assert.IsAssignableFrom<NewSnowflakeDbException>(exception);
     }
 
     private static bool IsAbortRequest(RecordedRequest request) =>

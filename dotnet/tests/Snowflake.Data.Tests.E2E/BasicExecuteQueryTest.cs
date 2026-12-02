@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Globalization;
+using Snowflake.Data.Client;
 using Snowflake.Data.Tests.Assertions;
 using Snowflake.Data.Tests.Compatibility;
 
@@ -10,9 +11,6 @@ public class BasicExecuteQueryTest : IClassFixture<ITFixture>
 {
     protected readonly ITestOutputHelper Output;
     protected readonly ITFixture Fixture;
-
-    private const string QueryErrorGap =
-        "Query errors surface as NotImplementedException because SnowflakeDbException is not implemented (SNOW-4382591)";
 
     public BasicExecuteQueryTest(ITFixture fixture, ITestOutputHelper output)
     {
@@ -130,7 +128,6 @@ public class BasicExecuteQueryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldExecuteCreateAndDropTableStatementsAsync()
     {
-        Skip.FutureMilestone(QueryErrorGap);
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -214,7 +211,6 @@ public class BasicExecuteQueryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldReturnErrorForInvalidSqlSyntaxAsync()
     {
-        Skip.FutureMilestone(QueryErrorGap);
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -227,13 +223,14 @@ public class BasicExecuteQueryTest : IClassFixture<ITFixture>
         // Then An error should be returned
         var exception = await Assert.ThrowsAnyAsync<DbException>(async () => await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false)).ConfigureAwait(false);
         DbExceptionAssert.HasDiagnostics(exception, sqlState: "42000", errorCode: 1003);
+        if (BehaviorDifference.NewDriverOnly("BD#typed-exception-subclasses"))
+            Assert.IsType<SnowflakeQueryException>(exception);
     }
 
     // Scenario: should return proper error for NULL in NOT NULL column
     [SnowflakeFact]
     public async Task ShouldReturnProperErrorForNullInNotNullColumnAsync()
     {
-        Skip.FutureMilestone(QueryErrorGap);
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -252,6 +249,8 @@ public class BasicExecuteQueryTest : IClassFixture<ITFixture>
         // Then A proper error should be raised with vendor code 100072
         var exception = await Assert.ThrowsAnyAsync<DbException>(async () => await insertCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false)).ConfigureAwait(false);
         DbExceptionAssert.HasDiagnostics(exception, errorCode: 100072);
+        if (BehaviorDifference.NewDriverOnly("BD#typed-exception-subclasses"))
+            Assert.Equal("22000", Assert.IsType<SnowflakeQueryException>(exception).SqlState);
     }
 
     // Scenario: should execute multiple queries sequentially on same connection

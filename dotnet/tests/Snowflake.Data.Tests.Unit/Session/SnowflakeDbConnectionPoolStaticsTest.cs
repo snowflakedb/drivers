@@ -117,12 +117,12 @@ public sealed class SnowflakeDbConnectionPoolStaticsTest : IDisposable
     {
         const string connectionString = "account=bad;maxPoolSize=nope";
 
-        var fromPartition = Assert.Throws<SnowflakeDbException>(() =>
+        var fromPartition = Assert.Throws<SnowflakeConfigurationException>(() =>
             SnowflakeDbConnectionPool.GetPoolPartition(connectionString));
 #pragma warning disable CS0618
-        var fromPool = Assert.Throws<SnowflakeDbException>(() => SnowflakeDbConnectionPool.GetPool(connectionString));
+        var fromPool = Assert.Throws<SnowflakeConfigurationException>(() => SnowflakeDbConnectionPool.GetPool(connectionString));
 #pragma warning restore CS0618
-        var fromStatic = Assert.Throws<SnowflakeDbException>(() =>
+        var fromStatic = Assert.Throws<SnowflakeConfigurationException>(() =>
             SnowflakeDbConnectionPool.GetMaxPoolSize(connectionString));
 
         Assert.All([fromPartition, fromPool, fromStatic], exception =>

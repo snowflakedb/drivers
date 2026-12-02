@@ -1110,7 +1110,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         if (TestDriver.Current == TestDriver.Kind.Old)
             Assert.IsType<OldSnowflakeDbException>(ex);
         else
-            Assert.IsType<NewSnowflakeDbException>(ex);
+            Assert.IsAssignableFrom<NewSnowflakeDbException>(ex);
     }
 
     private static string? ExceptionQueryId(Exception ex) =>

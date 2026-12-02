@@ -210,7 +210,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     {
         _serializationFailure = new SnowflakeDriverException(SFError.UNSUPPORTED_DOTNET_TYPE, null, DbType.Currency);
 
-        var exception = Assert.Throws<SnowflakeDbException>(() => _command.ExecuteNonQuery());
+        var exception = Assert.Throws<SnowflakeNotSupportedException>(() => _command.ExecuteNonQuery());
 
         Assert.Equal(SFError.UNSUPPORTED_DOTNET_TYPE.GetErrorCode(), exception.ErrorCode);
         Assert.Empty(_statement.ReceivedCalls());
@@ -378,7 +378,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
             CommandText = Sql,
         };
 
-        var exception = Assert.Throws<SnowflakeDbException>(() => command.ExecuteNonQuery());
+        var exception = Assert.Throws<SnowflakeConnectionException>(() => command.ExecuteNonQuery());
 
         Assert.Equal(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION.GetErrorCode(), exception.ErrorCode);
         Assert.Empty(_statement.ReceivedCalls());
@@ -421,7 +421,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     {
         _statement.ExecuteNonQuery(default, default).ThrowsForAnyArgs(new SnowflakeServerException("42000", 1003, "SQL compilation error", ValidQueryId));
 
-        var exception = Assert.Throws<SnowflakeDbException>(() => _command.ExecuteNonQuery());
+        var exception = Assert.Throws<SnowflakeQueryException>(() => _command.ExecuteNonQuery());
 
         Assert.Equal("42000", exception.SqlState);
         Assert.Equal(1003, exception.ErrorCode);
@@ -449,7 +449,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     [InlineData((int)CommandType.TableDirect)]
     public void CommandTypeOtherThanTextIsRejected(int commandType)
     {
-        var exception = Assert.Throws<SnowflakeDbException>(() => _command.CommandType = (CommandType)commandType);
+        var exception = Assert.Throws<SnowflakeNotSupportedException>(() => _command.CommandType = (CommandType)commandType);
 
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), exception.ErrorCode);
         Assert.Equal(CommandType.Text, _command.CommandType);
@@ -458,7 +458,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void DesignTimeVisibleCannotBeEnabled()
     {
-        var exception = Assert.Throws<SnowflakeDbException>(() => _command.DesignTimeVisible = true);
+        var exception = Assert.Throws<SnowflakeNotSupportedException>(() => _command.DesignTimeVisible = true);
 
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), exception.ErrorCode);
     }
@@ -469,7 +469,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     [InlineData((int)UpdateRowSource.Both)]
     public void UpdatedRowSourceOtherThanNoneIsRejected(int updatedRowSource)
     {
-        var exception = Assert.Throws<SnowflakeDbException>(() => _command.UpdatedRowSource = (UpdateRowSource)updatedRowSource);
+        var exception = Assert.Throws<SnowflakeNotSupportedException>(() => _command.UpdatedRowSource = (UpdateRowSource)updatedRowSource);
 
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), exception.ErrorCode);
     }
@@ -479,8 +479,8 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     {
         var original = _command.Connection;
 
-        var replaced = Assert.Throws<SnowflakeDbException>(() => _command.Connection = OpenConnection());
-        var unset = Assert.Throws<SnowflakeDbException>(() => _command.Connection = null);
+        var replaced = Assert.Throws<SnowflakeNotSupportedException>(() => _command.Connection = OpenConnection());
+        var unset = Assert.Throws<SnowflakeNotSupportedException>(() => _command.Connection = null);
 
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), replaced.ErrorCode);
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), unset.ErrorCode);

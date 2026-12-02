@@ -183,11 +183,11 @@ public sealed class SnowflakeExceptionTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void ServerExceptionBecomesASnowflakeDbExceptionWithItsSqlStateAndVendorCode()
+    public void ServerExceptionBecomesASnowflakeQueryExceptionWithItsSqlStateAndVendorCode()
     {
         var carrier = new SnowflakeServerException("42000", 1003, "SQL compilation error", QueryId);
 
-        var exception = Assert.IsType<SnowflakeDbException>(carrier.ToPublicException());
+        var exception = Assert.IsType<SnowflakeQueryException>(carrier.ToPublicException());
 
         Assert.Equal("42000", exception.SqlState);
         Assert.Equal(1003, exception.ErrorCode);
@@ -200,7 +200,7 @@ public sealed class SnowflakeExceptionTest
     {
         var carrier = new SnowflakeServerException(null, 606, "warehouse suspended", null);
 
-        var exception = Assert.IsType<SnowflakeDbException>(carrier.ToPublicException());
+        var exception = Assert.IsType<SnowflakeQueryException>(carrier.ToPublicException());
 
         Assert.Null(exception.SqlState);
         Assert.Null(exception.QueryId);

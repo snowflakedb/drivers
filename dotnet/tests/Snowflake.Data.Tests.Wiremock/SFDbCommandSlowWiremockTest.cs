@@ -94,7 +94,7 @@ public sealed class SFDbCommandSlowWiremockTest : E2ETestBase
         var thrown = Record.Exception(() => ExecuteScalar(conn, "select 1;"));
         stopwatch.Stop();
 
-        Assert.IsType<NewSnowflakeDbException>(thrown);
+        Assert.IsAssignableFrom<NewSnowflakeDbException>(thrown);
         Assert.InRange(stopwatch.ElapsedMilliseconds, TotalBackoffSeconds * 1000L, (TotalBackoffSeconds + 30) * 1000L);
     }
 

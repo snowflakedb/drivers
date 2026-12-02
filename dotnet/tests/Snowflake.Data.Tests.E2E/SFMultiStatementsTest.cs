@@ -621,7 +621,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
             return;
         }
 
-        var neu = Assert.IsType<NewSnowflakeDbException>(thrown);
+        var neu = Assert.IsAssignableFrom<NewSnowflakeDbException>(thrown);
         Assert.Equal(MultiStatementCountMismatchErrorCode, neu.ErrorCode);
         Assert.Equal(FeatureNotSupportedSqlState, neu.SqlState);
     }
