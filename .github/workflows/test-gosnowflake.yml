@@ -17,9 +17,16 @@ concurrency:
   # the github context belongs to the caller, so github.workflow would resolve
   # to "Driver CI" and put this run in the orchestrator's own group. GitHub
   # reads that as a deadlock and fails the call before any job starts.
-  group: gosnowflake-ci-${{ github.event.pull_request.number || github.run_id }}
-  # Cancel only in-flight PR runs. Push-to-main must never cancel a sibling run.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A label event this workflow does not act on gets its own group: a newly
+  # queued run replaces the group's pending run even without
+  # cancel-in-progress (C3a).
+  group: gosnowflake-ci-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && !contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name) && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) && format('-noop-{0}', github.run_id) || '' }}
+  # Cancel only in-flight PR runs. Unrelated labels must not replace the
+  # matrix; push-to-main and dispatch must never cancel a sibling run.
+  # ci:buildkite (added or removed) is relevant only on a same-repo PR on
+  # the private repo: fork and mirror PRs never route to Buildkite, so there
+  # it is an irrelevant label event (unique group, no cancel; R12, C3a).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name) || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) }}
 
 jobs:
   test:

@@ -1,18 +1,76 @@
 name: Validate generated data
+run-name: ${{ inputs.buildkite_job_id && format('Validate generated data bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
   pull_request:
+    # unlabeled: removing ci:buildkite re-runs the legacy route without a push.
+    # labeled: adding it cancels the in-flight legacy run (concurrency below).
+    types: [ opened, synchronize, reopened, labeled, unlabeled ]
   merge_group:
     types: [ checks_requested ]
+  # Buildkite (ci:buildkite PRs) dispatches this on the PR head branch. The
+  # pr_* inputs stand in for the pull_request payload.
+  workflow_dispatch:
+    inputs:
+      buildkite_job_id:
+        required: false
+        type: string
+      pr_number:
+        required: false
+        type: string
+      pr_base_ref:
+        required: false
+        type: string
+      pr_base_sha:
+        required: false
+        type: string
+      expected_sha:
+        required: false
+        type: string
+      # Buildkite posts "Buildkite: test-data" from a test-data run and the
+      # rest from an advisory run, so the required check reflects test-data
+      # alone. Ignored without buildkite_job_id.
+      jobs:
+        required: false
+        type: choice
+        default: all
+        options: [ all, test-data, advisory ]
 
 concurrency:
-  # PR number for PRs; unique run ID for merge_group so queue attempts do not
-  # cancel each other. Only PR events cancel an in-flight run.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Group by PR number for PRs; fall back to the run ID for merge_group and
+  # dispatch (Buildkite included), which is unique per run, so queue attempts
+  # and dispatches never cancel or displace each other.
+  # C3a: GitHub replaces a PENDING run of the same group even without
+  # cancel-in-progress. A label event that does no work (any label other than
+  # ci:buildkite, or ci:buildkite on a fork or on the public mirror, where
+  # route ignores it per C1a) therefore gets a group unique to the run
+  # (-noop-<run_id>) and never cancels.
+  # Cancel only in-flight PR runs: a push, reopening, removing ci:buildkite
+  # (legacy resumes), or adding it (R12: cancels the legacy run Buildkite
+  # replaces); the label cases reach here only for a same-repo PR outside
+  # the public mirror.
+  # merge_group and dispatch never cancel a sibling run.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && (github.event.label.name != 'ci:buildkite' || github.event.pull_request.head.repo.full_name != github.repository || github.repository_owner == 'snowflakedb')) && format('-noop-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && (github.event.label.name != 'ci:buildkite' || github.event.pull_request.head.repo.full_name != github.repository || github.repository_owner == 'snowflakedb')) }}
 
 jobs:
+  # Decides whether this run does the work: a ci:buildkite PR runs on
+  # Buildkite instead. merge_group skips it and always runs.
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/_route.yml
+    with:
+      own_labels: ''
+
+  # The required check is the test-data-gate job below, so a skipped run
+  # here never reads as a green test-data.
   test-data:
+    name: test-data-work
+    needs: [ route ]
+    if: "!cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'advisory')"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -51,6 +109,8 @@ jobs:
           echo "Generated test data matches repository."
 
   changelog:
+    needs: [ route ]
+    if: "!cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'test-data')"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -63,10 +123,29 @@ jobs:
         # A depth-1 pull_request checkout is the merge commit and does not
         # contain its parents. The first parent is the base that GitHub
         # merged. pull_request.base.sha can lag behind that commit.
+        # A Buildkite dispatch checks out the PR head, which is no such merge
+        # (or merges main into the branch), so it diffs from the merge base of
+        # the PR's base SHA and that head, as a merge commit's diff would. A
+        # manual dispatch compares with main, like the local origin/main hook.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BK_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
+          PR_BASE_SHA: ${{ github.event.inputs.pr_base_sha }}
         run: |
           set -euo pipefail
           mapfile -t parents < <(git cat-file -p HEAD | awk '/^parent / { print $2 }')
-          if [[ ${#parents[@]} -ge 2 ]]; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            if [[ -n "$BK_JOB_ID" ]]; then
+              from="${PR_BASE_SHA:?pr_base_sha is required for a Buildkite dispatch}"
+            else
+              from=main
+            fi
+            base="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${from}...${GITHUB_SHA}" --jq .merge_base_commit.sha)"
+            if [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::No merge base for ${from}...${GITHUB_SHA}: '${base}'"
+              exit 1
+            fi
+          elif [[ ${#parents[@]} -ge 2 ]]; then
             base="${parents[0]}"
           elif [[ "${{ github.event_name }}" == "merge_group" ]]; then
             base="${{ github.event.merge_group.base_sha }}"
@@ -80,7 +159,8 @@ jobs:
         run: python3 scripts/check_changelog.py --base "${{ steps.base.outputs.sha }}"
 
   test-matrix:
-    if: github.repository_owner != 'snowflakedb'
+    needs: [ route ]
+    if: "!cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'test-data') && (github.repository_owner != 'snowflakedb')"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -101,10 +181,15 @@ jobs:
         run: python -m unittest discover -s ci/NOMIRROR -p 'test_*.py'
 
   test-coverage-report:
+    needs: [ route ]
+    # A Buildkite dispatch has no PR payload: its labels come from the route
+    # job (live PR labels).
     if: >-
+      !cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'test-data') && (
       github.repository_owner != 'snowflakedb' &&
       !contains(github.event.pull_request.labels.*.name, 'ci:scope-merge-queue') &&
-      github.event_name != 'merge_group'
+      !contains(needs.route.outputs.labels, 'ci:scope-merge-queue') &&
+      github.event_name != 'merge_group')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -159,20 +244,23 @@ jobs:
           retention-days: 30
 
   validations-status:
-    needs: [test-data, changelog, test-matrix, test-coverage-report]
-    if: always()
+    needs: [route, test-data, changelog, test-matrix, test-coverage-report]
+    if: always() && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'test-data')
     runs-on: ubuntu-latest
     steps:
       - name: Check status
         run: |
           echo "=== Validations Status ==="
           
-          # Check if any validation failed or was cancelled
-          if [[ "${{ needs.test-data.result }}" =~ ^(failure|cancelled)$ ]] || \
+          # Check if any validation failed or was cancelled. A failed route
+          # job skips every validation, so it fails the aggregate too.
+          if [[ "${{ needs.route.result }}" =~ ^(failure|cancelled)$ ]] || \
+             [[ "${{ needs.test-data.result }}" =~ ^(failure|cancelled)$ ]] || \
              [[ "${{ needs.changelog.result }}" =~ ^(failure|cancelled)$ ]] || \
              [[ "${{ needs.test-matrix.result }}" =~ ^(failure|cancelled)$ ]] || \
              [[ "${{ needs.test-coverage-report.result }}" =~ ^(failure|cancelled)$ ]]; then
             echo "✗ Validations FAILED or CANCELLED"
+            echo "  - route: ${{ needs.route.result }}"
             echo "  - test-data: ${{ needs.test-data.result }}"
             echo "  - changelog: ${{ needs.changelog.result }}"
             echo "  - test-matrix: ${{ needs.test-matrix.result }}"
@@ -186,3 +274,35 @@ jobs:
           echo "  - test-matrix: ${{ needs.test-matrix.result }}"
           echo "  - test-coverage-report: ${{ needs.test-coverage-report.result }}"
           exit 0
+
+  # The only producer of the required test-data check. Never skipped: a run
+  # that did no work, or a pull_request run that was cancelled before
+  # finishing it (a newer run or Buildkite reports instead), names itself
+  # "test-data (no-op)". A skipped route counts as work only off
+  # pull_request: a PR run always starts route, so a skipped one means the
+  # run was cancelled before route started.
+  # A cancelled merge_group/push run keeps "test-data" and fails.
+  # A Buildkite advisory run (jobs: advisory) runs it too and posts
+  # "test-data (no-op)": GitHub does not evaluate the name of a job skipped
+  # by its job-level `if` and would post the raw expression as the check
+  # name. Dispatch checks never count as required.
+  test-data-gate:
+    name: ${{ ((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')) && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'advisory') && 'test-data' || 'test-data (no-op)' }}
+    needs: [ route, test-data ]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check test-data result
+        env:
+          REQUIRED_NAME: ${{ ((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')) && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'advisory') && 'true' || 'false' }}
+          WORK_RESULT: ${{ needs.test-data.result }}
+        run: |
+          if [ "$REQUIRED_NAME" != "true" ]; then
+            echo "No test-data work on this route; the active route reports test-data."
+            exit 0
+          fi
+          if [ "$WORK_RESULT" != "success" ]; then
+            echo "::error::test-data-work finished with result: $WORK_RESULT"
+            exit 1
+          fi
+          echo "test-data-work succeeded."

@@ -10,6 +10,12 @@ name: Python Slow Tests
 # build is the manylinux CPython 3.13 wheel those jobs install.
 # A manual run can pass pytest arguments to select tests. A path or node id
 # replaces tests/e2e; -k filters that suite. Label-triggered runs ignore it.
+#
+# On the ci:buildkite route the label event does no work here. Buildkite
+# dispatches the lane (all clouds, no pytest arguments) on every build while
+# the PR carries ci:python-slow. Removing ci:buildkite does not re-run the
+# lane; re-apply ci:python-slow, as for any other re-run.
+run-name: ${{ inputs.buildkite_job_id && format('Python Slow Tests bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
   pull_request:
@@ -34,13 +40,32 @@ on:
         required: false
         type: string
         default: ""
+      buildkite_job_id:
+        required: false
+        type: string
+      pr_number:
+        required: false
+        type: string
+      pr_base_ref:
+        required: false
+        type: string
+      pr_base_sha:
+        required: false
+        type: string
+      expected_sha:
+        required: false
+        type: string
 
 concurrency:
   # PR number for PRs; unique run ID for dispatch so two manual runs cannot
   # cancel each other (github.ref is refs/heads/main for every main run).
-  # A different label must not cancel a ci:python-slow run already in progress.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.label.name == 'ci:python-slow' }}
+  # A different label must not cancel a ci:python-slow run already in progress,
+  # nor replace one waiting in the PR group, so it gets a group of its own.
+  # Adding ci:buildkite cancels the in-flight run (the PR moves to Buildkite).
+  # ci:buildkite counts only on same-repo PRs outside the public mirror
+  # (forks keep their legacy run; the mirror has no Buildkite route).
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.label.name != 'ci:python-slow' && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) && github.run_id || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.label.name == 'ci:python-slow' || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -50,11 +75,22 @@ env:
   UV_HTTP_TIMEOUT: "300"
 
 jobs:
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    uses: ./.github/workflows/_route.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      own_labels: 'ci:python-slow'
+
   build_wheel:
+    needs: route
     # `labeled` fires for every label. Only ci:python-slow starts the lane.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.action == 'labeled' && github.event.label.name == 'ci:python-slow')
+      !cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true'))
+      && (github.event_name == 'workflow_dispatch' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'ci:python-slow'))
     uses: ./.github/workflows/_build-python-wheels.yml
     with:
       targets: '{"linux_x86":["3.13"]}'
@@ -63,9 +99,11 @@ jobs:
 
   # `matrix` is not valid in a job `if`. A dispatch that names one cloud
   # narrows this list; a labeled pull request keeps all three.
+  # !cancelled(): a manual dispatch skips `route`, and the implicit success()
+  # would also skip this job for that skipped ancestor (actions/runner#491).
   select_clouds:
     needs: build_wheel
-    if: needs.build_wheel.result == 'success'
+    if: "!cancelled() && needs.build_wheel.result == 'success'"
     runs-on: ubuntu-latest
     outputs:
       clouds: ${{ steps.clouds.outputs.clouds }}
@@ -85,6 +123,7 @@ jobs:
   python_slow_tests:
     needs: [build_wheel, select_clouds]
     if: >-
+      !cancelled() &&
       needs.build_wheel.result == 'success' &&
       needs.select_clouds.result == 'success'
     runs-on: ubuntu-latest

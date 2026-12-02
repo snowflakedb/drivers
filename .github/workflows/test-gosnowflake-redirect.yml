@@ -3,8 +3,12 @@ name: gosnowflake vanity redirect smoke
 # Proves go.snowflake.com/gosnowflake resolves through the vanity redirector
 # and that `go get` can fetch + compile the module into a fresh consumer.
 
+run-name: ${{ inputs.buildkite_job_id && format('gosnowflake vanity redirect smoke bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
+
 on:
   pull_request:
+    # unlabeled: removing ci:buildkite re-runs it on the legacy route.
+    types: [opened, synchronize, reopened, unlabeled]
     paths:
       - 'gosnowflake/**'
       - '.github/workflows/test-gosnowflake-redirect.yml'
@@ -18,16 +22,38 @@ on:
   schedule:
     # Shortly after mirror.yml (07:00 / 12:00 UTC).
     - cron: '0 8,13 * * *'
+  # Buildkite (ci:buildkite route) dispatches this when the PR touches the
+  # pull_request paths above.
   workflow_dispatch:
+    inputs:
+      buildkite_job_id:
+        required: false
+        type: string
+      pr_number:
+        required: false
+        type: string
+      pr_base_ref:
+        required: false
+        type: string
+      pr_base_sha:
+        required: false
+        type: string
+      expected_sha:
+        required: false
+        type: string
 
 concurrency:
   # Group by PR number for PRs; fall back to the run ID everywhere else, which
   # is unique per run. github.ref would be refs/heads/main for every main push,
   # so consecutive commits would share a group and the older commit's run would
   # be cancelled before it reports a verdict.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  # Label removals other than ci:buildkite do no work and get their own group,
+  # so they cannot replace a real run waiting in the PR group. A fork never
+  # carried the route, so removing ci:buildkite there does no work either.
+  group: ${{ github.workflow }}-${{ (github.event.action == 'unlabeled' && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository)) && github.run_id || github.event.pull_request.number || github.run_id }}
   # Cancel only in-flight PR runs. Push-to-main must never cancel a sibling run.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Of the label events only removing ci:buildkite (same-repo) starts work.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'unlabeled' || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository)) }}
 
 env:
   # `go get` reads the go-import tag from customer machines that hold no
@@ -37,7 +63,19 @@ env:
   GOSNOWFLAKE_MODULE: go.snowflake.com/drivers/gosnowflake
 
 jobs:
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    uses: ./.github/workflows/_route.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      own_labels: ''
+
   redirect-smoke:
+    needs: route
+    if: >-
+      !cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

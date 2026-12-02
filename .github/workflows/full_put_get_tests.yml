@@ -24,6 +24,11 @@ name: full_put_get_tests
 #
 # JDBC is excluded. The `test-jdbc.yml` matrix already runs put/get tests
 # on AWS, GCP, and Azure.
+#
+# On the ci:buildkite route Buildkite dispatches this workflow while one of
+# the labels is on the PR; a dispatch runs every lane (Buildkite already
+# checked the label).
+run-name: ${{ inputs.buildkite_job_id && format('full_put_get_tests bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 env:
   UV_DEFAULT_INDEX: "https://pypi.org/simple"
@@ -34,33 +39,77 @@ on:
     # `labeled` lets the run trigger when the label is first applied;
     # synchronize/opened/reopened re-run it on subsequent pushes provided
     # the label is still on the PR (the `gate` job below filters).
-    types: [opened, synchronize, reopened, labeled]
+    # unlabeled: removing ci:buildkite re-runs it on the legacy route.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+    inputs:
+      buildkite_job_id:
+        required: false
+        type: string
+      pr_number:
+        required: false
+        type: string
+      pr_base_ref:
+        required: false
+        type: string
+      pr_base_sha:
+        required: false
+        type: string
+      expected_sha:
+        required: false
+        type: string
 
 concurrency:
   # One run per PR; re-applying either gating label replaces any in-flight
   # run, as does a new push (synchronize) while one of the labels is on the
   # PR. Other label events still enter this workflow but are filtered to a
   # no-op by `gate`, and we don't want those no-op runs to cancel a real
-  # put/get run that's already executing.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: ${{ github.event.action != 'labeled' || contains(fromJSON('["transport", "run_full_put_get_tests"]'), github.event.label.name) }}
+  # put/get run that's already executing. Adding ci:buildkite also replaces
+  # the in-flight run (the PR moves to Buildkite; no dual run). Removing
+  # ci:buildkite is the only unlabeled event that replaces a run. Dispatches
+  # and no-op label events get a group of their own: a no-op in the PR group
+  # would still replace (cancel) a real run waiting there. ci:buildkite events
+  # count only on same-repo PRs (forks keep their legacy run), and adding it
+  # never counts on the public mirror, which has no Buildkite route.
+  group: ${{ github.workflow }}-${{ ((github.event.action == 'labeled' && !contains(fromJSON('["transport", "run_full_put_get_tests"]'), github.event.label.name) && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) || (github.event.action == 'unlabeled' && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository))) && github.run_id || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || (github.event.action == 'labeled' && (contains(fromJSON('["transport", "run_full_put_get_tests"]'), github.event.label.name) || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb'))) || (github.event.action == 'unlabeled' && (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository))) }}
 
 jobs:
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    uses: ./.github/workflows/_route.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      own_labels: 'transport,run_full_put_get_tests'
+
   # Single label gate — every downstream job depends on it (directly or via
   # a build job). Two acceptance paths:
   #   - the triggering event is one of the gating labels being added
   #   - the triggering event is something else (synchronize/opened/...)
   #     and one of the gating labels is currently on the PR
+  #   - workflow_dispatch: Buildkite (or a person) chose to run it
+  # Of the unlabeled events only removing ci:buildkite re-checks the labels:
+  # removing one lane label while the other stays did not start a run before.
+  # The jobs below re-check their needs explicitly: a manual dispatch skips
+  # `route`, and the implicit success() would also skip them for that
+  # skipped ancestor (actions/runner#491).
   gate:
+    needs: route
     # Public-side gate: on the mirror (snowflakedb) this never runs — it's an
     # internal label-gated workflow. Internal repo (repository_owner !=
     # 'snowflakedb') unchanged. AND-merged with the existing label filter.
     if: >-
-      (github.repository_owner != 'snowflakedb'
+      !cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true'))
+      && (github.repository_owner != 'snowflakedb'
        || github.event_name == 'workflow_dispatch'
        || startsWith(github.ref, 'refs/heads/release/'))
-      && ((github.event.action == 'labeled' && contains(fromJSON('["transport", "run_full_put_get_tests"]'), github.event.label.name))
-          || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'transport') || contains(github.event.pull_request.labels.*.name, 'run_full_put_get_tests'))))
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event.action == 'labeled' && contains(fromJSON('["transport", "run_full_put_get_tests"]'), github.event.label.name))
+          || (github.event.action != 'labeled'
+              && (github.event.action != 'unlabeled' || github.event.label.name == 'ci:buildkite')
+              && (contains(github.event.pull_request.labels.*.name, 'transport') || contains(github.event.pull_request.labels.*.name, 'run_full_put_get_tests'))))
     runs-on: ubuntu-latest
     steps:
       - run: 'true'
@@ -77,6 +126,7 @@ jobs:
   # --package sf_core`).
   build_python_wheel:
     needs: gate
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -153,6 +203,7 @@ jobs:
   # apply here too.
   build_odbc_driver:
     needs: gate
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -201,6 +252,7 @@ jobs:
 
   python_put_get:
     needs: build_python_wheel
+    if: ${{ !cancelled() && needs.build_python_wheel.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -296,6 +348,7 @@ jobs:
   # fast.
   core_put_get:
     needs: gate
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -356,6 +409,7 @@ jobs:
 
   odbc_put_get:
     needs: build_odbc_driver
+    if: ${{ !cancelled() && needs.build_odbc_driver.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -453,6 +507,7 @@ jobs:
   # No separate build job: the native core is compiled inside the test:e2e run
   nodejs_put_get:
     needs: gate
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:

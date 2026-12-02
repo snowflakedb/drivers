@@ -2,6 +2,12 @@ name: Detect Changes
 
 on:
   workflow_call:
+    inputs:
+      base:
+        description: "Pull request base (commit SHA or branch) for a Buildkite dispatch; empty for every other event"
+        type: string
+        required: false
+        default: ''
     outputs:
       # Raw detection outputs
       core:
@@ -154,6 +160,31 @@ jobs:
         with:
           fetch-depth: 0  # Needed for comparing commits
 
+      # A Buildkite dispatch names the PR base. pull_request lists the PR's
+      # files, which is the diff from the merge base. A base commit SHA is
+      # usually the base branch tip, so a two-dot diff against it would also
+      # pick up everything merged since the branch point; narrow it to the
+      # merge base. A branch name is left to paths-filter, which already
+      # diffs from the merge base.
+      - name: Resolve dispatch base
+        id: base
+        if: inputs.base != ''
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]; then
+            if mb=$(git merge-base "$BASE" HEAD 2>/dev/null); then
+              echo "Merge base of $BASE and HEAD: $mb"
+              BASE="$mb"
+            else
+              echo "::warning::No merge base of $BASE and HEAD; diffing against $BASE may select more suites than the PR's pull_request run."
+            fi
+          elif [[ "$BASE" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            # Looks like a short or upper-case SHA: not narrowed to the merge base.
+            echo "::warning::Base $BASE is not a full lower-case commit SHA; it is passed to paths-filter as is and may select more suites than the PR's pull_request run."
+          fi
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+
       - name: Detect changed files
         id: filter
         uses: dorny/paths-filter@v3
@@ -167,7 +198,8 @@ jobs:
           # pull request already stacked ahead of this one. A commit SHA
           # selects a two-dot diff against that parent, which is only the
           # files this group introduces. pull_request ignores `base`.
-          base: ${{ github.event_name == 'push' && github.ref || github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
+          # Buildkite dispatch: the resolved PR base from the step above.
+          base: ${{ steps.base.outputs.base || github.event_name == 'push' && github.ref || github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
           # `list-files: json` makes each filter expose `<filter>_files` as
           # a JSON array of matching paths. The computed step below uses
           # `all_files` (from the catch-all `all` filter) to verify every

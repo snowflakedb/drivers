@@ -1,6 +1,8 @@
 name: Build ODBC Packages
 
 # Builds every distributable ODBC artifact
+run-name: ${{ inputs.buildkite_job_id && format('Build ODBC Packages bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
+
 on:
   schedule:
     - cron: '0 3 * * *'  # Same slot as ODBC CI nightly; schedule is mirror-only (see job if)
@@ -8,6 +10,9 @@ on:
     branches:
       - 'release/odbc-**'
   pull_request:
+    # labeled: adding ci:buildkite cancels an in-flight legacy run (the new run
+    # is a no-op). unlabeled: removing it re-runs the legacy route without a push.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - 'odbc/installer/**'
       - 'scripts/odbc/Test-OdbcMsiDriverName.ps1'
@@ -21,26 +26,73 @@ on:
       - '.github/workflows/_build-odbc-packages.yml'
       - 'ci/fips/**'
   workflow_dispatch:
+    inputs:
+      # Buildkite dispatch (gha_trigger) only; empty on a manual dispatch.
+      # A dispatch with buildkite_job_id runs this workflow as the PR would.
+      buildkite_job_id:
+        type: string
+        required: false
+        description: 'Buildkite job id (set by Buildkite; leave empty)'
+      pr_number:
+        type: string
+        required: false
+        description: 'PR number (Buildkite dispatch)'
+      pr_base_ref:
+        type: string
+        required: false
+        description: 'PR base branch (Buildkite dispatch)'
+      pr_base_sha:
+        type: string
+        required: false
+        description: 'PR base commit (Buildkite dispatch)'
+      expected_sha:
+        type: string
+        required: false
+        description: 'PR head commit the run must test (Buildkite dispatch)'
 
 concurrency:
   # PR number for PRs; unique run ID for release pushes / dispatch so a later
   # push cannot cancel an in-flight non-PR run.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # C3a: GitHub cancels a PENDING run in the same group whatever
+  # cancel-in-progress says, so no-op label runs get a group of their own:
+  # any label other than ci:buildkite, any label event on the mirror, and
+  # ci:buildkite added to or removed from a fork PR (C1a: ignored there).
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && (github.event.label.name != 'ci:buildkite' || github.repository_owner == 'snowflakedb' || github.event.pull_request.head.repo.full_name != github.repository)) && format('-noop-{0}', github.run_id) || '' }}
+  # R12/C3a: ci:buildkite label events cancel only on a same-repo eng PR
+  # (adding moves it to Buildkite; removing re-runs legacy). Forks and the
+  # mirror ignore the label. Dispatch/push/schedule never cancel.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.label.name == 'ci:buildkite' && github.repository_owner != 'snowflakedb' && github.event.pull_request.head.repo.full_name == github.repository)) }}
 
 jobs:
+  # Legacy XOR Buildkite: a PR labelled ci:buildkite runs this through
+  # Buildkite's dispatch instead. Other events skip the route and run as before.
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/_route.yml
+    with:
+      own_labels: ''
+
   build_odbc_packages:
     # Eng: packaging PRs / release pushes / dispatch (schedule is skipped —
     # ODBC CI already builds packages in the 03:00 nightly).
     # Mirror: schedule + dispatch + release/* only (no PR tax).
+    needs: route
     if: >-
-      (github.repository_owner != 'snowflakedb' && github.event_name != 'schedule')
-      || (github.repository_owner == 'snowflakedb'
-          && (github.event_name == 'schedule'
-              || github.event_name == 'workflow_dispatch'
-              || startsWith(github.ref, 'refs/heads/release/')))
+      !cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (
+        (github.repository_owner != 'snowflakedb' && github.event_name != 'schedule')
+        || (github.repository_owner == 'snowflakedb'
+            && (github.event_name == 'schedule'
+                || github.event_name == 'workflow_dispatch'
+                || startsWith(github.ref, 'refs/heads/release/')))
+      )
     permissions:
       attestations: write
       contents: read
       id-token: write
     uses: ./.github/workflows/_build-odbc-packages.yml
+    with:
+      # A Buildkite dispatch is a PR run: no release attestations.
+      ci_event: ${{ github.event.inputs.buildkite_job_id != '' && 'pull_request' || github.event_name }}

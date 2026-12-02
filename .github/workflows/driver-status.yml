@@ -8,11 +8,20 @@ name: Driver CI
 # Packaging / release builds (build-jdbc-jars.yml,
 # build-odbc-packages.yml, build-nodejs-packages.yml, cold-wheel-check.yml)
 # stay as their own workflows.
+#
+# Per-PR route (label `ci:buildkite`): a labelled PR runs this workflow from
+# Buildkite as one workflow_dispatch with `buildkite_job_id` set, and its
+# native pull_request runs do no work. `route` decides whether this run
+# works, and with it whether it posts the required name. Checks from a
+# workflow_dispatch run never satisfy a required check; buildkite-route.yml
+# carries the required name for a Buildkite-routed PR.
 on:
   pull_request:
     # Scope labels re-run the orchestrator at the requested matrix level.
-    # Unrelated label events are filtered by `scope-label-gate`.
-    types: [opened, synchronize, reopened, labeled]
+    # Unrelated label events are filtered by `route` and `scope-label-gate`.
+    # `unlabeled` re-runs legacy CI when `ci:buildkite` or a scope label is
+    # removed.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
   push:
@@ -40,31 +49,85 @@ on:
           - nodejs
           - dotnet
           - gosnowflake
+      # Buildkite dispatch (pipeline drivers--pr-build). With
+      # buildkite_job_id set the run behaves like the PR's pull_request run:
+      # suites come from detect-changes against the PR base and labels from
+      # the live PR, so `driver` is ignored (Buildkite sends `all`).
+      buildkite_job_id:
+        description: 'Buildkite job ID (set only by Buildkite)'
+        type: string
+        required: false
+      pr_number:
+        description: 'Pull request number (Buildkite dispatch)'
+        type: string
+        required: false
+      pr_base_ref:
+        description: 'Pull request base branch (Buildkite dispatch)'
+        type: string
+        required: false
+      pr_base_sha:
+        description: 'Pull request base commit (Buildkite dispatch)'
+        type: string
+        required: false
+      expected_sha:
+        description: 'PR head commit Buildkite is testing (Buildkite dispatch)'
+        type: string
+        required: false
+
+run-name: ${{ inputs.buildkite_job_id && format('Driver CI bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.event.merge_group.head_commit.message || github.workflow }}
 
 concurrency:
   # Literal prefix, distinct from every workflow this one calls: a callee that
   # lands in the caller's group is treated as a deadlock and fails instantly.
   # Group by PR number for PRs; fall back to the run ID everywhere else so
   # back-to-back main pushes and nightly runs never share a group.
-  group: driver-ci-${{ github.event.pull_request.number || github.run_id }}
-  # Cancel only in-flight PR runs (new commit or a scope-up label). Push to
-  # main/release, merge_group, schedule, and dispatch must never cancel a
-  # sibling run — even if the group key is later changed back to github.ref.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name)) }}
+  # A label event that does no work gets its own group: a newly queued run
+  # replaces the group's pending run even without cancel-in-progress (C3a).
+  # `ci:buildkite` (added or removed) does work only on a same-repo PR on the
+  # private repo; on a fork or the public mirror route ignores it.
+  # Dispatches (Buildkite included) have no pull_request payload, so they
+  # always get the unique run-ID group.
+  group: driver-ci-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && !contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name) && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) && format('-noop-{0}', github.run_id) || '' }}
+  # Cancel only in-flight PR runs (new commit, a scope-up label added or
+  # removed, or `ci:buildkite` added or removed: the PR changed route, and a
+  # legacy run must not keep running beside Buildkite). `ci:buildkite`
+  # (added or removed) cancels only a same-repo PR on the private repo: fork
+  # and mirror PRs never route to Buildkite, so their legacy run must finish
+  # (C1a, C3a). Push to
+  # main/release, merge_group, schedule, and dispatch (Buildkite included)
+  # must never cancel a sibling run — even if the group key is later changed
+  # back to github.ref.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name) || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) }}
 
 jobs:
+  # Legacy vs Buildkite route for this run (see _route.yml). Skipped for
+  # merge_group, push, schedule and manual dispatch, which never depend on it.
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    permissions:
+      pull-requests: read
+    uses: ./.github/workflows/_route.yml
+    with:
+      own_labels: ci:scope-merge-queue,ci:scope-merge,ci:scope-nightly,run_long_running_tests
+
   # Same gate the driver workflows used to own: skip the public mirror except
-  # dispatch / release/*, and ignore PR `labeled` events that are not a
-  # scope-up (or ODBC's on-demand long-running lane). A skipped gate skips
-  # detect-changes, plan, and every driver call, so Driver CI stays green
-  # instead of re-running the matrix for auto-labeler noise.
+  # dispatch / release/*, and ignore PR label events that are not a scope-up
+  # (or ODBC's on-demand long-running lane), or the removal of `ci:buildkite`.
+  # A skipped gate skips detect-changes, plan, and every driver call, so the
+  # matrix does not re-run for auto-labeler noise. `route` drops the same
+  # label events; the check stays so this gate keeps its meaning on its own.
   scope-label-gate:
+    needs: route
     if: >-
-      (github.repository_owner != 'snowflakedb'
-       || github.event_name == 'workflow_dispatch'
-       || startsWith(github.ref, 'refs/heads/release/'))
-      && (github.event.action != 'labeled'
-          || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name))
+      !cancelled()
+      && (needs.route.result == 'skipped'
+          || (needs.route.result == 'success' && needs.route.outputs.run == 'true'))
+      && ((github.repository_owner != 'snowflakedb'
+           || github.event_name == 'workflow_dispatch'
+           || startsWith(github.ref, 'refs/heads/release/'))
+          && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action)
+              || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name)
+              || (github.event.action == 'unlabeled' && github.event.label.name == 'ci:buildkite')))
     runs-on: ubuntu-slim
     steps:
       - run: 'true'
@@ -72,25 +135,35 @@ jobs:
   # Schedule and dispatch run whole suites by definition, so they skip the
   # clone + paths-filter entirely. Push runs detection: main selects the
   # same suites as a pull request, and a release branch uses the result
-  # only to skip a push that changes no buildable code.
+  # only to skip a push that changes no buildable code. A Buildkite dispatch
+  # runs detection like its pull_request, against the PR base.
+  # !cancelled() is required: `route` is skipped on merge_group and push, and
+  # without a status function that skip would cascade through the gate.
   detect-changes:
     needs: scope-label-gate
     if: >-
-      github.event_name == 'pull_request'
-      || github.event_name == 'merge_group'
-      || github.event_name == 'push'
+      !cancelled()
+      && needs.scope-label-gate.result == 'success'
+      && (github.event_name == 'pull_request'
+          || github.event_name == 'merge_group'
+          || github.event_name == 'push'
+          || github.event.inputs.buildkite_job_id != '')
     uses: ./.github/workflows/detect-changes.yml
+    with:
+      base: ${{ github.event.inputs.pr_base_sha || github.event.inputs.pr_base_ref }}
 
   # Resolves which driver suites run, for every event type. Kept as one bash
   # step rather than six copies of a compound `if:` so the rules stay readable
   # and reviewable in a single place.
   plan:
-    needs: [scope-label-gate, detect-changes]
-    # always() so a skipped detect-changes (schedule / dispatch) does
-    # not suppress this job. The gate-success check still swallows unrelated
-    # labels and the public-mirror no-op. A detect failure must not silently
-    # turn into "run everything".
-    if: always() && needs.scope-label-gate.result == 'success' && needs.detect-changes.result != 'failure'
+    needs: [route, scope-label-gate, detect-changes]
+    # !cancelled() so a skipped detect-changes (schedule / dispatch) does
+    # not suppress this job, while a cancelled run (R12: `ci:buildkite`
+    # added) also cancels a running plan; always() would let it finish and
+    # its skipped suites would turn the required check red. The gate-success
+    # check still swallows unrelated labels and the public-mirror no-op. A
+    # detect failure must not silently turn into "run everything".
+    if: "!cancelled() && needs.scope-label-gate.result == 'success' && needs.detect-changes.result != 'failure'"
     runs-on: ubuntu-slim
     outputs:
       python: ${{ steps.resolve.outputs.python }}
@@ -115,6 +188,10 @@ jobs:
       dotnet_wanted: ${{ steps.resolve.outputs.dotnet_wanted }}
       gosnowflake: ${{ steps.resolve.outputs.gosnowflake }}
       gosnowflake_wanted: ${{ steps.resolve.outputs.gosnowflake_wanted }}
+      # Event and labels the callees resolve their matrix from. Empty unless
+      # Buildkite dispatched this run; callees then read their own event.
+      ci_event: ${{ steps.resolve.outputs.ci_event }}
+      ci_labels: ${{ steps.resolve.outputs.ci_labels }}
     steps:
       - name: Resolve driver suites
         id: resolve
@@ -124,7 +201,9 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           DISPATCH_DRIVER: ${{ inputs.driver }}
           SCHEDULE: ${{ github.event.schedule }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          BUILDKITE_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
+          # A dispatch has no PR payload: use the live labels `route` read.
+          PR_LABELS: ${{ github.event.inputs.buildkite_job_id != '' && needs.route.outputs.labels || join(github.event.pull_request.labels.*.name, ',') }}
           DETECT_RESULT: ${{ needs.detect-changes.result }}
           NO_BUILD_IMPACT: ${{ needs.detect-changes.outputs.no_build_impact }}
           RUN_PYTHON: ${{ needs.detect-changes.outputs.run_python }}
@@ -161,6 +240,7 @@ jobs:
           odbc_long=false
           py_w=false; jdbc_w=false; odbc_w=false
           core_w=false; node_w=false; net_w=false; gs_w=false
+          ci_event=""; ci_labels=""
 
           # Turn on every lane of a driver. Release-branch pushes, manual
           # dispatch, and the per-driver nightly cron slots use this.
@@ -239,6 +319,8 @@ jobs:
               echo "nodejs_wanted=$node_w"
               echo "dotnet_wanted=$net_w"
               echo "gosnowflake_wanted=$gs_w"
+              echo "ci_event=$ci_event"
+              echo "ci_labels=$ci_labels"
             } | tee -a "$GITHUB_OUTPUT"
           }
 
@@ -250,6 +332,14 @@ jobs:
             echo "Public mirror on '$EVENT': no driver suites selected."
             emit
             exit 0
+          fi
+
+          # A Buildkite dispatch stands in for the PR's pull_request run, so it
+          # takes the pull_request branch below and tells the callees so.
+          if [[ -n "$BUILDKITE_JOB_ID" ]]; then
+            EVENT=pull_request
+            ci_event=pull_request
+            ci_labels="$PR_LABELS"
           fi
 
           case "$EVENT" in
@@ -329,6 +419,8 @@ jobs:
     uses: ./.github/workflows/test-python.yml
     secrets: inherit
     with:
+      ci_event: ${{ needs.plan.outputs.ci_event }}
+      ci_labels: ${{ needs.plan.outputs.ci_labels }}
       run_python: ${{ needs.plan.outputs.python == 'true' }}
       run_python_packaging: ${{ needs.plan.outputs.python_packaging == 'true' }}
       run_python_fips: ${{ needs.plan.outputs.python_fips == 'true' }}
@@ -355,6 +447,8 @@ jobs:
     uses: ./.github/workflows/test-odbc.yml
     secrets: inherit
     with:
+      ci_event: ${{ needs.plan.outputs.ci_event }}
+      ci_labels: ${{ needs.plan.outputs.ci_labels }}
       run_odbc: ${{ needs.plan.outputs.odbc == 'true' }}
       run_odbc_reference: ${{ needs.plan.outputs.odbc_reference == 'true' }}
 
@@ -367,6 +461,8 @@ jobs:
     uses: ./.github/workflows/test-rust-core.yml
     secrets: inherit
     with:
+      ci_event: ${{ needs.plan.outputs.ci_event }}
+      ci_labels: ${{ needs.plan.outputs.ci_labels }}
       run_rust_core: ${{ needs.plan.outputs.rust_core == 'true' }}
 
   nodejs:
@@ -390,6 +486,8 @@ jobs:
     uses: ./.github/workflows/test-dotnet.yml
     secrets: inherit
     with:
+      ci_event: ${{ needs.plan.outputs.ci_event }}
+      ci_labels: ${{ needs.plan.outputs.ci_labels }}
       run_dotnet: ${{ needs.plan.outputs.dotnet == 'true' }}
       run_dotnet_reference: ${{ needs.plan.outputs.dotnet_reference == 'true' }}
 
@@ -404,14 +502,35 @@ jobs:
     with:
       run_gosnowflake: ${{ needs.plan.outputs.gosnowflake == 'true' }}
 
+  # The required check. Never skipped: a skipped job would count as green.
+  # A run that did no work (Buildkite-labelled PR, stale Buildkite run,
+  # irrelevant label event) posts `driver-status (no-op)` and succeeds,
+  # leaving the required name to the run that did the work. A cancelled
+  # `route` did no work either, whatever its outputs say (red no-op). A
+  # pull_request run with any cancelled need (superseded, or cancelled by
+  # adding `ci:buildkite`) did not finish its work and posts the no-op name
+  # too. On pull_request the work must also have run: a PR run always
+  # starts route, so a skipped route means the run was cancelled before
+  # route (a skipped route counts as work only off pull_request), and plan
+  # must have succeeded with every suite it selected started (a run
+  # cancelled before them leaves them skipped, with no cancelled need). The
+  # public mirror is exempt: its gate skips plan by design. Once route has
+  # succeeded, any failed need keeps the required name, red, even next to a
+  # cancelled (timed-out) need. A failed route posts the red no-op name, so
+  # it cannot override a green `driver-status` (e.g. from the relay).
+  # Other events (merge_group, push, ...) keep the required name and fail on
+  # a cancelled need, as before (R12).
   driver-status:
-    name: driver-status
-    needs: [scope-label-gate, detect-changes, plan, python, jdbc, odbc, rust-core, nodejs, dotnet, gosnowflake]
+    name: ${{ (((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result == 'success' && needs.route.outputs.run == 'true' && (github.event_name != 'pull_request' || github.repository_owner == 'snowflakedb' || (needs.plan.result == 'success' && (needs.plan.outputs.python_wanted != 'true' || needs.python.result != 'skipped') && (needs.plan.outputs.jdbc_wanted != 'true' || needs.jdbc.result != 'skipped') && (needs.plan.outputs.odbc_wanted != 'true' || needs.odbc.result != 'skipped') && (needs.plan.outputs.rust_core_wanted != 'true' || needs.rust-core.result != 'skipped') && (needs.plan.outputs.nodejs_wanted != 'true' || needs.nodejs.result != 'skipped') && (needs.plan.outputs.dotnet_wanted != 'true' || needs.dotnet.result != 'skipped') && (needs.plan.outputs.gosnowflake_wanted != 'true' || needs.gosnowflake.result != 'skipped'))))) && (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')) || (needs.route.result == 'success' && contains(needs.*.result, 'failure'))) && 'driver-status' || 'driver-status (no-op)' }}
+    needs: [route, scope-label-gate, detect-changes, plan, python, jdbc, odbc, rust-core, nodejs, dotnet, gosnowflake]
     if: always()
     runs-on: ubuntu-slim
     steps:
       - name: Check driver workflows
         env:
+          # Same condition as the job name above.
+          REQUIRED_NAME: ${{ ((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result == 'success' && needs.route.outputs.run == 'true' && (github.event_name != 'pull_request' || github.repository_owner == 'snowflakedb' || (needs.plan.result == 'success' && (needs.plan.outputs.python_wanted != 'true' || needs.python.result != 'skipped') && (needs.plan.outputs.jdbc_wanted != 'true' || needs.jdbc.result != 'skipped') && (needs.plan.outputs.odbc_wanted != 'true' || needs.odbc.result != 'skipped') && (needs.plan.outputs.rust_core_wanted != 'true' || needs.rust-core.result != 'skipped') && (needs.plan.outputs.nodejs_wanted != 'true' || needs.nodejs.result != 'skipped') && (needs.plan.outputs.dotnet_wanted != 'true' || needs.dotnet.result != 'skipped') && (needs.plan.outputs.gosnowflake_wanted != 'true' || needs.gosnowflake.result != 'skipped'))))) && (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')) || (needs.route.result == 'success' && contains(needs.*.result, 'failure')) }}
+          ROUTE_RESULT: ${{ needs.route.result }}
           GATE_RESULT: ${{ needs.scope-label-gate.result }}
           DETECT_RESULT: ${{ needs.detect-changes.result }}
           PLAN_RESULT: ${{ needs.plan.result }}
@@ -430,18 +549,33 @@ jobs:
           DOTNET_WANTED: ${{ needs.plan.outputs.dotnet_wanted }}
           GOSNOWFLAKE_WANTED: ${{ needs.plan.outputs.gosnowflake_wanted }}
         run: |
+          entries=(
+            "route:$ROUTE_RESULT"
+            "scope-label-gate:$GATE_RESULT"
+            "detect-changes:$DETECT_RESULT"
+            "plan:$PLAN_RESULT"
+            "python:$PYTHON_RESULT"
+            "jdbc:$JDBC_RESULT"
+            "odbc:$ODBC_RESULT"
+            "rust-core:$RUST_CORE_RESULT"
+            "nodejs:$NODEJS_RESULT"
+            "dotnet:$DOTNET_RESULT"
+            "gosnowflake:$GOSNOWFLAKE_RESULT"
+          )
+          if [[ "$REQUIRED_NAME" != "true" ]]; then
+            echo "No complete driver run for this PR's current route (route: $ROUTE_RESULT)."
+            # A failed or cancelled route did no work and stays red. A skipped
+            # route here is a pull_request run cancelled before route started:
+            # a plain no-op. A failed need under a successful route never
+            # reaches this branch (it keeps the required name).
+            [[ "$ROUTE_RESULT" == "success" || "$ROUTE_RESULT" == "skipped" ]] || exit 1
+            for entry in "${entries[@]}"; do
+              echo "${entry%%:*}: ${entry#*:}"
+            done
+            exit 0
+          fi
           failed=0
-          for entry in \
-            "scope-label-gate:$GATE_RESULT" \
-            "detect-changes:$DETECT_RESULT" \
-            "plan:$PLAN_RESULT" \
-            "python:$PYTHON_RESULT" \
-            "jdbc:$JDBC_RESULT" \
-            "odbc:$ODBC_RESULT" \
-            "rust-core:$RUST_CORE_RESULT" \
-            "nodejs:$NODEJS_RESULT" \
-            "dotnet:$DOTNET_RESULT" \
-            "gosnowflake:$GOSNOWFLAKE_RESULT"; do
+          for entry in "${entries[@]}"; do
             name="${entry%%:*}"
             result="${entry#*:}"
             echo "$name: $result"
@@ -449,6 +583,13 @@ jobs:
               failed=1
             fi
           done
+          # Plan was due (gate passed, detect did not fail) but never ran:
+          # the run was cancelled before plan started. No work was checked,
+          # so this must not pass as green.
+          if [[ "$GATE_RESULT" == "success" && "$DETECT_RESULT" != "failure" && "$PLAN_RESULT" == "skipped" ]]; then
+            echo "✗ plan was due but skipped (run cancelled?)"
+            failed=1
+          fi
           # Plan selected a suite but the callee never started — the skip
           # cascade from a skipped detect-changes used to hide this as green.
           if [[ "$PLAN_RESULT" == "success" ]]; then

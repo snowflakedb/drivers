@@ -22,22 +22,50 @@ name: Rust Core SPCS E2E
 # push, which no other workflow uses yet. The connection wiring below reads the
 # decoded parameters.json; the exact auth fields may need adjustment on first
 # real run against the SPCS-enabled account.
+#
+# On the ci:buildkite route Buildkite dispatches this workflow on every build
+# while the PR carries ci:spcs; a dispatch runs the lane unconditionally.
+
+run-name: ${{ inputs.buildkite_job_id && format('Rust Core SPCS E2E bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
   # On PRs the lane is opt-in: it only runs when the `ci:spcs` label is present
   # (the job-level `if:` below enforces this). `labeled` is included so applying
-  # the label re-triggers the workflow without a new push.
+  # the label re-triggers the workflow without a new push; `unlabeled` so that
+  # removing ci:buildkite re-runs it on the legacy route.
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
+    inputs:
+      buildkite_job_id:
+        required: false
+        type: string
+      pr_number:
+        required: false
+        type: string
+      pr_base_ref:
+        required: false
+        type: string
+      pr_base_sha:
+        required: false
+        type: string
+      expected_sha:
+        required: false
+        type: string
   schedule:
     - cron: '0 2 * * *'  # Nightly at 02:00 UTC on main (staggered: python=02, odbc=03, jdbc=04, rust=05)
 
 concurrency:
   # PR number for PRs; unique run ID for nightly/dispatch so they cannot
   # cancel each other (github.ref is refs/heads/main for every main run).
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Label events other than adding ci:spcs or removing ci:buildkite do no
+  # work, so they must not cancel a run in progress, nor share the PR group
+  # (they would replace a real run waiting there). Adding ci:buildkite does
+  # cancel the in-flight legacy run: the PR moves to Buildkite (no dual run).
+  # ci:buildkite events count only on same-repo PRs (forks keep their legacy
+  # run), and adding it never counts on the public mirror (no Buildkite route).
+  group: ${{ github.workflow }}-${{ ((github.event.action == 'labeled' && github.event.label.name != 'ci:spcs' && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) || (github.event.action == 'unlabeled' && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository))) && github.run_id || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || (github.event.action == 'labeled' && (github.event.label.name == 'ci:spcs' || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb'))) || (github.event.action == 'unlabeled' && (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository))) }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -48,14 +76,25 @@ env:
   IMAGE_REPO_NAME: ud_test_image_repo
 
 jobs:
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    uses: ./.github/workflows/_route.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      own_labels: 'ci:spcs'
+
   spcs-e2e:
+    needs: route
     # Runs on nightly schedule, manual dispatch, or PRs labeled `ci:spcs`.
     # Other PR events (incl. unrelated label changes) skip the job — no compute.
     if: >-
-      github.event_name == 'schedule' ||
+      !cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true'))
+      && (github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
-       contains(github.event.pull_request.labels.*.name, 'ci:spcs'))
+       contains(github.event.pull_request.labels.*.name, 'ci:spcs')))
     # ARM runner: the probe image is linux/arm64 and the SPCS compute pool uses
     # an ARM instance family (GEN_ARM_G1_2), so the image builds natively here.
     runs-on: ubuntu-24.04-arm

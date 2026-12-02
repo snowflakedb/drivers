@@ -1,16 +1,62 @@
 name: Run semgrep checks
+run-name: ${{ inputs.buildkite_job_id && format('Run semgrep checks bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
   pull_request:
     branches: [main]
+    # unlabeled: removing ci:buildkite re-runs the scan on the legacy route.
+    types: [opened, synchronize, reopened, unlabeled]
+  # Buildkite (ci:buildkite route) dispatches this on the PR branch, only for
+  # PRs into main.
+  workflow_dispatch:
+    inputs:
+      buildkite_job_id:
+        required: false
+        type: string
+      pr_number:
+        required: false
+        type: string
+      pr_base_ref:
+        required: false
+        type: string
+      pr_base_sha:
+        required: false
+        type: string
+      expected_sha:
+        required: false
+        type: string
+      # PR title for a Buildkite dispatch: the PR Canary skip and the scan
+      # metadata read it, as they read the payload title on pull_request.
+      pr_title:
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    uses: ./.github/workflows/_route.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      own_labels: ''
+
   semgrep:
+    # Did-work name (plan C5): a run that does no work posts "semgrep (no-op)",
+    # so removing an unrelated label cannot post a newer skipped "semgrep" over
+    # an earlier red one.
+    name: "${{ (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && 'semgrep' || 'semgrep (no-op)' }}"
+    needs: route
     runs-on: ubuntu-latest
-    if: ${{ github.actor != 'dependabot[bot]' && !contains(github.event.pull_request.title, 'PR Canary') }}
+    # GitHub does not evaluate the name of a job skipped by its job-level if
+    # and posts the raw expression instead. So the job runs whenever route was
+    # not cancelled, and each step carries the work condition: a no-op run
+    # skips every step and passes. The step ifs have no status function, so a
+    # failing step still stops the later ones.
+    if: ${{ !cancelled() && needs.route.result != 'cancelled' }}
 
     env:
       SEMGREP_APP_URL: https://snowflake.semgrep.dev
@@ -22,4 +68,40 @@ jobs:
 
     steps:
       - uses: actions/checkout@v3
-      - run: semgrep ci
+        # Dependabot-triggered runs get no secrets. A dispatch actor is never
+        # dependabot and has secrets, so that read is harmless there; the title
+        # comes from the pr_title input on dispatch.
+        if: ${{ (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.actor != 'dependabot[bot]' && !contains(github.event.pull_request.title || inputs.pr_title, 'PR Canary')) }}
+        with:
+          # The dispatch scan computes the merge base locally (see below).
+          fetch-depth: ${{ inputs.buildkite_job_id && '0' || '1' }}
+      - name: Run semgrep
+        if: ${{ (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.actor != 'dependabot[bot]' && !contains(github.event.pull_request.title || inputs.pr_title, 'PR Canary')) }}
+        env:
+          BK_JOB_ID: ${{ inputs.buildkite_job_id }}
+          BK_PR_NUMBER: ${{ inputs.pr_number }}
+          BK_PR_BASE_SHA: ${{ inputs.pr_base_sha }}
+          BK_PR_TITLE: ${{ inputs.pr_title }}
+        run: |
+          # On workflow_dispatch semgrep would run a full scan of the branch.
+          # Give it the PR merge base and identity so it reports only new
+          # findings against the same PR, as on pull_request. A full scan
+          # would report every finding already on main as new, so missing PR
+          # context fails the run instead.
+          if [[ -n "${BK_JOB_ID}" ]]; then
+            if [[ -z "${BK_PR_NUMBER}" || -z "${BK_PR_BASE_SHA}" || -z "${BK_PR_TITLE}" ]]; then
+              echo "::error::Buildkite dispatch needs pr_number, pr_base_sha and pr_title for a PR diff scan"
+              exit 1
+            fi
+            # The container runs as root and the runner owns the workspace.
+            # checkout's safe.directory is gone by now, so git would fail
+            # with "dubious ownership". semgrep adds this itself, but only
+            # inside its own process, after this git call.
+            git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+            SEMGREP_BASELINE_REF="$(git merge-base "${BK_PR_BASE_SHA}" HEAD)"
+            export SEMGREP_BASELINE_REF
+            export SEMGREP_PR_ID="${BK_PR_NUMBER}"
+            export SEMGREP_PR_TITLE="${BK_PR_TITLE}"
+            export SEMGREP_BRANCH="refs/pull/${BK_PR_NUMBER}/merge"
+          fi
+          semgrep ci

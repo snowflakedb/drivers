@@ -1,26 +1,75 @@
 name: Pre-commit
+run-name: ${{ inputs.buildkite_job_id && format('Pre-commit bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
   pull_request:
+    # unlabeled: removing ci:buildkite re-runs the legacy route without a push.
+    # labeled: adding it cancels the in-flight legacy run (concurrency below).
+    types: [ opened, synchronize, reopened, labeled, unlabeled ]
   push:
     branches: [ main ]
   merge_group:
     types: [ checks_requested ]
+  # Buildkite (ci:buildkite PRs) dispatches this on the PR head branch. The
+  # pr_* inputs stand in for the pull_request payload.
+  workflow_dispatch:
+    inputs:
+      buildkite_job_id:
+        required: false
+        type: string
+      pr_number:
+        required: false
+        type: string
+      pr_base_ref:
+        required: false
+        type: string
+      pr_base_sha:
+        required: false
+        type: string
+      expected_sha:
+        required: false
+        type: string
 
 concurrency:
-  # Group by PR number for PRs; fall back to the run ID for push/merge_group,
-  # which is unique per run. github.ref would be refs/heads/main for every main
-  # push, so consecutive commits would share a group and the older commit's run
-  # would be cancelled before it reports a verdict.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  # Cancel only in-flight PR runs. Push-to-main must never cancel a sibling run.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Group by PR number for PRs; fall back to the run ID for push, merge_group
+  # and dispatch (Buildkite included), which is unique per run. github.ref
+  # would be refs/heads/main for every main push, so consecutive commits would
+  # share a group and the older commit's run would be cancelled before it
+  # reports a verdict.
+  # C3a: GitHub replaces a PENDING run of the same group even without
+  # cancel-in-progress. A label event that does no work (any label other than
+  # ci:buildkite, or ci:buildkite on a fork or on the public mirror, where
+  # route ignores it per C1a) therefore gets a group unique to the run
+  # (-noop-<run_id>) and never cancels.
+  # Cancel only in-flight PR runs: a push, reopening, removing ci:buildkite
+  # (legacy resumes), or adding it (R12: cancels the legacy run Buildkite
+  # replaces); the label cases reach here only for a same-repo PR outside
+  # the public mirror. Push, merge_group and dispatch never cancel a sibling
+  # run.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && (github.event.label.name != 'ci:buildkite' || github.event.pull_request.head.repo.full_name != github.repository || github.repository_owner == 'snowflakedb')) && format('-noop-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && (github.event.label.name != 'ci:buildkite' || github.event.pull_request.head.repo.full_name != github.repository || github.repository_owner == 'snowflakedb')) }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Decides whether this run does the work: a ci:buildkite PR runs on
+  # Buildkite instead. Push and merge_group skip it and always run.
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/_route.yml
+    with:
+      own_labels: ''
+
+  # The required check is the pre-commit-gate job below, so a skipped run
+  # here never reads as a green pre-commit.
   pre-commit:
+    name: pre-commit-work
+    needs: [ route ]
+    if: "!cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true'))"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -124,21 +173,54 @@ jobs:
             --input protobuf/database_driver_v1.proto \
             --output python/src/snowflake/connector/_internal/protobuf_gen
 
+      - name: Resolve Buildkite comparison base
+        # A pull_request checkout is the merge with the base branch; a
+        # Buildkite dispatch checks out the bare PR head. Comparing that head
+        # with the base tip would count every commit that reached the base
+        # after the branch point as reverted by the PR. The merge base sees
+        # only the PR's own changes, as the merge tree does. The steps below
+        # use it as their base.
+        if: github.event.inputs.buildkite_job_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE_SHA: ${{ github.event.inputs.pr_base_sha }}
+        run: |
+          set -euo pipefail
+          : "${PR_BASE_SHA:?pr_base_sha is required for a Buildkite dispatch}"
+          base="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PR_BASE_SHA}...${GITHUB_SHA}" --jq .merge_base_commit.sha)"
+          if [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::No merge base for ${PR_BASE_SHA}...${GITHUB_SHA}: '${base}'"
+            exit 1
+          fi
+          git fetch --no-tags --depth=1 origin "$base"
+          echo "BK_MERGE_BASE=$base" >> "$GITHUB_ENV"
+
       - name: Fetch main for the changelog fragment check
         # The changelog hook compares against origin/main. A default checkout
-        # is one commit and does not include that ref.
-        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+        # is one commit and does not include that ref. A Buildkite dispatch
+        # points it at the merge base instead (see above).
+        env:
+          BK_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
+        run: |
+          if [ -n "$BK_JOB_ID" ]; then
+            git update-ref refs/remotes/origin/main "${BK_MERGE_BASE:?merge base not resolved}"
+          else
+            git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          fi
 
       - name: Fetch behavior-difference baseline
         # The checkout is the pull-request tree, so a diff against HEAD cannot
         # see integer keys added or removed on the branch. The validator reads
         # BD_BASE_SHA as that baseline.
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event.inputs.buildkite_job_id != ''
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             ref="refs/heads/${{ github.base_ref }}"
-          else
+          elif [ "${{ github.event_name }}" = "merge_group" ]; then
             ref="${{ github.event.merge_group.base_ref }}"
+          else
+            echo "BD_BASE_SHA=${BK_MERGE_BASE:?merge base not resolved}" >> "$GITHUB_ENV"
+            exit 0
           fi
           git fetch --no-tags --depth=1 origin "${ref}:refs/bd-base"
           echo "BD_BASE_SHA=$(git rev-parse refs/bd-base)" >> "$GITHUB_ENV"
@@ -167,14 +249,18 @@ jobs:
         # CHANGELOG_PR_NUMBER also requires added fragments to cite this PR.
         # ADDED_LINES_BASE points the added-lines hook at the PR's own base
         # branch, so a stacked PR is not checked for its parent's lines.
+        # A Buildkite dispatch checks out the PR head itself, so it diffs the
+        # merge base against that head. A manual dispatch checks the tree.
         env:
           SKIP: generate-connection-config,generate-xp-providers-header,generate-python-stubs
           CHANGELOG_STRICT_LINKS: "1"
-          CHANGELOG_PR_NUMBER: ${{ github.event.pull_request.number }}
+          CHANGELOG_PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number }}
           ADDED_LINES_BASE: ${{ env.BD_BASE_SHA }}
+          BK_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "${{ github.event_name }}" = "push" ] || \
+             { [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "$BK_JOB_ID" ]; }; then
             pre-commit run --all-files --show-diff-on-failure
             exit 0
           fi
@@ -182,6 +268,9 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             base="${{ github.event.pull_request.base.sha }}"
             head="${{ github.event.pull_request.head.sha }}"
+          elif [ -n "$BK_JOB_ID" ]; then
+            base="${BK_MERGE_BASE:?merge base not resolved}"
+            head="$GITHUB_SHA"
           else
             base="${{ github.event.merge_group.base_sha }}"
             head="${{ github.event.merge_group.head_sha }}"
@@ -270,3 +359,31 @@ jobs:
           lockfiles: tests/tests_format_validator/Cargo.lock
           registry-cache-hit: ${{ steps.validator-cache.outputs.registry-cache-hit }}
           target-cache-hit: ${{ steps.validator-cache.outputs.target-cache-hit }}
+
+  # The only producer of the required pre-commit check. Never skipped: a run
+  # that did no work, or a pull_request run that was cancelled before
+  # finishing it (a newer run or Buildkite reports instead), names itself
+  # "pre-commit (no-op)". A skipped route counts as work only off
+  # pull_request: a PR run always starts route, so a skipped one means the
+  # run was cancelled before route started.
+  # A cancelled merge_group/push run keeps "pre-commit" and fails.
+  pre-commit-gate:
+    name: ${{ ((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')) && 'pre-commit' || 'pre-commit (no-op)' }}
+    needs: [ route, pre-commit ]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check pre-commit result
+        env:
+          REQUIRED_NAME: ${{ ((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')) && 'true' || 'false' }}
+          WORK_RESULT: ${{ needs.pre-commit.result }}
+        run: |
+          if [ "$REQUIRED_NAME" != "true" ]; then
+            echo "No pre-commit work on this route; the active route reports pre-commit."
+            exit 0
+          fi
+          if [ "$WORK_RESULT" != "success" ]; then
+            echo "::error::pre-commit-work finished with result: $WORK_RESULT"
+            exit 1
+          fi
+          echo "pre-commit-work succeeded."
