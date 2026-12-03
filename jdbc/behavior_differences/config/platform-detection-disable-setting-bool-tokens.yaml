@@ -13,7 +13,7 @@ new_driver_behavior: |
   The connection and system properties are trimmed and case-insensitive; `true`, `1` or `on`
   disable detection and `false`, `0` or `off` keep it on. Any other value is ignored without a
   warning; an unrecognized connection property skips the system property.
-  `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` still disables only for `true`.
+  `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` disables for `true` or `1`.
 description: |
   `disablePlatformDetection=1` now disables platform detection.
 status_rationale: |

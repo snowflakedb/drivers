@@ -124,14 +124,14 @@ fn parse_disable_global(value: &str, source: &'static str) -> Option<bool> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.eq_ignore_ascii_case("true") {
+    if trimmed.eq_ignore_ascii_case("true") || trimmed == "1" {
         return Some(true);
     }
-    if !trimmed.eq_ignore_ascii_case("false") {
+    if !trimmed.eq_ignore_ascii_case("false") && trimmed != "0" {
         tracing::warn!(
             source,
             value,
-            "ignoring unrecognized platform-detection disable value; only \"true\" disables it"
+            "ignoring unrecognized platform-detection disable value; only \"true\" and \"1\" disable it"
         );
     }
     Some(false)
