@@ -126,7 +126,16 @@ fn should_route_large_multipart_put_get_through_live_mitm_proxy() {
     );
     let expected_uploads = match cloud {
         CloudProvider::Gcp => 1,
-        _ => expected_ranges,
+        _ => {
+            let count = cfg
+                .expected_upload_part_count(MULTIPART_FILE_LEN)
+                .expect("upload part size within cloud limits");
+            assert!(
+                count >= 2,
+                "a 210 MiB file must split into >= 2 upload parts"
+            );
+            count
+        }
     };
 
     let recorded = proxy.recorded_requests();

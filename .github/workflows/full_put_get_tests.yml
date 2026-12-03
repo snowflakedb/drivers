@@ -379,6 +379,11 @@ jobs:
           PARAMETERS_JSON_GCP: ${{ secrets.PARAMETERS_JSON_GCP }}
           PARAMETERS_JSON_AZURE: ${{ secrets.PARAMETERS_JSON_AZURE }}
 
+      - name: Install mitmproxy (live-proxy e2e)
+        run: |
+          pipx install 'mitmproxy==12.2.3'
+          mitmdump --version
+
       # `put_get` is the module name under tests/e2e and tests/integration in
       # sf_core, so the test-name filter selects only those suites.
       # --include-ignored also runs the #[ignore]d put_get::put_get_multipart_roundtrip

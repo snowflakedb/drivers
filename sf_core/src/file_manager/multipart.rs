@@ -135,6 +135,12 @@ impl MultipartConfig {
         let part_size = compute_part_size(file_size, self)?;
         Ok(file_size.div_ceil(part_size))
     }
+
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn expected_upload_part_count(&self, file_size: u64) -> Result<u64, FileTooLargeError> {
+        let part_size = upload_part_size(file_size, UPLOAD_PART_SIZE, self)?;
+        Ok(file_size.div_ceil(part_size))
+    }
 }
 
 /// Picks the part size for `file_size`: start from `default_part` and grow it
@@ -653,6 +659,7 @@ mod tests {
                 upload_part_size(1200 * MIB, 64 * MIB, cfg).unwrap(),
                 64 * MIB
             );
+            assert_eq!(cfg.expected_upload_part_count(210 * MIB).unwrap(), 4);
         }
         assert_eq!(MultipartParams::default().upload_part_size, 64 * MIB);
         let az = &MultipartConfig::AZURE;
