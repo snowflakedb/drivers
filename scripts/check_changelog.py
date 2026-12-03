@@ -18,7 +18,9 @@ directory that already exists on the comparison base is frozen.
 With ``--base``, every bullet in an unreleased fragment the change adds or
 modifies ends with ``(snowflakedb/drivers#N)``. A missing link or ``#TBD``
 is only a warning unless ``--strict-links`` or ``--pr-number`` is given; with
-``--pr-number``, added fragments also cite that number.
+``--pr-number``, added fragments also cite that number. ``--pr-base`` replaces
+``--base`` for these link checks only, so a pull request stacked on another
+branch is not held to the fragments that branch adds.
 """
 
 from __future__ import annotations
@@ -1293,6 +1295,12 @@ def main(argv: list[str] | None = None) -> int:
         help="a missing PR link or #TBD is an error, not a warning "
         "(default: on when $CHANGELOG_STRICT_LINKS is 1)",
     )
+    parser.add_argument(
+        "--pr-base",
+        default=os.environ.get("CHANGELOG_PR_BASE") or None,
+        help="git revision the PR link checks diff against, the pull request's own base "
+        "(default: $CHANGELOG_PR_BASE, else --base)",
+    )
     args = parser.parse_args(argv)
     if args.pr_number is not None and not str(args.pr_number).isdigit():
         print(f"--pr-number must be a number, got {args.pr_number!r}", file=sys.stderr)
@@ -1300,6 +1308,7 @@ def main(argv: list[str] | None = None) -> int:
     pr_number = int(args.pr_number) if args.pr_number is not None else None
     root = args.root.resolve()
     base = _resolve_base(root, args.base) if args.base is not None else None
+    link_base = _resolve_base(root, args.pr_base) if args.pr_base is not None else base
     if args.materialize and args.render:
         print("pass only one of --materialize and --render", file=sys.stderr)
         return 2
@@ -1310,8 +1319,8 @@ def main(argv: list[str] | None = None) -> int:
         errors = []
     else:
         errors = validate(root, base=base)
-        if base is not None:
-            links = validate_pr_links(root, base, pr_number=pr_number, strict=args.strict_links)
+        if link_base is not None:
+            links = validate_pr_links(root, link_base, pr_number=pr_number, strict=args.strict_links)
             errors.extend(links.errors)
             for warning in links.warnings:
                 print(f"warning: {warning}", file=sys.stderr)

@@ -1,4 +1,4 @@
-@core @python @odbc @jdbc @nodejs
+@core @python @odbc @jdbc @nodejs @dotnet
 Feature: External Browser Authentication
 
   External browser SSO: user configures authenticator as EXTERNALBROWSER
@@ -42,19 +42,19 @@ Feature: External Browser Authentication
     When Trying to Connect
     Then The injected opener receives the SSO URL and login is successful
 
-  @core_int @python_int @odbc_int @jdbc_int @nodejs_int
+  @core_int @python_int @odbc_int @jdbc_int @nodejs_int @dotnet_e2e
   Scenario: should fail when authenticator-request returns forbidden
     Given Wiremock returns HTTP 403 for authenticator-request
     When Trying to Connect
     Then Connection fails with authenticator error
 
-  @core_int @python_int @odbc_int @jdbc_int @nodejs_int
+  @core_int @python_int @odbc_int @jdbc_int @nodejs_int @dotnet_e2e
   Scenario: should fail when authenticator-request returns logical failure
     Given Wiremock returns success false for authenticator-request
     When Trying to Connect
     Then Connection fails with authenticator error
 
-  @core_int @nodejs_int
+  @core_int @nodejs_int @dotnet_e2e
   Scenario: should fail when authenticator-request reports SSO URL generation failure
     Given Wiremock returns SSO URL generation failure for authenticator-request
     When Trying to Connect

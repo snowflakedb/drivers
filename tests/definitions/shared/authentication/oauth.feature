@@ -1,4 +1,4 @@
-@core @odbc @python @jdbc @nodejs
+@core @odbc @python @jdbc @nodejs @dotnet
 Feature: OAuth Authentication
 
   OAuth 2.0 authentication for Snowflake drivers, covering the three
@@ -19,33 +19,35 @@ Feature: OAuth Authentication
   #   * python/tests/integ/authentication/test_oauth.py        (@python_int)
   #   * jdbc/src/test/java/net/snowflake/jdbc/integration/authentication/OauthTests.java (@jdbc_int)
   #   * nodejs/tests/e2e/authentication/oauth.test.ts          (@nodejs_int)
+  #   * dotnet/tests/Snowflake.Data.Tests.E2E/OauthTest.cs and
+  #     dotnet/tests/Snowflake.Data.Tests.Wiremock/OauthTest.cs (@dotnet_e2e)
   # ===========================================================================
 
-  @odbc_int @python_int @jdbc_int @nodejs_int
+  @odbc_int @python_int @jdbc_int @nodejs_int @dotnet_e2e
   Scenario: should fail OAUTH_CLIENT_CREDENTIALS when client_id is missing
     Given Authentication is set to OAUTH_CLIENT_CREDENTIALS without oauth_client_id
     When Trying to Connect
     Then Connection fails with a missing-parameter error citing oauth_client_id
 
-  @odbc_int @python_int @jdbc_int @nodejs_int
+  @odbc_int @python_int @jdbc_int @nodejs_int @dotnet_e2e
   Scenario: should fail OAUTH_CLIENT_CREDENTIALS when client_secret is missing
     Given Authentication is set to OAUTH_CLIENT_CREDENTIALS without oauth_client_secret
     When Trying to Connect
     Then Connection fails with a missing-parameter error citing oauth_client_secret
 
-  @odbc_int @python_int @jdbc_int @nodejs_int
+  @odbc_int @python_int @jdbc_int @nodejs_int @dotnet_e2e
   Scenario: should fail OAUTH_CLIENT_CREDENTIALS when token_request_url is missing
     Given Authentication is set to OAUTH_CLIENT_CREDENTIALS without oauth_token_request_url
     When Trying to Connect
     Then Connection fails with a missing-parameter error citing oauth_token_request_url
 
-  @odbc_int @python_int @jdbc_int @nodejs_int
+  @odbc_int @python_int @jdbc_int @nodejs_int @dotnet_e2e
   Scenario: should forward AUTHENTICATOR=OAUTH with TOKEN to core
     Given Authentication is set to legacy OAUTH with a pre-acquired access token
     When Trying to Connect
     Then The wrapper forwards the token to sf_core without raising a missing-parameter error for it
 
-  @odbc_int @python_int @jdbc_int @nodejs_int
+  @odbc_int @python_int @jdbc_int @nodejs_int @dotnet_e2e
   Scenario: should fail AUTHENTICATOR=OAUTH when TOKEN is missing
     Given Authentication is set to legacy OAUTH without a TOKEN
     When Trying to Connect
@@ -55,22 +57,22 @@ Feature: OAuth Authentication
   # Shared wrapper integration tests -- offline; lowercase AUTHENTICATOR,
   # unknown OAuth-like values, and OAUTH_CLIENT_SECRET redaction, without
   # contacting an IdP or Snowflake.
-  # Implemented in the ODBC, Python, JDBC, and Node.js wrapper tests.
+  # Implemented in the ODBC, Python, JDBC, Node.js, and .NET wrapper tests.
   # ===========================================================================
 
-  @odbc_int @python_int @jdbc_int @nodejs_int
+  @odbc_int @python_int @jdbc_int @nodejs_int @dotnet_e2e
   Scenario: should accept lowercase oauth authenticator value
     Given Authentication is set to lowercase oauth with a TOKEN
     When Trying to Connect
     Then The wrapper does not reject the AUTHENTICATOR value as unknown
 
-  @odbc_int @python_int @jdbc_int @nodejs_int
+  @odbc_int @python_int @jdbc_int @nodejs_int @dotnet_e2e
   Scenario: should fail when AUTHENTICATOR is an unknown OAuth-like value
     Given Authentication is set to a typo of an OAuth flow name
     When Trying to Connect
     Then Connection fails with an authenticator-related error
 
-  @odbc_int @python_int @jdbc_int @nodejs_int
+  @odbc_int @python_int @jdbc_int @nodejs_int @dotnet_e2e
   Scenario: should not echo OAUTH_CLIENT_SECRET in diagnostics
     Given Authentication is set to OAUTH_CLIENT_CREDENTIALS with a distinctive client secret literal
     When Trying to Connect

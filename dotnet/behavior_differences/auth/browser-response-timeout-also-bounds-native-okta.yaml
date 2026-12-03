@@ -1,0 +1,16 @@
+name: "BROWSER_RESPONSE_TIMEOUT also bounds native Okta login"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  `BROWSER_RESPONSE_TIMEOUT` (default 120 seconds) bounds only how long external browser and
+  OAuth authorization code logins wait for the browser callback.
+new_driver_behavior: |
+  `BROWSER_RESPONSE_TIMEOUT` sets the authentication timeout, which bounds the external
+  browser and OAuth authorization code callback wait and also the whole native Okta login.
+  The default is 120 seconds.
+rationale: |
+  sf_core has a single authentication timeout for interactive and IdP-based logins, so the
+  old driver's browser timeout key maps onto it.

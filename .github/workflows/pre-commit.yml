@@ -209,18 +209,26 @@ jobs:
       - name: Fetch behavior-difference baseline
         # The checkout is the pull-request tree, so a diff against HEAD cannot
         # see integer keys added or removed on the branch. The validator reads
-        # BD_BASE_SHA as that baseline.
+        # BD_BASE_SHA as that baseline. A base branch can be gone by the time
+        # this runs (Graphite deletes its temporary graphite-base/<PR> branch
+        # after a restack), so the event's base commit is the fallback.
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event.inputs.buildkite_job_id != ''
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             ref="refs/heads/${{ github.base_ref }}"
+            base_sha="${{ github.event.pull_request.base.sha }}"
           elif [ "${{ github.event_name }}" = "merge_group" ]; then
             ref="${{ github.event.merge_group.base_ref }}"
+            base_sha="${{ github.event.merge_group.base_sha }}"
           else
             echo "BD_BASE_SHA=${BK_MERGE_BASE:?merge base not resolved}" >> "$GITHUB_ENV"
             exit 0
           fi
-          git fetch --no-tags --depth=1 origin "${ref}:refs/bd-base"
+          if ! git fetch --no-tags --depth=1 origin "${ref}:refs/bd-base"; then
+            echo "::warning::${ref} is gone; using the event's base commit ${base_sha}"
+            git fetch --no-tags --depth=1 origin "${base_sha}"
+            git update-ref refs/bd-base "${base_sha}"
+          fi
           echo "BD_BASE_SHA=$(git rev-parse refs/bd-base)" >> "$GITHUB_ENV"
 
       - name: Setup FIPS build environment
@@ -247,6 +255,8 @@ jobs:
         # CHANGELOG_PR_NUMBER also requires added fragments to cite this PR.
         # ADDED_LINES_BASE points the added-lines hook at the PR's own base
         # branch, so a stacked PR is not checked for its parent's lines.
+        # CHANGELOG_PR_BASE does the same for the changelog link checks, so a
+        # stacked PR is not held to its parent's fragments.
         # A Buildkite dispatch checks out the PR head itself, so it diffs the
         # merge base against that head. A manual dispatch checks the tree.
         env:
@@ -254,6 +264,7 @@ jobs:
           CHANGELOG_STRICT_LINKS: "1"
           CHANGELOG_PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number }}
           ADDED_LINES_BASE: ${{ env.BD_BASE_SHA }}
+          CHANGELOG_PR_BASE: ${{ env.BD_BASE_SHA }}
           BK_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
         run: |
           set -euo pipefail

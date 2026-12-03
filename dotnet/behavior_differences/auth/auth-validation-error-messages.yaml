@@ -1,0 +1,37 @@
+name: "Authentication setting and login failures use new messages, exception types, and error codes"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  A missing or unusable authentication setting throws SnowflakeDbException with the old
+  vendor codes and property names, for example
+  270006 "Required property OAUTHCLIENTID is not provided.", 270006 "Required property TOKEN
+  is not provided.", 270008 "Missing required PRIVATE_KEY_FILE or PRIVATE_KEY for key pair
+  authentication", 270011 "Unknown authenticator: oauth_authorization_typo", 270052 "Could
+  not read private key ..." for a wrong passphrase or a malformed key, and 270001 "Snowflake
+  Internal Error: Unable to connect. Could not find file ..." for a missing key file.
+  An external-browser authenticator-request answered with HTTP 403 fails with 270001 and the
+  HTTP client message "Response status code does not indicate success: 403 (Forbidden)".
+  A `success: false` authenticator-request with GS code 390511 fails with vendor code 390511.
+new_driver_behavior: |
+  The same failures throw an exception whose message names the snake_case parameter, for
+  example "Missing required parameter 'oauth_client_id' for OAuth
+  client credentials authentication", "Missing required parameter 'token' (or
+  'token_file_path') for OAuth authentication", "Missing required parameter: 'private_key'
+  or 'private_key_file'", "Invalid authenticator 'OAUTH_AUTHORIZATION_TYPO'. Allowed values
+  are ...", "The passphrase is wrong, or the key is damaged", "Malformed PEM: ...", and
+  "Could not read private key file: ...". A missing or invalid setting throws
+  SnowflakeConfigurationException; a key that cannot be decrypted or parsed, a rejected
+  login, and an external-browser authenticator-request failure throw
+  SnowflakeAuthenticationException. A failure with no Snowflake server code has ErrorCode
+  270001 instead of the old 270006, 270008, 270011, or 270052. The external-browser HTTP 403
+  fails with "HTTP 403 Forbidden from Snowflake during Snowflake authenticator-request: ...".
+  GS code 390511 appears only in the message ("..., code: 390511"), not in ErrorCode.
+  Native Okta credential rejection mentions "rejected credentials".
+  A caller that matches on the old error codes or on the old message text has to change.
+rationale: |
+  Authentication settings are validated and authenticators run in sf_core, which every
+  wrapper shares, so the messages follow the core's wording and parameter names instead of
+  the old driver's property names and vendor codes.

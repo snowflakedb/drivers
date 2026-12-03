@@ -1,0 +1,18 @@
+name: "authenticator=snowflake with a private key fails the connection"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  With `authenticator=snowflake`, the old driver ignores `private_key_file` and
+  `private_key` and logs in with the password. Without a password it fails Open() with
+  SnowflakeDbException 270006 "Required property PASSWORD is not provided."
+new_driver_behavior: |
+  With `authenticator=snowflake` (or `snowflake_password`) and a non-empty
+  `private_key_file` or `private_key`, Open() fails before any network call with "Cannot
+  specify basic authenticator together with private key parameters; use 'SNOWFLAKE_JWT' or
+  remove the private key parameters", whether or not a password is set.
+rationale: |
+  sf_core rejects a key that the selected authenticator cannot use for every wrapper,
+  because ignoring it hides a misconfiguration.

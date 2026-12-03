@@ -5,7 +5,7 @@
     "method": "POST",
     "bodyPatterns": [
       {
-        "matchesJsonPath": "$.data[?(@.AUTHENTICATOR == 'EXTERNALBROWSER')]"
+        "matchesJsonPath": "$.data[?(@.AUTHENTICATOR =~ /^EXTERNALBROWSER$/i)]"
       }
     ]
   },

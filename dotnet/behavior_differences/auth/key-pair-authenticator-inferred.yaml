@@ -1,0 +1,17 @@
+name: "Key-pair settings without an authenticator select key-pair login"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  Without `authenticator`, the old driver uses password login and ignores
+  `private_key_file` and `private_key`. A connection string with a user and a private key
+  but no password fails Open() with SnowflakeDbException 270006 "Required property PASSWORD
+  is not provided."; with a password as well, it logs in with the password.
+new_driver_behavior: |
+  Without `authenticator`, a non-empty `private_key_file` or `private_key` selects
+  SNOWFLAKE_JWT key-pair login. A password in the same connection string is not used.
+rationale: |
+  sf_core infers key-pair login from the key settings for every wrapper, matching the JDBC
+  and Node.js drivers.

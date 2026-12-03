@@ -1,0 +1,16 @@
+name: "External browser login requires a user"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  `authenticator=externalbrowser` works without `user`: the identity provider decides who
+  logs in. Without a user the old driver does not cache the ID token.
+new_driver_behavior: |
+  `authenticator=externalbrowser` without a non-empty `user` fails Open() before any
+  network call with "Missing required parameter 'user'".
+rationale: |
+  sf_core requires a user for every authenticator except the token-based ones (OAuth flows,
+  programmatic access token, and workload identity), and external browser login is not one
+  of them.

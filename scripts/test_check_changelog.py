@@ -327,7 +327,11 @@ class ValidatePrLinksTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("GIT_", "CHANGELOG_"))
+        }
         env["GIT_CONFIG_GLOBAL"] = os.devnull
         env_patch = unittest.mock.patch.dict(os.environ, env, clear=True)
         env_patch.start()
@@ -363,6 +367,37 @@ class ValidatePrLinksTests(unittest.TestCase):
             ],
         )
         self.assertEqual(findings.warnings, [])
+
+    def _stack_on_parent_branch(self) -> None:
+        self._git("checkout", "-q", "-b", "parent")
+        self._write("python/CHANGELOG.md", UPCOMING)
+        self._write("python/changelog/unreleased/parent.md", _bugfix("- Fixed parent. (snowflakedb/drivers#5)"))
+        self._git("add", "-A")
+        self._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "parent")
+        self._write("python/changelog/unreleased/child.md", _bugfix("- Fixed child. (snowflakedb/drivers#6)"))
+
+    def test_pr_base_limits_link_checks_to_the_stacked_pull_request(self) -> None:
+        self._stack_on_parent_branch()
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = self.mod.main(
+                ["--root", str(self.root), "--base", "main", "--pr-number", "6", "--pr-base", "parent"]
+            )
+
+        self.assertEqual((code, stderr.getvalue()), (0, ""))
+
+    def test_without_pr_base_a_parent_branch_fragment_fails_the_link_check(self) -> None:
+        self._stack_on_parent_branch()
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = self.mod.main(["--root", str(self.root), "--base", "main", "--pr-number", "6"])
+
+        self.assertEqual(
+            (code, stderr.getvalue()),
+            (1, "python/changelog/unreleased/parent.md:5: cites snowflakedb/drivers#5, but this pull request is #6\n"),
+        )
 
     def test_rejects_a_non_numeric_pr_number(self) -> None:
         stderr = io.StringIO()

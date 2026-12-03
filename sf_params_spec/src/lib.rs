@@ -1155,6 +1155,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         // `PRIV_KEY_FILE_PWD` / `PRIV_KEY_PWD` are the legacy ODBC DSN
         // passphrase keys (`Snowflake.h`). `private_key_pwd` and
         // `private_key_file_pwd` are JDBC properties (`SFSessionProperty`);
+        // `private_key_pwd` is also the legacy .NET `SFSessionProperty` key.
         // `private_key_file_pwd` is also a legacy snowflake-connector-python
         // kwarg, and needs `Python` scope for the TOML loader, which
         // canonicalizes through the registry under the Python flavor rather
@@ -1163,6 +1164,7 @@ static PARAM_DEFS: &[ParamDef] = &[
             Alias::scoped(Wrapper::Odbc, "PRIV_KEY_FILE_PWD"),
             Alias::scoped(Wrapper::Odbc, "PRIV_KEY_PWD"),
             Alias::scoped(Wrapper::Jdbc, "PRIVATE_KEY_PWD"),
+            Alias::scoped(Wrapper::DotNet, "PRIVATE_KEY_PWD"),
             Alias::scoped(Wrapper::Jdbc, "PRIVATE_KEY_FILE_PWD"),
             Alias::scoped(Wrapper::Python, "PRIVATE_KEY_FILE_PWD"),
             Alias::scoped(Wrapper::NodeJs, "privateKeyPass").exclusive(),
@@ -1408,9 +1410,12 @@ static PARAM_DEFS: &[ParamDef] = &[
         // ODBC's LOGIN_TIMEOUT historically means authentication_timeout (it is an
         // auth-retry budget, not a socket timeout); for the other wrappers
         // `LOGIN_TIMEOUT` keeps matching the canonical `login_timeout` parameter
-        // below, case-insensitively.
+        // below, case-insensitively. Legacy .NET's `BROWSER_RESPONSE_TIMEOUT`
+        // bounded only the external-browser and OAuth authorization-code
+        // callback wait; here it also bounds native Okta SSO.
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "LOGIN_TIMEOUT"),
+            Alias::scoped(Wrapper::DotNet, "BROWSER_RESPONSE_TIMEOUT"),
             Alias::scoped_millis(Wrapper::NodeJs, "browserActionTimeout").exclusive(),
         ])
         .value_type(ValueType::Int)
@@ -1471,12 +1476,17 @@ static PARAM_DEFS: &[ParamDef] = &[
     // (`clientStoreTemporaryCredential`, `enablePutGet`,
     // `oauthEnableSingleUseRefreshTokens`, `PRIVATE_KEY_*`) have no Java-side
     // entry and resolve here only.
+    //
+    // The separator-less `OAUTH*` aliases are legacy .NET `SFSessionProperty`
+    // keys (`OAUTHCLIENTID`, ...). They differ from the JDBC camelCase keys only
+    // by case, but each wrapper resolves its own scoped spelling.
     ParamDef::builder()
         .canonical_name(param_names::OAUTH_CLIENT_ID.as_str())
         // `OAUTH_CLIENT_ID` is the canonical spelling (case-insensitive match);
-        // the camelCase form is the JDBC-only `SFSessionProperty` key.
+        // the camelCase form is the JDBC `SFSessionProperty` key.
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthClientId"),
+            Alias::scoped(Wrapper::DotNet, "OAUTHCLIENTID"),
             Alias::scoped(Wrapper::NodeJs, "oauthClientId").exclusive(),
         ])
         .value_type(ValueType::String)
@@ -1490,6 +1500,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::OAUTH_CLIENT_SECRET.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthClientSecret"),
+            Alias::scoped(Wrapper::DotNet, "OAUTHCLIENTSECRET"),
             Alias::scoped(Wrapper::NodeJs, "oauthClientSecret").exclusive(),
         ])
         .value_type(ValueType::String)
@@ -1503,6 +1514,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::OAUTH_AUTHORIZATION_URL.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthAuthorizationUrl"),
+            Alias::scoped(Wrapper::DotNet, "OAUTHAUTHORIZATIONURL"),
             Alias::scoped(Wrapper::NodeJs, "oauthAuthorizationUrl").exclusive(),
         ])
         .value_type(ValueType::String)
@@ -1517,11 +1529,13 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::OAUTH_TOKEN_REQUEST_URL.as_str())
         // `OAUTH_TOKEN_REQUEST_URL` matches the canonical name case-insensitively,
         // which is also the legacy Python kwarg and the legacy ODBC DSN key
-        // (`Snowflake.h` `SF_OAUTH_TOKEN_REQUEST_URL_KEY`). Only the camelCase
-        // JDBC property needs an alias; the shorter `OAUTH_TOKEN_URL` was UD-only
-        // leniency (no such kwarg in the legacy connector) and is gone.
+        // (`Snowflake.h` `SF_OAUTH_TOKEN_REQUEST_URL_KEY`). The camelCase JDBC
+        // property and the separator-less .NET key need aliases; the shorter
+        // `OAUTH_TOKEN_URL` was UD-only leniency (no such kwarg in the legacy
+        // connector) and is gone.
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthTokenRequestUrl"),
+            Alias::scoped(Wrapper::DotNet, "OAUTHTOKENREQUESTURL"),
             Alias::scoped(Wrapper::NodeJs, "oauthTokenRequestUrl").exclusive(),
         ])
         .value_type(ValueType::String)
@@ -1537,6 +1551,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::OAUTH_REDIRECT_URI.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthRedirectUri"),
+            Alias::scoped(Wrapper::DotNet, "OAUTHREDIRECTURI"),
             Alias::scoped(Wrapper::NodeJs, "oauthRedirectUri").exclusive(),
         ])
         .value_type(ValueType::String)
@@ -1551,6 +1566,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::OAUTH_SCOPE.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthScope"),
+            Alias::scoped(Wrapper::DotNet, "OAUTHSCOPE"),
             Alias::scoped(Wrapper::NodeJs, "oauthScope").exclusive(),
         ])
         .value_type(ValueType::String)
@@ -1564,6 +1580,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::OAUTH_ENABLE_SINGLE_USE_REFRESH_TOKENS.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthEnableSingleUseRefreshTokens"),
+            Alias::scoped(Wrapper::DotNet, "OAUTHENABLESINGLEUSEREFRESHTOKENS"),
             Alias::scoped(Wrapper::NodeJs, "oauthEnableSingleUseRefreshTokens").exclusive(),
         ])
         .value_type(ValueType::Bool)
@@ -3429,7 +3446,8 @@ mod tests {
             // JDBC key-pair properties (`SFSessionProperty`); legacy ODBC used
             // the `PRIV_KEY_*` spellings above, never these.
             ("PRIVATE_KEY_BASE64", "private_key", &[Jdbc]),
-            ("PRIVATE_KEY_PWD", "private_key_password", &[Jdbc]),
+            // Also the legacy .NET `SFSessionProperty` key.
+            ("PRIVATE_KEY_PWD", "private_key_password", &[Jdbc, DotNet]),
             // JDBC property that is also a legacy Python kwarg (the latter
             // required by the TOML loader).
             (
@@ -3465,25 +3483,34 @@ mod tests {
             ("PUT_COMPRESSLV", "put_compress_level", &[Odbc]),
             ("PUT_TEMPDIR", "put_tempdir", &[Odbc]),
             ("MaxHttpRetries", "retry_max_attempts", &[Odbc]),
-            // JDBC-only camelCase properties.
-            ("oauthClientId", "oauth_client_id", &[Jdbc, NodeJs]),
-            ("oauthClientSecret", "oauth_client_secret", &[Jdbc, NodeJs]),
+            // JDBC camelCase properties. Legacy .NET spells the OAuth ones
+            // without separators (`OAUTHCLIENTID`), the same key once lowercased.
+            ("oauthClientId", "oauth_client_id", &[Jdbc, NodeJs, DotNet]),
+            (
+                "oauthClientSecret",
+                "oauth_client_secret",
+                &[Jdbc, NodeJs, DotNet],
+            ),
             (
                 "oauthAuthorizationUrl",
                 "oauth_authorization_url",
-                &[Jdbc, NodeJs],
+                &[Jdbc, NodeJs, DotNet],
             ),
             (
                 "oauthTokenRequestUrl",
                 "oauth_token_request_url",
-                &[Jdbc, NodeJs],
+                &[Jdbc, NodeJs, DotNet],
             ),
-            ("oauthRedirectUri", "oauth_redirect_uri", &[Jdbc, NodeJs]),
-            ("oauthScope", "oauth_scope", &[Jdbc, NodeJs]),
+            (
+                "oauthRedirectUri",
+                "oauth_redirect_uri",
+                &[Jdbc, NodeJs, DotNet],
+            ),
+            ("oauthScope", "oauth_scope", &[Jdbc, NodeJs, DotNet]),
             (
                 "oauthEnableSingleUseRefreshTokens",
                 "oauth_enable_single_use_refresh_tokens",
-                &[Jdbc, NodeJs],
+                &[Jdbc, NodeJs, DotNet],
             ),
             (
                 "clientStoreTemporaryCredential",
@@ -3538,6 +3565,11 @@ mod tests {
             // Legacy Node.js login wall clock. Core `retry_timeout` is a different parameter.
             ("retryTimeout", "login_timeout", &[NodeJs]),
             ("browserActionTimeout", "authentication_timeout", &[NodeJs]),
+            (
+                "BROWSER_RESPONSE_TIMEOUT",
+                "authentication_timeout",
+                &[DotNet],
+            ),
             ("timeout", "retry_timeout", &[NodeJs]),
             ("HTTP_CLIENT_CONNECTION_TIMEOUT", "connect_timeout", &[Jdbc]),
             ("HTTP_CLIENT_SOCKET_TIMEOUT", "retry_timeout", &[Jdbc]),

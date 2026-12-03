@@ -1,0 +1,15 @@
+name: "Setting both private_key and private_key_file fails the connection"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  When both `private_key_file` and `private_key` are set, the old driver reads the key from
+  the file and ignores `private_key`.
+new_driver_behavior: |
+  When both are non-empty, Open() fails before any network call with the message "Both
+  'private_key' and 'private_key_file' are set. Please provide only one."
+rationale: |
+  sf_core rejects two competing key sources for every wrapper instead of silently picking
+  one of them.

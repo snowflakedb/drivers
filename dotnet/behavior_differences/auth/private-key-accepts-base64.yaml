@@ -1,0 +1,16 @@
+name: "private_key accepts a base64-encoded key"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  `private_key` must hold the PEM text. A base64-encoded PEM or DER key fails Open() with
+  SnowflakeDbException 270052 "Could not read private key (inline PRIVATE_KEY
+  connection-string value)".
+new_driver_behavior: |
+  `private_key` accepts the PEM text, a base64-encoded PEM, or a base64-encoded DER key, and
+  key-pair login succeeds with any of them.
+rationale: |
+  sf_core reads `private_key` the same way for every wrapper, and the other drivers accept
+  a base64-encoded key.

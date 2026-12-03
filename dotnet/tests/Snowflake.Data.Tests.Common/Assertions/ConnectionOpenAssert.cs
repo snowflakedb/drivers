@@ -8,19 +8,25 @@ public enum ConnectionFailureKind
     InvalidParameterValue,
     MissingParameter,
     AuthenticationError,
+    LoginError,
 }
 
 public static class ConnectionOpenAssert
 {
-    public static Exception Throws(Action open, ConnectionFailureKind expectedKind)
+    public static Exception Throws(
+        Action open,
+        ConnectionFailureKind expectedKind,
+        int? oldDriverErrorCode = null,
+        int? newDriverVendorCode = null)
     {
         if (TestDriver.Current == TestDriver.Kind.Old)
-            return DbExceptionAssert.Throws(open);
+            return DbExceptionAssert.Throws(open, errorCode: oldDriverErrorCode);
 
         var exception = Assert.ThrowsAny<DbException>(open);
         switch (expectedKind)
         {
             case ConnectionFailureKind.AuthenticationError:
+            case ConnectionFailureKind.LoginError:
                 Assert.IsType<SnowflakeAuthenticationException>(exception);
                 break;
             case ConnectionFailureKind.InvalidParameterValue:
@@ -31,6 +37,8 @@ public static class ConnectionOpenAssert
                 throw new ArgumentOutOfRangeException(nameof(expectedKind), expectedKind, null);
         }
 
+        if (newDriverVendorCode is not null)
+            DbExceptionAssert.HasErrorCode(exception, newDriverVendorCode.Value);
         return exception;
     }
 }

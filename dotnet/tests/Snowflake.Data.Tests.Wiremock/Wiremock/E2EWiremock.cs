@@ -10,6 +10,13 @@ public static class E2EWiremock
 
     public static string BuildHttpConnectionString(
         WiremockClient wiremock,
+        params string[] extraSettings) =>
+        BuildHttpConnectionStringWithoutCredentials(
+            wiremock,
+            new[] { "user=test_user", "password=test_password" }.Concat(extraSettings).ToArray());
+
+    public static string BuildHttpConnectionStringWithoutCredentials(
+        WiremockClient wiremock,
         params string[] extraSettings)
     {
         if (wiremock.HttpPort < 0)
@@ -18,8 +25,6 @@ public static class E2EWiremock
         var parts = new List<string>
         {
             "account=test_account",
-            "user=test_user",
-            "password=test_password",
             $"server_url=http://localhost:{wiremock.HttpPort}",
             "host=localhost",
             $"port={wiremock.HttpPort}",
@@ -60,6 +65,16 @@ public static class E2EWiremock
                 request.GetProperty("url").GetString()!,
                 request.TryGetProperty("body", out var body) ? body.GetString() ?? string.Empty : string.Empty))
             .ToList();
+    }
+
+    public static async Task<JsonElement> GetSingleLoginRequestDataAsync(
+        WiremockClient wiremock,
+        CancellationToken cancellationToken)
+    {
+        var requests = await GetRecordedRequestsAsync(wiremock, cancellationToken).ConfigureAwait(false);
+        var login = Assert.Single(requests, request => request.Url.StartsWith("/session/v1/login-request", StringComparison.Ordinal));
+        using var document = JsonDocument.Parse(login.Body);
+        return document.RootElement.GetProperty("data").Clone();
     }
 
     public static async Task<int> CountQueryRequestsAsync(

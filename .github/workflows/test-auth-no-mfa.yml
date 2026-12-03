@@ -220,8 +220,58 @@ jobs:
           registry-cache-hit: ${{ steps.rust-cache.outputs.registry-cache-hit }}
           target-cache-hit: ${{ steps.rust-cache.outputs.target-cache-hit }}
 
+  dotnet_auth_no_mfa:
+    if: >-
+      github.repository_owner != 'snowflakedb'
+      || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    name: .NET auth no-MFA tests
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up dotnet
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+            11.0.x
+          dotnet-quality: 'ga'
+
+      - name: Restore Rust cache
+        id: rust-cache
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: restore
+          shared-key: "dotnet-auth-no-mfa"
+
+      - name: Run .NET auth no-MFA tests
+        run: ./tests/auth/auth_no_mfa_dotnet.sh
+        env:
+          PARAMETERS_SECRET: ${{ secrets.PARAMETERS_SECRET }}
+          PARAMETERS_JSON_AWS: ${{ secrets.PARAMETERS_JSON_AWS }}
+          PARAMETERS_JSON_GCP: ${{ secrets.PARAMETERS_JSON_GCP }}
+          PARAMETERS_JSON_AZURE: ${{ secrets.PARAMETERS_JSON_AZURE }}
+          SF_TEST_NO_MFA: true
+
+      - name: Save Rust cache
+        if: always()
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: save
+          slim-mode: aggressive
+          shared-key: "dotnet-auth-no-mfa"
+          registry-cache-hit: ${{ steps.rust-cache.outputs.registry-cache-hit }}
+          target-cache-hit: ${{ steps.rust-cache.outputs.target-cache-hit }}
+
   auth_no_mfa_status:
-    needs: [jdbc_auth_no_mfa, python_auth_no_mfa, nodejs_auth_no_mfa, odbc_auth_no_mfa]
+    needs: [jdbc_auth_no_mfa, python_auth_no_mfa, nodejs_auth_no_mfa, odbc_auth_no_mfa, dotnet_auth_no_mfa]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -233,13 +283,15 @@ jobs:
           PYTHON_RESULT="${{ needs.python_auth_no_mfa.result }}"
           NODEJS_RESULT="${{ needs.nodejs_auth_no_mfa.result }}"
           ODBC_RESULT="${{ needs.odbc_auth_no_mfa.result }}"
+          DOTNET_RESULT="${{ needs.dotnet_auth_no_mfa.result }}"
 
-          if [[ "$JDBC_RESULT" =~ ^(failure|cancelled)$ || "$PYTHON_RESULT" =~ ^(failure|cancelled)$ || "$NODEJS_RESULT" =~ ^(failure|cancelled)$ || "$ODBC_RESULT" =~ ^(failure|cancelled)$ ]]; then
+          if [[ "$JDBC_RESULT" =~ ^(failure|cancelled)$ || "$PYTHON_RESULT" =~ ^(failure|cancelled)$ || "$NODEJS_RESULT" =~ ^(failure|cancelled)$ || "$ODBC_RESULT" =~ ^(failure|cancelled)$ || "$DOTNET_RESULT" =~ ^(failure|cancelled)$ ]]; then
             echo "✗ Auth No-MFA CI FAILED or CANCELLED"
             echo "  - JDBC: $JDBC_RESULT"
             echo "  - Python: $PYTHON_RESULT"
             echo "  - Node.js: $NODEJS_RESULT"
             echo "  - ODBC: $ODBC_RESULT"
+            echo "  - .NET: $DOTNET_RESULT"
             exit 1
           fi
 
