@@ -11,8 +11,8 @@ from snowflake.connector._internal.arrow_context import ArrowConverterContext
 from snowflake.connector._internal.connection_config_mixin import ConnectionConfigMixin
 from snowflake.connector._internal.converting_iterator import wrap_async_row_iterator, wrap_row_iterator
 from snowflake.connector._internal.cursor.result_metadata import ResultMetadata
-from snowflake.connector._internal.type_codes import ARRAY, FIXED, OBJECT, VARIANT
 from snowflake.connector.connection_config import ConnectionConfig
+from snowflake.connector.constants import ARRAY, FIXED, OBJECT, VARIANT
 from snowflake.connector.errors import DataError, ProgrammingError
 
 

@@ -28,9 +28,9 @@ from typing import Any
 
 from .._common.extras import MissingOptionalDependency
 from .._common.extras import numpy as np
+from ..constants import _PYTHON_TO_SNOWFLAKE_TYPE
 from ..errors import ProgrammingError
 from .errorcode import ER_NOT_SUPPORT_DATA_TYPE
-from .type_codes import PYTHON_TO_SNOWFLAKE_TYPE
 
 
 class ParamStyle(StrEnum):
@@ -267,7 +267,7 @@ class BindingConverterBase:
             return "ANY", None
 
         type_name = value.__class__.__name__.lower()
-        snowflake_type = PYTHON_TO_SNOWFLAKE_TYPE.get(type_name)
+        snowflake_type = _PYTHON_TO_SNOWFLAKE_TYPE.get(type_name)
         if snowflake_type is None:
             if isinstance(value, _NUMPY_BOOL_TYPES):
                 snowflake_type = "BOOLEAN"

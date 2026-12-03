@@ -339,7 +339,7 @@ python:
     - name: types
       paths:
         - "python/src/**/types.py"
-        - "python/src/**/type_codes.py"
+        - "python/src/**/constants.py"
         - "python/src/**/arrow_context.py"
         - "python/src/**/binding_converters.py"
         - "python/src/**/nanoarrow_cpp/**"

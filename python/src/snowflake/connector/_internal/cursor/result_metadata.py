@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
+from ...constants import _get_type_code
 from ..protobuf_gen.database_driver_v1_pb2 import (
     PrepareResult,
     QueryStats,
     ResultSetDescriptor,
 )
-from ..type_codes import get_type_code
 
 
 _TEXT_TYPES = ("TEXT", "VARCHAR", "CHAR", "STRING")
@@ -51,7 +51,7 @@ class ResultMetadata(NamedTuple):
     @classmethod
     def from_column(cls, col: Any) -> ResultMetadata:
         """Create a ``ResultMetadata`` from a protobuf ``ColumnMetadata``."""
-        type_code = get_type_code(_type_code_name(col))
+        type_code = _get_type_code(_type_code_name(col))
 
         display_size = _column_display_size(col)
         internal_size = _column_internal_size(col)
@@ -202,7 +202,7 @@ class ResultMetadataV2:
         absent name as the empty string, which maps back to ``None`` here for
         parity with the old driver.
         """
-        type_code = get_type_code(_type_code_name(col))
+        type_code = _get_type_code(_type_code_name(col))
         display_size = _column_display_size(col)
         internal_size = _column_internal_size(col)
         precision = col.precision if col.HasField("precision") else None

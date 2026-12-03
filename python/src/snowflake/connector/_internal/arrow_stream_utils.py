@@ -7,11 +7,11 @@ from snowflake.connector._core import sf_core_python
 from snowflake.connector.errors import InternalError
 
 from .._common.extras import pyarrow
+from ..constants import FIXED
 from .arrow_context import ArrowConverterContext
 from .arrow_stream_iterator import ArrowStreamIterator as CythonArrowStreamIterator
 from .arrow_stream_iterator import ArrowStreamTableIterator as CythonArrowStreamTableIterator
 from .native_blocking import offload_row_iterator, offload_table_iterator, run_native_blocking
-from .type_codes import FIXED
 
 
 if TYPE_CHECKING:

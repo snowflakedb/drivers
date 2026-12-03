@@ -255,7 +255,7 @@ class TestTimestampLtzNegativeEpochJsonResultFormat:
 class TestTimestampLtzBinding:
     """Tests for TIMESTAMP_LTZ type using parameter binding.
 
-    The driver binds datetimes as TIMESTAMP_NTZ (see PYTHON_TO_SNOWFLAKE_TYPE),
+    The driver binds datetimes as TIMESTAMP_NTZ (see _PYTHON_TO_SNOWFLAKE_TYPE),
     so ?::TIMESTAMP_LTZ casts NTZ->LTZ treating the wall-clock time as session-local.
     Exact UTC values depend on session timezone, so we only verify types and counts.
     """

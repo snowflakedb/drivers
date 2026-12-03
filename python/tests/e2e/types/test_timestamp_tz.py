@@ -282,7 +282,7 @@ class TestTimestampTzTable:
 class TestTimestampTzBinding:
     """Tests for TIMESTAMP_TZ type using parameter binding.
 
-    The driver binds datetimes as TIMESTAMP_NTZ (see PYTHON_TO_SNOWFLAKE_TYPE).
+    The driver binds datetimes as TIMESTAMP_NTZ (see _PYTHON_TO_SNOWFLAKE_TYPE).
     For tz-aware datetimes, the driver converts to UTC and strips tzinfo before
     sending epoch nanoseconds. The ?::TIMESTAMP_TZ cast on the server then
     assigns the session timezone as the offset. Because the offset depends on
