@@ -76,6 +76,7 @@ documentation:
           - "**/*.md"
           - LICENSE
           - .github/CODEOWNERS
+          - .github/CODEOWNERS.public
 
 # Core TLS, CRL, HTTP, result-chunk download, and stage file transfer.
 # Distinct from the catch-all `sf_core` label so the review bot can

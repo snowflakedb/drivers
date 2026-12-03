@@ -421,7 +421,8 @@ jobs:
 
           # no_build_impact is true when every modified file is one that no
           # driver job compiles, packages or tests against:
-          #   - any `**/*.md`, plus `LICENSE` and `.github/CODEOWNERS`
+          #   - any `**/*.md`, plus `LICENSE`, `.github/CODEOWNERS` and
+          #     `.github/CODEOWNERS.public`
           #   - `.ai/`, `.claude/` and `.cursor/` — agent guidance and Arctic
           #     Owl review rules. These are linted by pre-commit and by the
           #     `universal-driver--skills` Buildkite pipeline, both of which
@@ -438,6 +439,7 @@ jobs:
               test("\\.md$")
               or . == "LICENSE"
               or . == ".github/CODEOWNERS"
+              or . == ".github/CODEOWNERS.public"
               or startswith(".ai/")
               or startswith(".claude/")
               or startswith(".cursor/")
