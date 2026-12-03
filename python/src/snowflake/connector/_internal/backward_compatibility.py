@@ -32,11 +32,12 @@ F = TypeVar("F", bound=Callable)
 T = TypeVar("T")
 
 
-# Callers whose module name starts with any of these prefixes are considered
-# internal and will NOT trigger a backward-compatibility warning. This keeps
-# internal uses (e.g. ``self.populate_data(...)`` called from elsewhere in the
-# driver) silent so the dedup slot remains available for the first external use.
-_INTERNAL_CALLER_PREFIX = "snowflake.connector"
+# Callers whose module name starts with this prefix are considered internal and
+# will NOT trigger a backward-compatibility warning. This covers the driver
+# itself and first-party Snowflake packages built on it (Snowpark, Snowflake
+# CLI), whose users cannot act on a warning about how those packages call the
+# driver. It also keeps the dedup slot available for the first customer use.
+_INTERNAL_CALLER_PREFIX = "snowflake."
 
 # (module, qualname) pairs that have already emitted a deprecation warning.
 # Used to enforce once-per-process dedup across both the ``__getattr__`` and
@@ -163,14 +164,14 @@ def _wrap_fn_with_warning(obj: F, *, recommendation: str | None = None) -> F:
 
 def _is_caller_external() -> bool:
     """Return ``True`` when the frame that invoked our direct caller is NOT
-    part of the ``snowflake.connector`` package tree.
+    part of the ``snowflake.*`` namespace.
 
     Used from both the call-time wrapper (:func:`_wrap_fn_with_warning`) and
     the PEP 562 ``__getattr__`` installed by
     :func:`install_backward_compatibility_getattr` to suppress warnings for
-    accesses originating inside ``snowflake.connector.*`` — driver-internal
-    use must never consume the once-per-process dedup slot before a customer
-    does. Both call sites sit exactly one Python frame below the caller we
+    accesses originating inside ``snowflake.*`` — driver-internal and
+    first-party use must never consume the once-per-process dedup slot before
+    a customer does. Both call sites sit exactly one Python frame below the caller we
     care about, which is why the skip count below is fixed at 2.
     """
     try:
@@ -190,7 +191,7 @@ def _module_getattr_with_warning(
     of a stashed backward-compat name and delegates unknown names to any
     pre-existing module ``__getattr__``.
 
-    Internal accesses (from within ``snowflake.connector.*``) bypass the
+    Internal accesses (from within ``snowflake.*``) bypass the
     warning via :func:`_is_caller_external` — the value is still returned so
     nothing breaks if a driver module does end up importing one of these
     names, but the one-shot dedup slot stays available for the first real

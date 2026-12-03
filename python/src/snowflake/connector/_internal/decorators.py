@@ -148,9 +148,9 @@ def backward_compatibility(obj: T | None = None, *, recommendation: str | None =
       (``isinstance``, ``raise``, subclassing); ``recommendation`` is ignored.
 
     * **Function / method** — wrapped so the first *external* call emits a
-      warning. Calls originating from inside ``snowflake.connector.*`` are
-      silent, so the driver's own internal uses don't consume the one-shot
-      warning slot before the customer ever sees it.
+      warning. Calls originating from inside ``snowflake.*`` (the driver and
+      first-party packages such as Snowpark) are silent, so those uses don't
+      consume the one-shot warning slot before the customer ever sees it.
 
     * **Descriptor (``property``, ``staticmethod``, ``classmethod``, …)** —
       registered only; the descriptor is returned unchanged. To warn on
