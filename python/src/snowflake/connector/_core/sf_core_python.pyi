@@ -63,6 +63,22 @@ def connection_set_browser_opener(conn_id: int, conn_magic: int, opener: object)
     """
     ...
 
+def set_token_cache_backend(backend: object | None) -> None:
+    """Send core token cache reads, writes, and removals to `backend`, or back to
+    the core's own cache when `backend` is `None`.
+
+    `backend` provides `read(key) -> str | None`, `write(key, token)`, and
+    `remove(key)`. Each call runs on its own thread and counts as failed after
+    30 seconds. At most 32 calls run at once; further calls fail without
+    running. Raises `RuntimeError` when `init` has not been called.
+    """
+    ...
+
+def token_cache_service_name() -> str:
+    """Returns the service name the core stores cached tokens under.
+    """
+    ...
+
 def perf_enabled() -> bool:
     """Returns True if perf_timing feature is compiled in.
     """

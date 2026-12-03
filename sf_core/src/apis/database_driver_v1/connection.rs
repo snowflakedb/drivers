@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
 use super::async_query_registry::AsyncQueryRegistry;
 use super::error::*;
-use super::global_state::DatabaseDriverV1;
+use super::global_state::{DatabaseDriverV1, login_token_cache};
 use super::heartbeat::{HeartbeatHandle, compute_heartbeat_interval, spawn_heartbeat_task};
 use super::query_submit::{
     AbortReport, query_context, run_reporting_abort, submit_query, update_caches,
@@ -640,7 +640,11 @@ impl DatabaseDriverV1 {
                 );
 
                 let token_cache = if token_caching_requested || oauth_caching_requested {
-                    Some(self.token_cache().context(TokenCacheInitializationSnafu)?)
+                    login_token_cache(
+                        self.token_cache(),
+                        self.wrapper_presets.log_in_without_unavailable_token_cache,
+                    )
+                    .context(TokenCacheInitializationSnafu)?
                 } else {
                     None
                 };

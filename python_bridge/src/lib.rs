@@ -1,8 +1,10 @@
 #[cfg(feature = "native-arrow")]
 mod arrow;
 mod runtime;
+mod token_cache;
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, OnceLock};
 
 use futures::FutureExt;
@@ -18,7 +20,12 @@ use sf_core::logging::{CallbackLayer, LogManager, LoggingConfig, NormalizedEvent
 use sf_core::perf_timing;
 use sf_core::protobuf::apis::RustTransport;
 use sf_core::telemetry::snowflake_exporter::SessionRegistry;
+use sf_core::token_cache::{BackendTokenCache, TokenCache};
 use tracing::instrument::WithSubscriber;
+
+use crate::token_cache::{
+    BACKEND_CALL_TIMEOUT, CallLimits, MAX_BACKEND_CALLS_IN_FLIGHT, PyBackend,
+};
 
 #[cfg(feature = "native-arrow")]
 use crate::arrow::{ArrowStreamIterator, ArrowStreamTableIterator, AsyncArrowStreamIterator};
@@ -40,6 +47,7 @@ fn bridge_log_guard() -> Option<tracing::dispatcher::DefaultGuard> {
 pub(crate) struct Bridge {
     pub(crate) transport: RustTransport,
     pub(crate) dispatch: tracing::dispatcher::Dispatch,
+    token_cache_calls_in_flight: Arc<AtomicUsize>,
 }
 
 impl Bridge {
@@ -57,6 +65,7 @@ impl Bridge {
         Self {
             transport: RustTransport::new_with(providers),
             dispatch,
+            token_cache_calls_in_flight: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -300,6 +309,43 @@ fn connection_set_browser_opener(
     }))
 }
 
+/// Send core token cache reads, writes, and removals to `backend`, or back to
+/// the core's own cache when `backend` is `None`.
+///
+/// `backend` provides `read(key) -> str | None`, `write(key, token)`, and
+/// `remove(key)`. Each call runs on its own thread and counts as failed after
+/// 30 seconds. At most 32 calls run at once; further calls fail without
+/// running. Raises `RuntimeError` when `init` has not been called.
+#[pyfunction]
+#[pyo3(signature = (backend=None))]
+fn set_token_cache_backend(backend: Option<Bound<'_, PyAny>>) -> PyResult<()> {
+    let bridge = BRIDGE.get().ok_or_else(|| {
+        pyo3::exceptions::PyRuntimeError::new_err("sf_core_python.init has not been called")
+    })?;
+    let cache = backend.map(|backend| {
+        let limits = CallLimits {
+            timeout: BACKEND_CALL_TIMEOUT,
+            max_in_flight: MAX_BACKEND_CALLS_IN_FLIGHT,
+            in_flight: Arc::clone(&bridge.token_cache_calls_in_flight),
+        };
+        Arc::new(BackendTokenCache::new(
+            PyBackend::new(backend.unbind(), limits),
+            bridge.dispatch.clone(),
+        )) as Arc<dyn TokenCache>
+    });
+    bridge
+        .transport
+        .database_driver()
+        .set_token_cache_override(cache);
+    Ok(())
+}
+
+/// Returns the service name the core stores cached tokens under.
+#[pyfunction]
+fn token_cache_service_name() -> &'static str {
+    sf_core::token_cache::KEYRING_SERVICE_NAME
+}
+
 /// Returns True if perf_timing feature is compiled in.
 #[pyfunction]
 fn perf_enabled() -> bool {
@@ -416,6 +462,8 @@ fn sf_core_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(split_sql_script, m)?)?;
     m.add_function(wrap_pyfunction!(config_get_paths, m)?)?;
     m.add_function(wrap_pyfunction!(config_load_all_sections, m)?)?;
+    m.add_function(wrap_pyfunction!(set_token_cache_backend, m)?)?;
+    m.add_function(wrap_pyfunction!(token_cache_service_name, m)?)?;
     #[cfg(feature = "native-arrow")]
     m.add_class::<ArrowStreamIterator>()?;
     #[cfg(feature = "native-arrow")]

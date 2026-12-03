@@ -10,7 +10,7 @@ use super::{
     TokenRetrievalSnafu, TokenStorageSnafu, build_cache_key, validate_key_components,
 };
 
-const KEYRING_SERVICE_NAME: &str = "snowflake_credential_cache";
+pub const KEYRING_SERVICE_NAME: &str = "snowflake_credential_cache";
 
 fn stores_as_utf8_blob(token_value: &str) -> bool {
     !token_value.is_empty() && token_value.is_ascii()
