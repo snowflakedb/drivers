@@ -407,5 +407,34 @@ class ValidatePrLinksTests(unittest.TestCase):
         self.assertEqual((code, stderr.getvalue()), (2, "--pr-number must be a number, got 'abc'\n"))
 
 
+class ValidateNewVersionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load()
+
+    def _validate(self, *entries) -> list[str]:
+        diff = [self.mod.DiffEntry(*entry) for entry in entries]
+        return self.mod._validate_new_version("python", "5.3.0", diff)
+
+    def test_moved_and_added_fragments_pass(self) -> None:
+        self.assertEqual(
+            self._validate(
+                ("R100", "python/changelog/5.3.0/moved.md", "python/changelog/unreleased/moved.md"),
+                ("A", "python/changelog/5.3.0/added.md", None),
+                ("A", "python/changelog/5.3.0/.release", None),
+            ),
+            [],
+        )
+
+    def test_edited_or_renamed_fragments_are_errors(self) -> None:
+        errors = self._validate(
+            ("R90", "python/changelog/5.3.0/edited.md", "python/changelog/unreleased/edited.md"),
+            ("R100", "python/changelog/5.3.0/other.md", "python/changelog/unreleased/different.md"),
+            ("M", "python/changelog/5.3.0/modified.md", None),
+        )
+
+        self.assertEqual(len(errors), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

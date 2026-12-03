@@ -99,6 +99,8 @@ For a release such as ODBC `v4.2.0`:
 
    Move individual files instead when some notes belong to a later release.
 
+   A new release folder may also hold fragments added directly, for example `sf_core` notes that the driver ships. The checker accepts added files there and rejects edited or renamed ones.
+
 3. Optionally add `odbc/changelog/v4.2.0/.release`:
 
    ```yaml

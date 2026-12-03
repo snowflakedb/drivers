@@ -1091,13 +1091,13 @@ def _validate_new_version(
     for entry in entries:
         filename = entry.path.split("/")[-1]
         unreleased = f"{component}/changelog/unreleased/{filename}"
-        if filename == ".release" and entry.status == "A" and entry.old_path is None:
+        if entry.status == "A" and entry.old_path is None:
             continue
         if entry.status == "R100" and entry.old_path == unreleased:
             continue
         errors.append(
-            f"{entry.path}: a new release folder is created by moving fragment files "
-            f"unchanged from {component}/changelog/unreleased/."
+            f"{entry.path}: a new release folder holds fragment files that are added "
+            f"or moved unchanged from {component}/changelog/unreleased/."
         )
     return errors
 
