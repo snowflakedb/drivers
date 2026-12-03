@@ -14,7 +14,12 @@ name: Route
 #     `ci:buildkite` (fork PRs ignore the label: always legacy) or the event is
 #     an irrelevant label event. `labeled`/`unlabeled` count only on open PRs,
 #     for removing `ci:buildkite` (legacy re-runs without a push) or a label in
-#     `own_labels` (comma list, entries trimmed).
+#     `own_labels` (comma list, entries trimmed). With
+#     `rerun_on_label_events`, every label event on an open legacy PR gives
+#     run='true': GitHub counts only a workflow's newest run toward required
+#     checks, so a run that did no work would hide the result of the one that
+#     did. Callers that post required checks set it; it exists only while the
+#     legacy and Buildkite routes coexist (SNOW-4596844).
 #   workflow_dispatch with buildkite_job_id: route=buildkite, labels = live
 #     labels. run='true' only if the live PR is open, same-repo, still labelled
 #     and GITHUB_SHA equals expected_sha; otherwise the job writes run='false'
@@ -42,6 +47,10 @@ on:
         description: "Comma list of labels whose (un)labeling the caller already reacts to"
         type: string
         default: ''
+      rerun_on_label_events:
+        description: "Run the work on every label event of an open legacy PR, not only own_labels"
+        type: boolean
+        default: false
     outputs:
       run:
         value: ${{ jobs.route.outputs.run }}
@@ -66,6 +75,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OWN_LABELS: ${{ inputs.own_labels }}
+          RERUN_ON_LABEL_EVENTS: ${{ inputs.rerun_on_label_events }}
         run: |
           set -euo pipefail
           ROUTE_LABEL=ci:buildkite
@@ -163,6 +173,8 @@ jobs:
                 # Label cleanup on closed/merged PRs must not start CI.
                 echo "Label event '$action $changed' on a closed PR"
                 run=false
+              elif [[ "$RERUN_ON_LABEL_EVENTS" == true && "$run" == true ]]; then
+                echo "Label event '$action $changed': this run reports the required checks again"
               elif ! is_own_label "$changed" \
                   && ! [[ "$fork" == false && "$action" == unlabeled && "$changed" == "$ROUTE_LABEL" ]]; then
                 echo "Label event '$action $changed' does not change this workflow"

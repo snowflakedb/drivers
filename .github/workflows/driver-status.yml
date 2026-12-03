@@ -81,23 +81,21 @@ concurrency:
   # lands in the caller's group is treated as a deadlock and fails instantly.
   # Group by PR number for PRs; fall back to the run ID everywhere else so
   # back-to-back main pushes and nightly runs never share a group.
-  # A label event that does no work gets its own group: a newly queued run
-  # replaces the group's pending run even without cancel-in-progress (C3a).
-  # `ci:buildkite` (added or removed) does work only on a same-repo PR on the
-  # private repo; on a fork or the public mirror route ignores it.
+  # On the public mirror a label event other than a scope-up does no work
+  # (route ignores it), so it gets its own group: a newly queued run replaces
+  # the group's pending run even without cancel-in-progress (C3a).
+  # Everywhere else every label event runs the work like a push (route's
+  # rerun_on_label_events), so it shares the PR group.
   # Dispatches (Buildkite included) have no pull_request payload, so they
   # always get the unique run-ID group.
-  group: driver-ci-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && !contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name) && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) && format('-noop-{0}', github.run_id) || '' }}
-  # Cancel only in-flight PR runs (new commit, a scope-up label added or
-  # removed, or `ci:buildkite` added or removed: the PR changed route, and a
-  # legacy run must not keep running beside Buildkite). `ci:buildkite`
-  # (added or removed) cancels only a same-repo PR on the private repo: fork
-  # and mirror PRs never route to Buildkite, so their legacy run must finish
-  # (C1a, C3a). Push to
-  # main/release, merge_group, schedule, and dispatch (Buildkite included)
-  # must never cancel a sibling run — even if the group key is later changed
-  # back to github.ref.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name) || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) }}
+  group: driver-ci-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && github.repository_owner == 'snowflakedb' && !contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name)) && format('-noop-{0}', github.run_id) || '' }}
+  # Cancel only in-flight PR runs: a new commit, a label added or removed
+  # (the newest run carries the required check, and `ci:buildkite` must not
+  # leave a legacy run beside Buildkite), except a mirror label event that
+  # does no work. Push to main/release, merge_group, schedule, and dispatch
+  # (Buildkite included) must never cancel a sibling run — even if the group
+  # key is later changed back to github.ref.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && github.repository_owner == 'snowflakedb' && !contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name)) }}
 
 jobs:
   # Legacy vs Buildkite route for this run (see _route.yml). Skipped for
@@ -109,13 +107,12 @@ jobs:
     uses: ./.github/workflows/_route.yml
     with:
       own_labels: ci:scope-merge-queue,ci:scope-merge,ci:scope-nightly,run_long_running_tests
+      rerun_on_label_events: true
 
   # Same gate the driver workflows used to own: skip the public mirror except
-  # dispatch / release/*, and ignore PR label events that are not a scope-up
-  # (or ODBC's on-demand long-running lane), or the removal of `ci:buildkite`.
-  # A skipped gate skips detect-changes, plan, and every driver call, so the
-  # matrix does not re-run for auto-labeler noise. `route` drops the same
-  # label events; the check stays so this gate keeps its meaning on its own.
+  # dispatch / release/*. A PR label event passes only when `route` says the
+  # run does work (run=='true'); route owns which label events those are.
+  # A skipped gate skips detect-changes, plan, and every driver call.
   scope-label-gate:
     needs: route
     if: >-
@@ -126,8 +123,7 @@ jobs:
            || github.event_name == 'workflow_dispatch'
            || startsWith(github.ref, 'refs/heads/release/'))
           && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action)
-              || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name)
-              || (github.event.action == 'unlabeled' && github.event.label.name == 'ci:buildkite')))
+              || needs.route.outputs.run == 'true'))
     runs-on: ubuntu-slim
     steps:
       - run: 'true'

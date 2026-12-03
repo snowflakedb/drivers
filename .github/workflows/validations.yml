@@ -41,17 +41,14 @@ concurrency:
   # dispatch (Buildkite included), which is unique per run, so queue attempts
   # and dispatches never cancel or displace each other.
   # C3a: GitHub replaces a PENDING run of the same group even without
-  # cancel-in-progress. A label event that does no work (any label other than
-  # ci:buildkite, or ci:buildkite on a fork or on the public mirror, where
-  # route ignores it per C1a) therefore gets a group unique to the run
-  # (-noop-<run_id>) and never cancels.
-  # Cancel only in-flight PR runs: a push, reopening, removing ci:buildkite
-  # (legacy resumes), or adding it (R12: cancels the legacy run Buildkite
-  # replaces); the label cases reach here only for a same-repo PR outside
-  # the public mirror.
-  # merge_group and dispatch never cancel a sibling run.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && (github.event.label.name != 'ci:buildkite' || github.event.pull_request.head.repo.full_name != github.repository || github.repository_owner == 'snowflakedb')) && format('-noop-{0}', github.run_id) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && (github.event.label.name != 'ci:buildkite' || github.event.pull_request.head.repo.full_name != github.repository || github.repository_owner == 'snowflakedb')) }}
+  # cancel-in-progress. On the public mirror a label event does no work
+  # (route ignores it), so it gets a group unique to the run
+  # (-noop-<run_id>) and never cancels. Everywhere else a label event runs
+  # the work like a push (route's rerun_on_label_events), so it cancels the
+  # in-flight PR run and its result is the newest. Push, merge_group and
+  # dispatch never cancel a sibling run.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.repository_owner == 'snowflakedb') && format('-noop-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.repository_owner == 'snowflakedb') }}
 
 jobs:
   # Decides whether this run does the work: a ci:buildkite PR runs on
@@ -64,6 +61,7 @@ jobs:
     uses: ./.github/workflows/_route.yml
     with:
       own_labels: ''
+      rerun_on_label_events: true
 
   # The required check is the test-data-gate job below, so a skipped run
   # here never reads as a green test-data.
