@@ -6,10 +6,6 @@ In-progress notes are files under `changelog/unreleased/`.
 
 ## v4.3.0
 
-Breaking changes:
-
-- Changed `SQLBindCol` and `SQLGetData` with `SQL_C_DEFAULT` on `INTERVAL` result columns to return a `SQL_INTERVAL_STRUCT` instead of the ANSI interval literal string, failing with `22015` when the leading field exceeds the interval leading precision (2 digits by default) and with `HY090` when a nonzero buffer length is smaller than the struct; binding `SQL_C_CHAR` still returns the string. (snowflakedb/drivers#3020)
-
 New features:
 
 - Added support for a leading `~` in `token_file_path`, so a path such as `~/.snowflake/pat.token` is read from the home directory when loading a PAT, OAuth, or OIDC bearer token. (snowflakedb/drivers#3049)
@@ -17,6 +13,7 @@ New features:
 Changes:
 
 - Changed query-result `SQL_DESC_TYPE_NAME` for FILE columns to report `FILE`. `SQLDescribeCol` stays `SQL_VARCHAR`, including when `ODBC_USE_CUSTOM_SQL_DATA_TYPES` is enabled. (snowflakedb/drivers#2833)
+- Changed `SQLBindCol` and `SQLGetData` with `SQL_C_DEFAULT` on `INTERVAL` result columns to return a `SQL_INTERVAL_STRUCT` instead of the ANSI interval literal string, failing with `22015` when the leading field exceeds the interval leading precision (2 digits by default) and with `HY090` when a nonzero buffer length is smaller than the struct; binding `SQL_C_CHAR` still returns the string. (snowflakedb/drivers#3020)
 - Changed the Windows installer to reject a driver name that contains `#`. (snowflakedb/drivers#2963)
 
 Bug fixes:
@@ -27,6 +24,7 @@ Bug fixes:
 - Fixed `SQLGetEnvAttr` and `SQLSetEnvAttr` of an unrecognized environment attribute returning HYC00 instead of HY092. (snowflakedb/drivers#3179)
 - Fixed SQLExecDirect failing with a parameter-binding error for statements that have no parameters when only a deferred length or indicator pointer was set. (snowflakedb/drivers#3045)
 - Fixed SQLExecDirect treating SQL_DESC_OCTET_LENGTH_PTR as a null indicator on non-character parameters. (snowflakedb/drivers#3045)
+- Fixed `SQLProcedureColumns` so a FILE argument reports the session VARCHAR maximum for `COLUMN_SIZE` and `BUFFER_LENGTH`, matching VARIANT, when `DEFAULT_VARCHAR_SIZE` is set. (snowflakedb/drivers#3008)
 - Fixed the Linux RPM and deb packages so removing a package unregisters the driver name recorded at install, including a custom `SF_DRIVER_NAME`, and an upgrade keeps that registration unless `SF_DRIVER_NAME` names a different driver, which replaces the old registration. (snowflakedb/drivers#2964)
 - Fixed the Linux RPM upgrade so the driver and the `snowflake` DSN stay registered, while an upgrade from a driver version released before this fix registers `SF_DRIVER_NAME` or the default `Snowflake ODBC` name and leaves a different custom name from that version registered. (snowflakedb/drivers#2964)
 - Fixed the macOS ODBC driver library so its install name is `/opt/snowflake/snowflakeodbc/lib/libsfodbc.dylib`. (snowflakedb/drivers#3051)
@@ -45,10 +43,6 @@ Bug fixes:
 - Fixed the macOS ODBC installer so the driver-name dialog appears only during an interactive Installer.app install. (snowflakedb/drivers#3048)
 - Fixed `validate_default_parameters=true` not failing login when the specified database, schema, or warehouse does not exist. (snowflakedb/drivers#2974)
 - Fixed Windows wide-string calls being mis-decoded, which failed or crashed the connection, when `sf.odbc.ini` sets `DriverManagerEncoding=UTF-32`; the driver now uses UTF-16 and logs a warning. (snowflakedb/drivers#2961)
-
-Internal changes:
-
-- Changed `SQL_C_DEFAULT` handling to resolve the C type once from a shared SQL-type table before parameter binding and result conversion, replacing the per-converter `SQL_C_DEFAULT` arms. (snowflakedb/drivers#3027)
 
 ## v4.2.0
 
