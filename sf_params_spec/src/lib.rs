@@ -1515,7 +1515,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         )
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
-        .visible_to(visible_to!(NodeJs))
+        .visible_to(visible_to!(NodeJs, Python))
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::OKTA_USERNAME.as_str())
@@ -4842,7 +4842,13 @@ mod tests {
         assert!(
             r.resolve_connection_option_for(Wrapper::NodeJs, "browser_redirect_port")
                 .is_none(),
-            "a NodeJs-only canonical with an excluded canonical name must not resolve"
+            "a canonical with an excluded canonical name for NodeJs must not resolve for NodeJs"
+        );
+        assert_eq!(
+            r.resolve_connection_option_for(Wrapper::Python, "browser_redirect_port")
+                .map(|o| o.def.canonical_name),
+            Some("browser_redirect_port"),
+            "excluding the canonical name for NodeJs leaves it usable from Python"
         );
         for canonical in [
             "jwt_timeout",
