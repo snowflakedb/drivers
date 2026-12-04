@@ -5,8 +5,8 @@ could replace in-process. ``open_external_browser_callback`` is the wrapper's
 replacement for that seam and has no counterpart in the shared
 ``external_browser.feature`` file.
 
-``browser_redirect_port`` sets a fixed local callback port; the shared feature
-file has no scenario for it either.
+``browser_redirect_port`` and ``SF_AUTH_SOCKET_PORT`` set a fixed local
+callback port; the shared feature file has no scenario for them either.
 """
 
 from __future__ import annotations
@@ -101,7 +101,8 @@ def _free_tcp_port() -> int:
 
 @pytest.mark.skip_reference(reason="browser_redirect_port is a universal driver parameter")
 class TestBrowserRedirectPort:
-    def test_should_listen_on_configured_port(self, int_test_connection_factory):
+    @pytest.mark.parametrize("source", ["kwarg", "env_var"])
+    def test_should_listen_on_configured_port(self, int_test_connection_factory, monkeypatch, source):
         # Given Wiremock returns valid ssoUrl and proofKey for authenticator-request
         with WiremockClient().start() as wiremock:
             wiremock.add_mapping("auth/external_browser_authenticator_request.json")
@@ -109,8 +110,13 @@ class TestBrowserRedirectPort:
             # And Login endpoint returns success
             wiremock.add_mapping("auth/login_success_external_browser.json")
 
-            # And a fixed callback port
+            # And a fixed callback port, set by kwarg or by SF_AUTH_SOCKET_PORT
             port = _free_tcp_port()
+            port_params: dict[str, int] = {}
+            if source == "kwarg":
+                port_params["browser_redirect_port"] = port
+            else:
+                monkeypatch.setenv("SF_AUTH_SOCKET_PORT", str(port))
 
             # When Trying to Connect, delivering the token to the fixed port
             def open_external_browser_callback(url: str) -> None:
@@ -124,7 +130,7 @@ class TestBrowserRedirectPort:
                 password=None,
                 server_url=wiremock.http_url(),
                 open_external_browser_callback=open_external_browser_callback,
-                browser_redirect_port=port,
+                **port_params,
             )
             connection.close()
 
@@ -135,3 +141,44 @@ class TestBrowserRedirectPort:
             # And Login request carries the token delivered to that port
             login_requests = wiremock.get_requests("/session/v1/login-request.*")
             assert json.loads(login_requests[0]["body"])["data"]["TOKEN"] == "pinned_port_token"
+
+    @pytest.mark.parametrize("value", ["70000", "not-a-port", "9223372036854775808"])
+    def test_should_fail_browser_login_when_env_var_is_invalid(self, int_test_connection_factory, monkeypatch, value):
+        # Given SF_AUTH_SOCKET_PORT is set to a value that is not a valid TCP port
+        monkeypatch.setenv("SF_AUTH_SOCKET_PORT", value)
+
+        with WiremockClient().start() as wiremock:
+            wiremock.add_mapping("auth/external_browser_authenticator_request.json")
+            opened: list[str] = []
+
+            # When Trying to Connect with EXTERNALBROWSER
+            with pytest.raises(Error) as exc_info:
+                int_test_connection_factory(
+                    authenticator="EXTERNALBROWSER",
+                    private_key_file=None,
+                    password=None,
+                    server_url=wiremock.http_url(),
+                    open_external_browser_callback=opened.append,
+                )
+
+            # Then the connection fails naming the setting and the value, before any browser opens
+            assert "browser_redirect_port" in str(exc_info.value)
+            assert value in str(exc_info.value)
+            assert opened == []
+
+    @pytest.mark.parametrize("value", ["70000", "not-a-port", "9223372036854775808"])
+    def test_should_ignore_env_var_for_other_authenticators(self, int_test_connection_factory, monkeypatch, value):
+        # Given SF_AUTH_SOCKET_PORT is set to a value that is not a valid TCP port
+        monkeypatch.setenv("SF_AUTH_SOCKET_PORT", value)
+
+        # And Wiremock accepts a key-pair login
+        with WiremockClient().start() as wiremock:
+            wiremock.add_mapping("auth/login_success_jwt.json")
+
+            # When Connecting with key-pair authentication
+            connection = int_test_connection_factory(server_url=wiremock.http_url())
+            connection.close()
+
+            # Then the login succeeds without touching the browser callback port
+            login_requests = wiremock.get_requests("/session/v1/login-request.*")
+            assert json.loads(login_requests[0]["body"])["data"]["AUTHENTICATOR"] == "SNOWFLAKE_JWT"

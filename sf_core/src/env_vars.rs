@@ -22,6 +22,11 @@ pub const SNOWFLAKE_HOST: &str = "SNOWFLAKE_HOST";
 pub const SNOWFLAKE_DATABASE: &str = "SNOWFLAKE_DATABASE";
 pub const SNOWFLAKE_SCHEMA: &str = "SNOWFLAKE_SCHEMA";
 
+/// Local port for the EXTERNALBROWSER login callback. Read by the Python
+/// wrapper only, as `browser_redirect_port` below connection profiles and
+/// explicit settings.
+pub const SF_AUTH_SOCKET_PORT: &str = "SF_AUTH_SOCKET_PORT";
+
 /// Suppress the permissions warning when reading config files with loose
 /// filesystem permissions. Useful in CI environments.
 pub const SF_SKIP_WARNING_FOR_READ_PERMISSIONS_ON_CONFIG_FILE: &str =
