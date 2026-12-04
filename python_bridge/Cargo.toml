@@ -24,12 +24,13 @@ sf_core = { path = "../sf_core" }
 proto_utils = { path = "../proto_utils" }
 pyo3 = { version = "0.29.0" }
 pyo3-async-runtimes = { version = "0.29", features = ["tokio-runtime"] }
-tokio = { version = "1.50.0", features = ["rt-multi-thread"] }
+tokio = { version = "1.50.0", features = ["rt-multi-thread", "time"] }
 tokio-util = "0.7"
 futures = "0.3"
 tracing = "0.1.41"
 
 [dev-dependencies]
+tokio = { version = "1.50.0", features = ["test-util"] }
 # `native-arrow` is a default feature. `--no-default-features` drops it.
 pyo3 = { version = "0.29.0", features = ["auto-initialize"] }
 arrow = { version = ">=54.0.0, <59", features = ["ffi"] }

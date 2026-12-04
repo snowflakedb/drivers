@@ -34,16 +34,26 @@ def call_proto(api: str, method: str, request: bytes) -> tuple[int, bytes]:
     - `2` — transport error (including panics / missing init caught at this boundary)
 
     Raises `ProgrammingError` in a process forked after the core was first used.
+
+    Raises the exception of a Python signal handler that runs during the call
+    (`KeyboardInterrupt`, or whatever a `SIGALRM` handler raises). The operation
+    is cancelled first, which aborts a submitted query server-side, and the call
+    waits up to 10 seconds for that cleanup. A second exception or the end of
+    that wait abandons the call, which keeps running detached; operations that
+    do not observe cancellation are abandoned this way. The exception is raised
+    even when the operation completed during the wait, so the caller cannot tell
+    whether a state-changing call took effect.
     """
     ...
 
 async def call_proto_async(api: str, method: str, request: bytes) -> object:
     """Async proto API call. Returns a Python awaitable → `(status_code, response)`.
 
-    Same contract as [`call_proto`]: always returns `(u32, bytes)`, never raises
-    for protocol-level failures. Raises `ProgrammingError` in a process forked
-    after the core was first used, and `RuntimeError` when the tokio runtime
-    could not be built.
+    Same status-code contract as [`call_proto`]: protocol-level failures return
+    `(u32, bytes)`. Raises `ProgrammingError` in a process forked after the core
+    was first used, and `RuntimeError` when the tokio runtime could not be
+    built. Signal handlers are Python's event loop's concern, so no signal
+    exception is raised from here.
 
     Python cancel drops the awaitable which fires the CancellationToken.
     """
