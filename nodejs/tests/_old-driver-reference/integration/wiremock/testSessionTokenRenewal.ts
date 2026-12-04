@@ -4,6 +4,7 @@ import { runWireMockAsync, addWireMockMappingsFromFile } from '../../wiremockRun
 import * as testUtil from '../testUtil';
 import { getFreePort } from '../../../lib/util';
 
+// since-snapshot: changed in 0496fa28
 // TODO:
 // Consider dropping this test during UD migration as test/authentication/testSessionTokenRenewal.ts
 // implements the same logic using a real backend.
@@ -17,8 +18,6 @@ describe('Session token renewal', function () {
     connectionConfig = {
       account: 'test-account',
       accessUrl: `http://127.0.0.1:${port}`,
-      proxyHost: '127.0.0.1',
-      proxyPort: 8080,
     };
     await addWireMockMappingsFromFile(wiremock, 'wiremock/mappings/login_request_ok.json');
     await addWireMockMappingsFromFile(wiremock, 'wiremock/mappings/session_token_renewal.json');

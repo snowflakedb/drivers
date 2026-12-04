@@ -122,6 +122,19 @@ const connectionOptionsKeyPairPath = {
   authenticator: 'SNOWFLAKE_JWT',
 };
 
+// since-snapshot: added in d603662c
+const connectionOptionsKeyPairEncrypted = {
+  accessUrl: 'http://fakeaccount.snowflakecomputing.com',
+  username: 'fakeusername',
+  account: 'fakeaccount',
+  getPrivateKey: () => 'fakeprivatekey',
+  getPrivateKeyPath: () => '',
+  getPrivateKeyPass: () => 'fakeprivatekeypass',
+  getAuthenticator: () => 'SNOWFLAKE_JWT',
+  getServiceName: () => '',
+  authenticator: 'SNOWFLAKE_JWT',
+};
+
 const connectionOptionsOauth = {
   accessUrl: 'http://fakeaccount.snowflakecomputing.com',
   username: 'fakeusername',
@@ -147,6 +160,7 @@ const connectionOptionsOkta = {
   getDisableSamlURLCheck: () => false,
 };
 
+// since-snapshot: changed in d603662c
 exports.connectionOptions = {
   default: connectionOptions,
   deserialize: connectionOptionsDeserialize,
@@ -160,6 +174,7 @@ exports.connectionOptions = {
   authExternalBrowser: connectionOptionsExternalBrowser,
   authKeyPair: connectionOptionsKeyPair,
   authKeyPairPath: connectionOptionsKeyPairPath,
+  authKeyPairEncrypted: connectionOptionsKeyPairEncrypted,
   authOauth: connectionOptionsOauth,
   authOkta: connectionOptionsOkta,
   authIdToken: connectionOptionsidToken,

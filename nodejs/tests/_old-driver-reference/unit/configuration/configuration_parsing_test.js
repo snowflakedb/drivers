@@ -43,13 +43,13 @@ describe('should parse toml connection configuration', function () {
     assert.strictEqual(configuration['authenticator'], 'oauth');
   });
 
-  it('should throw exception when token file does not exist', async function () {
+  // since-snapshot: added in 1724c1ff
+  it('parses token_file_path', async function () {
     process.env.SNOWFLAKE_DEFAULT_CONNECTION_NAME = 'aws-oauth-file';
-    try {
-      await loadConnectionConfiguration();
-    } catch (error) {
-      assert.match(error.message, /ENOENT: no such file or directory/);
-    }
+    const configuration = await loadConnectionConfiguration();
+    assert.strictEqual(configuration['authenticator'], 'oauth');
+    assert.strictEqual(configuration['tokenFilePath'], '/Users/test/.snowflake/token');
+    assert.strictEqual(configuration['token'], undefined);
   });
 
   it('should throw error toml when file does not exist', function (done) {
@@ -174,6 +174,7 @@ describe('Configuration parsing tests', function () {
       logLevel: Levels.Info.toLowerCase(),
     },
   ].forEach(({ testCaseName, logLevel }) => {
+    // since-snapshot: changed in 1724c1ff
     it('should parse json with log level: ' + testCaseName, async function () {
       // given
       const fileName = 'config.json';
@@ -183,7 +184,7 @@ describe('Configuration parsing tests', function () {
               "common": {
                   "log_level": "${logLevel}",
                   "log_path": "${logPath}"
-              } 
+              }
           }`;
       await writeFile(filePath, fileContent);
 
@@ -206,12 +207,14 @@ describe('Configuration parsing tests', function () {
         }
       }`,
     },
+    // since-snapshot: changed in 1724c1ff
     {
       testCaseName: 'config with empty common',
       fileContent: `{
-        "common": {} 
+        "common": {}
      }`,
     },
+    // since-snapshot: changed in 1724c1ff
     {
       testCaseName: 'config with known values and unknown key',
       fileContent: `{
@@ -219,15 +222,16 @@ describe('Configuration parsing tests', function () {
                 "log_level": "ERROR",
                 "log_path": null,
                 "unknown_key": "unknown_value"
-            } 
+            }
         }`,
     },
+    // since-snapshot: changed in 1724c1ff
     {
       testCaseName: 'config with unknown key',
       fileContent: `{
             "common": {
                 "unknown_key": "unknown_value"
-            } 
+            }
         }`,
     },
   ].forEach(({ testCaseName, fileContent }) => {
@@ -307,35 +311,38 @@ describe('Configuration parsing tests', function () {
   });
 
   [
+    // since-snapshot: changed in 1724c1ff
     {
       testCaseName: 'unknown log level',
       fileContent: `{
             "common": {
                 "log_level": "unknown",
                 "log_path": "/some-path/some-directory"
-            } 
+            }
         }`,
     },
     {
       testCaseName: 'no common in config',
       fileContent: '{}',
     },
+    // since-snapshot: changed in 1724c1ff
     {
       testCaseName: 'log level is not a string',
       fileContent: `{
             "common": {
                 "log_level": 5,
                 "log_path": "/some-path/some-directory"
-            } 
+            }
         }`,
     },
+    // since-snapshot: changed in 1724c1ff
     {
       testCaseName: 'log path is not a string',
       fileContent: `{
             "common": {
                 "log_level": "${Levels.Info}",
                 "log_path": true
-            } 
+            }
         }`,
     },
   ].forEach(({ testCaseName, fileContent }) => {
@@ -358,6 +365,7 @@ describe('Configuration parsing tests', function () {
     });
   });
 
+  // since-snapshot: changed in 1724c1ff
   it('test - when the file has been changed by others', async function () {
     if (isWindows()) {
       return;
@@ -368,7 +376,7 @@ describe('Configuration parsing tests', function () {
       "common": {
           "log_level": "${Levels.Info}",
           "log_path": "/some-path/some-directory"
-      } 
+      }
   }`;
     await writeFile(filePath, fileContent);
     setTimeout(() => {
@@ -388,6 +396,7 @@ describe('Configuration parsing tests', function () {
     }
   });
 
+  // since-snapshot: changed in 1724c1ff
   it('test - when the file permission has been changed by others', async function () {
     if (isWindows()) {
       return;
@@ -398,7 +407,7 @@ describe('Configuration parsing tests', function () {
       "common": {
           "log_level": "${Levels.Info}",
           "log_path": "/some-path/some-directory"
-      } 
+      }
   }`;
     await writeFile(filePath, fileContent);
     setTimeout(() => fs.chmodSync(filePath, 0o777), 2000);
@@ -413,6 +422,7 @@ describe('Configuration parsing tests', function () {
     }
   });
 
+  // since-snapshot: changed in 1724c1ff
   it('test - when the file has been replaced', async function () {
     if (isWindows()) {
       return;
@@ -423,7 +433,7 @@ describe('Configuration parsing tests', function () {
       "common": {
           "log_level": "${Levels.Info}",
           "log_path": "/some-path/some-directory"
-      } 
+      }
   }`;
     await writeFile(filePath, fileContent);
     setTimeout(async () => {

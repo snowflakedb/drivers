@@ -82,7 +82,9 @@ TODO_SCOPE = Scope(
         "tests", "error_trace", "proto_utils", "proto_generator", "odbc_trace_tool",
         "jdbc_bridge",
     ),
-    excluded=(EXCLUDED_DIR, ".ai", ".cursor", ".claude", ".buildkite"),
+    excluded=(
+        EXCLUDED_DIR, ".ai", ".cursor", ".claude", ".buildkite", "nodejs/tests/_old-driver-reference",
+    ),
 )
 MOCK_DOMAIN_SCOPE = Scope(
     folders=(

@@ -216,6 +216,10 @@ exports.snowflakeAuthTestOauthClientSecret = snowflakeAuthTestOauthClientSecret;
 exports.snowflakeAuthTestOauthUrl = snowflakeAuthTestOauthUrl;
 exports.snowflakeAuthTestPrivateKeyPath = snowflakeAuthTestPrivateKeyPath;
 exports.snowflakeAuthTestInvalidPrivateKeyPath = snowflakeAuthTestInvalidPrivateKeyPath;
+// since-snapshot: added in d603662c
+exports.snowflakeAuthTestEncryptedPrivateKeyPath = snowflakeAuthTestEncryptedPrivateKeyPath;
+// since-snapshot: added in d603662c
+exports.snowflakeAuthTestPrivateKeyPassword = snowflakeAuthTestPrivateKeyPassword;
 exports.oauthPATOnWiremock = oauthPATOnWiremock;
 exports.oauthOktaClientCredentials = oauthOktaClientCredentials;
 exports.PATCredentials = PATCredentials;

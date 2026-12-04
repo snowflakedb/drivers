@@ -91,15 +91,19 @@ describe('Snowflake Configure Tests', function () {
           disableOCSPChecks: true,
         },
       },
+      // since-snapshot: changed in 44992254
       {
         name: 'ocspFailOpen false',
         options: {
+          disableOCSPChecks: false,
           ocspFailOpen: false,
         },
       },
+      // since-snapshot: changed in 44992254
       {
         name: 'ocspFailOpen true',
         options: {
+          disableOCSPChecks: false,
           ocspFailOpen: true,
         },
       },

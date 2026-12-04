@@ -117,6 +117,7 @@ class TodoTests(unittest.TestCase):
             _line("dotnet/src/A.cs", "// TODO: x"),
             _line("scripts/a.py", "# TODO: x"),
             _line(".claude/rules/a.md", "TODO: x"),
+            _line("nodejs/tests/_old-driver-reference/a.js", "// TODO: x"),
         ]
         self.assertEqual(self._check(lines), [])
 

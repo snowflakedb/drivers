@@ -143,6 +143,7 @@ function buildRequestToOutputMap(mappings) {
  *
  * @returns {String}
  */
+// since-snapshot: changed in 6378d4c4
 function serializeRequest(request) {
   // create a sorted clone of the request object and stringify the result;
   // stringifying the request object directly won't work because it will produce
@@ -155,7 +156,6 @@ function serializeRequest(request) {
   // wiremock for better matchers
   delete clonedRequest.useSnowflakeRetryMiddleware;
   if (clonedRequest.json && clonedRequest.json.data) {
-    delete clonedRequest.json.data.CLIENT_CAPABILITIES;
     delete clonedRequest.json.data.CLIENT_ENVIRONMENT;
   }
   return JSON.stringify(clonedRequest);

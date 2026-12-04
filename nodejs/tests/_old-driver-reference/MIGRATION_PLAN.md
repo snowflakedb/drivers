@@ -24,13 +24,16 @@ Each test file ends up in one of these buckets:
 
 Deferred work — covered **last**, only once the corresponding feature support lands:
 
-- `auth-workload-identity-e2e.ts` — migrated to
+- [`auth-workload-identity-e2e.ts`](./auth-workload-identity-e2e.ts) — reduced copy. It holds only
+  the tests added after the snapshot (`connects using a custom workloadIdentityHost`, `b3d150df`, and
+  `connects using GetWebIdentityToken`, `a3fe4130`). The other tests were migrated and removed
+  earlier, to
   [`../e2e/authentication/workload-identity.test.ts`](../e2e/authentication/workload-identity.test.ts).
   `connects using transitive impersonation` is `should authenticate with WIF using impersonation`.
   AWS and GCP log in as the impersonated user on both drivers. Azure keeps the old-driver
   rejection, and the new driver logs in as the impersonated user.
   `connects using GetWebIdentityToken` landed in `a3fe4130` (2026-06-24), after this
-  snapshot (`415160294a48087b18b0a70bb09534078fe4afac`, 2026-05-06), so it was not copied.
+  snapshot (`415160294a48087b18b0a70bb09534078fe4afac`, 2026-05-06); it is in the reduced copy.
   It maps to `should authenticate AWS WIF using GetWebIdentityToken when opted in` and
   `should authenticate AWS WIF using GetWebIdentityToken when workload_identity_aws_use_outbound_token is true`.
   Both assume the issuer role and assert `CURRENT_USER()` is `TEST_WIF_E2E_AWS_WITH_ISSUER`.
@@ -38,8 +41,9 @@ Deferred work — covered **last**, only once the corresponding feature support 
 - Everything under [`authentication/`](./authentication/) — migrate **one file at a time**, each
   one only when support for the corresponding auth provider (Key Pair, MFA, OAuth, Okta, PAT,
   session-token renewal) lands in the new driver.
-  - [`authentication/testKeyPair.js`](./authentication/testKeyPair.js) — migrated and deleted.
-    Public JWT/key-pair coverage lives in
+  - [`authentication/testKeyPair.js`](./authentication/testKeyPair.js) — reduced copy. It holds
+    only the tests `d603662c` added or changed after the snapshot; the other tests were migrated
+    and removed earlier. Public JWT/key-pair coverage lives in
     `nodejs/tests/e2e/authentication/private-key-auth.test.ts`.
   - [`authentication/testExternalBrowser.js`](./authentication/testExternalBrowser.js) —
     Honest counterparts in `nodejs/tests/e2e/authentication/external-browser.test.ts`:
@@ -60,8 +64,9 @@ Deferred work — covered **last**, only once the corresponding feature support 
     `should_retry_with_browser_flow_when_cached_id_token_fails`).
   - [`authentication/testMfa.js`](./authentication/testMfa.js) — migrated to
     `nodejs/tests/e2e/authentication/user-password-mfa.test.ts`.
-  - [`authentication/testPAT.js`](./authentication/testPAT.js) — deleted from the snapshot.
-    Coverage is in [`../e2e/authentication/pat.test.ts`](../e2e/authentication/pat.test.ts).
+  - [`authentication/testPAT.js`](./authentication/testPAT.js) — reduced copy. It holds only
+    `Invalid PAT` and `Mismatched username`, which `d603662c` changed after the snapshot; they were
+    migrated and removed earlier in their old shape. Coverage is in [`../e2e/authentication/pat.test.ts`](../e2e/authentication/pat.test.ts).
     `Successful connection` is `should authenticate using PAT as token`.
     `Invalid PAT` is `should fail PAT authentication when invalid token provided`.
     `Mismatched username` is `should fail PAT authentication when the username does not match the token`.
@@ -84,7 +89,8 @@ Deferred work — covered **last**, only once the corresponding feature support 
     `should_reject_a_mismatched_username_for_client_credentials` in `oauth_scenarios.rs`.
     Wiremock mints a token, returns `390309`, the connect fails, and the connection stays down.
   - [`authentication/testOauthSnowflakeAuthorizationCode.js`](./authentication/testOauthSnowflakeAuthorizationCode.js)
-    — deleted from the snapshot. Per test:
+    — reduced copy. It holds only the blocks `d603662c` and `bfd7e610` changed after the snapshot
+    (marked `since-snapshot`); the tests were migrated and removed earlier. Per test:
     - `Successful connection` is `oauth should authenticate using authorization code flow`.
     - `Mismatched Username` is core
       `should_reject_a_mismatched_username_for_authorization_code` in
@@ -273,7 +279,10 @@ sanity-check test that validates CRL works (and ideally one that validates CRL t
 
 Each of these depends on the corresponding auth provider landing in `sf_core` + the new driver:
 
-- `integration/wiremock/testOauthAuthorizationCode.js` — deleted. Per test:
+- [`integration/wiremock/testOauthAuthorizationCode.js`](./integration/wiremock/testOauthAuthorizationCode.js)
+  — reduced copy. It holds only `uses browserResponseRenderer for the OAuth callback response`,
+  added after the snapshot by `80b390fc`; the tests below were migrated and removed earlier. Per
+  test:
   - Successful flow: live `oauth should authenticate using authorization code flow` and core
     `should_login_with_authorization_code_through_injected_opener`.
   - Empty scope: `should_omit_oauth_scope_when_scope_and_role_are_absent` covers a missing role
@@ -303,7 +312,12 @@ Each of these depends on the corresponding auth provider landing in `sf_core` + 
     `AddrInUse`. `should_fail_connect_when_redirect_port_is_occupied` holds that port as
     `oauth_redirect_uri`, checks the opener was not called, and checks the connect string
     `Failed to login: OAuth flow failed: Failed to bind loopback listener for OAuth redirect`.
-- `integration/wiremock/testOauthRefreshToken.js` — deleted. Per test:
+- [`integration/wiremock/testOauthRefreshToken.js`](./integration/wiremock/testOauthRefreshToken.js)
+  — reduced copy. It holds only the tests added after the snapshot by `7be3762a` and `19ac15d5`
+  (and the shared `before` that builds the cache keys). The describe is marked `changed in
+  bfd7e610` because that commit changed the cache keys in the shared `before` (BD#93); unlike the
+  five describes listed under `bfd7e610` below, its other tests are not restored. The tests listed
+  below were migrated and removed earlier. Per migrated test:
   - Expired access token followed by the browser:
     `should_evict_cached_access_token_and_open_browser_on_390318_without_refresh_token`.
   - Save tokens after the browser login: `full_interactive_flow_drives_loopback_directly`
@@ -337,8 +351,10 @@ Each of these depends on the corresponding auth provider landing in `sf_core` + 
   `PAT as password` is `should send a password-only PAT as TOKEN` in
   [`../e2e/login-request-body.test.ts`](../e2e/login-request-body.test.ts), which checks the
   login body has `TOKEN` from `password` and `AUTHENTICATOR` `PROGRAMMATIC_ACCESS_TOKEN`.
-- `integration/wiremock/testExternalBrowserSsoUrlError.ts` — runnable case replaced by the
-  comment in that file pointing at `nodejs/tests/e2e/authentication/external-browser.test.ts`
+- `integration/wiremock/testExternalBrowserSsoUrlError.ts` — deleted from this folder: the old
+  driver removed it in `80b390fc` and its case now lives in `integration/wiremock/testExternalBrowser.ts`.
+  The runnable case was already replaced by
+  `nodejs/tests/e2e/authentication/external-browser.test.ts`
   (`should fail when authenticator-request reports SSO URL generation failure`).
 - `integration/wiremock/testExternalBrowser.ts` — TODO: migrate `successfully logs in with custom
   browserResponseRenderer` when `browserResponseRenderer` is implemented. The same test also
@@ -438,7 +454,9 @@ called out explicitly.
     no case here migrates as written.
   - `missing password`, `undefined password` and `null password` stay for the same reason.
     `user-password.test.ts` connects with each of them and asserts the BD#101 error.
-- `unit/connection/normalize_connection_options_test.ts` — migrated and deleted. Its cases live in
+- [`unit/connection/normalize_connection_options_test.ts`](./unit/connection/normalize_connection_options_test.ts)
+  — reduced copy. It holds only `handles single-word and multi-word keys`, which `c5286305` changed
+  after the snapshot; the other cases were migrated and removed earlier. Its cases live in
   `nodejs/tests/unit/normalize-connection-options.test.ts`, with
   `nodejs/tests/e2e/normalize-connection-options.test.ts` connecting through the normalized options.
   - `private_key_file` → `privateKeyPath` (and camel / `private_key_pass`) mapping is covered by
@@ -522,7 +540,46 @@ called out explicitly.
   unrecognized authenticator falls back to `AuthDefault`.
 - `unit/authentication/custom_credential_manager_test.js` — migrated to
   `nodejs/tests/{unit/global-config,e2e/authentication/custom-credential-manager}.test.ts` and
-  deleted.
+  deleted. Restored in full on 2026-12-03 because `bfd7e610` changed it (cache key builder only).
+  No UD port: UD keys differ on purpose (BD#93). TBD: confirm the UD replacement covers the same
+  flow with UD keys; remove this file after that.
+- **Restored in full on 2026-12-03 for the CoCo comparison** (the old commits since the snapshot
+  changed these; before, the snapshot held only the delta or nothing). Each is removed by the PR
+  that replaces its tests:
+  - [`unit/authentication/auth_workload_identity/test_utils.ts`](./unit/authentication/auth_workload_identity/test_utils.ts)
+    (new in the snapshot; `c5286305`, `a3fe4130`, `cdfb5b34`): the helper behind
+    `assertAwsAttestationToken`. Its checks (POST, signed header key order,
+    `x-snowflake-audience`, host with port) are the list for the open gap noted on the
+    `workloadIdentityHost` test (#3848).
+  - [`unit/authentication/auth_workload_identity/attestation_aws_test.ts`](./unit/authentication/auth_workload_identity/attestation_aws_test.ts)
+    and `auth_workload_identity_test.ts`: whole files. Replacement PRs: #3848 (STS host), #3849
+    (allowlist on `accessUrl`), #3850 (outbound token). Not yet removed or compared test by test.
+  - [`integration/testPutGet.js`](./integration/testPutGet.js): the `PUT GET test with
+    different size` describe is complete (adds `zero byte file`, converted to async in
+    `0b310dd2`). Replacement PR: #3844 (multipart). The rest of the file stays reduced.
+- **Edited blocks added on 2026-12-03** (marked `since-snapshot`):
+  - `bfd7e610` (token cache key v2): the `buildCacheKey` import and the whole describe whose setup
+    it changed, with every `it` in it as in the old driver at `b680f1b9`:
+    `ID Token authentication tests` in `authentication/testExternalBrowser.js`,
+    `Oauth Okta Authorization - token cache` in `testOauthOktaAuthorizationCode.js`,
+    `Oauth Snowflake Authorization - token cache` in `testOauthSnowflakeAuthorizationCode.js`,
+    `Oauth Snowflake Wildcards - token cache` in `testOauthSnowflakeWildcardsAuthorizationCode.js`,
+    and `Connection - MFA authenticator` in `integration/testManualConnection.js`. The `it`s were
+    not changed by `bfd7e610`; they are here because a describe is the unit `bfd7e610` changed.
+    Removed by branch `fpawlowski/SNOW-4271163-coco-ft-token-cache-key-retire`.
+  - `d603662c` (error message as regex): the `Mismatched Username` blocks in
+    `testExternalBrowser.js` and the three `testOauth*AuthorizationCode.js` files, the
+    `Mismatched username` block in `testOauthOktaClientCredentials.js`, and the `Invalid PAT` and
+    `Mismatched username` blocks in `testPAT.js` were already here. Removed and mapped by branch
+    `fpawlowski/SNOW-4271163-coco-ft-auth-message-regex`.
+  - `f96cd151` (renamed only, `test - ` prefix dropped) in
+    [`unit/secret_detector_test.js`](./unit/secret_detector_test.js): `mask token`, `false positive`,
+    `password`, `token password`, `passcode masking`, `url token masking`, and the `${name}` cases of
+    `oauthClientId masking`, `oauthClientSecret masking` and `clientSecret masking`. They stay until
+    the UD masking gap is ported; no PR yet.
+  - Not added: `test/wiremockRunner.js`, an old-driver test helper (WireMock startup), changed only by
+    `0b49b58b` and `d65441be`. It was in the original snapshot (`a68f40da5`, #1106) and #1318
+    (`1c11cb5ed`) removed it as a helper; it stays removed.
 - [`unit/authentication/`](./unit/authentication/) — defer until after the beta release and
   revisit when implementing each auth provider, the same way the integration `authentication/`
   folder is handled.
