@@ -47,7 +47,10 @@ await fs.writeFile(
   `${JSON.stringify(publishPackage, null, 2)}\n`,
 );
 
-// 4. Log the build output
+// 4. Copy the README so npm shows it on the package page.
+await fs.copyFile(path.join(ROOT_DIR, 'README.md'), path.join(BUILD_SDK_PACKAGE_DIR, 'README.md'));
+
+// 5. Log the build output
 console.log(`build -> _build/${NODE_SDK_PACKAGE.name}/`);
 for (const file of await fs.readdir(BUILD_SDK_PACKAGE_DIR)) {
   console.log(`  ${file}`);
