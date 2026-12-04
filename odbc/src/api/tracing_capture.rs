@@ -2,7 +2,13 @@ use std::sync::{Arc, Mutex};
 
 use tracing::Subscriber;
 use tracing_subscriber::Layer;
-use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::layer::{Context, Layered, SubscriberExt};
+
+pub(crate) fn is_capturing() -> bool {
+    tracing::dispatcher::get_default(|d| {
+        d.is::<Layered<CaptureLayer, tracing_subscriber::Registry>>()
+    })
+}
 
 #[derive(Clone)]
 pub(crate) struct CaptureLayer {

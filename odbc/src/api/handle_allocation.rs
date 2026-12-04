@@ -1102,8 +1102,8 @@ mod tests {
         );
     }
 
-    /// Slot indexes collide across registries (all start at 1); tagged kinds
-    /// must make cross-type free/disconnect fail before touching the peer.
+    /// Slot indexes collide across registries; tagged kinds must make
+    /// cross-type free/disconnect fail before touching the peer.
     #[test]
     fn mismatched_handle_kinds_return_invalid_handle() {
         with_env(|env_handle, env_id| {
@@ -1111,23 +1111,30 @@ mod tests {
             mark_dbc_connected(dbc_handle);
             let stmt_handle = alloc_statement(dbc_handle).expect("alloc_statement");
 
-            assert_eq!(HandleId::from(env_handle).slot(), 1);
-            assert_eq!(HandleId::from(dbc_handle).slot(), 1);
-            assert_eq!(HandleId::from(stmt_handle).slot(), 1);
+            let env_slot = HandleId::from(env_handle).slot();
+            let dbc_slot = HandleId::from(dbc_handle).slot();
+            let stmt_slot = HandleId::from(stmt_handle).slot();
 
-            assert_invalid_handle(free_connection(stmt_handle));
-            assert_invalid_handle(free_statement(dbc_handle));
-            assert_invalid_handle(free_environment(dbc_handle));
-            assert_invalid_handle(free_environment(stmt_handle));
+            let as_handle = |kind, slot| -> sql::Handle { HandleId::new(kind, slot).into() };
+
+            assert_invalid_handle(free_connection(as_handle(HandleKind::Stmt, dbc_slot)));
+            assert_invalid_handle(free_statement(as_handle(HandleKind::Dbc, stmt_slot)));
+            assert_invalid_handle(free_environment(as_handle(HandleKind::Dbc, env_slot)));
+            assert_invalid_handle(free_environment(as_handle(HandleKind::Stmt, env_slot)));
             assert_invalid_handle(crate::api::connection::disconnect(
-                env_handle,
+                as_handle(HandleKind::Env, dbc_slot),
                 &mut Vec::new(),
             ));
-            assert_invalid_handle(sql_free_handle(sql::HandleType::Stmt, dbc_handle));
-            assert_invalid_handle(sql_free_handle(sql::HandleType::Dbc, stmt_handle));
-            assert_invalid_handle(alloc_statement(env_handle));
+            assert_invalid_handle(sql_free_handle(
+                sql::HandleType::Stmt,
+                as_handle(HandleKind::Dbc, stmt_slot),
+            ));
+            assert_invalid_handle(sql_free_handle(
+                sql::HandleType::Dbc,
+                as_handle(HandleKind::Stmt, dbc_slot),
+            ));
+            assert_invalid_handle(alloc_statement(as_handle(HandleKind::Env, dbc_slot)));
 
-            // Peers still usable after rejected cross-type calls.
             free_statement(stmt_handle).expect("free_statement");
             mark_dbc_disconnected(dbc_handle);
             free_connection(dbc_handle).expect("free_connection");
