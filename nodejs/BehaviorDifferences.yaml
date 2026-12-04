@@ -4365,3 +4365,65 @@ behavior_differences:
       RequestFailedError (BD#46): it can contain secrets, and errors are often logged as a
       whole. The new driver has no UnexpectedContentError; a 2xx response it can't read is
       BD#183.
+
+  190:
+    name: 'ADVISORY certRevocationCheckMode fails the connection when the CRL check cannot finish'
+    status: fixed
+    type: bug
+    reviewed: true
+    is_breaking_change: true
+    impact: medium
+    old_driver_behavior: |
+      With certRevocationCheckMode ADVISORY, only a revoked certificate fails the connection.
+      Any other CRL problem logs the WARN "Failed to check CRL revocation, but
+      checkMode=ADVISORY. Allowing connection. Error: <error>" and the connection goes on.
+      Such problems include:
+      - the CRL download fails, for example with HTTP 404 or a timeout.
+      - the CRL has an invalid signature, issuer or issuing distribution point, or is expired.
+      - the certificate has no CRL URL and crlAllowCertificatesWithoutCrlURL is false.
+    new_driver_behavior: |
+      With certRevocationCheckMode ADVISORY, every CRL problem fails the connection, the same
+      way as ENABLED. Connect fails with NetworkError 401001, caused by "CRL validation
+      failed: chain revoked", and no ADVISORY warning is logged. In sf_core, a certificate
+      whose CRL check fails is marked as not valid, the same as a revoked intermediate
+      certificate. The chain is then reported as revoked, and a revoked chain fails in every
+      mode.
+    description: |
+      The drivers CRL design ("Drivers revocation checks with CRL - design") defines ADVISORY
+      as failing only for an explicitly revoked certificate. A chain with a CRL error is
+      CHAIN_ERROR, not CHAIN_REVOKED, and ADVISORY allows the connection unless every chain
+      is revoked. sf_core did not have a separate result for a chain with an error, so its
+      ADVISORY branch that logs a warning and allows the connection was never reached.
+      The bug was in sf_core, so every driver built on sf_core had it.
+
+      Fixed in sf_core by snowflakedb/drivers#3566 (SNOW-4573799). The CRL validator now
+      returns a separate Indeterminate result for CRL errors that are not a revocation, so
+      ADVISORY logs the warning and allows the connection. A revoked certificate later in
+      the chain still fails the connection. The new driver now matches the old driver.
+
+  191:
+    name: 'Error messages and log messages have different text'
+    status: allowed
+    type: api_incompatibility
+    reviewed: true
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      Error and log messages use the old driver's own text. For example, when the CRL download
+      fails with certRevocationCheckMode ADVISORY, it logs one WARN: "Failed to check CRL
+      revocation, but checkMode=ADVISORY. Allowing connection. Error: <error>".
+    new_driver_behavior: |
+      Error and log messages for the same event often have different text, and one old-driver
+      log line can be split into several. For example, when the CRL download fails with
+      certRevocationCheckMode ADVISORY, it logs two WARN lines: "CRL check failed for one
+      certificate in the chain error=<error>" and "CRL validation errors but no revoked chain;
+      allowing (advisory)".
+    description: |
+      Many error and log messages come from sf_core, which all new drivers share, so their text
+      does not follow the old Node.js driver. Entries for a specific error, where the
+      difference is more than the text, stay separate.
+    status_rationale: |
+      Error name, code and SQL state are the stable contract for detecting a failure. Message
+      text and log text are not. A rewritten driver can't keep every old message, and matching
+      the old text would make the messages of the drivers built on sf_core differ. No changelog
+      entry: the changelog already says that error messages differ in the new driver.
