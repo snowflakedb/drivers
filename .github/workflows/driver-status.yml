@@ -73,6 +73,22 @@ on:
         description: 'PR head commit Buildkite is testing (Buildkite dispatch)'
         type: string
         required: false
+      bk_receipt_id:
+        description: 'Route receipt id (Buildkite dispatch)'
+        type: string
+        required: false
+      bk_build_id:
+        description: 'Buildkite build ID (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_level:
+        description: 'Trigger level frozen by the route (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_scope_labels:
+        description: 'Scope labels (ci:scope-*) frozen by the route, comma list (Buildkite dispatch)'
+        type: string
+        required: false
 
 run-name: ${{ inputs.buildkite_job_id && format('Driver CI bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.event.merge_group.head_commit.message || github.workflow }}
 
@@ -147,6 +163,8 @@ jobs:
     uses: ./.github/workflows/detect-changes.yml
     with:
       base: ${{ github.event.inputs.pr_base_sha || github.event.inputs.pr_base_ref }}
+      bk_receipt_id: ${{ github.event.inputs.bk_receipt_id }}
+      bk_build_id: ${{ github.event.inputs.bk_build_id }}
 
   # Resolves which driver suites run, for every event type. Kept as one bash
   # step rather than six copies of a compound `if:` so the rules stay readable
@@ -198,7 +216,7 @@ jobs:
           DISPATCH_DRIVER: ${{ inputs.driver }}
           SCHEDULE: ${{ github.event.schedule }}
           BUILDKITE_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
-          # A dispatch has no PR payload: use the live labels `route` read.
+          # A dispatch has no PR payload: use the labels `route` resolved (live, with the level frozen by ci_level).
           PR_LABELS: ${{ github.event.inputs.buildkite_job_id != '' && needs.route.outputs.labels || join(github.event.pull_request.labels.*.name, ',') }}
           DETECT_RESULT: ${{ needs.detect-changes.result }}
           NO_BUILD_IMPACT: ${{ needs.detect-changes.outputs.no_build_impact }}

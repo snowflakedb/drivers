@@ -25,6 +25,22 @@ on:
       expected_sha:
         required: false
         type: string
+      bk_receipt_id:
+        description: 'Route receipt id (Buildkite dispatch)'
+        type: string
+        required: false
+      bk_build_id:
+        description: 'Buildkite build ID (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_level:
+        description: 'Trigger level frozen by the route (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_scope_labels:
+        description: 'Scope labels (ci:scope-*) frozen by the route, comma list (Buildkite dispatch)'
+        type: string
+        required: false
       # PR title for a Buildkite dispatch: the PR Canary skip and the scan
       # metadata read it, as they read the payload title on pull_request.
       pr_title:

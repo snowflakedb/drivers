@@ -52,6 +52,22 @@ on:
         type: string
         required: false
         description: 'PR head commit the run must test (Buildkite dispatch)'
+      bk_receipt_id:
+        description: 'Route receipt id (Buildkite dispatch)'
+        type: string
+        required: false
+      bk_build_id:
+        description: 'Buildkite build ID (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_level:
+        description: 'Trigger level frozen by the route (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_scope_labels:
+        description: 'Scope labels (ci:scope-*) frozen by the route, comma list (Buildkite dispatch)'
+        type: string
+        required: false
       cold_cache:
         description: "Skip Rust/vcpkg cache restores (cold build)."
         type: boolean

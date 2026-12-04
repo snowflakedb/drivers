@@ -52,6 +52,22 @@ on:
       expected_sha:
         required: false
         type: string
+      bk_receipt_id:
+        description: 'Route receipt id (Buildkite dispatch)'
+        type: string
+        required: false
+      bk_build_id:
+        description: 'Buildkite build ID (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_level:
+        description: 'Trigger level frozen by the route (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_scope_labels:
+        description: 'Scope labels (ci:scope-*) frozen by the route, comma list (Buildkite dispatch)'
+        type: string
+        required: false
   schedule:
     - cron: '0 2 * * *'  # Nightly at 02:00 UTC on main (staggered: python=02, odbc=03, jdbc=04, rust=05)
 

@@ -8,6 +8,16 @@ on:
         type: string
         required: false
         default: ''
+      bk_receipt_id:
+        description: "Route receipt id of the Buildkite build that dispatched this run; echoed into detected-scope.json"
+        type: string
+        required: false
+        default: ''
+      bk_build_id:
+        description: "Buildkite build ID that dispatched this run; echoed into detected-scope.json"
+        type: string
+        required: false
+        default: ''
     outputs:
       # Raw detection outputs
       core:
@@ -659,13 +669,22 @@ jobs:
           echo "| gosnowflake | ${{ steps.computed.outputs.gosnowflake_wanted }} |" >> $GITHUB_STEP_SUMMARY
 
       - name: Write detected-scope artifact
+        env:
+          BK_RECEIPT_ID: ${{ inputs.bk_receipt_id }}
+          BK_BUILD_ID: ${{ inputs.bk_build_id }}
         run: |
           mkdir -p scope-artifact
+          # JSON string when the value has the expected shape, else null.
+          bk_receipt_id=null bk_build_id=null
+          if [[ "$BK_RECEIPT_ID" =~ ^[0-9a-f]{64}$ ]]; then bk_receipt_id="\"$BK_RECEIPT_ID\""; fi
+          if [[ "$BK_BUILD_ID" =~ ^[0-9a-f-]{36}$ ]]; then bk_build_id="\"$BK_BUILD_ID\""; fi
           cat > scope-artifact/detected-scope.json <<EOF
           {
             "run_id": "${{ github.run_id }}",
             "run_attempt": ${{ github.run_attempt }},
             "event_name": "${{ github.event_name }}",
+            "bk_receipt_id": ${bk_receipt_id},
+            "bk_build_id": ${bk_build_id},
             "core": ${{ steps.filter.outputs.core }},
             "dotnet": ${{ steps.filter.outputs.dotnet }},
             "gosnowflake": ${{ steps.filter.outputs.gosnowflake }},

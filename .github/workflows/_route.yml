@@ -21,7 +21,11 @@ name: Route
 #     did. Callers that post required checks set it; it exists only while the
 #     legacy and Buildkite routes coexist (SNOW-4596844).
 #   workflow_dispatch with buildkite_job_id: route=buildkite, labels = live
-#     labels. run='true' only if the live PR is open, same-repo, still labelled
+#     labels, except that with a `ci_level` input the scope labels
+#     (ci:scope-*) are replaced by exactly the `ci_scope_labels` comma list
+#     (possibly none), so the level the Buildkite route froze wins over a
+#     later label change; every other label (run_long_running_tests, ...) stays live.
+#     run='true' only if the live PR is open, same-repo, still labelled
 #     and GITHUB_SHA equals expected_sha; otherwise the job writes run='false'
 #     and then fails (a stale dispatch is a red Buildkite step, never a vacuous
 #     green). API error fails the job without outputs (rerunnable).
@@ -101,6 +105,28 @@ jobs:
           }
 
           has_label() { [[ ",$1," == *",$2,"* ]]; }
+
+          # Comma list $1 with its ci:scope-* labels replaced by exactly the
+          # comma list $3 of scope labels; $2 is the level the route froze. Same
+          # table as LABEL_TO_LEVEL in ci/test_matrix/generate_matrix.py.
+          freeze_level() {
+            python3 - "$1" "$2" "$3" <<'PY'
+          import sys
+          SCOPE = {"ci:scope-merge-queue": "merge_queue", "ci:scope-merge": "merge", "ci:scope-nightly": "nightly"}
+          live, level, frozen = sys.argv[1], sys.argv[2], [l for l in sys.argv[3].split(",") if l]
+          if level not in {"pr", *SCOPE.values()}:
+              sys.exit("unknown ci_level " + level)
+          unknown = [l for l in frozen if l not in SCOPE]
+          if unknown:
+              sys.exit("unknown ci_scope_labels " + ",".join(unknown))
+          # The route sends the level its scope labels resolve to; a pair that disagrees is refused.
+          ORDER = ["pr", "merge_queue", "merge", "nightly"]
+          implied = max((SCOPE[l] for l in frozen), key=ORDER.index, default="pr")
+          if level != implied:
+              sys.exit(f"ci_level {level} disagrees with ci_scope_labels (they resolve to {implied})")
+          print(",".join([l for l in live.split(",") if l and l not in SCOPE] + frozen))
+          PY
+          }
 
           # Whether $1 is an entry of OWN_LABELS. Entries are trimmed (callers
           # may write a block scalar) but inner spaces are part of the name.
@@ -202,6 +228,13 @@ jobs:
               exit 1
             fi
             labels=$live_labels
+            ci_level=$(event inputs.ci_level)
+            if [[ -n "$ci_level" ]]; then
+              labels=$(freeze_level "$live_labels" "$ci_level" "$(event inputs.ci_scope_labels)") || {
+                echo "::error::Invalid ci_level or ci_scope_labels in the dispatch inputs"
+                exit 1
+              }
+            fi
             if [[ "$(live_route)" != buildkite ]]; then
               why=()
               [[ "$live_state" == open ]] || why+=("state=$live_state")
