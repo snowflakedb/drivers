@@ -975,6 +975,13 @@ class TestBrowserRedirectPort:
         assert config.to_options()["browser_redirect_port"] == port
         assert "browser_redirect_port" not in config._extra
 
+    def test_env_var_is_not_read_by_the_wrapper(self, monkeypatch):
+        # The core reads SF_AUTH_SOCKET_PORT below connection profiles, so the
+        # wrapper must not turn it into an explicit setting.
+        monkeypatch.setenv("SF_AUTH_SOCKET_PORT", "8085")
+        config = ConnectionConfig.from_connection_args(user="u")
+        assert "browser_redirect_port" not in config.to_options()
+
     @pytest.mark.parametrize("port", [-1, 65536, 2**63, "8085", 8085.0, True])
     def test_invalid_kwarg_raises(self, port):
         with pytest.raises(ProgrammingError, match="browser_redirect_port"):

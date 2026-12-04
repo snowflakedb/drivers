@@ -568,7 +568,8 @@ class ConnectionConfigMixin:
         * ``autocommit`` - type-checked (must be ``bool``), then merged into
           ``session_parameters["AUTOCOMMIT"]``.
         * ``browser_redirect_port`` - must be an ``int`` from 0 to 65535. When
-          unset, the core falls back to a connection profile.
+          unset, the core falls back to a connection profile, then to the
+          ``SF_AUTH_SOCKET_PORT`` environment variable.
         * ``mfa_callback`` - type-checked (must be callable).
         * ``open_external_browser_callback`` - type-checked (must be callable),
           and rejected together with ``mfa_callback``.

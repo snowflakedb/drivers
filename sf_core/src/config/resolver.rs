@@ -112,6 +112,28 @@ fn apply_spcs_env_vars(store: &mut ParamStore) {
     }
 }
 
+/// Python wrapper only: read `SF_AUTH_SOCKET_PORT` as `browser_redirect_port`.
+/// Empty values are ignored. The value is stored as given, so an invalid one
+/// fails EXTERNALBROWSER login with the value in the error and leaves other
+/// authenticators untouched.
+///
+/// Priority: same layer as the SPCS env vars, below TOML profiles and
+/// explicit programmatic settings.
+fn apply_wrapper_env_vars(store: &mut ParamStore, wrapper: Option<Wrapper>) {
+    if wrapper != Some(Wrapper::Python) {
+        return;
+    }
+    if let Ok(value) = std::env::var(env_vars::SF_AUTH_SOCKET_PORT) {
+        let value = value.trim();
+        if !value.is_empty() {
+            store.insert(
+                param_names::BROWSER_REDIRECT_PORT.into(),
+                Setting::String(value.to_owned()),
+            );
+        }
+    }
+}
+
 /// Resolve final settings by merging explicit settings with file-based
 /// config and registry defaults.
 ///
@@ -120,6 +142,7 @@ fn apply_spcs_env_vars(store: &mut ParamStore) {
 /// 2. TOML file: `connections.toml` `[connection_name]` section
 /// 3. TOML file: `config.toml` `[connections.connection_name]` section
 ///    3.5. SPCS environment variables (`SNOWFLAKE_ACCOUNT` / `HOST` / `DATABASE` / `SCHEMA`)
+///    and, for the Python wrapper, `SF_AUTH_SOCKET_PORT` (`browser_redirect_port`)
 /// 4. Registry defaults (`ParamDef::default`)
 ///
 /// `explicit` contains values set via the programmatic API (already
@@ -223,6 +246,7 @@ pub fn resolve_with_paths_for_wrapper(
     // running inside a Snowpark Container Services container.  Overrides
     // registry defaults; overridden by TOML profiles and explicit params.
     apply_spcs_env_vars(&mut merged);
+    apply_wrapper_env_vars(&mut merged, wrapper);
 
     // Layer 3+2: TOML files.
     //
@@ -1306,6 +1330,128 @@ database = "toml-db"
         assert_eq!(
             get_str(&resolved, param_names::DATABASE),
             Some("toml-db".to_owned())
+        );
+    }
+
+    // --- SF_AUTH_SOCKET_PORT tests ---
+
+    static AUTH_SOCKET_PORT_ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Resolves `explicit` with `SF_AUTH_SOCKET_PORT` set to `env_value`.
+    fn resolve_with_auth_socket_port(
+        env_value: &str,
+        explicit: &ParamStore,
+        paths: &ConfigPaths,
+        wrapper: Option<Wrapper>,
+    ) -> ParamStore {
+        let _lock = AUTH_SOCKET_PORT_ENV_MUTEX.lock().unwrap();
+        // SAFETY: test-only; serialised by AUTH_SOCKET_PORT_ENV_MUTEX.
+        unsafe { std::env::set_var(env_vars::SF_AUTH_SOCKET_PORT, env_value) };
+        let resolved = resolve_with_paths_for_wrapper(explicit, paths, false, wrapper);
+        // SAFETY: cleanup.
+        unsafe { std::env::remove_var(env_vars::SF_AUTH_SOCKET_PORT) };
+        resolved.unwrap()
+    }
+
+    fn browser_redirect_port(store: &ParamStore) -> Option<String> {
+        store
+            .get(param_names::BROWSER_REDIRECT_PORT)
+            .map(|setting| setting.to_wire_string())
+    }
+
+    #[test]
+    fn auth_socket_port_env_var_sets_browser_redirect_port_for_python() {
+        let temp_dir = TempDir::new().unwrap();
+        let resolved = resolve_with_auth_socket_port(
+            " 8085 ",
+            &ParamStore::new(),
+            &make_paths(&temp_dir),
+            Some(Wrapper::Python),
+        );
+        assert_eq!(browser_redirect_port(&resolved), Some("8085".to_owned()));
+    }
+
+    #[test_case(None; "wrapper-neutral resolve")]
+    #[test_case(Some(Wrapper::NodeJs); "nodejs")]
+    #[test_case(Some(Wrapper::Odbc); "odbc")]
+    fn auth_socket_port_env_var_is_ignored_outside_python(wrapper: Option<Wrapper>) {
+        let temp_dir = TempDir::new().unwrap();
+        let resolved = resolve_with_auth_socket_port(
+            "8085",
+            &ParamStore::new(),
+            &make_paths(&temp_dir),
+            wrapper,
+        );
+        assert_eq!(browser_redirect_port(&resolved), None);
+    }
+
+    #[test]
+    fn empty_auth_socket_port_env_var_is_ignored() {
+        let temp_dir = TempDir::new().unwrap();
+        let resolved = resolve_with_auth_socket_port(
+            "  ",
+            &ParamStore::new(),
+            &make_paths(&temp_dir),
+            Some(Wrapper::Python),
+        );
+        assert_eq!(browser_redirect_port(&resolved), None);
+    }
+
+    #[test]
+    fn invalid_auth_socket_port_env_var_is_kept_for_validation() {
+        let temp_dir = TempDir::new().unwrap();
+        let resolved = resolve_with_auth_socket_port(
+            "not-a-port",
+            &ParamStore::new(),
+            &make_paths(&temp_dir),
+            Some(Wrapper::Python),
+        );
+        assert_eq!(
+            browser_redirect_port(&resolved),
+            Some("not-a-port".to_owned())
+        );
+    }
+
+    #[test]
+    fn explicit_browser_redirect_port_beats_auth_socket_port_env_var() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::BROWSER_REDIRECT_PORT.into(),
+            Setting::Int(9090),
+        );
+        let resolved = resolve_with_auth_socket_port(
+            "8085",
+            &explicit,
+            &make_paths(&temp_dir),
+            Some(Wrapper::Python),
+        );
+        assert_eq!(browser_redirect_port(&resolved), Some("9090".to_owned()));
+    }
+
+    #[test_case("9090"; "fixed port")]
+    #[test_case("0"; "ephemeral port")]
+    fn toml_profile_browser_redirect_port_beats_auth_socket_port_env_var(profile_port: &str) {
+        let temp_dir = TempDir::new().unwrap();
+        write_config(
+            &temp_dir,
+            "connections.toml",
+            &format!("[myconn]\naccount = \"acct\"\nbrowser_redirect_port = {profile_port}\n"),
+        );
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::CONNECTION_NAME.into(),
+            Setting::String("myconn".to_owned()),
+        );
+        let resolved = resolve_with_auth_socket_port(
+            "8085",
+            &explicit,
+            &make_paths(&temp_dir),
+            Some(Wrapper::Python),
+        );
+        assert_eq!(
+            browser_redirect_port(&resolved),
+            Some(profile_port.to_owned())
         );
     }
 
