@@ -42,3 +42,13 @@ future-size-threshold = 40000
 # under `gosnowflake/` should use `ctx`; only Rust, where several unrelated
 # context types coexist, has the collision this guards against.
 disallowed-names = ["..", "ctx"]
+
+# These park the calling thread on async work or an async lock.
+# They cause panics on a Tokio worker. Freeze the event loop on the Node.js main thread!
+# Always try to use a brief `std::sync` lock or an async path.
+disallowed-methods = [
+    { path = "tokio::sync::Mutex::blocking_lock", reason = "parks the thread on an async lock; use a brief std::sync::Mutex instead" },
+    { path = "tokio::sync::RwLock::blocking_read", reason = "parks the thread on an async lock; use a brief std::sync::RwLock instead" },
+    { path = "tokio::sync::RwLock::blocking_write", reason = "parks the thread on an async lock; use a brief std::sync::RwLock instead" },
+    { path = "napi::bindgen_prelude::block_on", reason = "blocks the Node.js event loop on the JS thread and panics on a Tokio worker" },
+]

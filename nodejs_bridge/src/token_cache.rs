@@ -79,6 +79,12 @@ where
     })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sf_core's TokenCache trait is sync, while the JS callback returns a Promise awaited \
+              via ThreadsafeFunction; safe because sf_core calls it inside spawn_blocking (off JS \
+              and Tokio worker threads) and CALLBACK_TIMEOUT bounds the wait"
+)]
 fn wait_for_callback<T>(future: impl Future<Output = napi::Result<T>>) -> napi::Result<T> {
     block_on(async {
         match tokio::time::timeout(CALLBACK_TIMEOUT, future).await {
