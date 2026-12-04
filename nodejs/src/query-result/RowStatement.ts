@@ -23,7 +23,6 @@ export class RowStatementImpl implements RowStatement {
   #sqlText?: string;
   // TODO: consider removing, split on ';' can produce false positives, kept for backward compatibility
   #multiSqlTexts?: string[];
-  #currentSqlIndex = 0;
   #complete?: StatementCallback;
 
   constructor(
@@ -41,8 +40,12 @@ export class RowStatementImpl implements RowStatement {
   }
 
   getSqlText(): string | undefined {
-    this.#checkMultiSqlTexts();
-    return this.#multiSqlTexts ? this.#multiSqlTexts[this.#currentSqlIndex] : this.#sqlText;
+    const index = this.#core.getMultiStatementIndex();
+    if (index === null || this.#sqlText === undefined) {
+      return this.#sqlText;
+    }
+    this.#multiSqlTexts ??= this.#sqlText.split(';');
+    return this.#multiSqlTexts[index];
   }
 
   getStatus(): StatementStatus {
@@ -95,7 +98,6 @@ export class RowStatementImpl implements RowStatement {
         if (!advanced) {
           return;
         }
-        this.#currentSqlIndex += 1;
         this.#complete?.(undefined, this, undefined);
       })
       .catch((err: Error) => {
@@ -111,16 +113,6 @@ export class RowStatementImpl implements RowStatement {
       ...this.#rowOptions,
       fetchAsString: options?.fetchAsString ?? this.#rowOptions.fetchAsString,
     });
-  }
-
-  #checkMultiSqlTexts(): void {
-    if (
-      this.#core.isMultiStatement() &&
-      this.#multiSqlTexts === undefined &&
-      this.#sqlText !== undefined
-    ) {
-      this.#multiSqlTexts = this.#sqlText.split(';');
-    }
   }
 
   cancel(callback?: StatementCallback): void {

@@ -88,7 +88,7 @@ export declare class Statement {
   getColumn(identifier: string | number, renameDuplicates: boolean): Column | null
   close(): void
   hasNext(): boolean
-  isMultiStatement(): boolean
+  getMultiStatementIndex(): number | null
   nextResult(): Promise<boolean>
   cancel(): void
 }
