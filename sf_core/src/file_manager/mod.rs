@@ -1038,7 +1038,7 @@ async fn upload_to_xp_backend_or_skip(
             ))
             .context(XpBackendTransferSnafu);
         }
-        let lister = tx.lister.context(XpBackendMissingSnafu)?;
+        let lister = tx.lister.context(XpStageListerMissingSnafu)?;
         let listing = lister
             .list_stage_files(&destination, true)
             .await
@@ -2898,6 +2898,13 @@ pub enum FileManagerError {
     },
     #[snafu(display("XP backend transfer requested but no backend was provided to the transfer"))]
     XpBackendMissing {
+        #[snafu(implicit)]
+        location: Location,
+    },
+    #[snafu(display(
+        "XP upload with overwrite=false requested but no stage lister was provided to the transfer"
+    ))]
+    XpStageListerMissing {
         #[snafu(implicit)]
         location: Location,
     },

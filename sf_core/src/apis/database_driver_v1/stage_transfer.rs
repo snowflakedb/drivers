@@ -242,14 +242,33 @@ fn is_single_quoted(name: &str) -> bool {
     name.len() >= 2 && name.starts_with('\'') && name.ends_with('\'')
 }
 
-/// Strips one level of single quotes and turns `\'` back into `'`.
+/// Strips one level of single quotes, reading `''`, `\'` and `\\` as the
+/// escapes of a SQL string literal. Any other backslash, as in `\n`, is kept
+/// with the character after it, as the 4.x stored-procedure connector kept it,
+/// so the path is the one written and not a different file. A bare value is
+/// returned as written. This is the only unquoting an operand or option value
+/// gets, so a value unquoted twice cannot lose or gain characters.
 fn unquote(name: &str) -> String {
     let name = name.trim();
-    if is_single_quoted(name) {
-        name[1..name.len() - 1].replace("\\'", "'")
-    } else {
-        name.to_string()
+    if !is_single_quoted(name) {
+        return name.to_string();
     }
+    let mut chars = name[1..name.len() - 1].chars().peekable();
+    let mut unquoted = String::with_capacity(name.len());
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next_if(|&next| next == '\'' || next == '\\') {
+                Some(escaped) => unquoted.push(escaped),
+                None => unquoted.push('\\'),
+            },
+            '\'' => {
+                chars.next_if_eq(&'\'');
+                unquoted.push('\'');
+            }
+            _ => unquoted.push(c),
+        }
+    }
+    unquoted
 }
 
 /// Unquotes a stage location and adds the `@` prefix unless it is already a
@@ -295,8 +314,7 @@ fn gs_stage_ref(stage_location: &str) -> String {
 // PUT and GET take no bind parameters for their file and stage operands, so
 // they and the options are written into the statement. The local path and stage
 // location go in as the caller wrote them, quoting included, and option names
-// and values are not checked: the 4.x connector wrote options and the local
-// path the same way, and GS parses the statement.
+// and values are not checked: GS parses the statement.
 fn sql_local_operand(local_path: &str) -> String {
     let local = local_path.trim();
     if local.starts_with('\'') || local.starts_with(FILE_URI_PREFIX) {
@@ -361,6 +379,186 @@ fn render_stream_put_sql(
     )
     .trim_end()
     .to_string()
+}
+
+/// A PUT or GET statement split into the arguments of
+/// [`DatabaseDriverV1::connection_stage_upload`] or
+/// [`DatabaseDriverV1::connection_stage_download`]. The operands are kept as
+/// written, quoting included, because those arguments are read the same way
+/// when a caller passes them directly. Option values are unquoted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SqlStageTransfer {
+    Upload {
+        local_file_name: String,
+        stage_location: String,
+        options: StageTransferOptions,
+    },
+    Download {
+        stage_location: String,
+        target_directory: String,
+        options: StageTransferOptions,
+    },
+}
+
+/// Parses `PUT <file://...> <stage> [OPTION=value ...]` or
+/// `GET <stage> <file://...> [OPTION=value ...]`. Operands may be bare or
+/// single-quoted, and a bare stage may hold a double-quoted identifier with
+/// spaces. Comments may sit between tokens. Option values are unquoted except
+/// `PATTERN`, which stays the SQL literal the user wrote. A statement of any
+/// other shape is not supported, and the error does not repeat the SQL, which
+/// can hold local paths.
+fn parse_put_get_sql(sql: &str) -> Result<SqlStageTransfer, ApiError> {
+    let unsupported = || {
+        NotImplementedSnafu {
+            feature: "PUT/GET of this form in stored procedures",
+        }
+        .build()
+    };
+    let statement = super::statement::skip_leading_whitespace_and_comments(sql)
+        .trim_end()
+        .trim_end_matches(';');
+    let (command, rest) = statement.split_at_checked(3).ok_or_else(unsupported)?;
+    let tokens = tokenize_put_get(rest).ok_or_else(unsupported)?;
+    let [first, second, option_tokens @ ..] = tokens.as_slice() else {
+        return Err(unsupported());
+    };
+    let options =
+        StageTransferOptions::new(parse_put_get_options(option_tokens).ok_or_else(unsupported)?);
+    let is_local = |operand: &str| unquote(operand).starts_with(FILE_URI_PREFIX);
+    if command.eq_ignore_ascii_case("PUT") && is_local(first) && !is_local(second) {
+        Ok(SqlStageTransfer::Upload {
+            local_file_name: first.clone(),
+            stage_location: second.clone(),
+            options,
+        })
+    } else if command.eq_ignore_ascii_case("GET") && !is_local(first) && is_local(second) {
+        Ok(SqlStageTransfer::Download {
+            stage_location: first.clone(),
+            target_directory: second.clone(),
+            options,
+        })
+    } else {
+        Err(unsupported())
+    }
+}
+
+/// Splits the operands and options of a PUT or GET at whitespace. A quoted run
+/// does not end a token: a single-quoted run reads `''` and `\x` as escapes, a
+/// double-quoted identifier reads `""`, and a `$$`-quoted run ends at `$$`. A
+/// `--` or `/* */` comment that starts a token is skipped, so one can sit
+/// right after the keyword, as in `PUT/* c */file:///tmp/a @st`. A `;` outside
+/// quotes ends the statement, so it cannot appear in a token. Returns `None` on
+/// an unterminated quote or comment, or on that `;`.
+// TODO(SNOW-4689459): build these tokens from a scanner shared with
+// `crate::sql_script`, so quote and comment rules live in one place.
+fn tokenize_put_get(s: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if starts_with_at(&chars, i, "--") {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if starts_with_at(&chars, i, "/*") {
+            i = (i + 2..chars.len()).find(|&j| starts_with_at(&chars, j, "*/"))? + 2;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && !chars[i].is_whitespace() {
+            i = match chars[i] {
+                '\'' => skip_quoted(&chars, i, '\'', true)?,
+                '"' => skip_quoted(&chars, i, '"', false)?,
+                '$' if chars.get(i + 1) == Some(&'$') => skip_dollar_quoted(&chars, i)?,
+                ';' => return None,
+                _ => i + 1,
+            };
+        }
+        tokens.push(chars[start..i].iter().collect());
+    }
+    Some(tokens)
+}
+
+fn starts_with_at(chars: &[char], i: usize, pattern: &str) -> bool {
+    pattern
+        .chars()
+        .enumerate()
+        .all(|(k, c)| chars.get(i + k) == Some(&c))
+}
+
+/// The index just past the quote that closes the run opened at `start`. A
+/// doubled quote is an escaped quote, and with `backslash_escapes` a backslash
+/// escapes the next character.
+fn skip_quoted(
+    chars: &[char],
+    start: usize,
+    quote: char,
+    backslash_escapes: bool,
+) -> Option<usize> {
+    let mut i = start + 1;
+    loop {
+        match chars.get(i)? {
+            '\\' if backslash_escapes => i += 2,
+            c if *c == quote && chars.get(i + 1) == Some(&quote) => i += 2,
+            c if *c == quote => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+}
+
+/// The index just past the `$$` that closes the run opened at `start`.
+fn skip_dollar_quoted(chars: &[char], start: usize) -> Option<usize> {
+    (start + 2..chars.len())
+        .find(|&i| starts_with_at(chars, i, "$$"))
+        .map(|i| i + 2)
+}
+
+/// Pairs `KEY=VALUE`, `KEY= VALUE`, `KEY =VALUE` and `KEY = VALUE` tokens.
+/// Returns `None` for a token that is not part of such a pair.
+fn parse_put_get_options(tokens: &[String]) -> Option<Vec<(String, String)>> {
+    let mut tokens = tokens.iter();
+    let mut pairs = Vec::new();
+    while let Some(token) = tokens.next() {
+        // A pair is one token, or it is split at the spaces around its `=`.
+        let mut pair = token.clone();
+        if !pair.contains('=') {
+            let equals = tokens.next()?;
+            if !equals.starts_with('=') {
+                return None;
+            }
+            pair.push_str(equals);
+        }
+        // Only an empty value continues into the next token, so `PATTERN=.*=`
+        // is complete and `PARALLEL=4` after it is the next option.
+        if pair
+            .split_once('=')
+            .is_some_and(|(_, value)| value.is_empty())
+        {
+            pair.push_str(tokens.next()?);
+        }
+        pairs.push(pair);
+    }
+    pairs
+        .into_iter()
+        .map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            if name.is_empty() || value.is_empty() {
+                return None;
+            }
+            let value = if name.eq_ignore_ascii_case("PATTERN") {
+                value.to_string()
+            } else {
+                unquote(value)
+            };
+            Some((name.to_string(), value))
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -451,46 +649,64 @@ impl DatabaseDriverV1 {
             };
 
             let _session_guard = self.lock_session_if_needed(&conn).await;
-            let xp_options = options.resolve_for_xp_put()?;
-            let settings = self.xp_transfer_settings(&conn).await;
-            let upload_data = file_manager::UploadData {
-                src_location_pattern: local_path(&local_file_name),
-                stage_info: StageInfo::for_xp_backend(
-                    &normalize_stage_location(&stage_location),
-                    &settings.transport,
-                ),
-                encryption_material: None,
-                auto_compress: xp_options.auto_compress,
-                source_compression: xp_options.source_compression,
-                overwrite: xp_options.overwrite,
-                flavor: self.wrapper_presets.put_get_resultset_flavor.clone(),
-                legacy_odbc_compression_autodetect: self
-                    .wrapper_presets
-                    .legacy_odbc_compression_autodetect,
-                skip_upload_on_content_match: false,
-                multipart: MultipartParams::from_server(None, Some(1)),
-                put_fastfail: true,
-                put_compress_level: settings.put_compress_level,
-                put_tempdir: settings.put_tempdir,
-                cwd: None,
-                transfer: settings.transport.transfer.clone(),
-            };
-            let rowset_data = upload_files_via_xp_backend(
-                &upload_data,
-                &settings.retry_policy,
-                &xp,
+            self.xp_stage_upload(
                 operation_ctx,
+                &conn,
+                &xp,
+                &local_file_name,
+                &stage_location,
+                &options,
             )
             .await
-            .context(QueryResponseProcessSnafu)?;
-            self.xp_transfer_result(&conn, TransferDirection::Upload, rowset_data)
-                .await
         }
         .instrument(crate::snowflake_op_span!(
             "connection_stage_upload",
             telemetry_id
         ))
         .await
+    }
+
+    /// The XP half of [`Self::connection_stage_upload`]. The caller holds the
+    /// session lock if the connection serializes session operations.
+    async fn xp_stage_upload(
+        &self,
+        operation_ctx: Option<&OperationCtx>,
+        conn: &Arc<Mutex<Connection>>,
+        xp: &XpStageBackend,
+        local_file_name: &str,
+        stage_location: &str,
+        options: &StageTransferOptions,
+    ) -> Result<ResultSetInfo, ApiError> {
+        let xp_options = options.resolve_for_xp_put()?;
+        let settings = self.xp_transfer_settings(conn).await;
+        let upload_data = file_manager::UploadData {
+            src_location_pattern: local_path(local_file_name),
+            stage_info: StageInfo::for_xp_backend(
+                &normalize_stage_location(stage_location),
+                &settings.transport,
+            ),
+            encryption_material: None,
+            auto_compress: xp_options.auto_compress,
+            source_compression: xp_options.source_compression,
+            overwrite: xp_options.overwrite,
+            flavor: self.wrapper_presets.put_get_resultset_flavor.clone(),
+            legacy_odbc_compression_autodetect: self
+                .wrapper_presets
+                .legacy_odbc_compression_autodetect,
+            skip_upload_on_content_match: false,
+            multipart: MultipartParams::from_server(None, Some(1)),
+            put_fastfail: true,
+            put_compress_level: settings.put_compress_level,
+            put_tempdir: settings.put_tempdir,
+            cwd: None,
+            transfer: settings.transport.transfer.clone(),
+        };
+        let rowset_data =
+            upload_files_via_xp_backend(&upload_data, &settings.retry_policy, xp, operation_ctx)
+                .await
+                .context(QueryResponseProcessSnafu)?;
+        self.xp_transfer_result(conn, TransferDirection::Upload, rowset_data)
+            .await
     }
 
     /// Downloads the stage file, or every file under the stage prefix,
@@ -524,55 +740,131 @@ impl DatabaseDriverV1 {
             };
 
             let _session_guard = self.lock_session_if_needed(&conn).await;
-            let pattern = options.resolve_for_xp_get()?;
-            let stage = normalize_stage_location(&stage_location);
-            let src_locations = list_stage_files_via_xp_backend(&stage, pattern.as_deref(), &xp)
-                .await
-                .context(QueryResponseProcessSnafu)?;
-            if src_locations.is_empty() {
-                if !self.wrapper_presets.legacy_empty_get_on_missing {
-                    return Err(remote_file_not_found()).context(QueryResponseProcessSnafu);
-                }
-                return self
-                    .xp_transfer_result(
-                        &conn,
-                        TransferDirection::Download,
-                        RowsetData::Download(Vec::new()),
-                    )
-                    .await;
-            }
-
-            let settings = self.xp_transfer_settings(&conn).await;
-            let file_count = src_locations.len();
-            let download_data = file_manager::DownloadData {
-                src_locations,
-                local_location: local_path(&target_directory),
-                stage_info: StageInfo::for_xp_backend(&stage, &settings.transport),
-                encryption_materials: vec![None; file_count],
-                presigned_urls: vec![None; file_count],
-                flavor: self.wrapper_presets.put_get_resultset_flavor.clone(),
-                multipart: MultipartParams::from_server(None, Some(1)),
-                unsafe_file_write: settings.unsafe_file_write,
-                get_fastfail: true,
-                cwd: None,
-                transfer: settings.transport.transfer.clone(),
-            };
-            let rowset_data = download_files_via_xp_backend(
-                download_data,
-                &settings.retry_policy,
-                &xp,
+            self.xp_stage_download(
                 operation_ctx,
+                &conn,
+                &xp,
+                &stage_location,
+                &target_directory,
+                &options,
             )
             .await
-            .context(QueryResponseProcessSnafu)?;
-            self.xp_transfer_result(&conn, TransferDirection::Download, rowset_data)
-                .await
         }
         .instrument(crate::snowflake_op_span!(
             "connection_stage_download",
             telemetry_id
         ))
         .await
+    }
+
+    /// The XP half of [`Self::connection_stage_download`]. The caller holds
+    /// the session lock if the connection serializes session operations.
+    async fn xp_stage_download(
+        &self,
+        operation_ctx: Option<&OperationCtx>,
+        conn: &Arc<Mutex<Connection>>,
+        xp: &XpStageBackend,
+        stage_location: &str,
+        target_directory: &str,
+        options: &StageTransferOptions,
+    ) -> Result<ResultSetInfo, ApiError> {
+        let pattern = options.resolve_for_xp_get()?;
+        let stage = normalize_stage_location(stage_location);
+        let src_locations = list_stage_files_via_xp_backend(&stage, pattern.as_deref(), xp)
+            .await
+            .context(QueryResponseProcessSnafu)?;
+        if src_locations.is_empty() {
+            if !self.wrapper_presets.legacy_empty_get_on_missing {
+                return Err(remote_file_not_found()).context(QueryResponseProcessSnafu);
+            }
+            return self
+                .xp_transfer_result(
+                    conn,
+                    TransferDirection::Download,
+                    RowsetData::Download(Vec::new()),
+                )
+                .await;
+        }
+
+        let settings = self.xp_transfer_settings(conn).await;
+        let file_count = src_locations.len();
+        let download_data = file_manager::DownloadData {
+            src_locations,
+            local_location: local_path(target_directory),
+            stage_info: StageInfo::for_xp_backend(&stage, &settings.transport),
+            encryption_materials: vec![None; file_count],
+            presigned_urls: vec![None; file_count],
+            flavor: self.wrapper_presets.put_get_resultset_flavor.clone(),
+            multipart: MultipartParams::from_server(None, Some(1)),
+            unsafe_file_write: settings.unsafe_file_write,
+            get_fastfail: true,
+            cwd: None,
+            transfer: settings.transport.transfer.clone(),
+        };
+        let rowset_data =
+            download_files_via_xp_backend(download_data, &settings.retry_policy, xp, operation_ctx)
+                .await
+                .context(QueryResponseProcessSnafu)?;
+        self.xp_transfer_result(conn, TransferDirection::Download, rowset_data)
+            .await
+    }
+
+    /// Runs PUT or GET SQL against the XP backend, if one is registered, the
+    /// way [`Self::connection_stage_upload`] and
+    /// [`Self::connection_stage_download`] run their arguments: GS cannot run a
+    /// file transfer for a stored procedure, so the SQL is never submitted.
+    /// Returns `None` without an XP backend, and the SQL takes the GS path.
+    /// The caller holds the session lock if the connection serializes session
+    /// operations.
+    ///
+    /// Only stored procedures register an XP backend, and this path does not
+    /// apply the statement's `CWD`, `PUT_FASTFAIL`, `GET_FASTFAIL`,
+    /// `SKIP_UPLOAD_ON_CONTENT_MATCH` or timeout settings: the transfer uses
+    /// the fixed values its XP helpers set (fastfail on, content-match skip
+    /// off, no timeout), and a relative `file://` path is not resolved against
+    /// a working directory.
+    pub(super) async fn try_xp_sql_stage_transfer(
+        &self,
+        operation_ctx: Option<&OperationCtx>,
+        conn: &Arc<Mutex<Connection>>,
+        sql: &str,
+    ) -> Result<Option<ResultSetInfo>, ApiError> {
+        let Some(xp) = self.xp_backend_for(conn).await? else {
+            return Ok(None);
+        };
+        let info = match parse_put_get_sql(sql)? {
+            SqlStageTransfer::Upload {
+                local_file_name,
+                stage_location,
+                options,
+            } => {
+                self.xp_stage_upload(
+                    operation_ctx,
+                    conn,
+                    &xp,
+                    &local_file_name,
+                    &stage_location,
+                    &options,
+                )
+                .await?
+            }
+            SqlStageTransfer::Download {
+                stage_location,
+                target_directory,
+                options,
+            } => {
+                self.xp_stage_download(
+                    operation_ctx,
+                    conn,
+                    &xp,
+                    &stage_location,
+                    &target_directory,
+                    &options,
+                )
+                .await?
+            }
+        };
+        Ok(Some(info))
     }
 
     /// Resolves the destination of a chunked stage upload when its session
@@ -683,6 +975,14 @@ mod tests {
         assert_eq!(unquote("'@st/it\\'s'"), "@st/it's");
         assert_eq!(unquote("  @st  "), "@st");
         assert_eq!(unquote("'"), "'");
+    }
+
+    #[test]
+    fn unquote_keeps_other_backslash_escapes_as_written() {
+        assert_eq!(unquote(r"'a\nb'"), r"a\nb");
+        assert_eq!(unquote(r"'a\t\x41\101'"), r"a\t\x41\101");
+        assert_eq!(unquote(r"'a\\nb'"), r"a\nb");
+        assert_eq!(unquote(r"'a\'"), r"a\");
     }
 
     #[test]
@@ -919,6 +1219,177 @@ mod tests {
         );
     }
 
+    fn sql_upload(local: &str, stage: &str, pairs: &[(&str, &str)]) -> SqlStageTransfer {
+        SqlStageTransfer::Upload {
+            local_file_name: local.to_string(),
+            stage_location: stage.to_string(),
+            options: options(pairs),
+        }
+    }
+
+    fn sql_download(stage: &str, target: &str, pairs: &[(&str, &str)]) -> SqlStageTransfer {
+        SqlStageTransfer::Download {
+            stage_location: stage.to_string(),
+            target_directory: target.to_string(),
+            options: options(pairs),
+        }
+    }
+
+    #[test]
+    fn put_sql_splits_into_the_stage_upload_arguments() {
+        assert_eq!(
+            parse_put_get_sql("PUT file:///tmp/a.csv @st/dir").unwrap(),
+            sql_upload("file:///tmp/a.csv", "@st/dir", &[])
+        );
+        // Operands stay as written; the transfer helpers unquote them once.
+        assert_eq!(
+            parse_put_get_sql(
+                "  -- staged by write_pandas\n put 'file:///tmp/my file.parquet' \
+                 '@\"my stage\"/it''s' AUTO_COMPRESS = FALSE overwrite= 'TRUE' PARALLEL =4;"
+            )
+            .unwrap(),
+            sql_upload(
+                "'file:///tmp/my file.parquet'",
+                "'@\"my stage\"/it''s'",
+                &[
+                    ("AUTO_COMPRESS", "FALSE"),
+                    ("overwrite", "TRUE"),
+                    ("PARALLEL", "4")
+                ]
+            )
+        );
+        assert_eq!(
+            parse_put_get_sql("PUT file:///tmp/a.csv @db.sch.\"my stage\"/x").unwrap(),
+            sql_upload("file:///tmp/a.csv", "@db.sch.\"my stage\"/x", &[])
+        );
+    }
+
+    #[test]
+    fn get_sql_splits_into_the_stage_download_arguments_and_keeps_the_pattern_literal() {
+        assert_eq!(
+            parse_put_get_sql("GET @st/dir/ 'file:///tmp/out dir' PATTERN='.*it''s[.]csv'")
+                .unwrap(),
+            sql_download(
+                "@st/dir/",
+                "'file:///tmp/out dir'",
+                &[("PATTERN", "'.*it''s[.]csv'")]
+            )
+        );
+        assert_eq!(
+            parse_put_get_sql("get '@st' file:///tmp pattern = $$.*a b$$").unwrap(),
+            sql_download("'@st'", "file:///tmp", &[("pattern", "$$.*a b$$")])
+        );
+    }
+
+    #[test]
+    fn quoted_operands_are_unquoted_once_with_sql_escapes() {
+        let upload = parse_put_get_sql(r"PUT 'file:///tmp/it\'s.csv' @st").unwrap();
+        let SqlStageTransfer::Upload {
+            local_file_name, ..
+        } = upload
+        else {
+            panic!("expected an upload");
+        };
+        assert_eq!(local_path(&local_file_name), "/tmp/it's.csv");
+
+        let upload = parse_put_get_sql(r"PUT 'file:///tmp/a\\b.csv' @st").unwrap();
+        let SqlStageTransfer::Upload {
+            local_file_name, ..
+        } = upload
+        else {
+            panic!("expected an upload");
+        };
+        assert_eq!(local_path(&local_file_name), r"/tmp/a\b.csv");
+
+        let upload = parse_put_get_sql(r"PUT 'file:///tmp/a\nb.csv' @st").unwrap();
+        let SqlStageTransfer::Upload {
+            local_file_name, ..
+        } = upload
+        else {
+            panic!("expected an upload");
+        };
+        assert_eq!(local_path(&local_file_name), r"/tmp/a\nb.csv");
+
+        // The trailing space is part of the file name, and survives one unquote.
+        let upload = parse_put_get_sql("PUT 'file:///tmp/a ' @st").unwrap();
+        let SqlStageTransfer::Upload {
+            local_file_name, ..
+        } = upload
+        else {
+            panic!("expected an upload");
+        };
+        assert_eq!(local_path(&local_file_name), "/tmp/a ");
+        assert_eq!(normalize_stage_location("'''@st'''"), "@'@st'");
+    }
+
+    #[test]
+    fn comments_between_tokens_are_skipped() {
+        for sql in [
+            "PUT/* c */file:///tmp/a @st",
+            "PUT-- c\nfile:///tmp/a @st",
+            "PUT file:///tmp/a @st -- trailing",
+            "PUT file:///tmp/a /* c */ @st",
+        ] {
+            assert_eq!(
+                parse_put_get_sql(sql).unwrap(),
+                sql_upload("file:///tmp/a", "@st", &[]),
+                "{sql}"
+            );
+        }
+        assert_eq!(
+            parse_put_get_sql("GET @st file:///tmp /* c */").unwrap(),
+            sql_download("@st", "file:///tmp", &[])
+        );
+        // A comment marker inside a bare token is part of the token.
+        assert_eq!(
+            parse_put_get_sql("PUT file:///*/a @st").unwrap(),
+            sql_upload("file:///*/a", "@st", &[])
+        );
+    }
+
+    #[test]
+    fn option_values_may_end_in_equals_without_swallowing_the_next_option() {
+        assert_eq!(
+            parse_put_get_sql("GET @st file:///tmp PATTERN=.*= PARALLEL=4").unwrap(),
+            sql_download(
+                "@st",
+                "file:///tmp",
+                &[("PATTERN", ".*="), ("PARALLEL", "4")]
+            )
+        );
+        assert_eq!(
+            parse_put_get_sql("PUT file:///a @st OVERWRITE = TRUE").unwrap(),
+            sql_upload("file:///a", "@st", &[("OVERWRITE", "TRUE")])
+        );
+    }
+
+    #[test]
+    fn put_get_sql_of_another_shape_is_not_supported() {
+        for sql in [
+            "PUT @st file:///tmp/a.csv",
+            "GET file:///tmp @st",
+            "PUT file:///tmp/a.csv",
+            "PUT 'file:///tmp/a.csv @st",
+            "PUT file:///tmp/a.csv @st OVERWRITE",
+            "PUT file:///tmp/a.csv @st OVERWRITE TRUE",
+            "PUT file:///tmp/a.csv @st OVERWRITE=",
+            "PUT file:///tmp/a.csv @st;OVERWRITE=TRUE",
+            "PUT file:///tmp/a.csv @st; SELECT 1",
+            "GET @st file:///tmp/ /* unterminated",
+        ] {
+            let err = parse_put_get_sql(sql).expect_err(sql);
+            assert_eq!(err.kind(), ErrorKind::NotImplemented, "{sql}");
+            assert!(!err.to_string().contains("file:///tmp"), "{sql}: {err}");
+        }
+    }
+
+    #[test]
+    fn pattern_literal_that_closes_early_is_rejected() {
+        assert!(sql_string_literal("'a' OR 1=1 --'").is_err());
+        assert!(sql_string_literal("$$a$$ OR 1=1 $$b$$").is_err());
+        assert_eq!(sql_string_literal("'a'''").unwrap(), "'a'''");
+    }
+
     async fn xp_get_with_an_empty_listing(presets: WrapperPresets) -> Result<usize, ApiError> {
         let (driver, conn) = xp_stage_driver(presets, Arc::new(StageBackend::new("[]", b"")));
         let target = tempfile::tempdir().expect("tempdir");
@@ -960,5 +1431,57 @@ mod tests {
             .await
             .expect_err("an empty listing must fail the GET");
         assert_eq!(err.kind(), ErrorKind::RemoteFileNotFound);
+    }
+
+    /// Runs `sql` as a statement on an XP connection. Returns the outcome and
+    /// the SQL the host received through `execute_query`.
+    async fn execute_sql_statement(
+        sql: &str,
+        describe_only: Option<bool>,
+    ) -> (Result<ExecuteQueryResult, ApiError>, Vec<String>) {
+        let backend = Arc::new(StageBackend::new("[]", b""));
+        let (driver, conn) = xp_stage_driver(WrapperPresets::python(), Arc::clone(&backend));
+        // A query reaches the host only with a session token to send.
+        let tokens = crate::rest::snowflake::SessionTokens {
+            session_token: "session-token".into(),
+            master_token: crate::sensitive::SensitiveString::from(""),
+            session_id: None,
+            session_expires_at: None,
+            master_expires_at: None,
+            master_validity: None,
+        };
+        let conn_arc = driver.connections.get_obj(conn).expect("connection");
+        *conn_arc.lock().await.tokens.write().await = Some(tokens);
+        let stmt = driver.statement_new(conn).expect("statement handle");
+        driver
+            .statement_set_sql_query(stmt, sql.to_string())
+            .await
+            .expect("statement SQL");
+        let result = driver
+            .statement_execute_query(None, stmt, None, None, None, describe_only)
+            .await;
+        (result, backend.queries())
+    }
+
+    #[tokio::test]
+    async fn put_or_get_sql_the_parser_rejects_fails_without_reaching_the_host() {
+        for sql in [
+            "PUT file:///tmp/a.csv @st; SELECT 1",
+            "GET @st file:///tmp /* unterminated",
+        ] {
+            let (result, queries) = execute_sql_statement(sql, None).await;
+            let Err(err) = result else {
+                panic!("{sql} should fail");
+            };
+            assert_eq!(err.kind(), ErrorKind::NotImplemented, "{sql}");
+            assert!(queries.is_empty(), "{sql} reached the host: {queries:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn put_sql_with_describe_only_is_sent_to_the_host() {
+        let sql = "PUT file:///tmp/a.csv @st";
+        let (result, queries) = execute_sql_statement(sql, Some(true)).await;
+        assert_eq!(queries, [sql.to_string()], "outcome: {:?}", result.err());
     }
 }

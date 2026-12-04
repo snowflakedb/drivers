@@ -14,17 +14,20 @@ use crate::handle_manager::Handle;
 use crate::rest::snowflake::{LoginResult, QueryInput, query_response};
 use crate::utils::sync::MutexRecoverExt;
 use crate::xp_backend::{
-    BackendCancelOutcome, BackendCancelTarget, BackendQueryOptions, BackendResult, SnowflakeBackend,
+    BackendCancelOutcome, BackendCancelTarget, BackendError, BackendQueryOptions, BackendResult,
+    SnowflakeBackend, error_codes,
 };
 
 /// Answers `list_stage_files` with `listing` and `download_stream` with
 /// `body`, recording each download source. With `hang_downloads`,
-/// `download_stream` never returns.
+/// `download_stream` never returns. `execute_query` records the SQL it is
+/// given and fails, so a test can tell whether a statement reached the host.
 pub(super) struct StageBackend {
     pub(super) listing: &'static str,
     pub(super) body: &'static [u8],
     pub(super) hang_downloads: bool,
     pub(super) download_sources: std::sync::Mutex<Vec<String>>,
+    pub(super) queries: std::sync::Mutex<Vec<String>>,
 }
 
 impl StageBackend {
@@ -34,11 +37,17 @@ impl StageBackend {
             body,
             hang_downloads: false,
             download_sources: std::sync::Mutex::new(Vec::new()),
+            queries: std::sync::Mutex::new(Vec::new()),
         }
     }
 
     pub(super) fn download_sources(&self) -> Vec<String> {
         self.download_sources.lock_recover().clone()
+    }
+
+    /// The SQL statements the host received through `execute_query`.
+    pub(super) fn queries(&self) -> Vec<String> {
+        self.queries.lock_recover().clone()
     }
 }
 
@@ -54,11 +63,15 @@ impl SnowflakeBackend for StageBackend {
 
     async fn execute_query(
         &self,
-        _input: &QueryInput<'_>,
+        input: &QueryInput<'_>,
         _params: &QueryParameters,
         _options: BackendQueryOptions,
     ) -> BackendResult<query_response::Response> {
-        unimplemented!()
+        self.queries.lock_recover().push(input.sql.clone());
+        Err(BackendError::new(
+            error_codes::UNSUPPORTED,
+            "execute_query is not served by the stage test backend",
+        ))
     }
 
     async fn get_query_status(&self, _query_id: &str) -> BackendResult<String> {

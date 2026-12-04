@@ -432,6 +432,19 @@ impl DatabaseDriverV1 {
         self.ensure_file_transfer_allowed(&query, &stmt.conn)
             .await?;
 
+        if describe_only != Some(true)
+            && is_file_transfer(&query)
+            && let Some(info) = self
+                .try_xp_sql_stage_transfer(operation_ctx, &stmt.conn, &query)
+                .await?
+        {
+            stmt.state = StatementState::Executed;
+            return Ok(ExecuteQueryResult::Single {
+                info,
+                request_id: Some(request_id.unwrap_or_else(uuid::Uuid::new_v4)),
+            });
+        }
+
         let transport = query_context(&stmt.conn).await?;
 
         let execution_mode = stmt.execution_mode(Some(&query));

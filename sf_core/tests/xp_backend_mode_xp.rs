@@ -808,23 +808,70 @@ async fn xp_mode_registers_once_and_routes_query_and_login_to_the_host() {
             .is_err()
     );
 
-    // Raw PUT SQL gets no special handling: it is an ordinary query for the host.
+    // PUT and GET written as SQL are parsed by the driver and run as the
+    // structured API runs them. GS cannot run a file transfer for a stored
+    // procedure, so neither statement reaches the host's execute_query.
     let calls_before_sql = host.operation_count("execute_query");
-    let put_sql_stmt = driver.statement_new(conn).expect("statement handle");
-    driver
-        .statement_set_sql_query(put_sql_stmt, "PUT file:///tmp/x @st".to_string())
-        .await
-        .expect("set sql");
-    let _ = driver
-        .statement_execute_query(None, put_sql_stmt, None, None, None, None)
-        .await;
-    driver
-        .statement_release(put_sql_stmt)
-        .expect("release statement");
+    let run_sql = |sql: String| {
+        let driver = &driver;
+        async move {
+            let stmt = driver.statement_new(conn).expect("statement handle");
+            driver
+                .statement_set_sql_query(stmt, sql)
+                .await
+                .expect("set sql");
+            let result = driver
+                .statement_execute_query(None, stmt, None, None, None, None)
+                .await;
+            driver.statement_release(stmt).expect("release statement");
+            match result.expect("PUT/GET SQL should route through the backend") {
+                ExecuteQueryResult::Single { info, .. } => result_rows(driver, info.handle).await,
+                ExecuteQueryResult::Multi { .. } => panic!("PUT/GET SQL is one statement"),
+            }
+        }
+    };
+    host.set_stage_listing("[]");
+    let sql_put_file = put_dir.path().join("sql file.csv");
+    std::fs::write(&sql_put_file, b"s,q,l\n").expect("write temp file");
+    let sql_put_rows = run_sql(format!(
+        "put 'file://{}' @\"my stage\"/sql auto_compress = FALSE OVERWRITE=TRUE;",
+        sql_put_file.display()
+    ))
+    .await;
+    assert_eq!(sql_put_rows[0][1], "sql file.csv");
+    assert_eq!(sql_put_rows[0][6], "UPLOADED");
+    let (sql_put_bytes, sql_put_metadata) = host
+        .uploaded_blob("@\"my stage\"/sql/sql file.csv")
+        .expect("PUT SQL must upload through upload_stream");
+    assert_eq!(sql_put_bytes, b"s,q,l\n");
+    let sql_put_metadata: serde_json::Value =
+        serde_json::from_str(&sql_put_metadata.expect("upload_stream carries metadata_json"))
+            .expect("metadata_json must parse");
+    assert_eq!(sql_put_metadata["overwrite"], true);
+
+    let sql_get_dir = tempfile::tempdir().expect("tempdir");
+    host.set_stage_listing(r#"[{"name":"@mystage/sql/out.csv"}]"#);
+    host.set_stream_body("@mystage/sql/out.csv", b"o,u,t\n".to_vec());
+    let sql_get_rows = run_sql(format!(
+        "GET '@mystage/sql/' 'file://{}' PARALLEL = 2",
+        sql_get_dir.path().display()
+    ))
+    .await;
+    assert_eq!(sql_get_rows[0][0], "out.csv");
+    assert_eq!(sql_get_rows[0][2], "DOWNLOADED");
+    assert_eq!(
+        std::fs::read(sql_get_dir.path().join("out.csv")).expect("GET SQL writes the file"),
+        b"o,u,t\n"
+    );
+    assert_eq!(
+        host.last_call("list_stage_files")
+            .and_then(|call| call.subject),
+        Some("@mystage/sql/".to_string()),
+    );
     assert_eq!(
         host.operation_count("execute_query"),
-        calls_before_sql + 1,
-        "PUT SQL must reach the host's execute_query like any other statement"
+        calls_before_sql,
+        "PUT/GET SQL must not reach the host's execute_query"
     );
 
     // Stage binding: the CSV goes to the bind stage through `upload_stream`,
