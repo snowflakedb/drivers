@@ -129,45 +129,57 @@ class Connection(ConnectionMixin):
 
         # Controls whether `query % params` is applied even when params is
         # empty (e.g. {} or ()).  When True, doubled percents (`%%`) are
-        self.db_handle: DatabaseHandle | None = core_driver.database_new().db_handle
-        core_driver.database_init(db_handle=self.db_handle)
-        self.conn_handle: ConnectionHandle | None = core_driver.connection_new().conn_handle
+        db_handle = core_driver.database_new().db_handle
+        self.db_handle: DatabaseHandle | None = db_handle
+        self.conn_handle: ConnectionHandle | None = None
         self._owner_pid = os.getpid()
+        try:
+            core_driver.database_init(db_handle=db_handle)
+            self.conn_handle = core_driver.connection_new().conn_handle
 
-        # The LogoutConfig modifier re-applies the legacy Python wrapper
-        # behaviour (default ``enable_server_session_keep_alive_auto_detection=True``
-        # with FutureWarning, ``False+True → None`` keep-alive remap, default
-        # ``logout_error_strategy=best_effort``) on top of the generated
-        # ConnectionConfig fields.  See ``logout_config_options_modifier`` for
-        # the full contract.
-        options = self.config.to_proto_options(
-            options_modifiers=[logout_config_options_modifier],
-        )
-
-        if options:
-            response = core_driver.connection_set_options(
-                conn_handle=self.conn_handle,
-                options=options,
-                no_connection_details=self.config._no_connection_details,
-                connections_file_path=self.config.connections_file_path,
+            # The LogoutConfig modifier re-applies the legacy Python wrapper
+            # behaviour (default ``enable_server_session_keep_alive_auto_detection=True``
+            # with FutureWarning, ``False+True → None`` keep-alive remap, default
+            # ``logout_error_strategy=best_effort``) on top of the generated
+            # ConnectionConfig fields.  See ``logout_config_options_modifier`` for
+            # the full contract.
+            options = self.config.to_proto_options(
+                options_modifiers=[logout_config_options_modifier],
             )
-            for warning in response.warnings:
-                warnings.warn(warning.message, stacklevel=2)
 
-        # Set session parameters if provided (before connection_init)
-        session_params = self.config.session_parameters
-        if session_params:
-            core_driver.connection_set_session_parameters(conn_handle=self.conn_handle, parameters=session_params)
+            if options:
+                response = core_driver.connection_set_options(
+                    conn_handle=self.conn_handle,
+                    options=options,
+                    no_connection_details=self.config._no_connection_details,
+                    connections_file_path=self.config.connections_file_path,
+                )
+                for warning in response.warnings:
+                    warnings.warn(warning.message, stacklevel=2)
 
-        # Initialise close-lifecycle state before ``_connect()`` so that the
-        # ``__del__`` / atexit fail-safes always observe a sane object even
-        # if connection_init raises.  ``_connect()`` deliberately does NOT
-        # touch these — re-initialising them there would also reset the
-        # close lock if ``_connect()`` were ever called more than once.
-        self._closed = False
-        self._close_lock = threading.Lock()
+            # Set session parameters if provided (before connection_init)
+            session_params = self.config.session_parameters
+            if session_params:
+                core_driver.connection_set_session_parameters(conn_handle=self.conn_handle, parameters=session_params)
 
-        self._connect()
+            # Initialise close-lifecycle state before ``_connect()`` so that the
+            # ``__del__`` / atexit fail-safes always observe a sane object even
+            # if connection_init raises.  ``_connect()`` deliberately does NOT
+            # touch these — re-initialising them there would also reset the
+            # close lock if ``_connect()`` were ever called more than once.
+            self._closed = False
+            self._close_lock = threading.Lock()
+
+            self._connect()
+        except BaseException:
+            # close() cannot run on this half-built object, so release here. Clear
+            # the attributes first so a later __del__ finds nothing to release.
+            conn_handle, self.conn_handle = self.conn_handle, None
+            self.db_handle = None
+            if conn_handle is not None:
+                self._release_connection_handle(conn_handle)
+            self._release_database_handle(db_handle)
+            raise
 
         self._session_parameters = SessionParametersProxy(self.conn_handle)
         self._connection_info = ConnectionInfoProxy(self.conn_handle)
