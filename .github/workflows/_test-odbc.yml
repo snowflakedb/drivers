@@ -442,8 +442,20 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y unixodbc-dev build-essential zlib1g-dev ccache ninja-build
+          # Ubuntu archive/security mirrors intermittently drop connections on
+          # hosted runners (SNOW-4572360); retry instead of failing odbc-status.
+          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
+          for attempt in 1 2 3; do
+            if sudo apt-get "${APT_OPTS[@]}" update && sudo apt-get "${APT_OPTS[@]}" install -y unixodbc-dev build-essential zlib1g-dev ccache ninja-build; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "apt-get exhausted 3 attempts" >&2
+              exit 1
+            fi
+            echo "apt-get failed (attempt ${attempt}/3); retrying..." >&2
+            sleep $((15 * attempt))
+          done
           # odbc_tests/CMakeLists.txt requires CMake >= 4.0; ubuntu-latest ships ~3.30.
           # Prefer `python3 -m pip` over bare `pip` so we don't depend on PATH resolution
           # pointing at the expected Python. The pip wheel is an official Kitware artifact

@@ -133,8 +133,20 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y unixodbc unixodbc-dev curl odbcinst zlib1g-dev ccache
+          # Ubuntu archive/security mirrors intermittently drop connections on
+          # hosted runners (SNOW-4572360); retry instead of failing odbc-status.
+          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
+          for attempt in 1 2 3; do
+            if sudo apt-get "${APT_OPTS[@]}" update && sudo apt-get "${APT_OPTS[@]}" install -y unixodbc unixodbc-dev curl odbcinst zlib1g-dev ccache; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "apt-get exhausted 3 attempts" >&2
+              exit 1
+            fi
+            echo "apt-get failed (attempt ${attempt}/3); retrying..." >&2
+            sleep $((15 * attempt))
+          done
 
           python3 -m pip install --upgrade pip
           python3 -m pip install 'cmake>=4.0.3'
