@@ -23,6 +23,7 @@
 
 #### Bugfixes
 
+- Fixed the `additionalLogToConsole` option of `snowflake.configure()` being typed as `boolean | null`. `null` worked the same as the default `true`, so the option is now typed as `boolean`. If your TypeScript code passes `null`, pass `true` or leave the option out.
 - Fixed the `Query result precision loss detected` warning being logged for large `NUMBER` values when `fetchAsString` includes `'Number'`. These values are returned as exact strings, so no precision is lost. The warning is still logged when such a value is returned as a JavaScript `Number`.
 
 ### Beta Changes

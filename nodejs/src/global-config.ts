@@ -17,44 +17,79 @@ export interface ConfigureOptions {
    * - `WARN`: errors and warnings.
    * - `INFO`: errors, warnings and info messages.
    * - `DEBUG`: everything.
-   * - `TRACE`: same as `DEBUG`. The driver doesn't produce trace-level logs, but `TRACE` is
-   *   kept for backward compatibility with older driver versions.
+   * - `TRACE`: same as `DEBUG`. The driver doesn't produce trace-level logs, but
+   *   `TRACE` is kept for backward compatibility with older driver versions.
    *
    * @default 'INFO'
+   * @see https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-logs
    */
   logLevel?: LogLevel;
 
   /**
-   * Path of the JSON-line log file. Missing parent directories are created, and the file is
-   * opened by `configure` so an unusable path fails there. `STDOUT` (any letter case) writes
-   * to stdout only.
+   * Path of the log file. Missing parent directories are created.
+   *
+   * Each line is a JSON object such as `{"level":"INFO","message":"[3:04:05.678 PM]: <text>"}`.
+   * The text is cut to 500 characters.
+   *
+   * - `STDOUT` (any letter case) writes to stdout only, with no file.
+   * - No file is used while `customLogger` is set or `logLevel` is `OFF`.
    *
    * @default 'snowflake.log'
    */
   logFilePath?: string;
 
   /**
-   * Whether log lines also go to stdout when they are written to a file.
+   * Whether log lines also go to stdout when they are written to the log file.
+   * Has no effect when `logFilePath` is `STDOUT` or while `customLogger` is set.
    *
    * @default true
    */
-  additionalLogToConsole?: boolean | null;
+  additionalLogToConsole?: boolean;
 
   /**
-   * Receives the level-filtered, formatted messages instead of the built-in file and console
-   * output. Setting it back to `undefined` restores the built-in output.
+   * A custom logger to receive the driver's log messages instead of the built-in
+   * file/console logger. When set, it fully overrides the built-in logging. Each
+   * method receives an already level-filtered, formatted, and secret-masked message
+   * string (see {@link SnowflakeLogger} for the required interface).
+   *
+   * Any logger that exposes the five methods works drop-in: pino, bunyan, and the
+   * built-in `console` all conform. Winston uses different level names (`verbose`,
+   * `silly`) and has no `.trace()`; wrap it with a small adapter.
+   *
+   * @example
+   * // pino / bunyan / console — drop-in:
+   * snowflake.configure({ customLogger: require('pino')() });
+   *
+   * // winston — wrap to map levels:
+   * const logger = require('winston').createLogger({ ... });
+   * snowflake.configure({
+   *   customLogger: {
+   *     error: (m) => logger.error(m),
+   *     warn:  (m) => logger.warn(m),
+   *     info:  (m) => logger.info(m),
+   *     debug: (m) => logger.debug(m),
+   *     trace: (m) => logger.debug(m), // winston has no trace; fold into debug
+   *   },
+   * });
    */
   customLogger?: SnowflakeLogger;
 
   /**
-   * Custom parser for JSON data in VARIANT, OBJECT, ARRAY, and MAP columns.
+   * Parser for the JSON text of VARIANT, OBJECT, ARRAY and MAP values. It gets one
+   * argument, the raw text, and its return value becomes the cell value.
    *
-   * The driver uses `JSON.parse()` unless this option is set. `JSON.parse()` fails on `NaN`,
-   * `Infinity`, and `undefined`, which Snowflake returns while the `STRICT_JSON_OUTPUT`
-   * parameter is `FALSE` (its default value). For example, `ARRAY_CONSTRUCT(1, NULL, 2)`
-   * returns `[1, undefined, 2]`. To read such values, either:
-   * - set `STRICT_JSON_OUTPUT` to `TRUE`, so Snowflake returns valid JSON.
+   * The default is `JSON.parse()`. `JSON.parse()` fails on `NaN`, `Infinity` and
+   * `undefined`, which Snowflake returns while the `STRICT_JSON_OUTPUT` parameter is
+   * `FALSE` (its default value). For example, `ARRAY_CONSTRUCT(1, NULL, 2)` returns
+   * `[1, undefined, 2]`. To read such values, either:
+   * - set `STRICT_JSON_OUTPUT` to `TRUE`, so Snowflake returns valid JSON;
    * - set this option to a parser that accepts these values.
+   *
+   * When the parser throws, the driver tries `xmlColumnVariantParser`. When that
+   * also throws, the query fails with an `Error` that lists both parse errors.
+   *
+   * The parser is not called for SQL NULL, for an empty value, or when
+   * `fetchAsString` includes `'JSON'`.
    *
    * @see https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-consume
    * @see https://docs.snowflake.com/en/sql-reference/parameters#strict-json-output
@@ -62,81 +97,97 @@ export interface ConfigureOptions {
   jsonColumnVariantParser?: CustomParser;
 
   /**
-   * Custom parser for XML data in VARIANT columns.
+   * Custom parser for XML data in `VARIANT` and `OBJECT` columns.
    *
-   * The driver always attempts JSON parsing first for every VARIANT value. Only when
-   * JSON parsing fails does it try this XML parser, so XML values always incur the
-   * overhead of a failed JSON parse attempt before being handled.
+   * The driver always tries `jsonColumnVariantParser` first, so an XML value always
+   * costs one failed JSON parse. When both parsers throw, the query fails.
    *
-   * The built-in parser uses `fast-xml-parser` and ignores XML attributes by default.
-   * Use `xmlParserConfig` to customize attribute handling.
+   * The built-in parser uses `fast-xml-parser` and ignores XML attributes by
+   * default. Use `xmlParserConfig` to change how XML is parsed. A custom parser does
+   * not use `xmlParserConfig`.
    *
    * @see https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-consume
    */
   xmlColumnVariantParser?: CustomParser;
 
   /**
-   * Configuration passed through to `fast-xml-parser`, the library backing the
-   * built-in `xmlColumnVariantParser`.
+   * Options for `fast-xml-parser`'s `XMLParser`, used by the built-in
+   * `xmlColumnVariantParser`. They are passed as is, so every `X2jOptions` option
+   * works, for example `ignoreAttributes: false` to keep XML attributes.
    *
-   * These options are forwarded directly to the `XMLParser` constructor, so they
-   * control how XML in VARIANT columns is parsed (e.g. attribute handling, tag value
-   * processing). See `fast-xml-parser`'s `X2jOptions` for the full set of options.
+   * Has no effect when you set your own `xmlColumnVariantParser`.
    *
-   * Has no effect if you supply your own `xmlColumnVariantParser`.
+   * @default {} (the `fast-xml-parser` defaults)
    */
   xmlParserConfig?: XMlParserConfigOption;
 
   /**
-   * Whether the driver reads proxy settings from the `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`
-   * environment variables when a connection does not configure an explicit proxy. An explicit
-   * `proxyHost`/`proxyPort` always takes precedence over the environment.
+   * Whether connections use a proxy from the environment when they have no proxy of
+   * their own.
+   *
+   * When `true`, the driver reads the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and
+   * `NO_PROXY` environment variables, in upper or lower case, and the macOS or
+   * Windows system proxy settings. When `false`, it uses none of them.
    *
    * @default true
    */
   useEnvProxy?: boolean;
 
   /**
-   * HTTP request timeout for CRL download, in milliseconds. Applies to connections created after
-   * the call. The value is rounded down to whole seconds; a positive value under 1000 becomes 1
-   * second.
+   * HTTP request timeout for CRL downloads, in milliseconds. Used only when
+   * `certRevocationCheckMode` is `ENABLED` or `ADVISORY`.
+   *
+   * When the download fails:
+   * - with `ENABLED`, the connection fails;
+   * - with `ADVISORY`, a warning is logged and the connection continues.
    *
    * @default 10000
    */
   crlDownloadTimeout?: number;
 
   /**
-   * Maximum allowed size of a CRL download response, in bytes. Applies to connections created
-   * after the call.
+   * Maximum allowed size of a CRL download, in bytes. Used only when
+   * `certRevocationCheckMode` is `ENABLED` or `ADVISORY`.
+   *
+   * When a CRL is larger:
+   * - with `ENABLED`, the connection fails;
+   * - with `ADVISORY`, a warning is logged and the connection continues.
    *
    * @default 20971520 (20 MB)
    */
   crlDownloadMaxSize?: number;
 
   /**
-   * Time after which cached CRL entries are invalidated, in milliseconds. Applies to connections
-   * created after the call. The value is rounded down to whole seconds.
+   * Time after which cached CRL entries are invalidated, in milliseconds.
+   *
+   * Used only when `certRevocationCheckMode` is `ENABLED` or `ADVISORY`, and
+   * `crlInMemoryCache` or `crlOnDiskCache` is `true`.
    *
    * @default 86400000 (24 hours)
    */
   crlCacheValidityTime?: number;
 
   /**
-   * Directory for the on-disk CRL cache. Applies to connections created after the call.
+   * Directory for the on-disk CRL cache.
    *
-   * @default process.env.SNOWFLAKE_CRL_ON_DISK_CACHE_DIR, otherwise the driver's default cache
-   * directory
+   * Used only when `certRevocationCheckMode` is `ENABLED` or `ADVISORY`, and
+   * `crlOnDiskCache` is `true`.
+   *
+   * @default `SNOWFLAKE_CRL_ON_DISK_CACHE_DIR` when set, otherwise:
+   * - macOS: `~/Library/Caches/snowflake/crls`
+   * - Linux: `$XDG_CACHE_HOME/snowflake/crls`, or `~/.cache/snowflake/crls`
+   * - Windows: `%LOCALAPPDATA%\snowflake\crls`
    */
   crlCacheDir?: string;
 
   /**
-   * Token store that replaces the OS keyring for cached credentials.
+   * Token store that replaces the driver's built-in storage for cached login tokens.
    *
-   * Once registered, it is used by default for MFA, external browser, and OAuth
-   * Authorization Code logins, because `clientStoreTemporaryCredential` defaults to `true`.
-   * A connection that sets `clientStoreTemporaryCredential: false` never calls it.
+   * Used only when `clientStoreTemporaryCredential` is `true` (the default) to store
+   * ID tokens, MFA tokens, OAuth access and refresh tokens, and DPoP private keys.
    *
-   * It receives ID tokens, MFA tokens, OAuth access and refresh tokens, and DPoP private keys.
+   * Failures are logged but ignored, and authentication continues. A failed `read`
+   * means another login prompt.
    */
   customCredentialManager?: CustomCredentialManager;
 }
@@ -179,6 +230,13 @@ export const GlobalConfig: ResolvedConfig = {
   ...buildDefaults(),
 };
 
+/**
+ * Sets driver-wide options. A call changes only the options it sets. Options from
+ * earlier calls stay.
+ *
+ * We recommend calling it once, before any connection is created. Some options apply
+ * only to connections created after the call.
+ */
 export function updateGlobalConfig({ customCredentialManager, ...options }: ConfigureOptions) {
   if (customCredentialManager != null) {
     coreSetCustomCredentialManager(customCredentialManager);

@@ -58,6 +58,8 @@ describe('ConfigureOptions', () => {
       | 'customCredentialManager'
       // BD#162
       | 'xmlParserConfig'
+      // BD#192
+      | 'additionalLogToConsole'
     >();
   });
 });

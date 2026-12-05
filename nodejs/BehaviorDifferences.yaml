@@ -4427,3 +4427,21 @@ behavior_differences:
       text and log text are not. A rewritten driver can't keep every old message, and matching
       the old text would make the messages of the drivers built on sf_core differ. No changelog
       entry: the changelog already says that error messages differ in the new driver.
+
+  192:
+    name: 'additionalLogToConsole is typed as boolean, without null'
+    status: allowed
+    type: bugfix
+    reviewed: true
+    is_breaking_change: true
+    impact: low
+    old_driver_behavior: |
+      additionalLogToConsole in snowflake.configure() is typed as boolean | null. Any value
+      that is not a boolean, including null, means the default true.
+    new_driver_behavior: |
+      additionalLogToConsole is typed as boolean. additionalLogToConsole: null no longer
+      compiles in TypeScript. At runtime, null still means true, because only false turns
+      stdout off.
+    status_rationale: |
+      null never had its own meaning: it worked the same as true or leaving the option out.
+      The only code that breaks is TypeScript code that sets the option to null.
