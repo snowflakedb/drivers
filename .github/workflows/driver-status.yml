@@ -52,7 +52,9 @@ on:
       # Buildkite dispatch (pipeline drivers--pr-build). With
       # buildkite_job_id set the run behaves like the PR's pull_request run:
       # suites come from detect-changes against the PR base and labels from
-      # the live PR, so `driver` is ignored (Buildkite sends `all`).
+      # the live PR, so `driver` is ignored (Buildkite sends `all`). With
+      # bk_nightly also 'true' it behaves like the schedule run of the cron
+      # slot `driver` names instead (a Buildkite nightly build, no PR).
       buildkite_job_id:
         description: 'Buildkite job ID (set only by Buildkite)'
         type: string
@@ -89,6 +91,11 @@ on:
         description: 'Scope labels (ci:scope-*) frozen by the route, comma list (Buildkite dispatch)'
         type: string
         required: false
+      bk_nightly:
+        description: "'true' for a Buildkite nightly build: run as the schedule run of the `driver` slot"
+        type: string
+        required: false
+        default: ''
 
 run-name: ${{ inputs.buildkite_job_id && format('Driver CI bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.event.merge_group.head_commit.message || github.workflow }}
 
@@ -115,9 +122,10 @@ concurrency:
 
 jobs:
   # Legacy vs Buildkite route for this run (see _route.yml). Skipped for
-  # merge_group, push, schedule and manual dispatch, which never depend on it.
+  # merge_group, push, schedule, manual dispatch and Buildkite nightly
+  # dispatches, which never depend on it.
   route:
-    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    if: github.event_name == 'pull_request' || (github.event.inputs.buildkite_job_id != '' && github.event.inputs.bk_nightly != 'true')
     permissions:
       pull-requests: read
     uses: ./.github/workflows/_route.yml
@@ -147,8 +155,9 @@ jobs:
   # Schedule and dispatch run whole suites by definition, so they skip the
   # clone + paths-filter entirely. Push runs detection: main selects the
   # same suites as a pull request, and a release branch uses the result
-  # only to skip a push that changes no buildable code. A Buildkite dispatch
-  # runs detection like its pull_request, against the PR base.
+  # only to skip a push that changes no buildable code. A Buildkite PR
+  # dispatch runs detection like its pull_request, against the PR base; a
+  # Buildkite nightly dispatch skips it like the schedule run.
   # !cancelled() is required: `route` is skipped on merge_group and push, and
   # without a status function that skip would cascade through the gate.
   detect-changes:
@@ -159,7 +168,7 @@ jobs:
       && (github.event_name == 'pull_request'
           || github.event_name == 'merge_group'
           || github.event_name == 'push'
-          || github.event.inputs.buildkite_job_id != '')
+          || (github.event.inputs.buildkite_job_id != '' && github.event.inputs.bk_nightly != 'true'))
     uses: ./.github/workflows/detect-changes.yml
     with:
       base: ${{ github.event.inputs.pr_base_sha || github.event.inputs.pr_base_ref }}
@@ -216,6 +225,9 @@ jobs:
           DISPATCH_DRIVER: ${{ inputs.driver }}
           SCHEDULE: ${{ github.event.schedule }}
           BUILDKITE_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
+          BK_NIGHTLY: ${{ github.event.inputs.bk_nightly }}
+          EXPECTED_SHA: ${{ github.event.inputs.expected_sha }}
+          HEAD_SHA: ${{ github.sha }}
           # A dispatch has no PR payload: use the labels `route` resolved (live, with the level frozen by ci_level).
           PR_LABELS: ${{ github.event.inputs.buildkite_job_id != '' && needs.route.outputs.labels || join(github.event.pull_request.labels.*.name, ',') }}
           DETECT_RESULT: ${{ needs.detect-changes.result }}
@@ -348,9 +360,28 @@ jobs:
             exit 0
           fi
 
-          # A Buildkite dispatch stands in for the PR's pull_request run, so it
-          # takes the pull_request branch below and tells the callees so.
-          if [[ -n "$BUILDKITE_JOB_ID" ]]; then
+          # A Buildkite nightly dispatch stands in for the schedule run of the
+          # slot `driver` names: it takes the schedule branch below with that
+          # slot's cron string and tells the callees so. A Buildkite PR
+          # dispatch stands in for the PR's pull_request run, so it takes the
+          # pull_request branch below and tells the callees so.
+          # Case-insensitive, as the `route` and `detect-changes` conditions compare it.
+          if [[ -n "$BUILDKITE_JOB_ID" && "${BK_NIGHTLY,,}" == "true" ]]; then
+            case "$DISPATCH_DRIVER" in
+              python)    SCHEDULE='0 2 * * *' ;;
+              odbc)      SCHEDULE='0 3 * * *' ;;
+              jdbc)      SCHEDULE='0 4 * * *' ;;
+              rust-core) SCHEDULE='0 5 * * *' ;;
+              *) echo "::error::No nightly slot for driver '$DISPATCH_DRIVER'."; exit 1 ;;
+            esac
+            # The branch can move between the Buildkite build and this run; a
+            # nightly then tests the newer commit, which the warning names.
+            if [[ -n "$EXPECTED_SHA" && "$EXPECTED_SHA" != "$HEAD_SHA" ]]; then
+              echo "::warning::Buildkite nightly build of $EXPECTED_SHA runs on $HEAD_SHA (the branch moved)."
+            fi
+            EVENT=schedule
+            ci_event=schedule
+          elif [[ -n "$BUILDKITE_JOB_ID" ]]; then
             EVENT=pull_request
             ci_event=pull_request
             ci_labels="$PR_LABELS"
