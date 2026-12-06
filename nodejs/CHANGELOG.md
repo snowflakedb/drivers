@@ -20,6 +20,11 @@
 #### New Features
 
 - Added support for the `MANAGED_IDENTITY_CLIENT_ID` environment variable in Azure workload identity login. When `workloadIdentityAzureClientId` is not set, the driver selects the managed identity from `MANAGED_IDENTITY_CLIENT_ID`, then `AZURE_CLIENT_ID`. On Azure ML, it then uses `DEFAULT_IDENTITY_CLIENT_ID`.
+- Added the `sessionParameters` connection option, which sets the session parameters that the connection starts with, for example `sessionParameters: { TIMEZONE: 'UTC', QUERY_TAG: 'nightly-load' }`. Keys are session parameter names in any letter case. A value set there replaces the value that another connection option sets for the same parameter, such as `queryTag`. To set a parameter for one query only, use the `parameters` option of `connection.execute()`, as before. ([#756](https://github.com/snowflakedb/snowflake-connector-nodejs/issues/756))
+
+#### Changes
+
+- Deprecated the `jsTreatIntegerAsBigInt`, `arrayBindingThreshold` and `resultPrefetch` connection options. They still work as before. Use `sessionParameters` with the `JS_TREAT_INTEGER_AS_BIGINT`, `CLIENT_STAGE_ARRAY_BINDING_THRESHOLD` and `CLIENT_PREFETCH_THREADS` session parameters instead. When an option and its session parameter are both set, the value in `sessionParameters` is used.
 
 #### Bugfixes
 

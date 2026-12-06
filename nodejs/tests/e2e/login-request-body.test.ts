@@ -69,6 +69,41 @@ describe('Login Request Body', () => {
     });
   });
 
+  describe.skipIf(!isRunningNewDriverWithBD('BD#193'))('sessionParameters', () => {
+    it('should send sessionParameters as uppercase SESSION_PARAMETERS with string values', async () => {
+      const { SESSION_PARAMETERS } = await connectAndGetLoginRequestData({
+        sessionParameters: { timezone: 'UTC', JS_TREAT_INTEGER_AS_BIGINT: true, Week_Start: 1 },
+      });
+      expect(SESSION_PARAMETERS).toMatchObject({
+        TIMEZONE: 'UTC',
+        JS_TREAT_INTEGER_AS_BIGINT: 'true',
+        WEEK_START: '1',
+      });
+      expect(SESSION_PARAMETERS).not.toHaveProperty('timezone');
+    });
+
+    it('should prefer sessionParameters over the matching connection options', async () => {
+      const { SESSION_PARAMETERS } = await connectAndGetLoginRequestData({
+        jsTreatIntegerAsBigInt: true,
+        arrayBindingThreshold: 10,
+        resultPrefetch: 7,
+        queryTag: 'from-option',
+        sessionParameters: {
+          js_treat_integer_as_bigint: false,
+          CLIENT_STAGE_ARRAY_BINDING_THRESHOLD: 20,
+          client_prefetch_threads: 3,
+          QUERY_TAG: 'from-session-parameters',
+        },
+      });
+      expect(SESSION_PARAMETERS).toMatchObject({
+        JS_TREAT_INTEGER_AS_BIGINT: 'false',
+        CLIENT_STAGE_ARRAY_BINDING_THRESHOLD: '20',
+        CLIENT_PREFETCH_THREADS: '3',
+        QUERY_TAG: 'from-session-parameters',
+      });
+    });
+  });
+
   describe('CLIENT_ENVIRONMENT', () => {
     it('should contain APPLICATION if passed in connection config', async () => {
       const { CLIENT_ENVIRONMENT } = await connectAndGetLoginRequestData({

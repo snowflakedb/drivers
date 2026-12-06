@@ -4445,3 +4445,31 @@ behavior_differences:
     status_rationale: |
       null never had its own meaning: it worked the same as true or leaving the option out.
       The only code that breaks is TypeScript code that sets the option to null.
+
+  193:
+    name: 'The sessionParameters connection option sets any session parameter'
+    status: allowed
+    type: enhancement
+    reviewed: true
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      There is no sessionParameters connection option. createConnection ignores it like any
+      other unknown option. Only the few session parameters that have their own connection
+      option, such as jsTreatIntegerAsBigInt or queryTag, can be set when connecting.
+    new_driver_behavior: |
+      sessionParameters takes an object whose keys are session parameter names, in any letter
+      case, and whose values are converted to strings. The connection starts with these
+      session parameters. A value there replaces the value that another connection option
+      sets for the same parameter, for example queryTag for QUERY_TAG, or
+      jsTreatIntegerAsBigInt for JS_TREAT_INTEGER_AS_BIGINT. jsTreatIntegerAsBigInt,
+      arrayBindingThreshold and resultPrefetch are deprecated in favor of it.
+    status_rationale: |
+      A new option, the connection-level form of the parameters option of execute(). Python
+      has the same option as session_parameters. The old driver ignored a sessionParameters
+      key, so code that already sets one now applies those session parameters.
+    description: |
+      Requested in https://github.com/snowflakedb/snowflake-connector-nodejs/issues/756. Its
+      example passes sessionParameters to createConnection, which the old driver ignored.
+      That issue asks for session variables (SET name = value). This option sets session
+      parameters only, not session variables.

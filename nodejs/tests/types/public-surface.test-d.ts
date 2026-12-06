@@ -130,6 +130,8 @@ describe('ConnectionOptions', () => {
       | 'protocol'
       // BD#166
       | 'proxy'
+      // BD#193
+      | 'sessionParameters'
     >();
   });
 

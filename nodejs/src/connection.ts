@@ -51,6 +51,7 @@ export class ConnectionImpl implements Connection {
       streamResult,
       arrayBindingThreshold,
       resultPrefetch,
+      sessionParameters: explicitSessionParameters,
       openExternalBrowserCallback,
       browserResponseRenderer,
       [TOKEN_INFO]: tokenInfo,
@@ -77,6 +78,10 @@ export class ConnectionImpl implements Connection {
     }
     if (resultPrefetch !== undefined) {
       sessionParameters['CLIENT_PREFETCH_THREADS'] = String(resultPrefetch);
+    }
+    // Uppercase keys so a value given in any letter case replaces the one set above.
+    for (const [name, value] of Object.entries(explicitSessionParameters ?? {})) {
+      sessionParameters[name.toUpperCase()] = String(value);
     }
 
     this.#core = new CoreConnection({

@@ -247,6 +247,9 @@ export type ConnectionOptions = {
    * When set, the connection starts with this value as its `JS_TREAT_INTEGER_AS_BIGINT` session
    * parameter.
    *
+   * @deprecated Use {@link ConnectionOptions.sessionParameters} with
+   * `JS_TREAT_INTEGER_AS_BIGINT` instead. When both are set, the value in
+   * `sessionParameters` is used.
    * @default User's JS_TREAT_INTEGER_AS_BIGINT value
    */
   jsTreatIntegerAsBigInt?: boolean;
@@ -287,6 +290,9 @@ export type ConnectionOptions = {
    * When set, the connection starts with this value as its custom
    * `CLIENT_STAGE_ARRAY_BINDING_THRESHOLD` session parameter.
    *
+   * @deprecated Use {@link ConnectionOptions.sessionParameters} with
+   * `CLIENT_STAGE_ARRAY_BINDING_THRESHOLD` instead. When both are set, the value in
+   * `sessionParameters` is used.
    * @default User's CLIENT_STAGE_ARRAY_BINDING_THRESHOLD value
    */
   arrayBindingThreshold?: number;
@@ -303,10 +309,34 @@ export type ConnectionOptions = {
    * parameter. A later `ALTER SESSION SET CLIENT_PREFETCH_THREADS` replaces it for the queries
    * that follow.
    *
+   * @deprecated Use {@link ConnectionOptions.sessionParameters} with
+   * `CLIENT_PREFETCH_THREADS` instead. When both are set, the value in
+   * `sessionParameters` is used.
    * @see https://docs.snowflake.com/en/sql-reference/parameters#client-prefetch-threads
    * @default User's CLIENT_PREFETCH_THREADS value
    */
   resultPrefetch?: number;
+
+  /**
+   * Session parameters that the connection starts with. Keys are Snowflake session
+   * parameter names, in any letter case, for example `TIMEZONE` or `QUERY_TAG`. A
+   * value can be a string, a number or a boolean.
+   *
+   * A value set here replaces the value that another connection option sets for the
+   * same parameter, for example `queryTag` for `QUERY_TAG`, or
+   * `jsTreatIntegerAsBigInt` for `JS_TREAT_INTEGER_AS_BIGINT`.
+   *
+   * To set a parameter for one statement only, use the `parameters` option of
+   * `connection.execute()`.
+   *
+   * @example
+   * sessionParameters: {
+   *   TIMEZONE: 'UTC',
+   *   JS_TREAT_INTEGER_AS_BIGINT: true,
+   * }
+   * @see https://docs.snowflake.com/en/sql-reference/parameters#label-session-parameters
+   */
+  sessionParameters?: Record<string, unknown>;
 
   /**
    * Name of the connection profile to use from `connections.toml` or `config.toml`.
