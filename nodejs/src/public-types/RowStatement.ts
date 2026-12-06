@@ -1,11 +1,17 @@
 import type { Readable } from 'node:stream';
-import type {
-  SessionState,
-  StatementCallback,
-  StatementStatus,
-  StreamOptions,
-} from '../query-result/types.js';
+import type * as CoreBinary from '../core/binary-types.generated.js';
+import type { DataType, StatementCallback } from '../query-result/types.js';
 import type { Column } from './Column.js';
+
+export type StatementStatus = CoreBinary.StatementStatus;
+
+export type SessionState = CoreBinary.SessionState;
+
+export interface StreamOptions {
+  start?: number;
+  end?: number;
+  fetchAsString?: DataType[];
+}
 
 export interface RowStatement {
   /**

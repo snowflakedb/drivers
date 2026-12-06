@@ -1,7 +1,7 @@
-import type { ConnectionTokenInfo } from './core/binary-types.generated.js';
+import type { CoreConnectionTokenInfo } from './core/index.js';
 import { invalidParameterError } from './error.js';
 
-export function serializeTokenInfo(info: ConnectionTokenInfo | null): string {
+export function serializeTokenInfo(info: CoreConnectionTokenInfo | null): string {
   return JSON.stringify({
     services: {
       sf: {
@@ -18,8 +18,8 @@ export function serializeTokenInfo(info: ConnectionTokenInfo | null): string {
   });
 }
 
-// TODO: a follow-up PR will remove expiration times from ConnectionTokenInfo
-export function deserializeTokenInfo(serializedConnection: string): ConnectionTokenInfo {
+// TODO(SNOW-4710804): remove expiration times from CoreConnectionTokenInfo
+export function deserializeTokenInfo(serializedConnection: string): CoreConnectionTokenInfo {
   let sessionToken: unknown;
   let masterToken: unknown;
   let sessionTokenExpirationTime: unknown;

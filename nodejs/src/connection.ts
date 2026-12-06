@@ -3,11 +3,12 @@ import type {
   Connection,
   ConnectionOptions,
   FetchResultOptions,
+  QueryStatus,
   RowStatement,
   SnowflakeError,
   StatementOption,
 } from './public-types/index.js';
-import type { StatementCallback, RowOptions, QueryStatus } from './query-result/types.js';
+import type { StatementCallback, RowOptions } from './query-result/types.js';
 import { toCoreConnectionOptions } from './connection-options.js';
 import { serializeTokenInfo, deserializeTokenInfo } from './connection-serialization.js';
 import {
@@ -15,7 +16,7 @@ import {
   CoreQueryBindingFormat,
   type CoreConnectionInstance,
   type CoreStatementInstance,
-  type ConnectionTokenInfo,
+  type CoreConnectionTokenInfo,
 } from './core/index.js';
 import { tryWithErrorReporter } from './error.js';
 import { GlobalConfig } from './global-config.js';
@@ -29,7 +30,7 @@ export type ConnectionCallback = (err: SnowflakeError | undefined, conn: Connect
 // Not exported, so session tokens reach the bridge only through deserializeConnection.
 const TOKEN_INFO = Symbol('tokenInfo');
 interface InternalConnectionOptions extends ConnectionOptions {
-  [TOKEN_INFO]?: ConnectionTokenInfo;
+  [TOKEN_INFO]?: CoreConnectionTokenInfo;
 }
 
 // TODO: think whether we should have connection class only in bridge that exposes same api as old driver

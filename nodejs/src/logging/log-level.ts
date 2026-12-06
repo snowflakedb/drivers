@@ -1,4 +1,4 @@
-export type LogLevel = 'ERROR' | 'WARN' | 'INFO' | 'DEBUG' | 'TRACE' | 'OFF';
+import type { LogLevel } from '../public-types/index.js';
 
 /** sf_core folds TRACE into DEBUG, so both map to the same value. */
 export const LOG_LEVEL_TO_CORE_VALUE: Record<LogLevel, number> = {

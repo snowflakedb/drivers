@@ -1,4 +1,4 @@
-import type { WrapperIdentity } from './core/binary-types.generated.js';
+import type { CoreWrapperIdentity } from './core/index.js';
 
 const { version } = require('../package.json') as { version: string };
 
@@ -29,7 +29,7 @@ function languageIdentity(): { languageRuntime: string; languageVersion: string 
   return { languageRuntime: 'nodejs', languageVersion: versions.node };
 }
 
-export function getWrapperIdentity(): WrapperIdentity {
+export function getWrapperIdentity(): CoreWrapperIdentity {
   const { languageRuntime, languageVersion } = languageIdentity();
   return {
     driverName: 'JavaScript',

@@ -1,8 +1,10 @@
 import type { ConnectionCallback } from '../connection.js';
-import type { QueryStatus } from '../query-result/types.js';
+import type * as CoreBinary from '../core/binary-types.generated.js';
 import type { FetchResultOptions } from './FetchResultOptions.js';
 import type { RowStatement } from './RowStatement.js';
 import type { StatementOption } from './StatementOption.js';
+
+export type QueryStatus = CoreBinary.QueryStatus;
 
 export interface Connection {
   /**
