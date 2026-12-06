@@ -680,8 +680,9 @@ called out explicitly.
 
 `unit/mock/` contains test utilities plus one test file:
 
-- [`unit/mock/statement_fetch_as_string.js`](./unit/mock/statement_fetch_as_string.js) — after
-  beta, ensure this is covered by both unit and e2e tests.
+- [`unit/mock/statement_fetch_as_string.js`](./unit/mock/statement_fetch_as_string.js) — partly
+  ported. The `connection = none, statement = boolean, stream = number` case is covered by
+  `nodejs/tests/e2e/query/fetch-as-string.test.ts`. The other cases are not ported yet.
 - `unit/mock/statement_stream_result.js` — removed. Every combination of connection and
   statement `streamResult` is covered by `nodejs/tests/e2e/query/stream-result.test.ts`.
 

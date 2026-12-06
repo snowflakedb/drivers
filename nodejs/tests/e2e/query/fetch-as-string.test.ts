@@ -40,4 +40,33 @@ describe('fetchAsString', () => {
       expect(rows[0]).toEqual({ NUM: 1, BOOL: true });
     });
   });
+
+  describe('set on the stream', () => {
+    it('should replace the fetchAsString of the connection', async () => {
+      const connection = await createLiveConnection({ fetchAsString: ['Boolean'] });
+      const { statement } = await executeAsync(connection, SQL, { streamResult: true });
+      const rows = await statement.streamRows({ fetchAsString: ['Number'] }).toArray();
+      expect(rows[0]).toEqual({ NUM: '1', BOOL: true });
+    });
+
+    it('should replace the fetchAsString of the statement', async () => {
+      const connection = await createLiveConnection();
+      const { statement } = await executeAsync(connection, SQL, {
+        streamResult: true,
+        fetchAsString: ['Boolean'],
+      });
+      const rows = await statement.streamRows({ fetchAsString: ['Number'] }).toArray();
+      expect(rows[0]).toEqual({ NUM: '1', BOOL: true });
+    });
+
+    it('should be turned off by an empty fetchAsString on the stream', async () => {
+      const connection = await createLiveConnection();
+      const { statement } = await executeAsync(connection, SQL, {
+        streamResult: true,
+        fetchAsString: ['Number'],
+      });
+      const rows = await statement.streamRows({ fetchAsString: [] }).toArray();
+      expect(rows[0]).toEqual({ NUM: 1, BOOL: true });
+    });
+  });
 });
