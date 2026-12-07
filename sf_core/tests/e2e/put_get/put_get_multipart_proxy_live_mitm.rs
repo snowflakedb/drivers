@@ -23,6 +23,8 @@
 //!   cargo test -p sf_core --test e2e_tests --features protobuf \
 //!     put_get::put_get_multipart_proxy_live_mitm -- --ignored --nocapture
 
+use std::collections::HashSet;
+
 use crate::common::dead_proxy::assert_connect_fails_through_dead_proxy;
 use crate::common::mitm_proxy::{MitmProxy, cloud_storage_host_suffix, mitmdump_available};
 use crate::common::put_get_common::{
@@ -100,11 +102,8 @@ fn should_route_large_multipart_put_get_through_live_mitm_proxy() {
         "downloaded file must match the original byte-for-byte"
     );
 
-    // And independently: mitmdump must have recorded at least one storage
-    // request per upload part (S3/Azure) or the single object PUT (GCS), and
-    // per download range — proving every chunk, not just some traffic, transited
-    // the proxy. The expected count comes from the real per-cloud part-size
-    // formula, not a mirrored constant.
+    // Check the proxy's request log against the expected upload and download
+    // counts from the per-cloud part-size formulas.
     let cloud = client.current_cloud();
     let suffix = cloud_storage_host_suffix(cloud);
     let cfg = match cloud {
@@ -139,21 +138,60 @@ fn should_route_large_multipart_put_get_through_live_mitm_proxy() {
     };
 
     let recorded = proxy.recorded_requests();
-    let to_storage = |method: &str| {
-        recorded
-            .iter()
-            .filter(|r| r.method == method && r.host.ends_with(suffix))
-            .count() as u64
+    let storage = recorded.iter().filter(|r| r.host.ends_with(suffix));
+    let puts = storage.clone().filter(|r| r.method == "PUT");
+    let (uploads, upload_kind) = match cloud {
+        CloudProvider::Azure => (
+            count_azure_upload_blocks(puts.map(|r| r.path.as_str())),
+            "distinct Azure upload blocks",
+        ),
+        _ => (puts.count(), "PUT(s)"),
     };
-    let (uploads, downloads) = (to_storage("PUT"), to_storage("GET"));
+    let downloads = storage.filter(|r| r.method == "GET").count() as u64;
     assert!(
-        uploads >= expected_uploads,
-        "upload: mitmdump saw {uploads} PUT(s) to a {suffix} host, expected >= {expected_uploads}"
+        uploads as u64 >= expected_uploads,
+        "upload: mitmdump saw {uploads} {upload_kind} to a {suffix} host, expected >= {expected_uploads}"
     );
     assert!(
         downloads >= expected_ranges,
         "ranged download: mitmdump saw {downloads} GET(s) from a {suffix} host, expected >= {expected_ranges}"
     );
+}
+
+fn count_azure_upload_blocks<'a>(paths: impl Iterator<Item = &'a str>) -> usize {
+    paths
+        .filter_map(|path| {
+            let (_, query) = path.split_once('?')?;
+            let mut params = url::form_urlencoded::parse(query.as_bytes());
+            if !params
+                .clone()
+                .any(|(key, value)| key == "comp" && value == "block")
+            {
+                return None;
+            }
+            params.find_map(|(key, value)| (key == "blockid" && !value.is_empty()).then_some(value))
+        })
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+#[test]
+fn should_count_each_azure_upload_block_once() {
+    let paths = [
+        "/blob?sig=first&comp=block&blockid=YQ%3D%3D",
+        "/blob?blockid=YQ==&comp=block&sig=refreshed",
+        "/blob?comp=block&blockid=Yg%3D%3D",
+        "/blob?comp=blocklist",
+        "/blob?sig=single-put",
+        "/blob?comp=block",
+        "/blob?comp=block&blockid=",
+    ];
+
+    // When the proxy's recorded PUTs are counted by Azure block ID.
+    let count = count_azure_upload_blocks(paths.into_iter());
+
+    // Then only the two distinct staged blocks contribute to the count.
+    assert_eq!(count, 2);
 }
 
 #[test]
