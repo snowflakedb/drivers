@@ -7,7 +7,8 @@ impact: low
 rationale: |
   A property getter does not throw for a value the setter accepted. The parameter still
   fails to bind, with the error the driver reports for any `DbType` that has no Snowflake
-  counterpart.
+  counterpart. For an array binding the element type is looked up, so an `int?[]` value
+  behaves like such a value.
 old_driver_behavior: |
   Reading `DbType` of a parameter whose `DbType` was never set and whose value has a CLR
   type the driver does not map throws `KeyNotFoundException`, and so does executing a

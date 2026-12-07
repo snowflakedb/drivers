@@ -619,9 +619,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReadByteValuesAsync()
     {
-        // TODO(SNOW-4382600): array binding
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
         using var conn = Fixture.Factory.Create(Output);
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);

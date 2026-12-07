@@ -380,9 +380,6 @@ public class IntTest : IClassFixture<ITFixture>
     [InlineData("BYTEINT")]
     public async Task ShouldInsertAndSelectIntegersFromTableUsingBatchParameterBindingForIntAndSynonymsAsync(string intType)
     {
-        // TODO(SNOW-4382600): array binding
-        Skip.FutureMilestone();
-
         long[] testValues = [0, 42, -2147483648, 2147483647, 9223372036854775807];
 
         // Given Snowflake client is logged in

@@ -11,7 +11,8 @@ rationale: |
 old_driver_behavior: |
   A parameter that binds as FIXED, BOOLEAN, REAL or TEXT sends the invariant-culture
   `ToString()` of any value, so a `byte[]`, a `SecureString` or a plain object binds as
-  its type name.
+  its type name. A multi-dimensional array of bytes or characters, such as `byte[,]`, is one
+  such value.
 new_driver_behavior: |
   A parameter that binds as FIXED, BOOLEAN, REAL or TEXT accepts a value that is
   `IFormattable` or `IConvertible` (numbers, strings, `bool`, `char`, `Guid`, dates and

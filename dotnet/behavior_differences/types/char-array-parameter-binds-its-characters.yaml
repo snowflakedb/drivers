@@ -6,7 +6,8 @@ is_breaking_change: false
 impact: low
 rationale: |
   A `char[]` is not an array binding, so the only useful text for it is its characters.
-  Binding the CLR type name stores data the application never supplied.
+  Binding the CLR type name stores data the application never supplied. The same applies to
+  each `char[]` element of an array binding, such as a `char[][]`.
 old_driver_behavior: |
   A `char[]` value binds as a single text value whose text is its type name,
   `System.Char[]`.

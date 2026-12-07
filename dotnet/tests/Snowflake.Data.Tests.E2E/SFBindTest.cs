@@ -20,6 +20,7 @@ public sealed class SFBindTest : LiveE2ETestBase
     private const int UnsupportedSnowflakeTypeErrorCode = 270054;
     private const int UnsupportedFeatureErrorCode = 270009;
     private const int InvalidBindValueErrorCode = 2086;
+    private const int UnsupportedDataTypeErrorCode = 2040;
     private const int InvalidDataConversionErrorCode = 270003;
     private const string FormatYmd = "yyyy/MM/dd";
     private const string FormatHms = "HH\\:mm\\:ss";
@@ -32,7 +33,7 @@ public sealed class SFBindTest : LiveE2ETestBase
     {
     }
 
-    public static TheoryData<string, string, DbType, object, string> ScalarBindingCases => new()
+    public static TheoryData<string, string, DbType, object, string> BindingCases => new()
     {
         { "NUMBER(38,0)", "TO_VARCHAR(c)", DbType.Int64, 9007199254740993L, "9007199254740993" },
         { "NUMBER(38,0)", "TO_VARCHAR(c)", DbType.Int64, long.MinValue, "-9223372036854775808" },
@@ -77,9 +78,6 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldInsertRowsUsingArrayBindingAsync()
     {
-        // TODO(SNOW-4382600): array binding
-        Skip.FutureMilestone();
-
         var tableName = UniqueTableName();
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -635,7 +633,7 @@ public sealed class SFBindTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
-    [MemberData(nameof(ScalarBindingCases))]
+    [MemberData(nameof(BindingCases))]
     public async Task ShouldStoreBoundScalarValueAsync(string columnType, string selectExpression, DbType dbType, object value, string expected)
     {
         await AssertValueIsStoredAsync(columnType, selectExpression, dbType, value, expected, TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -688,6 +686,13 @@ public sealed class SFBindTest : LiveE2ETestBase
 
         var timeOfDay = new TimeSpan(13, 45, 30) + TimeSpan.FromTicks(1234567);
         await AssertValueIsStoredAsync("TIME(9)", "TO_VARCHAR(c, 'HH24:MI:SS.FF9')", DbType.Time, timeOfDay, "13:45:30.123456700", TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeTheory]
+    [MemberData(nameof(BindingCases))]
+    public async Task ShouldStoreEachArrayElementAsARowAsync(string columnType, string selectExpression, DbType dbType, object value, string expected)
+    {
+        await AssertRowsAreStoredAsync(columnType, selectExpression, dbType, new[] { 1, 2 }, new[] { value, null }, [expected, null], TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeTheory]
@@ -807,9 +812,6 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldBindArrayValueWithoutExplicitDbTypeAsync()
     {
-        // TODO(SNOW-4382600): array binding
-        Skip.FutureMilestone();
-
         var tableName = UniqueTableName();
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -829,6 +831,14 @@ public sealed class SFBindTest : LiveE2ETestBase
         {
             DropTableIfExists(conn, tableName);
         }
+    }
+
+    [SnowflakeTheory]
+    [InlineData(DbType.Int32)]
+    [InlineData(DbType.Object)]
+    public async Task ShouldRejectAnEmptyArrayAsAnUnsupportedDataTypeAsync(DbType dbType)
+    {
+        await AssertInsertIsRejectedAsync("INTEGER", dbType, Array.Empty<int>(), UnsupportedDataTypeErrorCode, TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeTheory]
@@ -1211,28 +1221,46 @@ public sealed class SFBindTest : LiveE2ETestBase
     private static void DropTableIfExists(ISnowflakeDbConnection conn, string tableName) =>
         ExecuteNonQuery(conn, $"DROP TABLE IF EXISTS {tableName}");
 
-    private async Task AssertValueIsStoredAsync(
+    private Task AssertValueIsStoredAsync(
         string columnType,
         string selectExpression,
         DbType dbType,
         object value,
         string expected,
+        CancellationToken cancellationToken) =>
+        AssertRowsAreStoredAsync(columnType, selectExpression, dbType, 1, value, [expected], cancellationToken);
+
+    private async Task AssertRowsAreStoredAsync(
+        string columnType,
+        string selectExpression,
+        DbType dbType,
+        object ids,
+        object values,
+        IReadOnlyList<string?> expected,
         CancellationToken cancellationToken)
     {
         var tableName = UniqueTableName();
         using var conn = await OpenConnectionAsync(null, cancellationToken).ConfigureAwait(false);
         try
         {
-            await CreateOrReplaceTableAsync(conn, tableName, $"c {columnType}", cancellationToken).ConfigureAwait(false);
-            using var insert = CreateCommand(conn, $"insert into {tableName} values (?)");
-            AddParameter(insert, "1", dbType, value);
+            await CreateOrReplaceTableAsync(conn, tableName, $"id NUMBER, c {columnType}", cancellationToken).ConfigureAwait(false);
+            using var insert = CreateCommand(conn, $"insert into {tableName} values (?, ?)");
+            AddParameter(insert, "1", DbType.Int32, ids);
+            AddParameter(insert, "2", dbType, values);
 
             var count = await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
-            Assert.Equal(1, count);
-            using var reader = await ExecuteReaderAsync(conn, $"select {selectExpression} from {tableName}", cancellationToken).ConfigureAwait(false);
-            Assert.True(await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
-            Assert.Equal(expected, reader.GetString(0));
+            Assert.Equal(expected.Count, count);
+            using var reader = await ExecuteReaderAsync(conn, $"select {selectExpression} from {tableName} order by id", cancellationToken).ConfigureAwait(false);
+            foreach (var row in expected)
+            {
+                Assert.True(await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
+                if (row is null)
+                    Assert.True(reader.IsDBNull(0));
+                else
+                    Assert.Equal(row, reader.GetString(0));
+            }
+
             Assert.False(await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
         }
         finally

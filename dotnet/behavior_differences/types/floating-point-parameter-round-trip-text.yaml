@@ -6,7 +6,8 @@ is_breaking_change: false
 impact: low
 rationale: |
   The text the driver sends for a value is the same on every target framework, and the
-  server receives the exact value the application bound.
+  server receives the exact value the application bound. The same applies to each element of
+  a `double[]` or `float[]` array binding.
 old_driver_behavior: |
   A `double` or `float` parameter sends its default invariant-culture `ToString()`, which
   depends on the target framework. On .NET Framework a `double` keeps 15 significant

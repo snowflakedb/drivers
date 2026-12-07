@@ -31,19 +31,6 @@ internal static class ParameterValueConverter
     private static readonly string[] ShorterSingleFormats = ["G7", "G8"];
 
     /// <summary>
-    /// The Snowflake type <paramref name="dbType"/> binds as, and <paramref name="value"/> as text in that type.
-    /// </summary>
-    /// <exception cref="SnowflakeDriverException">
-    /// <see cref="SFError.UNSUPPORTED_DOTNET_TYPE"/> when <paramref name="dbType"/> has no Snowflake counterpart, or
-    /// a failure of <see cref="ToSnowflakeText"/>.
-    /// </exception>
-    internal static (SFDataType Type, string? Text) Convert(DbType dbType, object? value)
-    {
-        var type = ToSnowflakeType(dbType);
-        return (type, ToSnowflakeText(type, value));
-    }
-
-    /// <summary>
     /// <paramref name="value"/> as text in <paramref name="type"/>, or null for a null or <see cref="DBNull"/> value.
     /// </summary>
     /// <exception cref="SnowflakeDriverException">
@@ -71,7 +58,11 @@ internal static class ParameterValueConverter
         };
     }
 
-    private static SFDataType ToSnowflakeType(DbType dbType) => dbType switch
+    /// <summary>The Snowflake type <paramref name="dbType"/> binds as.</summary>
+    /// <exception cref="SnowflakeDriverException">
+    /// <see cref="SFError.UNSUPPORTED_DOTNET_TYPE"/> when <paramref name="dbType"/> has no Snowflake counterpart.
+    /// </exception>
+    internal static SFDataType ToSnowflakeType(DbType dbType) => dbType switch
     {
         DbType.Decimal or DbType.SByte or DbType.Int16 or DbType.Int32 or DbType.Int64 or DbType.Byte
             or DbType.UInt16 or DbType.UInt32 or DbType.UInt64 or DbType.VarNumeric => SFDataType.FIXED,

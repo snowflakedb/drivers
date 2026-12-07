@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text;
 using System.Text.Json;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core;
@@ -35,6 +36,21 @@ public sealed class ParameterBindingsSerializerTest
     ];
 
     private readonly SnowflakeDbParameterCollection _parameters = new();
+
+    public static TheoryData<object> MultiDimensionalArraysOfBytesOrCharacters => new()
+    {
+        new byte[,] { { 1, 2 } },
+        new[,] { { 'a', 'b' } },
+    };
+
+    public static TheoryData<object, string, string> InferredClrTypeBindings()
+    {
+        var data = new TheoryData<object, string, string>();
+        foreach (var (value, type, text) in InferredClrTypeBindingCases)
+            data.Add(value, type, text);
+
+        return data;
+    }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void NoParametersMeansNoBindings()
@@ -142,23 +158,103 @@ public sealed class ParameterBindingsSerializerTest
         Assert.Equal(ParameterBindingResolver.InferredClrTypes.OrderBy(t => t.FullName), covered.OrderBy(t => t.FullName));
     }
 
-    public static TheoryData<object, string, string> InferredClrTypeBindings()
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ArrayValueBindsOneRowPerElement()
     {
-        var data = new TheoryData<object, string, string>();
-        foreach (var (value, type, text) in InferredClrTypeBindingCases)
-            data.Add(value, type, text);
+        Add("1", DbType.Int32, new[] { 1, 2, 3 });
+        Add("2", DbType.String, new[] { "a", null, "c" });
 
-        return data;
+        Assert.Equal("""{"1":{"type":"FIXED","value":["1","2","3"]},"2":{"type":"TEXT","value":["a",null,"c"]}}""", SerializeToJson());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void ArrayValueIsNotSupportedYet()
+    public void ArrayElementTypeIsInferredWhenDbTypeIsNotSet()
     {
-        Add("1", DbType.Int32, new[] { 1, 2, 3 });
+        _parameters.Add(new SnowflakeDbParameter { ParameterName = "1", Value = new[] { 1.5d, 2.5d } });
 
-        var exception = Assert.Throws<NotImplementedException>(() => ParameterBindingsSerializer.Serialize(_parameters));
+        Assert.Equal("""{"1":{"type":"REAL","value":["1.5","2.5"]}}""", SerializeToJson());
+    }
 
-        Assert.Contains("SNOW-4382600", exception.Message);
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ArrayElementsUseTheSFDataTypeOfTheParameter()
+    {
+        var oneSecondAfterEpoch = new DateTimeOffset(1970, 1, 1, 0, 0, 1, TimeSpan.Zero);
+        _parameters.Add(new SnowflakeDbParameter("1", SFDataType.TIMESTAMP_LTZ) { Value = new[] { oneSecondAfterEpoch, oneSecondAfterEpoch.AddSeconds(1) } });
+
+        Assert.Equal("""{"1":{"type":"TIMESTAMP_LTZ","value":["1000000000","2000000000"]}}""", SerializeToJson());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void EmptyArrayBindsNoRowsWithAnEmptyType()
+    {
+        Add("1", DbType.Int32, Array.Empty<int>());
+
+        Assert.Equal("""{"1":{"type":"","value":[]}}""", SerializeToJson());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void EmptyArrayDoesNotCheckTheDbType()
+    {
+        Add("1", DbType.Object, Array.Empty<object>());
+        _parameters.Add(new SnowflakeDbParameter { ParameterName = "2", Value = Array.Empty<object>() });
+
+        Assert.Equal("""{"1":{"type":"","value":[]},"2":{"type":"","value":[]}}""", SerializeToJson());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void EmptyArrayDoesNotCheckTheSFDataType()
+    {
+        _parameters.Add(new SnowflakeDbParameter("1", SFDataType.VARIANT) { Value = Array.Empty<string>() });
+
+        Assert.Equal("""{"1":{"type":"","value":[]}}""", SerializeToJson());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void MultiDimensionalArrayBindsOneRowPerElement()
+    {
+        Add("1", DbType.Int32, new[,] { { 1, 2 }, { 3, 4 } });
+
+        Assert.Equal("""{"1":{"type":"FIXED","value":["1","2","3","4"]}}""", SerializeToJson());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ScalarAndArrayInOneCommandAreBothSentAsGiven()
+    {
+        Add("1", DbType.Int32, 1);
+        Add("2", DbType.Int32, new[] { 2, 3 });
+
+        Assert.Equal("""{"1":{"type":"FIXED","value":"1"},"2":{"type":"FIXED","value":["2","3"]}}""", SerializeToJson());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ArrayOfNullableElementsWithoutADbTypeIsAnUnsupportedType()
+    {
+        _parameters.Add(new SnowflakeDbParameter { ParameterName = "1", Value = new int?[] { 1, null } });
+
+        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindingsSerializer.Serialize(_parameters));
+
+        Assert.Equal(SFError.UNSUPPORTED_DOTNET_TYPE, exception.Error);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [MemberData(nameof(MultiDimensionalArraysOfBytesOrCharacters))]
+    public void MultiDimensionalArrayOfBytesOrCharactersIsOneValueWithoutATextForm(object value)
+    {
+        Add("1", DbType.String, value);
+
+        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindingsSerializer.Serialize(_parameters));
+
+        Assert.Equal(SFError.INVALID_DATA_CONVERSION, exception.Error);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ArrayElementThatCannotBeBoundFailsTheSerialization()
+    {
+        Add("1", DbType.Date, new object[] { new DateTime(2024, 1, 1), "not a date" });
+
+        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindingsSerializer.Serialize(_parameters));
+
+        Assert.Equal(SFError.INVALID_DATA_CONVERSION, exception.Error);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -186,4 +282,6 @@ public sealed class ParameterBindingsSerializerTest
         _parameters.Add(new SnowflakeDbParameter { ParameterName = name, DbType = dbType, Value = value });
 
     private JsonDocument Serialize() => JsonDocument.Parse(ParameterBindingsSerializer.Serialize(_parameters));
+
+    private string SerializeToJson() => Encoding.UTF8.GetString(ParameterBindingsSerializer.Serialize(_parameters));
 }
