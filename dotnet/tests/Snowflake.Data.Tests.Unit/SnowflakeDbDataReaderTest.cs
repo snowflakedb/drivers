@@ -232,15 +232,40 @@ public sealed class SnowflakeDbDataReaderTest
         var structure = new object();
         int[] array = [1, 2];
         var map = new Dictionary<string, int> { ["a"] = 1 };
+        _resultSet.GetDataTypeName(1).Returns("OBJECT");
+        _resultSet.GetDataTypeName(2).Returns("ARRAY");
+        _resultSet.GetDataTypeName(3).Returns("MAP");
+        _resultSet.GetDataTypeName(4).Returns("VECTOR");
         _resultSet.GetFieldValue<TimeSpan>(2).Returns(time);
-        _resultSet.GetFieldValue<object>(2).Returns(structure);
+        _resultSet.GetFieldValue<object>(1).Returns(structure);
         _resultSet.GetFieldValue<int[]>(2).Returns(array);
-        _resultSet.GetFieldValue<Dictionary<string, int>>(2).Returns(map);
+        _resultSet.GetFieldValue<int[]>(4).Returns(array);
+        _resultSet.GetFieldValue<Dictionary<string, int>>(3).Returns(map);
 
         Assert.Equal(time, _reader.GetTimeSpan(2));
-        Assert.Same(structure, _reader.GetObject<object>(2));
+        Assert.Same(structure, _reader.GetObject<object>(1));
         Assert.Same(array, _reader.GetArray<int>(2));
-        Assert.Same(map, _reader.GetMap<string, int>(2));
+        Assert.Same(array, _reader.GetArray<int>(4));
+        Assert.Same(map, _reader.GetMap<string, int>(3));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void StructuredGettersOnAColumnOfAnotherTypeAreStructuredTypeReadErrors()
+    {
+        _resultSet.GetDataTypeName(0).Returns("TEXT");
+        _resultSet.GetDataTypeName(1).Returns("ARRAY");
+
+        var code = SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR.GetErrorCode();
+        Assert.Equal(code, Assert.Throws<SnowflakeDataConversionException>(() => _reader.GetObject<object>(0)).ErrorCode);
+        Assert.Equal(code, Assert.Throws<SnowflakeDataConversionException>(() => _reader.GetMap<string, int>(0)).ErrorCode);
+        Assert.Equal(code, Assert.Throws<SnowflakeDataConversionException>(() => _reader.GetMap<string, int>(1)).ErrorCode);
+        var exception = Assert.Throws<SnowflakeDataConversionException>(() => _reader.GetArray<int>(0));
+        Assert.Equal(code, exception.ErrorCode);
+        Assert.Contains("when getting an array", exception.Message);
+        Assert.Contains($"Method GetArray<{typeof(int)}> can be used only for structured array or vector types", exception.Message);
+        _resultSet.DidNotReceiveWithAnyArgs().GetFieldValue<object>(default);
+        _resultSet.DidNotReceiveWithAnyArgs().GetFieldValue<int[]>(default);
+        _resultSet.DidNotReceiveWithAnyArgs().GetFieldValue<Dictionary<string, int>>(default);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]

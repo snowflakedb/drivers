@@ -1,0 +1,23 @@
+name: "Default mode uses one conversion result for both result shapes"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: medium
+old_driver_behavior: |
+  A typed getter that one result format accepts may throw on the other. The JSON
+  result accepts conversions the Arrow result rejects, and the Arrow result accepts
+  conversions the JSON result rejects. The exception is that format's conversion
+  failure (`InvalidCastException`, `FormatException`, `OverflowException`, or
+  `IndexOutOfRangeException`).
+new_driver_behavior: |
+  Default mode returns one value for both result shapes. Where the old driver
+  accepts the getter on only one shape, default mode returns that value; where
+  the shapes disagree, default mode returns the value defined for that Snowflake
+  type. Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old
+  driver's values for the result's shape. A getter that the old driver rejects
+  on that shape still returns the default-mode value.
+rationale: |
+  Callers should not lose a conversion, or see a different value, when the result
+  shape changes. The old setting keeps the previous driver's per-shape values, and
+  never reproduces its exceptions.

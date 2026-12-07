@@ -5,7 +5,7 @@ namespace Snowflake.Data.Tests.Core.Conversion;
 [Trait("Category", "Unit")]
 public sealed class NotImplementedColumnConverterTest
 {
-    private readonly NotImplementedColumnConverter _converter = new("DATE");
+    private readonly NotImplementedColumnConverter _converter = new("DATE", ConversionOptions.Default);
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void NullDetectionWorksForAnyArrowType()

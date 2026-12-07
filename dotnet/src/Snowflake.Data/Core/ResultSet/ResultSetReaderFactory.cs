@@ -24,6 +24,6 @@ internal sealed class ResultSetReaderFactory : IResultSetReaderFactory
         new SnowflakeDbDataReader(ResultSet(EmptyRecordBatchSource.Instance, descriptor, recordsAffected: -1), LoggerProvider.GetLogger<SnowflakeDbDataReader>());
 
     private static SnowflakeResultSet ResultSet(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected) =>
-        new(ResultSetInterpreter.Instance, batches, ColumnConverterFactory.Instance, descriptor, recordsAffected,
-            LoggerProvider.GetLogger<SnowflakeResultSet>());
+        new(ResultSetInterpreter.Instance, batches, ColumnConverterFactory.Instance, ConversionOptions.Resolve(descriptor),
+            descriptor, recordsAffected, LoggerProvider.GetLogger<SnowflakeResultSet>());
 }

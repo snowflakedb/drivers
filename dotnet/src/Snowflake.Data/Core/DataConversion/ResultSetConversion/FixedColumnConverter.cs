@@ -38,8 +38,8 @@ internal sealed class FixedColumnConverter :
     private Int64Array? _int64;
     private Decimal128Array? _decimal128;
 
-    internal FixedColumnConverter()
-        : base(nameof(SFDataType.FIXED))
+    internal FixedColumnConverter(ConversionOptions options)
+        : base(nameof(SFDataType.FIXED), options)
     {
     }
 
@@ -64,21 +64,27 @@ internal sealed class FixedColumnConverter :
     {
         ThrowIfNull(row, typeof(int));
         var value = ReadInt64(row, typeof(int));
-        return value is >= int.MinValue and <= int.MaxValue ? (int)value : throw ConversionFailed(typeof(int));
+        return value is >= int.MinValue and <= int.MaxValue
+            ? (int)value
+            : throw ConversionFailed(typeof(int));
     }
 
     short IValueReader<short>.Read(int row)
     {
         ThrowIfNull(row, typeof(short));
         var value = ReadInt64(row, typeof(short));
-        return value is >= short.MinValue and <= short.MaxValue ? (short)value : throw ConversionFailed(typeof(short));
+        return value is >= short.MinValue and <= short.MaxValue
+            ? (short)value
+            : throw ConversionFailed(typeof(short));
     }
 
     byte IValueReader<byte>.Read(int row)
     {
         ThrowIfNull(row, typeof(byte));
         var value = ReadInt64(row, typeof(byte));
-        return value is >= byte.MinValue and <= byte.MaxValue ? (byte)value : throw ConversionFailed(typeof(byte));
+        return value is >= byte.MinValue and <= byte.MaxValue
+            ? (byte)value
+            : throw ConversionFailed(typeof(byte));
     }
 
     decimal IValueReader<decimal>.Read(int row)
@@ -170,7 +176,9 @@ internal sealed class FixedColumnConverter :
                 return _int64!.Values[row];
             default:
                 var value = ReadDecimal(row, target);
-                return value is >= long.MinValue and <= long.MaxValue ? (long)value : throw ConversionFailed(target);
+                return value is >= long.MinValue and <= long.MaxValue
+                    ? (long)value
+                    : throw ConversionFailed(target);
         }
     }
 

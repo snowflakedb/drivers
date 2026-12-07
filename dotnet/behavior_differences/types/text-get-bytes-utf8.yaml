@@ -1,0 +1,18 @@
+name: "GetBytes and GetStream on text are the UTF-8 bytes"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetBytes` and `GetStream` on a text value follow the result format. A JSON
+  result returns the UTF-8 bytes of the text. An Arrow result returns the bytes
+  of the text after each character outside ASCII has been replaced with `?`.
+new_driver_behavior: |
+  `GetBytes` and `GetStream` on a text value return the UTF-8 bytes of the text,
+  for both result shapes. A character outside ASCII is kept.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to restore the old behavior of the
+  result's shape, including the Arrow replacement of those characters with `?`.
+rationale: |
+  Replacing a character with `?` drops data the string getter still returns.
+  Both result shapes keep the UTF-8 bytes unless the old setting is on.

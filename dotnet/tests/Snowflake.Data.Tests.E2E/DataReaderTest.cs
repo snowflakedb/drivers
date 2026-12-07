@@ -270,39 +270,6 @@ public class DataReaderTest : IClassFixture<ITFixture>
     }
 
     [SnowflakeFact]
-    public async Task ConversionFailuresAreInvalidDataConversionAsync()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        using var connection = Fixture.Factory.Create(Output);
-        await connection.OpenAsync(ct).ConfigureAwait(false);
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT 3000000000::NUMBER(38,0), NULL::NUMBER(38,0), 'abc'::VARCHAR, ''::VARCHAR, 'ab'::VARCHAR";
-        using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
-
-        if (BehaviorDifference.OldDriverOnly("BD#reader-conversion-failures-throw-invalid-data-conversion"))
-        {
-            Assert.Throws<OverflowException>(() => reader.GetInt32(0));
-            Assert.Throws<InvalidCastException>(() => reader.GetInt64(1));
-            Assert.Throws<FormatException>(() => reader.GetInt64(2));
-            Assert.Throws<IndexOutOfRangeException>(() => reader.GetChar(3));
-            Assert.Equal('a', reader.GetChar(4));
-            var oldReader = Assert.IsType<OldSnowflakeDbDataReader>(reader);
-            Assert.Equal(270003, Assert.Throws<OldSnowflakeDbException>(() => oldReader.GetTimeSpan(0)).ErrorCode);
-            return;
-        }
-
-        var newReader = Assert.IsType<SnowflakeDbDataReader>(reader);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetInt32(0)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetInt64(1)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetInt64(2)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetBoolean(2)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetChar(3)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetChar(4)).ErrorCode);
-        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => newReader.GetTimeSpan(0)).ErrorCode);
-    }
-
-    [SnowflakeFact]
     public async Task GetStringOnANegativeNumberIgnoresTheCurrentCultureAsync()
     {
         Skip.OnOldDriver("BD#reader-get-string-invariant-culture", "the old driver's text depends on the result format the server picks");
@@ -343,23 +310,29 @@ public class DataReaderTest : IClassFixture<ITFixture>
     }
 
     [SnowflakeFact]
-    public async Task AnIntegerOutsideTheDecimalRangeIsInvalidDataConversionAsync()
+    public async Task StructuredGettersOnATextColumnAreStructuredTypeReadErrorsAsync()
     {
-        var ct = TestContext.Current.CancellationToken;
-        using var connection = Fixture.Factory.Create(Output);
-        await connection.OpenAsync(ct).ConfigureAwait(false);
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT 99999999999999999999999999999999999999::NUMBER(38,0)";
-        using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
-
-        Assert.Equal("99999999999999999999999999999999999999", reader.GetString(0));
-        if (BehaviorDifference.OldDriverOnly("BD#reader-conversion-failures-throw-invalid-data-conversion"))
+        await GetterMatrix.OnRowAsync(Fixture, Output, "'abc'::VARCHAR", reader =>
         {
-            Assert.Throws<OverflowException>(() => reader.GetValue(0));
+            GetterMatrix.AssertSnowflakeError(ReadArray, 270062);
+            GetterMatrix.AssertSnowflakeError(ReadMap, 270062);
+            GetterMatrix.AssertSnowflakeError(ReadObject, 270062);
             return;
-        }
 
-        Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetValue(0)).ErrorCode);
+            void ReadArray() => ReadStructured(reader, static oldReader => oldReader.GetArray<int>(0), static newReader => newReader.GetArray<int>(0));
+            void ReadMap() => ReadStructured(reader, static oldReader => oldReader.GetMap<string, int>(0), static newReader => newReader.GetMap<string, int>(0));
+            void ReadObject() => ReadStructured(reader, static oldReader => oldReader.GetObject<object>(0), static newReader => newReader.GetObject<object>(0));
+        }, TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    private static void ReadStructured(
+        DbDataReader reader,
+        Action<OldSnowflakeDbDataReader> readOld,
+        Action<SnowflakeDbDataReader> readNew)
+    {
+        if (reader is OldSnowflakeDbDataReader oldReader)
+            readOld(oldReader);
+        else
+            readNew(Assert.IsType<SnowflakeDbDataReader>(reader));
     }
 }

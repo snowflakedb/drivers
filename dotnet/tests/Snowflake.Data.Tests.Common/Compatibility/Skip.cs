@@ -34,5 +34,5 @@ public static class Skip
         When(TestDriver.Current == TestDriver.Kind.New, $"{differenceId}: {rationale}");
 
     public static void ForJsonResultSet(string rationale) =>
-        When(string.Equals(Environment.GetEnvironmentVariable("QUERY_RESULT_FORMAT"), "JSON", StringComparison.OrdinalIgnoreCase), rationale);
+        When(ResultFormatLane.IsJson, rationale);
 }

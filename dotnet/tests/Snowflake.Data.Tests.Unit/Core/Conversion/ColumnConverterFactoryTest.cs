@@ -11,7 +11,7 @@ public sealed class ColumnConverterFactoryTest
     [InlineData("TEXT")]
     public void TextColumnsGetTheTextConverter(string type)
     {
-        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type));
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), ConversionOptions.Default);
 
         Assert.IsType<TextColumnConverter>(converter);
     }
@@ -21,7 +21,7 @@ public sealed class ColumnConverterFactoryTest
     [InlineData("FIXED")]
     public void FixedColumnsWithScaleZeroGetTheFixedConverter(string type)
     {
-        var converter = ColumnConverterFactory.Instance.Create(new ColumnMetadata { Name = "C1", Type = type, Scale = 0 });
+        var converter = ColumnConverterFactory.Instance.Create(new ColumnMetadata { Name = "C1", Type = type, Scale = 0 }, ConversionOptions.Default);
 
         Assert.IsType<FixedColumnConverter>(converter);
     }
@@ -29,7 +29,7 @@ public sealed class ColumnConverterFactoryTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void FixedColumnsWithAScaleGetTheStub()
     {
-        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.FixedColumn(scale: 2));
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.FixedColumn(scale: 2), ConversionOptions.Default);
 
         Assert.IsType<NotImplementedColumnConverter>(converter);
     }
@@ -44,7 +44,7 @@ public sealed class ColumnConverterFactoryTest
     [InlineData("a_type_the_driver_has_never_seen")]
     public void EveryOtherTypeGetsTheStub(string type)
     {
-        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type));
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), ConversionOptions.Default);
 
         Assert.IsType<NotImplementedColumnConverter>(converter);
     }
@@ -54,6 +54,19 @@ public sealed class ColumnConverterFactoryTest
     {
         var column = UnitBatches.TextColumn();
 
-        Assert.NotSame(ColumnConverterFactory.Instance.Create(column), ColumnConverterFactory.Instance.Create(column));
+        Assert.NotSame(
+            ColumnConverterFactory.Instance.Create(column, ConversionOptions.Default),
+            ColumnConverterFactory.Instance.Create(column, ConversionOptions.Default));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void CreatePassesTheOptionsToTheConverter()
+    {
+        var options = new ConversionOptions(true, ResultShape.Json);
+
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.TextColumn(), options);
+
+        Assert.Equal(options, converter.Options);
+        Assert.Equal(ConversionMode.OldJson, converter.Options.Mode);
     }
 }
