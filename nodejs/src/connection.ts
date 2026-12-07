@@ -13,14 +13,13 @@ import { toCoreConnectionOptions } from './connection-options.js';
 import { serializeTokenInfo, deserializeTokenInfo } from './connection-serialization.js';
 import {
   CoreConnection,
-  CoreQueryBindingFormat,
   type CoreConnectionInstance,
   type CoreStatementInstance,
   type CoreConnectionTokenInfo,
 } from './core/index.js';
 import { tryWithErrorReporter } from './error.js';
 import { GlobalConfig } from './global-config.js';
-import { buildBindsMap, selectBindPayload } from './query-result/binds.js';
+import { prepareBindings } from './query-result/binds.js';
 import { collectRows } from './query-result/rows.js';
 import { RowStatementImpl } from './query-result/RowStatement.js';
 import { getWrapperIdentity } from './wrapper-identity.js';
@@ -135,19 +134,15 @@ export class ConnectionImpl implements Connection {
   }
 
   execute(options: StatementOption): RowStatement {
-    const { binds } = options;
-    const threshold = this.#core.getSessionParameters().clientStageArrayBindingThreshold;
-    const bindings = tryWithErrorReporter(this.#core, 'api_misuse', () =>
-      selectBindPayload(binds, threshold),
+    const { bindings, buildFallbackInlineBindings } = tryWithErrorReporter(
+      this.#core,
+      'api_misuse',
+      () =>
+        prepareBindings(
+          () => this.#core.getSessionParameters().clientStageArrayBindingThreshold,
+          options.binds,
+        ),
     );
-    // Binds are serialized here in JS, while the retry with inline binds after a failed stage
-    // upload runs in the bridge, so the bridge calls back for the JSON payload. The intended end
-    // state is that `#core.execute` takes the raw binds and the bridge builds the CSV or JSON
-    // payload itself; this callback goes away then.
-    const buildFallbackInlineBindings =
-      binds && bindings?.format === CoreQueryBindingFormat.Csv
-        ? () => JSON.stringify(buildBindsMap(binds))
-        : undefined;
 
     let parameters = options.parameters
       ? Object.fromEntries(
@@ -162,7 +157,7 @@ export class ConnectionImpl implements Connection {
       this.#core.execute(
         {
           query: options.sqlText,
-          bindings: bindings ?? undefined,
+          bindings,
           parameters: parameters ?? undefined,
           asyncExec: options.asyncExec,
           requestId: options.requestId,

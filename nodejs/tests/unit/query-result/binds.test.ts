@@ -1,10 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { CoreQueryBindingFormat } from '../../../src/core/index.js';
 import {
   buildBindsMap,
   buildBindsCsv,
-  countBoundValues,
-  selectBindPayload,
+  prepareBindings,
   type Binds,
   type InsertBinds,
 } from '../../../src/query-result/binds.js';
@@ -77,27 +76,6 @@ describe('buildBindsMap', () => {
   });
 });
 
-describe('countBoundValues', () => {
-  it('should count a single-row (scalar) bind as zero', () => {
-    expect(countBoundValues(['a', 'b', 'c'])).toBe(0);
-  });
-
-  it('should count undefined and empty binds as zero', () => {
-    expect(countBoundValues(undefined)).toBe(0);
-    expect(countBoundValues([])).toBe(0);
-  });
-
-  it('should count multi-row binds as rows times columns', () => {
-    expect(
-      countBoundValues([
-        [1, 2],
-        [3, 4],
-        [5, 6],
-      ]),
-    ).toBe(6);
-  });
-});
-
 describe('buildBindsCsv', () => {
   it('should serialize rows row-major with a trailing newline', () => {
     expect(
@@ -135,48 +113,44 @@ describe('buildBindsCsv', () => {
   });
 });
 
-describe('selectBindPayload', () => {
-  it('should choose the CSV path when the bound-value count exceeds the threshold', () => {
-    expect(
-      selectBindPayload(
-        [
-          [1, 2],
-          [3, 4],
-        ],
-        3,
-      ),
-    ).toEqual({ format: CoreQueryBindingFormat.Csv, data: '1,2\n3,4\n' });
+describe('prepareBindings', () => {
+  it('should upload multi-row binds as CSV when the bound-value count exceeds the threshold', () => {
+    const binds: InsertBinds = [
+      [1, 2],
+      [3, 4],
+    ];
+    const { bindings, buildFallbackInlineBindings } = prepareBindings(() => 3, binds);
+    expect(bindings).toStrictEqual({ format: CoreQueryBindingFormat.Csv, data: '1,2\n3,4\n' });
+    expect(buildFallbackInlineBindings!()).toBe(JSON.stringify(buildBindsMap(binds)));
   });
 
-  it('should choose the JSON path when the count equals the threshold (strictly greater-than)', () => {
-    expect(
-      selectBindPayload(
-        [
-          [1, 2],
-          [3, 4],
-        ],
-        4,
-      ),
-    ).toEqual({
-      format: CoreQueryBindingFormat.Json,
-      data: JSON.stringify(
-        buildBindsMap([
-          [1, 2],
-          [3, 4],
-        ]),
-      ),
+  it('should send multi-row binds inline when the count equals the threshold', () => {
+    const binds: InsertBinds = [
+      [1, 2],
+      [3, 4],
+    ];
+    expect(prepareBindings(() => 4, binds)).toStrictEqual({
+      bindings: { format: CoreQueryBindingFormat.Json, data: JSON.stringify(buildBindsMap(binds)) },
     });
   });
 
-  it('should keep scalar binds inline regardless of the threshold', () => {
-    expect(selectBindPayload(['a', 'b'], 0)).toEqual({
-      format: CoreQueryBindingFormat.Json,
-      data: JSON.stringify(buildBindsMap(['a', 'b'])),
+  it('should send single-row binds inline without reading the threshold', () => {
+    const getThreshold = vi.fn(() => 0);
+    expect(prepareBindings(getThreshold, ['a', 'b'])).toStrictEqual({
+      bindings: {
+        format: CoreQueryBindingFormat.Json,
+        data: JSON.stringify(buildBindsMap(['a', 'b'])),
+      },
     });
+    expect(getThreshold).not.toHaveBeenCalled();
   });
 
-  it('should return null for undefined and empty binds', () => {
-    expect(selectBindPayload(undefined, 3)).toBeNull();
-    expect(selectBindPayload([] as Binds, 3)).toBeNull();
+  it.each([
+    { name: 'missing', binds: undefined },
+    { name: 'empty', binds: [] },
+  ])('should return no bindings for $name binds without reading the threshold', ({ binds }) => {
+    const getThreshold = vi.fn(() => 0);
+    expect(prepareBindings(getThreshold, binds)).toStrictEqual({});
+    expect(getThreshold).not.toHaveBeenCalled();
   });
 });
