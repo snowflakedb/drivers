@@ -17,11 +17,9 @@ name: Driver CI
 # carries the required name for a Buildkite-routed PR.
 on:
   pull_request:
-    # Scope labels re-run the orchestrator at the requested matrix level.
-    # Unrelated label events are filtered by `route` and `scope-label-gate`.
-    # `unlabeled` re-runs legacy CI when `ci:buildkite` or a scope label is
-    # removed.
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # Label events never start this workflow: label-dispatch.yml re-runs it for
+    # ci:buildkite and scope labels, and an unrelated label starts nothing.
+    types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
   push:
@@ -104,21 +102,14 @@ concurrency:
   # lands in the caller's group is treated as a deadlock and fails instantly.
   # Group by PR number for PRs; fall back to the run ID everywhere else so
   # back-to-back main pushes and nightly runs never share a group.
-  # On the public mirror a label event other than a scope-up does no work
-  # (route ignores it), so it gets its own group: a newly queued run replaces
-  # the group's pending run even without cancel-in-progress (C3a).
-  # Everywhere else every label event runs the work like a push (route's
-  # rerun_on_label_events), so it shares the PR group.
   # Dispatches (Buildkite included) have no pull_request payload, so they
   # always get the unique run-ID group.
-  group: driver-ci-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && github.repository_owner == 'snowflakedb' && !contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name)) && format('-noop-{0}', github.run_id) || '' }}
-  # Cancel only in-flight PR runs: a new commit, a label added or removed
-  # (the newest run carries the required check, and `ci:buildkite` must not
-  # leave a legacy run beside Buildkite), except a mirror label event that
-  # does no work. Push to main/release, merge_group, schedule, and dispatch
-  # (Buildkite included) must never cancel a sibling run — even if the group
-  # key is later changed back to github.ref.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && github.repository_owner == 'snowflakedb' && !contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name)) }}
+  group: driver-ci-${{ github.event.pull_request.number || github.run_id }}
+  # Cancel only in-flight PR runs. Push to main/release, merge_group, schedule,
+  # and dispatch (Buildkite included) must never cancel a sibling run, even if
+  # the group key is later changed back to github.ref.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 
 jobs:
   # Legacy vs Buildkite route for this run (see _route.yml). Skipped for
@@ -129,25 +120,20 @@ jobs:
     permissions:
       pull-requests: read
     uses: ./.github/workflows/_route.yml
-    with:
-      own_labels: ci:scope-merge-queue,ci:scope-merge,ci:scope-nightly,run_long_running_tests
-      rerun_on_label_events: true
 
   # Same gate the driver workflows used to own: skip the public mirror except
-  # dispatch / release/*. A PR label event passes only when `route` says the
-  # run does work (run=='true'); route owns which label events those are.
-  # A skipped gate skips detect-changes, plan, and every driver call.
+  # dispatch / release/*. A PR run passes only when `route` says the run does
+  # work (run=='true'). A skipped gate skips detect-changes, plan, and every
+  # driver call.
   scope-label-gate:
     needs: route
     if: >-
       !cancelled()
       && (needs.route.result == 'skipped'
           || (needs.route.result == 'success' && needs.route.outputs.run == 'true'))
-      && ((github.repository_owner != 'snowflakedb'
-           || github.event_name == 'workflow_dispatch'
-           || startsWith(github.ref, 'refs/heads/release/'))
-          && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action)
-              || needs.route.outputs.run == 'true'))
+      && (github.repository_owner != 'snowflakedb'
+          || github.event_name == 'workflow_dispatch'
+          || startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-slim
     steps:
       - run: 'true'
@@ -228,8 +214,9 @@ jobs:
           BK_NIGHTLY: ${{ github.event.inputs.bk_nightly }}
           EXPECTED_SHA: ${{ github.event.inputs.expected_sha }}
           HEAD_SHA: ${{ github.sha }}
-          # A dispatch has no PR payload: use the labels `route` resolved (live, with the level frozen by ci_level).
-          PR_LABELS: ${{ github.event.inputs.buildkite_job_id != '' && needs.route.outputs.labels || join(github.event.pull_request.labels.*.name, ',') }}
+          # A dispatch has no PR payload, and a re-run replays the original
+          # payload: both use the live labels `route` read.
+          PR_LABELS: ${{ (github.event.inputs.buildkite_job_id != '' || github.run_attempt > 1) && needs.route.outputs.labels || join(github.event.pull_request.labels.*.name, ',') }}
           DETECT_RESULT: ${{ needs.detect-changes.result }}
           NO_BUILD_IMPACT: ${{ needs.detect-changes.outputs.no_build_impact }}
           RUN_PYTHON: ${{ needs.detect-changes.outputs.run_python }}

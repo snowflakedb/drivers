@@ -3,9 +3,9 @@ run-name: ${{ inputs.buildkite_job_id && format('Pre-commit bk {0}', inputs.buil
 
 on:
   pull_request:
-    # unlabeled: removing ci:buildkite re-runs the legacy route without a push.
-    # labeled: adding it cancels the in-flight legacy run (concurrency below).
-    types: [ opened, synchronize, reopened, labeled, unlabeled ]
+    # No label events: label-dispatch.yml re-runs this workflow when ci:buildkite
+    # changes, and an unrelated label starts nothing.
+    types: [ opened, synchronize, reopened ]
   push:
     branches: [ main ]
   merge_group:
@@ -51,16 +51,11 @@ concurrency:
   # and dispatch (Buildkite included), which is unique per run. github.ref
   # would be refs/heads/main for every main push, so consecutive commits would
   # share a group and the older commit's run would be cancelled before it
-  # reports a verdict.
-  # C3a: GitHub replaces a PENDING run of the same group even without
-  # cancel-in-progress. On the public mirror a label event does no work
-  # (route ignores it), so it gets a group unique to the run
-  # (-noop-<run_id>) and never cancels. Everywhere else a label event runs
-  # the work like a push (route's rerun_on_label_events), so it cancels the
-  # in-flight PR run and its result is the newest. Push, merge_group and
-  # dispatch never cancel a sibling run.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.repository_owner == 'snowflakedb') && format('-noop-{0}', github.run_id) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.repository_owner == 'snowflakedb') }}
+  # reports a verdict. Label events never reach this workflow
+  # (label-dispatch.yml handles them), so only a new commit cancels a PR run.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 
 env:
   CARGO_TERM_COLOR: always
@@ -76,7 +71,6 @@ jobs:
     uses: ./.github/workflows/_route.yml
     with:
       own_labels: ''
-      rerun_on_label_events: true
 
   # The required check is the pre-commit-gate job below, so a skipped run
   # here never reads as a green pre-commit.

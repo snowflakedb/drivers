@@ -14,12 +14,10 @@ name: Route
 #     `ci:buildkite` (fork PRs ignore the label: always legacy) or the event is
 #     an irrelevant label event. `labeled`/`unlabeled` count only on open PRs,
 #     for removing `ci:buildkite` (legacy re-runs without a push) or a label in
-#     `own_labels` (comma list, entries trimmed). With
-#     `rerun_on_label_events`, every label event on an open legacy PR gives
-#     run='true': GitHub counts only a workflow's newest run toward required
-#     checks, so a run that did no work would hide the result of the one that
-#     did. Callers that post required checks set it; it exists only while the
-#     legacy and Buildkite routes coexist (SNOW-4596844).
+#     `own_labels` (comma list, entries trimmed). A re-run (run attempt above 1)
+#     reads the live labels from the API, because it replays the original
+#     payload: label-dispatch.yml re-runs the routed workflows after a
+#     `ci:buildkite` change.
 #   workflow_dispatch with buildkite_job_id: route=buildkite, labels = live
 #     labels, except that with a `ci_level` input the scope labels
 #     (ci:scope-*) are replaced by exactly the `ci_scope_labels` comma list
@@ -51,10 +49,6 @@ on:
         description: "Comma list of labels whose (un)labeling the caller already reacts to"
         type: string
         default: ''
-      rerun_on_label_events:
-        description: "Run the work on every label event of an open legacy PR, not only own_labels"
-        type: boolean
-        default: false
     outputs:
       run:
         value: ${{ jobs.route.outputs.run }}
@@ -79,7 +73,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OWN_LABELS: ${{ inputs.own_labels }}
-          RERUN_ON_LABEL_EVENTS: ${{ inputs.rerun_on_label_events }}
         run: |
           set -euo pipefail
           ROUTE_LABEL=ci:buildkite
@@ -182,6 +175,13 @@ jobs:
           run=true route=legacy labels="" stale=""
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             labels=$(event_labels)
+            if [[ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]]; then
+              if ! read_pr "$(event pull_request.number)"; then
+                echo "::error::Could not read the pull request from the GitHub API; rerun this job"
+                exit 1
+              fi
+              labels=$live_labels
+            fi
           fi
           if [[ "$routed" == true && "$GITHUB_EVENT_NAME" == pull_request ]]; then
             fork=false
@@ -199,8 +199,6 @@ jobs:
                 # Label cleanup on closed/merged PRs must not start CI.
                 echo "Label event '$action $changed' on a closed PR"
                 run=false
-              elif [[ "$RERUN_ON_LABEL_EVENTS" == true && "$run" == true ]]; then
-                echo "Label event '$action $changed': this run reports the required checks again"
               elif ! is_own_label "$changed" \
                   && ! [[ "$fork" == false && "$action" == unlabeled && "$changed" == "$ROUTE_LABEL" ]]; then
                 echo "Label event '$action $changed' does not change this workflow"
