@@ -55,11 +55,12 @@ ci-all-non-fips = [
 ]
 
 [dependencies]
-tracing-opentelemetry = "0.31.0"
-opentelemetry = { version = "0.30.0", default-features = false, features = ["trace", "metrics"] }
-opentelemetry_sdk = { version = "0.30.0", default-features = false, features = ["trace", "metrics"] }
-opentelemetry-otlp = { version = "0.30.0" }
-opentelemetry-semantic-conventions = { version = "0.30.0" }
+tracing-opentelemetry = "0.33.0"
+opentelemetry = { version = "0.32.0", default-features = false, features = ["trace", "metrics"] }
+opentelemetry_sdk = { version = "0.32.1", default-features = false, features = ["trace", "metrics"] }
+opentelemetry-otlp = { version = "0.32.0", default-features = false, features = ["http-proto", "http-json", "trace", "metrics"] }
+opentelemetry-http = { version = "0.32.0", default-features = false }
+opentelemetry-semantic-conventions = { version = "0.32.1" }
 tracing = "0.1.41"
 tracing-core = "0.1.34"
 tracing-appender = "0.2"
@@ -290,7 +291,7 @@ libc = "0.2"
 sf_core = { path = ".", default-features = false, features = ["test-utils"] }
 sha2 = "0.10"
 tokio = { version = "1.47.1", features = ["fs", "process", "test-util"] }
-opentelemetry_sdk = { version = "0.30.0", default-features = false, features = ["experimental_metrics_custom_reader"] }
+opentelemetry_sdk = { version = "0.32.1", default-features = false, features = ["experimental_metrics_custom_reader"] }
 arrow_deserialize_macro = { path = "tests/common/arrow_deserialize_macro" }
 bzip2 = "0.6.0"
 brotli = "8.0.2"

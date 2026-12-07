@@ -136,17 +136,17 @@ def test_api_usage_telemetry_sent_on_cursor_creation(int_test_connection_factory
         )
 
     # Verify code-location and timing attributes are present and well-typed.
-    # We do NOT pin `code.filepath` / `code.namespace` to a specific path —
+    # We do NOT pin `code.file.path` / `code.module.name` to a specific path —
     # it's auto-populated by tracing and changes whenever the FFI entry-point
     # moves, which is purely a refactor concern unrelated to telemetry behavior.
-    assert isinstance(message.get("code.filepath"), str) and message["code.filepath"], (
-        f"code.filepath must be a non-empty string, got: {message.get('code.filepath')!r}"
+    assert isinstance(message.get("code.file.path"), str) and message["code.file.path"], (
+        f"code.file.path must be a non-empty string, got: {message.get('code.file.path')!r}"
     )
-    assert isinstance(message.get("code.namespace"), str) and message["code.namespace"], (
-        f"code.namespace must be a non-empty string, got: {message.get('code.namespace')!r}"
+    assert isinstance(message.get("code.module.name"), str) and message["code.module.name"], (
+        f"code.module.name must be a non-empty string, got: {message.get('code.module.name')!r}"
     )
 
-    numeric_attrs = {"code.lineno", "busy_ns", "idle_ns", "thread.id"}
+    numeric_attrs = {"code.line.number", "busy_ns", "idle_ns", "thread.id"}
     for key in numeric_attrs:
         assert isinstance(message.get(key), int), (
             f"api_call message[{key!r}] expected int, got {type(message.get(key)).__name__}: {message.get(key)!r}"
@@ -167,7 +167,7 @@ def test_api_usage_telemetry_sent_on_cursor_creation(int_test_connection_factory
     # `process.runtime.compiler` is present when platform.python_compiler()
     # returns a non-empty string (the common case), absent otherwise.
     expected_keys = (
-        set(expected_exact.keys()) | numeric_attrs | {"code.filepath", "code.namespace", *identity_string_attrs}
+        set(expected_exact.keys()) | numeric_attrs | {"code.file.path", "code.module.name", *identity_string_attrs}
     )
     if "thread.name" in message:
         assert isinstance(message["thread.name"], str) and message["thread.name"], (

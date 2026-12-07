@@ -134,3 +134,15 @@ pub const SNOWFLAKE_TLS_CIPHERS: &str = "SNOWFLAKE_TLS_CIPHERS";
 /// AWS SDK convention for retargeting the EC2 metadata service in tests.
 /// Unset or empty keeps `http://169.254.169.254`.
 pub const AWS_EC2_METADATA_SERVICE_ENDPOINT: &str = "AWS_EC2_METADATA_SERVICE_ENDPOINT";
+
+/// OTLP export timeout in milliseconds. Applies when the signal-specific
+/// timeout below is unset. The OpenTelemetry default is 10000.
+pub const OTEL_EXPORTER_OTLP_TIMEOUT: &str = "OTEL_EXPORTER_OTLP_TIMEOUT";
+
+/// Trace-export timeout in milliseconds. Overrides `OTEL_EXPORTER_OTLP_TIMEOUT`
+/// for the OTLP trace client.
+pub const OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: &str = "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT";
+
+/// Metrics-export timeout in milliseconds. Overrides `OTEL_EXPORTER_OTLP_TIMEOUT`
+/// for the OTLP metrics client.
+pub const OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: &str = "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT";
