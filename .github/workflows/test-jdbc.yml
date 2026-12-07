@@ -10,6 +10,11 @@ on:
         type: boolean
         required: false
         default: false
+      run_jdbc_linux:
+        description: "With run_jdbc, run the Linux matrix (jdbc_tests); the other run_jdbc jobs run without it."
+        type: boolean
+        required: false
+        default: true
       run_jdbc_reference:
         description: "Run JDBC reference tests."
         type: boolean
@@ -53,7 +58,7 @@ jobs:
   # which added ~7 min before Linux tests and forced a cold Windows rebuild
   # (wall-clock ~27 min vs ~17.5 min warm baseline).
   jdbc_tests:
-    if: inputs.run_jdbc
+    if: inputs.run_jdbc && inputs.run_jdbc_linux
     strategy:
       fail-fast: false
       matrix:

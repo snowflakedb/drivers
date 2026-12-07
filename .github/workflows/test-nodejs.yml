@@ -10,6 +10,11 @@ on:
         type: boolean
         required: false
         default: false
+      run_nodejs_main:
+        description: "With run_nodejs, run the new-driver tests (nodejs_tests); the FIPS job runs without it."
+        type: boolean
+        required: false
+        default: true
       run_nodejs_reference:
         description: "Run Node.js reference tests."
         type: boolean
@@ -37,7 +42,7 @@ concurrency:
 
 jobs:
   nodejs_tests:
-    if: inputs.run_nodejs
+    if: inputs.run_nodejs && inputs.run_nodejs_main
     name: Node.js Tests (new driver)
     runs-on: ubuntu-latest
     timeout-minutes: 30

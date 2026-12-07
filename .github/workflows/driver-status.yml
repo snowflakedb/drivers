@@ -27,11 +27,12 @@ on:
   schedule:
     # Same stagger the per-driver workflows used, so nightly matrices do
     # not all contend for runners at once. `plan` maps github.event.schedule
-    # onto the driver that owned that slot. Node.js and .NET had no nightly.
+    # onto the driver that owned that slot. .NET has no nightly.
     - cron: '0 2 * * *'  # python
     - cron: '0 3 * * *'  # odbc
     - cron: '0 4 * * *'  # jdbc
     - cron: '0 5 * * *'  # rust-core
+    - cron: '0 6 * * *'  # nodejs
   workflow_dispatch:
     inputs:
       driver:
@@ -91,6 +92,12 @@ on:
         required: false
       bk_nightly:
         description: "'true' for a Buildkite nightly build: run as the schedule run of the `driver` slot"
+        type: string
+        required: false
+        default: ''
+      # A Buildkite nightly build sends the suites its native lanes run (catalog.py `nightly_covers`).
+      skip_suites:
+        description: 'Plan suites not to run, comma list of plan output names (e.g. jdbc_linux)'
         type: string
         required: false
         default: ''
@@ -180,11 +187,13 @@ jobs:
       python_fips: ${{ steps.resolve.outputs.python_fips }}
       python_reference: ${{ steps.resolve.outputs.python_reference }}
       jdbc: ${{ steps.resolve.outputs.jdbc }}
+      jdbc_linux: ${{ steps.resolve.outputs.jdbc_linux }}
       jdbc_reference: ${{ steps.resolve.outputs.jdbc_reference }}
       odbc: ${{ steps.resolve.outputs.odbc }}
       odbc_reference: ${{ steps.resolve.outputs.odbc_reference }}
       rust_core: ${{ steps.resolve.outputs.rust_core }}
       nodejs: ${{ steps.resolve.outputs.nodejs }}
+      nodejs_main: ${{ steps.resolve.outputs.nodejs_main }}
       nodejs_reference: ${{ steps.resolve.outputs.nodejs_reference }}
       dotnet: ${{ steps.resolve.outputs.dotnet }}
       dotnet_reference: ${{ steps.resolve.outputs.dotnet_reference }}
@@ -213,6 +222,7 @@ jobs:
           BUILDKITE_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
           BK_NIGHTLY: ${{ github.event.inputs.bk_nightly }}
           EXPECTED_SHA: ${{ github.event.inputs.expected_sha }}
+          SKIP_SUITES: ${{ github.event.inputs.skip_suites }}
           HEAD_SHA: ${{ github.sha }}
           # A dispatch has no PR payload, and a re-run replays the original
           # payload: both use the live labels `route` read.
@@ -244,10 +254,10 @@ jobs:
           set -euo pipefail
 
           py=false; py_pkg=false; py_fips=false; py_ref=false
-          jdbc=false; jdbc_ref=false
+          jdbc=false; jdbc_lx=false; jdbc_ref=false
           odbc=false; odbc_ref=false
           core=false
-          node=false; node_ref=false
+          node=false; node_main=false; node_ref=false
           net=false; net_ref=false
           gs=false
           odbc_long=false
@@ -315,11 +325,13 @@ jobs:
               echo "python_fips=$py_fips"
               echo "python_reference=$py_ref"
               echo "jdbc=$jdbc"
+              echo "jdbc_linux=$jdbc_lx"
               echo "jdbc_reference=$jdbc_ref"
               echo "odbc=$odbc"
               echo "odbc_reference=$odbc_ref"
               echo "rust_core=$core"
               echo "nodejs=$node"
+              echo "nodejs_main=$node_main"
               echo "nodejs_reference=$node_ref"
               echo "dotnet=$net"
               echo "dotnet_reference=$net_ref"
@@ -359,6 +371,7 @@ jobs:
               odbc)      SCHEDULE='0 3 * * *' ;;
               jdbc)      SCHEDULE='0 4 * * *' ;;
               rust-core) SCHEDULE='0 5 * * *' ;;
+              nodejs)    SCHEDULE='0 6 * * *' ;;
               *) echo "::error::No nightly slot for driver '$DISPATCH_DRIVER'."; exit 1 ;;
             esac
             # The branch can move between the Buildkite build and this run; a
@@ -394,6 +407,7 @@ jobs:
                 '0 3 * * *') enable odbc ;;
                 '0 4 * * *') enable jdbc ;;
                 '0 5 * * *') enable rust-core ;;
+                '0 6 * * *') enable nodejs ;;
                 *) echo "::error::No driver mapped to schedule '$SCHEDULE'."; exit 1 ;;
               esac
               echo "Nightly schedule '$SCHEDULE':"
@@ -437,6 +451,48 @@ jobs:
               ;;
           esac
 
+          # jdbc_linux is the part of the jdbc suite that is test-jdbc.yml's Linux matrix (jdbc_tests).
+          jdbc_lx=$jdbc
+          # nodejs_main is the part of the nodejs suite that is test-nodejs.yml's new-driver job (nodejs_tests).
+          node_main=$node
+
+          # skip_suites turns the named suites off after the selection above. A
+          # driver left without a suite is not wanted, so its job is skipped
+          # rather than run empty.
+          if [[ -n "$SKIP_SUITES" ]]; then
+            IFS=',' read -ra skipped <<< "$SKIP_SUITES"
+            for suite in "${skipped[@]}"; do
+              case "$suite" in
+                python)            py=false ;;
+                python_packaging)  py_pkg=false ;;
+                python_fips)       py_fips=false ;;
+                python_reference)  py_ref=false ;;
+                jdbc)              jdbc=false; jdbc_lx=false ;;
+                jdbc_linux)        jdbc_lx=false ;;
+                jdbc_reference)    jdbc_ref=false ;;
+                odbc)              odbc=false ;;
+                odbc_reference)    odbc_ref=false ;;
+                odbc_long_running) odbc_long=false ;;
+                rust_core)         core=false ;;
+                nodejs)            node=false; node_main=false ;;
+                nodejs_main)       node_main=false ;;
+                nodejs_reference)  node_ref=false ;;
+                dotnet)            net=false ;;
+                dotnet_reference)  net_ref=false ;;
+                gosnowflake)       gs=false ;;
+                *) echo "::error::Unknown suite '$suite' in skip_suites."; exit 1 ;;
+              esac
+            done
+            [[ "$py$py_pkg$py_fips$py_ref" == *true* ]] || py_w=false
+            [[ "$jdbc$jdbc_ref" == *true* ]] || jdbc_w=false
+            [[ "$odbc$odbc_ref$odbc_long" == *true* ]] || odbc_w=false
+            [[ "$core" == true ]] || core_w=false
+            [[ "$node$node_ref" == *true* ]] || node_w=false
+            [[ "$net$net_ref" == *true* ]] || net_w=false
+            [[ "$gs" == true ]] || gs_w=false
+            echo "Without skip_suites '$SKIP_SUITES':"
+          fi
+
           emit
 
   # !cancelled() is required: detect-changes is skipped on schedule and
@@ -468,6 +524,7 @@ jobs:
     secrets: inherit
     with:
       run_jdbc: ${{ needs.plan.outputs.jdbc == 'true' }}
+      run_jdbc_linux: ${{ needs.plan.outputs.jdbc_linux == 'true' }}
       run_jdbc_reference: ${{ needs.plan.outputs.jdbc_reference == 'true' }}
 
   odbc:
@@ -507,6 +564,7 @@ jobs:
     secrets: inherit
     with:
       run_nodejs: ${{ needs.plan.outputs.nodejs == 'true' }}
+      run_nodejs_main: ${{ needs.plan.outputs.nodejs_main == 'true' }}
       run_nodejs_reference: ${{ needs.plan.outputs.nodejs_reference == 'true' }}
 
   dotnet:
