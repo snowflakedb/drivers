@@ -13,7 +13,11 @@ Notes that already shipped stay in ``<component>/CHANGELOG.md`` under their
 ``## <version>`` heading until a release is cut. A pull request must not
 edit those sections. Cutting a release moves fragments from ``unreleased/``
 into a new ``<component>/changelog/<version>/`` directory. A version
-directory that already exists on the comparison base is frozen.
+directory that already exists on the comparison base is frozen, unless
+``scripts/changelog_freeze_ignore.txt`` lists it. Each line of that file is
+``<component>/<version>``; a listed folder accepts added and moved-unchanged
+fragments and a changed ``## <version>`` section until the line is removed.
+Edited, renamed, and deleted fragments stay errors. The file is absent by default.
 
 With ``--base``, every bullet in an unreleased fragment the change adds or
 modifies ends with ``(snowflakedb/drivers#N)``. A missing link or ``#TBD``
@@ -798,6 +802,24 @@ def _show_file(root: Path, base: str, rel: str) -> str | None:
     return result.stdout
 
 
+FREEZE_IGNORE_FILE = Path("scripts") / "changelog_freeze_ignore.txt"
+
+
+def freeze_ignored_versions(root: Path) -> dict[str, set[str]]:
+    path = root / FREEZE_IGNORE_FILE
+    if not path.is_file():
+        return {}
+    ignored: dict[str, set[str]] = defaultdict(set)
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        component, _, version = line.partition("/")
+        if _VERSION_RE.match(version):
+            ignored[component].add(version)
+    return ignored
+
+
 def _base_versions(root: Path, base: str, component: str) -> set[str]:
     result = _git(root, "ls-tree", "--name-only", f"{base}:{component}/changelog")
     if result.returncode != 0:
@@ -863,11 +885,12 @@ def validate_against_base(root: Path, base: str) -> list[str]:
     base_commit = resolved.stdout.strip()
 
     errors: list[str] = []
+    ignored = freeze_ignored_versions(root)
     frozen: dict[str, set[str]] = {}
     base_releases: dict[str, list[LegacySection]] = {}
     for component in discover_components(root):
         name = component.name
-        frozen[name] = _base_versions(root, base_commit, name)
+        frozen[name] = _base_versions(root, base_commit, name) - ignored.get(name, set())
         legacy_text = _show_file(root, base_commit, f"{name}/CHANGELOG.md")
         if legacy_text is None:
             base_releases[name] = []
@@ -907,7 +930,7 @@ def validate_against_base(root: Path, base: str) -> list[str]:
 
     for (component, version), entries in sorted(new_version_entries.items()):
         errors.extend(_validate_new_version(component, version, entries))
-    errors.extend(_freeze_shipped_sections(root, base_commit))
+    errors.extend(_freeze_shipped_sections(root, base_commit, ignored))
     errors.extend(_upcoming_notes_preserved(root, base_releases, frozen))
     return errors
 
@@ -1044,7 +1067,9 @@ def validate_pr_links(
     return LinkFindings(errors, warnings)
 
 
-def _freeze_shipped_sections(root: Path, base_commit: str) -> list[str]:
+def _freeze_shipped_sections(
+    root: Path, base_commit: str, ignored: dict[str, set[str]]
+) -> list[str]:
     """Shipped ``## <version>`` prose stays byte-for-byte until a later migration."""
     errors: list[str] = []
     for component in discover_components(root):
@@ -1060,6 +1085,8 @@ def _freeze_shipped_sections(root: Path, base_commit: str) -> list[str]:
         base_sections = version_sections(base_text)
         work_sections = version_sections(work_text)
         for version, base_section in base_sections.items():
+            if version in ignored.get(name, set()):
+                continue
             if work_sections.get(version) != base_section:
                 errors.append(
                     f"{name}/CHANGELOG.md: ## {version} is already released and cannot change. "

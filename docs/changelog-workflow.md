@@ -129,6 +129,13 @@ After the release lands, both the version folder and its matching
 `CHANGELOG.md` section are frozen. Corrections go through a new unreleased
 fragment rather than rewriting shipped history.
 
+When a note has to join a release that is on `main` but not yet tagged, list the
+release in `scripts/changelog_freeze_ignore.txt`, one `<component>/<version>` per line,
+and `#` starts a comment. A listed release accepts added fragments and
+fragments moved unchanged from `unreleased/`, and its `CHANGELOG.md` section
+may change. Edited, renamed, and deleted fragments are still errors. The file
+is absent by default. Delete the line, and the file, when the release is tagged.
+
 ## Automation and AI guidance
 
 - `scripts/check_changelog.py` validates and renders changelogs.

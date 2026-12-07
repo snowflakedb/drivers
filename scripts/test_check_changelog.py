@@ -436,5 +436,80 @@ class ValidateNewVersionTests(unittest.TestCase):
         self.assertEqual(len(errors), 3)
 
 
+class FreezeIgnoreTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load()
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("GIT_", "CHANGELOG_"))
+        }
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env_patch = unittest.mock.patch.dict(os.environ, env, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        self._git("init", "-q", "-b", "main")
+        self._write("python/changelog/5.3.0/shipped.md", _bugfix(f"- Fixed shipped. ({INTERNAL_REPO}#1)"))
+        self._write("python/changelog/unreleased/late.md", _bugfix(f"- Fixed late. ({INTERNAL_REPO}#2)"))
+        self._write("python/CHANGELOG.md", UPCOMING)
+        self.mod.render_changelogs(self.root)
+        self._git("add", "-A")
+        self._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
+
+    def _git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def _write(self, rel: str, text: str) -> None:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def _move_late_note_into_release(self) -> None:
+        self._git("mv", "python/changelog/unreleased/late.md", "python/changelog/5.3.0/late.md")
+        self.mod.render_changelogs(self.root)
+
+    def test_moving_a_note_into_a_released_folder_is_an_error_by_default(self) -> None:
+        self._move_late_note_into_release()
+
+        errors = self.mod.validate(self.root, base="main")
+
+        self.assertIn(
+            "python/changelog/5.3.0 is already released and cannot change. "
+            "Add notes under python/changelog/unreleased/.",
+            errors,
+        )
+        self.assertTrue(any("## 5.3.0 is already released" in error for error in errors))
+
+    def test_listed_release_accepts_a_moved_note(self) -> None:
+        self._write("scripts/changelog_freeze_ignore.txt", "python/5.3.0\n")
+        self._move_late_note_into_release()
+
+        self.assertEqual(self.mod.validate(self.root, base="main"), [])
+
+    def test_listed_release_still_rejects_editing_a_shipped_note(self) -> None:
+        self._write("scripts/changelog_freeze_ignore.txt", "python/5.3.0  # until tagged\n")
+        self._write("python/changelog/5.3.0/shipped.md", _bugfix(f"- Fixed shipped again. ({INTERNAL_REPO}#1)"))
+        self.mod.render_changelogs(self.root)
+
+        errors = self.mod.validate(self.root, base="main")
+
+        self.assertEqual(len(errors), 1)
+        self.assertIn("python/changelog/5.3.0/shipped.md", errors[0])
+
+    def test_listing_one_release_leaves_others_frozen(self) -> None:
+        self._write("scripts/changelog_freeze_ignore.txt", "python/5.4.0\n")
+        self._move_late_note_into_release()
+
+        errors = self.mod.validate(self.root, base="main")
+
+        self.assertTrue(any("python/changelog/5.3.0 is already released" in error for error in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
