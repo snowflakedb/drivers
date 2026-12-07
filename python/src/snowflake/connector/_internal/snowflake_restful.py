@@ -220,3 +220,7 @@ class SnowflakeRestful:
         if response.HasField("validity_in_seconds"):
             data["validityInSecondsST"] = response.validity_in_seconds
         return {"data": data, "success": True}
+
+    def _renew_session(self) -> dict:
+        """Renews the session; ``token`` and ``master_token`` return the renewed values afterwards."""
+        return self._token_request("RENEW")

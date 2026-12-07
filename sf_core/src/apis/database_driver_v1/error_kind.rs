@@ -295,7 +295,6 @@ fn terminates_session(error: &ApiError) -> bool {
                 || snowflake::reports_session_gone(source)
         }
         ApiError::SessionRefresh { source, .. } => match source.as_ref() {
-            RestError::MasterTokenTerminal { .. } => true,
             RestError::SessionRefreshFailed { code, .. } => {
                 snowflake::is_unrecoverable_session(*code)
             }
@@ -539,6 +538,19 @@ mod tests {
         };
         assert_eq!(err.kind(), ErrorKind::AuthenticationError);
         assert!(err.reauthentication_required());
+    }
+
+    #[test]
+    fn session_refresh_failed_does_not_require_reauthentication() {
+        let err = ApiError::SessionRefresh {
+            source: Box::new(RestError::SessionRefreshFailed {
+                message: "Session no longer exists.".to_owned(),
+                code: snowflake::SESSION_GONE,
+                location: loc(),
+            }),
+            location: loc(),
+        };
+        assert!(!err.reauthentication_required());
     }
 
     #[test]

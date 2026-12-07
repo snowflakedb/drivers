@@ -1,0 +1,37 @@
+{
+  "name": "RENEW token request with the login master token succeeds after a delay",
+  "request": {
+    "urlPathPattern": "/session/token-request.*",
+    "method": "POST",
+    "headers": {
+      "Authorization": {
+        "contains": "mock_master_token"
+      }
+    },
+    "bodyPatterns": [
+      {
+        "matchesJsonPath": "$[?(@.requestType == 'RENEW')]"
+      },
+      {
+        "matchesJsonPath": "$[?(@.oldSessionToken == 'mock_token')]"
+      }
+    ]
+  },
+  "response": {
+    "status": 200,
+    "fixedDelayMilliseconds": 1000,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "success": true,
+      "data": {
+        "sessionToken": "renewed-session-token",
+        "masterToken": "renewed-master-token",
+        "sessionId": 12345,
+        "validityInSecondsST": 3600,
+        "validityInSecondsMT": 14400
+      }
+    }
+  }
+}

@@ -351,9 +351,8 @@ struct RefreshSessionData {
     master_validity: Option<std::time::Duration>,
 }
 
-/// Response from the token request endpoint (ISSUE/RENEW).
-/// Unlike `RefreshSessionResponse`, fields like `masterToken` and `sessionId`
-/// may be absent depending on the request type.
+/// Response from the token request endpoint for an ISSUE request.
+/// Unlike `RefreshSessionResponse`, it carries no `masterToken` or `sessionId`.
 #[derive(Debug, serde::Deserialize)]
 struct TokenRequestResponse {
     data: Option<TokenRequestData>,
@@ -1958,7 +1957,6 @@ fn master_token_for_authenticated_request<'a>(
 /// to obtain new tokens without requiring a full re-authentication. A session with no
 /// master token returns [`RestError::MissingMasterToken`] before any request is built.
 /// A session bound to `dpop_key` proves possession with `ath` over the master token.
-#[tracing::instrument(skip(client, client_info, tokens, dpop_key))]
 pub async fn refresh_session(
     client: &reqwest::Client,
     server_url: &str,
@@ -1966,6 +1964,28 @@ pub async fn refresh_session(
     tokens: &SessionTokens,
     dpop_key: Option<&DPoPSessionKey>,
 ) -> Result<SessionTokens, RestError> {
+    renew_session(client, server_url, client_info, tokens, dpop_key)
+        .await
+        .map(|renewed| renewed.tokens)
+}
+
+/// Tokens from a successful RENEW and the session-token validity the server
+/// reported for them (`validityInSecondsST`).
+#[derive(Debug, Clone)]
+pub struct RenewedSession {
+    pub tokens: SessionTokens,
+    pub session_validity: Option<Duration>,
+}
+
+/// [`refresh_session`], also returning the session validity the server reported.
+#[tracing::instrument(skip(client, client_info, tokens, dpop_key))]
+pub async fn renew_session(
+    client: &reqwest::Client,
+    server_url: &str,
+    client_info: &ClientInfo,
+    tokens: &SessionTokens,
+    dpop_key: Option<&DPoPSessionKey>,
+) -> Result<RenewedSession, RestError> {
     let master_token = master_token_for_authenticated_request(tokens, "session refresh")?;
     tracing::info!(session_id = tokens.session_id, "Refreshing session token");
 
@@ -2052,13 +2072,16 @@ pub async fn refresh_session(
         "Session refreshed successfully"
     );
 
-    Ok(SessionTokens {
-        session_token: data.session_token,
-        master_token: data.master_token,
-        session_id: Some(data.session_id),
-        session_expires_at,
-        master_expires_at,
-        master_validity: data.master_validity,
+    Ok(RenewedSession {
+        tokens: SessionTokens {
+            session_token: data.session_token,
+            master_token: data.master_token,
+            session_id: Some(data.session_id),
+            session_expires_at,
+            master_expires_at,
+            master_validity: data.master_validity,
+        },
+        session_validity: data.validity,
     })
 }
 
@@ -2070,6 +2093,15 @@ pub struct TokenRequestResult {
     pub validity_in_seconds: Option<i64>,
 }
 
+impl TokenRequestResult {
+    pub(crate) fn new(session_token: SensitiveString, validity: Option<Duration>) -> Self {
+        Self {
+            session_token,
+            validity_in_seconds: validity.and_then(|d| i64::try_from(d.as_secs()).ok()),
+        }
+    }
+}
+
 impl std::fmt::Debug for TokenRequestResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TokenRequestResult")
@@ -2079,21 +2111,21 @@ impl std::fmt::Debug for TokenRequestResult {
     }
 }
 
-/// Send a token request (ISSUE or RENEW) to the Snowflake server.
+/// Sends an ISSUE token request, which returns a new session token and leaves
+/// the session's own tokens unchanged. RENEW goes through [`renew_session`].
 ///
-/// This reuses the same endpoint and authentication as `refresh_session`
-/// but allows specifying the request type and returns minimal structured data.
+/// This uses the same endpoint and authentication as [`renew_session`].
 /// A session with no master token returns [`RestError::MissingMasterToken`]
 /// before any request is built. A session bound to `dpop_key` proves possession
 /// with `ath` over the master token.
-pub async fn token_request(
+pub async fn issue_token(
     client: &reqwest::Client,
     server_url: &str,
     client_info: &ClientInfo,
     tokens: &SessionTokens,
-    request_type: &str,
     dpop_key: Option<&DPoPSessionKey>,
 ) -> Result<TokenRequestResult, RestError> {
+    let request_type = "ISSUE";
     let master_token = master_token_for_authenticated_request(tokens, "token request")?;
     let token_url = Url::parse(server_url)
         .and_then(|base| base.join(TOKEN_REQUEST_PATH))
@@ -2165,10 +2197,7 @@ pub async fn token_request(
         field: "token request data",
     })?;
 
-    Ok(TokenRequestResult {
-        session_token: data.session_token,
-        validity_in_seconds: data.validity.and_then(|d| i64::try_from(d.as_secs()).ok()),
-    })
+    Ok(TokenRequestResult::new(data.session_token, data.validity))
 }
 
 #[tracing::instrument(
@@ -3781,13 +3810,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn token_request_rejects_absent_master_token_before_http() {
-        let err = token_request(
+    async fn issue_token_rejects_absent_master_token_before_http() {
+        let err = issue_token(
             &reqwest::Client::new(),
             "http://127.0.0.1:1",
             &test_client_info(),
             &session_without_master_token(),
-            "RENEW",
             None,
         )
         .await
