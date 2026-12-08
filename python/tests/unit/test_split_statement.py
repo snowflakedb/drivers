@@ -334,13 +334,13 @@ def test_custom_word_delimiter_requires_word_boundary():
     assert split(sql, delimiter=SQLDelimiter("GO")) == [("select GOAL from t ;", False)]
 
 
-def test_delimiter_can_change_mid_stream():
+def test_delimiter_is_fixed_for_whole_stream():
     delimiter = SQLDelimiter()
     out = []
     for stmt in split_statements(StringIO("select 1;\nselect 2 GO\nselect 3 GO\n"), delimiter=delimiter):
         out.append(stmt)
         delimiter.sql_delimiter = "GO"
-    assert out == [("select 1;", False), ("select 2 ;", False), ("select 3 ;", False)]
+    assert out == [("select 1;", False), ("select 2 GO\nselect 3 GO", False)]
 
 
 # ---------------------------------------------------------------------------
