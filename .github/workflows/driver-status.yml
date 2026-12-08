@@ -33,6 +33,7 @@ on:
     - cron: '0 4 * * *'  # jdbc
     - cron: '0 5 * * *'  # rust-core
     - cron: '0 6 * * *'  # nodejs
+    - cron: '0 7 * * *'  # gosnowflake
   workflow_dispatch:
     inputs:
       driver:
@@ -372,6 +373,7 @@ jobs:
               jdbc)      SCHEDULE='0 4 * * *' ;;
               rust-core) SCHEDULE='0 5 * * *' ;;
               nodejs)    SCHEDULE='0 6 * * *' ;;
+              gosnowflake) SCHEDULE='0 7 * * *' ;;
               *) echo "::error::No nightly slot for driver '$DISPATCH_DRIVER'."; exit 1 ;;
             esac
             # The branch can move between the Buildkite build and this run; a
@@ -408,6 +410,7 @@ jobs:
                 '0 4 * * *') enable jdbc ;;
                 '0 5 * * *') enable rust-core ;;
                 '0 6 * * *') enable nodejs ;;
+                '0 7 * * *') enable gosnowflake ;;
                 *) echo "::error::No driver mapped to schedule '$SCHEDULE'."; exit 1 ;;
               esac
               echo "Nightly schedule '$SCHEDULE':"
