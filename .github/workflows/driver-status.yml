@@ -27,13 +27,14 @@ on:
   schedule:
     # Same stagger the per-driver workflows used, so nightly matrices do
     # not all contend for runners at once. `plan` maps github.event.schedule
-    # onto the driver that owned that slot. .NET has no nightly.
+    # onto the driver that owned that slot. Node.js and .NET had no nightly.
     - cron: '0 2 * * *'  # python
     - cron: '0 3 * * *'  # odbc
     - cron: '0 4 * * *'  # jdbc
     - cron: '0 5 * * *'  # rust-core
     - cron: '0 6 * * *'  # nodejs
     - cron: '0 7 * * *'  # gosnowflake
+    - cron: '0 8 * * *'  # dotnet
   workflow_dispatch:
     inputs:
       driver:
@@ -197,6 +198,7 @@ jobs:
       nodejs_main: ${{ steps.resolve.outputs.nodejs_main }}
       nodejs_reference: ${{ steps.resolve.outputs.nodejs_reference }}
       dotnet: ${{ steps.resolve.outputs.dotnet }}
+      dotnet_ubuntu: ${{ steps.resolve.outputs.dotnet_ubuntu }}
       dotnet_reference: ${{ steps.resolve.outputs.dotnet_reference }}
       odbc_long_running: ${{ steps.resolve.outputs.odbc_long_running }}
       python_wanted: ${{ steps.resolve.outputs.python_wanted }}
@@ -259,7 +261,7 @@ jobs:
           odbc=false; odbc_ref=false
           core=false
           node=false; node_main=false; node_ref=false
-          net=false; net_ref=false
+          net=false; net_ub=false; net_ref=false
           gs=false
           odbc_long=false
           py_w=false; jdbc_w=false; odbc_w=false
@@ -335,6 +337,7 @@ jobs:
               echo "nodejs_main=$node_main"
               echo "nodejs_reference=$node_ref"
               echo "dotnet=$net"
+              echo "dotnet_ubuntu=$net_ub"
               echo "dotnet_reference=$net_ref"
               echo "gosnowflake=$gs"
               echo "odbc_long_running=$odbc_long"
@@ -374,6 +377,7 @@ jobs:
               rust-core) SCHEDULE='0 5 * * *' ;;
               nodejs)    SCHEDULE='0 6 * * *' ;;
               gosnowflake) SCHEDULE='0 7 * * *' ;;
+              dotnet)    SCHEDULE='0 8 * * *' ;;
               *) echo "::error::No nightly slot for driver '$DISPATCH_DRIVER'."; exit 1 ;;
             esac
             # The branch can move between the Buildkite build and this run; a
@@ -411,6 +415,7 @@ jobs:
                 '0 5 * * *') enable rust-core ;;
                 '0 6 * * *') enable nodejs ;;
                 '0 7 * * *') enable gosnowflake ;;
+                '0 8 * * *') enable dotnet ;;
                 *) echo "::error::No driver mapped to schedule '$SCHEDULE'."; exit 1 ;;
               esac
               echo "Nightly schedule '$SCHEDULE':"
@@ -458,6 +463,8 @@ jobs:
           jdbc_lx=$jdbc
           # nodejs_main is the part of the nodejs suite that is test-nodejs.yml's new-driver job (nodejs_tests).
           node_main=$node
+          # dotnet_ubuntu is the ubuntu unit and e2e cells of test-dotnet.yml's matrix, in both of its jobs.
+          if [[ "$net$net_ref" == *true* ]]; then net_ub=true; fi
 
           # skip_suites turns the named suites off after the selection above. A
           # driver left without a suite is not wanted, so its job is skipped
@@ -481,6 +488,7 @@ jobs:
                 nodejs_main)       node_main=false ;;
                 nodejs_reference)  node_ref=false ;;
                 dotnet)            net=false ;;
+                dotnet_ubuntu)     net_ub=false ;;
                 dotnet_reference)  net_ref=false ;;
                 gosnowflake)       gs=false ;;
                 *) echo "::error::Unknown suite '$suite' in skip_suites."; exit 1 ;;
@@ -582,6 +590,7 @@ jobs:
       ci_event: ${{ needs.plan.outputs.ci_event }}
       ci_labels: ${{ needs.plan.outputs.ci_labels }}
       run_dotnet: ${{ needs.plan.outputs.dotnet == 'true' }}
+      run_dotnet_ubuntu: ${{ needs.plan.outputs.dotnet_ubuntu == 'true' }}
       run_dotnet_reference: ${{ needs.plan.outputs.dotnet_reference == 'true' }}
 
   gosnowflake:

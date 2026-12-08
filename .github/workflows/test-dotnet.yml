@@ -10,6 +10,11 @@ on:
         type: boolean
         required: false
         default: false
+      run_dotnet_ubuntu:
+        description: "With run_dotnet or run_dotnet_reference, run the ubuntu unit and e2e cells; the macOS, Windows and e2e_old cells run without it."
+        type: boolean
+        required: false
+        default: true
       run_dotnet_reference:
         description: "Run .NET E2E and Wiremock tests (old and new driver)."
         type: boolean
@@ -72,8 +77,11 @@ jobs:
             --driver dotnet --event "$CI_EVENT" --labels "$LABELS" --emit-active $LEVEL_ARG \
             >> "$GITHUB_OUTPUT"
       - id: split
+        env:
+          RUN_UBUNTU: ${{ inputs.run_dotnet_ubuntu }}
         run: |
           FULL='${{ steps.matrix.outputs.matrix }}'
+          FULL=$(jq -c --argjson ubuntu "$RUN_UBUNTU" '[.[] | select($ubuntu or ((.os | startswith("ubuntu")) and (.mode == "unit" or .mode == "e2e") | not))]' <<< "$FULL")
           echo "unit_matrix=$(echo "$FULL" | jq -c '[.[] | select(.mode == "unit")]')" >> "$GITHUB_OUTPUT"
           # The old-driver cell runs E2E, Wiremock and E2E JSON as three jobs: in one
           # runner they exceed the wall-clock budget, and running them together
