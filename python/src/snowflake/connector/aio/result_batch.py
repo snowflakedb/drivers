@@ -105,17 +105,21 @@ class ResultBatch(ResultBatchMixin):
         conn = self._resolve_connection(connection)
         if iter_unit == IterUnit.TABLE_UNIT:
             if structure == IterTableStructure.PANDAS:
-                yield await self.to_pandas(
+                dataframe = await self.to_pandas(
                     connection=conn,
                     number_to_decimal=number_to_decimal,
                     force_microsecond_precision=force_microsecond_precision,
                 )
+                if not dataframe.empty:
+                    yield dataframe
                 return
-            yield await self.to_arrow(
+            table = await self.to_arrow(
                 connection=conn,
                 number_to_decimal=number_to_decimal,
                 force_microsecond_precision=force_microsecond_precision,
             )
+            if table.num_rows > 0:
+                yield table
             return
 
         iterator = create_async_row_iterator_from_stream_ptr(
@@ -147,6 +151,7 @@ class ResultBatch(ResultBatchMixin):
                 use_core_arrow=self._use_core_arrow,
             ),
             self._description,
+            force_return_table=True,
         )
 
     @requires_dependency(pandas)

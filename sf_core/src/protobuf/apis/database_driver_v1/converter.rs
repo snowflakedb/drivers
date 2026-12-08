@@ -460,6 +460,22 @@ impl From<NativeResultSetInfo> for ResultSetResponse {
     }
 }
 
+#[allow(clippy::result_large_err)]
+fn descriptor_rowset_to_arrow_ipc_base64(
+    rowset: &[Vec<Option<String>>],
+    descriptor: &NativeResultSetDescriptor,
+) -> Result<String, DriverException> {
+    let row_types: Vec<RowType> = descriptor
+        .columns
+        .iter()
+        .map(column_metadata_to_row_type)
+        .collect::<Result<Vec<_>, _>>()
+        .to_protobuf()?;
+    json_rowset_to_arrow_ipc_base64(rowset, &row_types)
+        .context(InlineJsonEncodeSnafu)
+        .to_protobuf()
+}
+
 impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
     type Error = DriverException;
 
@@ -478,14 +494,20 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
 
         let inline_base64 = match &chunk_data.inline {
             InlineData::Json(rowset) => {
-                let row_types: Vec<RowType> = descriptor
-                    .columns
+                Some(descriptor_rowset_to_arrow_ipc_base64(rowset, &descriptor)?)
+            }
+            InlineData::SchemaOnly(rowtype) => {
+                let row_types = rowtype
                     .iter()
-                    .map(column_metadata_to_row_type)
+                    .map(|rt| {
+                        RowType::try_from(rt).context(InvalidColumnMetadataSnafu {
+                            column: rt.name.clone(),
+                        })
+                    })
                     .collect::<Result<Vec<_>, _>>()
                     .to_protobuf()?;
                 Some(
-                    json_rowset_to_arrow_ipc_base64(rowset, &row_types)
+                    json_rowset_to_arrow_ipc_base64(&[], &row_types)
                         .context(InlineJsonEncodeSnafu)
                         .to_protobuf()?,
                 )

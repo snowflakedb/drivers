@@ -123,6 +123,7 @@ pub enum InlineData {
     ArrowIpc(String),
     /// JSON rowset (rows of nullable string cells).
     Json(Vec<Vec<Option<String>>>),
+    SchemaOnly(Vec<crate::rest::snowflake::query_response::RowType>),
     None,
 }
 
@@ -166,10 +167,12 @@ impl From<&RowsetData> for ChunkData {
                 inline: InlineData::Json(rowset.clone()),
                 remote_chunks: chunk_download_data.clone(),
             },
-            RowsetData::Upload(_)
-            | RowsetData::Download(_)
-            | RowsetData::SchemaOnly { .. }
-            | RowsetData::NoData => ChunkData {
+            RowsetData::SchemaOnly { rowtype } => ChunkData {
+                format: ChunkFormatKind::ArrowIpc,
+                inline: InlineData::SchemaOnly(rowtype.clone()),
+                remote_chunks: Vec::new(),
+            },
+            RowsetData::Upload(_) | RowsetData::Download(_) | RowsetData::NoData => ChunkData {
                 format: ChunkFormatKind::ArrowIpc,
                 inline: InlineData::None,
                 remote_chunks: Vec::new(),
@@ -1015,6 +1018,58 @@ mod tests {
 
         assert_id_name_reader(reader);
         drop(runtime);
+    }
+
+    #[test]
+    fn result_set_get_chunks_returns_schema_only_inline_chunk_for_empty_arrow_result() {
+        use crate::protobuf::generated::database_driver_v1::{
+            ChunkFormat, ResultSetGetChunksResponse, result_chunk,
+        };
+        use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+
+        let driver = DatabaseDriverV1::new();
+        let data: Data = serde_json::from_str(ARROW_DATA)
+            .expect("fixture must deserialize into query_response::Data");
+        let descriptor = response_to_descriptor(&data, &WrapperPresets::default());
+        let rowset_data = data.into_rowset_data();
+        assert!(matches!(rowset_data, RowsetData::SchemaOnly { .. }));
+        let reader_ctx = ReaderContext {
+            http_client: reqwest::Client::new(),
+            prefetch_config: PrefetchConfig::default(),
+            xp_backend: None,
+        };
+        let handle = driver.create_result_set(descriptor, rowset_data, reader_ctx);
+
+        let runtime = tokio::runtime::Runtime::new().expect("failed to build tokio runtime");
+        let chunks = runtime
+            .block_on(driver.result_set_get_chunks(handle))
+            .expect("result_set_get_chunks should succeed for a schema-only result");
+        let response = ResultSetGetChunksResponse::try_from(chunks)
+            .expect("a schema-only result should convert to a chunks response");
+
+        assert_eq!(response.chunks.len(), 1);
+        let chunk = &response.chunks[0];
+        assert_eq!(chunk.format, ChunkFormat::ArrowIpc as i32);
+        assert_eq!(chunk.row_count, 0);
+        let Some(result_chunk::Data::Inline(inline)) = &chunk.data else {
+            panic!("the chunk should be inline, got {:?}", chunk.data);
+        };
+        let ipc = BASE64
+            .decode(inline)
+            .expect("the inline chunk should be valid base64");
+        let reader = arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(ipc), None)
+            .expect("the inline chunk should be an Arrow IPC stream");
+        let schema = reader.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, vec!["ID", "NAME"]);
+        let rows: usize = reader
+            .map(|batch| {
+                batch
+                    .expect("reading the inline chunk should not error")
+                    .num_rows()
+            })
+            .sum();
+        assert_eq!(rows, 0);
     }
 
     #[test]

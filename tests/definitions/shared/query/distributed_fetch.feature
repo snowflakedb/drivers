@@ -15,6 +15,13 @@ Feature: Distributed fetch
     And fetching the inline chunk should return 1 row with 2 columns
 
   @core_e2e
+  Scenario: should return schema only inline chunk for empty distributed fetch result
+    Given Snowflake client is logged in
+    When Query "SELECT 42 AS answer, 'hello' AS greeting WHERE 1=0" is executed
+    Then result chunks should contain exactly one inline chunk with 0 rows
+    And fetching the inline chunk should return 0 rows with 2 columns
+
+  @core_e2e
   Scenario: should produce multiple chunks for large distributed fetch result
     Given Snowflake client is logged in
     When Large query generating 500000 rows is executed
