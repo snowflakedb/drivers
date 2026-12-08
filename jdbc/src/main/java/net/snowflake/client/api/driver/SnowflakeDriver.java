@@ -29,6 +29,11 @@ import net.snowflake.client.internal.util.UnmodifiableProperties;
  *
  * <p>This is a stub implementation that provides the basic JDBC Driver interface and delegates to
  * native Rust implementation via JNI.
+ *
+ * <p>The query parameters of a {@code jdbc:snowflake:auto} URL override the matching
+ * connections.toml keys. Set {@code SNOWFLAKE_JDBC_RESTRICT_AUTO_URL_OVERRIDES=true} or the {@code
+ * net.snowflake.jdbc.restrict_auto_url_overrides} system property to reject URL parameters that
+ * select the destination, TLS, proxy, authentication source or local file paths.
  */
 public class SnowflakeDriver implements Driver {
   private static final SFLogger logger = SFLoggerFactory.getLogger(SnowflakeDriver.class);

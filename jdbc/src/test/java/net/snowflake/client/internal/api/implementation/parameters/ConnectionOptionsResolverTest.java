@@ -8,14 +8,23 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.security.PrivateKey;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.Function;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import net.snowflake.client.api.exception.ErrorCode;
+import net.snowflake.client.internal.api.implementation.connection.AutoConnectionRestrictedParameters;
 import net.snowflake.client.internal.api.implementation.connection.ConnectionString;
 import net.snowflake.client.internal.api.implementation.exception.SFSQLException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ConnectionOptionsResolverTest {
 
@@ -408,6 +417,140 @@ class ConnectionOptionsResolverTest {
     assertSame(privateKey, resolved.get("private_key"));
     assertEquals("FROM_PROPERTIES", resolved.getProperty("warehouse"));
     assertEquals("test", resolved.getProperty("connection_name"));
+  }
+
+  private static final Function<String, String> RESTRICTION_ENABLED =
+      key -> AutoConnectionRestrictedParameters.ENV_VARIABLE.equals(key) ? "true" : null;
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "host",
+        "token_file_path",
+        "PROXYHOST",
+        "proxy_host",
+        "serverURL",
+        "%68ost",
+        "crl_response_cache_dir",
+        "crlResponseCacheDir",
+        "%C5%BFsl",
+        "u%C5%BFe_proxy_env",
+      })
+  public void shouldRejectRestrictedOptionsInAutoUrlWhenEnabled(String encodedName) {
+    SFSQLException thrown =
+        assertThrows(
+            SFSQLException.class,
+            () ->
+                ConnectionOptionsResolver.resolve(
+                    "jdbc:snowflake:auto?" + encodedName + "=value.snowflake.com",
+                    new Properties(),
+                    RESTRICTION_ENABLED));
+
+    assertEquals(ErrorCode.INVALID_PARAMETER_VALUE, thrown.getErrorCode());
+    assertFalse(thrown.getMessage().contains("value.snowflake.com"));
+  }
+
+  @Test
+  public void shouldListEveryRestrictedOptionAndOnlyThose() {
+    SFSQLException thrown =
+        assertThrows(
+            SFSQLException.class,
+            () ->
+                ConnectionOptionsResolver.resolve(
+                    "jdbc:snowflake:auto?proxyHost=a&host=b&warehouse=WH",
+                    new Properties(),
+                    RESTRICTION_ENABLED));
+
+    assertEquals(
+        "Parameters [host, proxyHost] cannot be set in a jdbc:snowflake:auto URL. Set them in the"
+            + " connections.toml profile or in the connection properties.",
+        thrown.getMessage());
+  }
+
+  @Test
+  public void shouldRejectRestrictedOptionsWhenEnabledBySystemProperty() {
+    String previous = System.getProperty(AutoConnectionRestrictedParameters.SYSTEM_PROPERTY);
+    System.setProperty(AutoConnectionRestrictedParameters.SYSTEM_PROPERTY, "true");
+    try {
+      assertThrows(
+          SFSQLException.class,
+          () ->
+              ConnectionOptionsResolver.resolve(
+                  "jdbc:snowflake:auto?host=host.snowflake.com",
+                  new Properties(),
+                  ignored -> null));
+    } finally {
+      if (previous == null) {
+        System.clearProperty(AutoConnectionRestrictedParameters.SYSTEM_PROPERTY);
+      } else {
+        System.setProperty(AutoConnectionRestrictedParameters.SYSTEM_PROPERTY, previous);
+      }
+    }
+  }
+
+  @Test
+  public void shouldKeepRestrictedOptionsFromPropertiesAndUnrestrictedFromUrlWhenEnabled() {
+    Properties input = new Properties();
+    input.setProperty("proxyHost", "proxy.snowflake.com");
+    input.setProperty("host", "account.snowflakecomputing.com");
+
+    Properties resolved =
+        ConnectionOptionsResolver.resolve(
+            "jdbc:snowflake:auto?connectionName=readOnly&warehouse=FROM_URL",
+            input,
+            RESTRICTION_ENABLED);
+
+    assertEquals("proxy.snowflake.com", resolved.getProperty("proxy_host"));
+    assertEquals("account.snowflakecomputing.com", resolved.getProperty("host"));
+    assertEquals("FROM_URL", resolved.getProperty("warehouse"));
+  }
+
+  @Test
+  public void shouldLogOverriddenOptionNamesWithoutValues() {
+    Logger jdkLogger = Logger.getLogger(ConnectionOptionsResolver.class.getName());
+    Level previousLevel = jdkLogger.getLevel();
+    List<String> messages = new ArrayList<>();
+    Handler handler =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            messages.add(record.getMessage());
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    jdkLogger.setLevel(Level.FINE);
+    jdkLogger.addHandler(handler);
+    try {
+      Properties input = new Properties();
+      input.setProperty("warehouse", "PROP_SECRET");
+      ConnectionOptionsResolver.resolve(
+          "jdbc:snowflake:auto?proxyHost=url-secret.snowflake.com", input, ignored -> null);
+    } finally {
+      jdkLogger.removeHandler(handler);
+      jdkLogger.setLevel(previousLevel);
+    }
+
+    String logged = String.join("\n", messages);
+    assertTrue(logged.contains("proxy_host"), logged);
+    assertTrue(logged.contains("warehouse"), logged);
+    assertFalse(logged.contains("secret"), logged);
+  }
+
+  @Test
+  public void shouldAcceptRestrictedOptionsInAutoUrlByDefault() {
+    Properties resolved =
+        ConnectionOptionsResolver.resolve(
+            "jdbc:snowflake:auto?host=host.snowflake.com&proxyHost=p.snowflake.com",
+            new Properties(),
+            ignored -> null);
+
+    assertEquals("host.snowflake.com", resolved.getProperty("host"));
+    assertEquals("p.snowflake.com", resolved.getProperty("proxy_host"));
   }
 
   @Test
