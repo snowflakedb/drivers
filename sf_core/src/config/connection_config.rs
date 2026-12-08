@@ -218,7 +218,7 @@ fn unsupported_aws_external_id(settings: &ParamStore, key: &str) -> bool {
 /// plus `.`, `-`, and `_` (underscores are normalized to hyphens in the derived
 /// host). Used by `validate_settings` to reject account values carrying
 /// URL-significant characters before any host is derived (SNOW-3663586).
-fn is_allowed_account_char(c: char) -> bool {
+pub(crate) fn is_allowed_account_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
 }
 
@@ -2668,7 +2668,17 @@ mod tests {
     #[test]
     fn validate_account_with_url_metacharacters_reports_issue() {
         let invalid_account_names = [
-            "acct/x", "acct?x", "acct#x", r"acct\x", "acct@x", "acct:x", "acct x", "acct%x",
+            "acct/x",
+            "acct?x",
+            "acct#x",
+            r"acct\x",
+            "acct@x",
+            "acct:x",
+            "acct x",
+            "acct%x",
+            "acct.attacker.com/x",
+            "acct.attacker.com?x",
+            "acct.attacker.com#x",
         ];
         for account in invalid_account_names {
             let settings = settings_from(&[

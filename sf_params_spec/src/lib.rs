@@ -243,6 +243,8 @@ pub mod param_names {
     pub const QUERY_TIMEOUT: ParamKey = ParamKey("query_timeout");
     pub const REQUEST_TIMEOUT: ParamKey = ParamKey("request_timeout");
     pub const RETRY_TIMEOUT: ParamKey = ParamKey("retry_timeout");
+    pub const CLEANUP_WAIT: ParamKey = ParamKey("cleanup_wait");
+    pub const ABORT_REQUEST_TIMEOUT: ParamKey = ParamKey("abort_request_timeout");
     // Proxy configuration
     pub const PROXY_HOST: ParamKey = ParamKey("proxy_host");
     pub const PROXY_PORT: ParamKey = ParamKey("proxy_port");
@@ -397,6 +399,12 @@ pub const DEFAULT_QUERY_TIMEOUT_SECS: u64 = 0;
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 120;
 
 pub const DEFAULT_RETRY_TIMEOUT_SECS: u64 = 300;
+
+/// Default `cleanup_wait` in seconds.
+pub const DEFAULT_CLEANUP_WAIT_SECS: u64 = 5;
+
+/// Default `abort_request_timeout` in seconds.
+pub const DEFAULT_ABORT_REQUEST_TIMEOUT_SECS: u64 = 30;
 
 /// Default `chunk_download_read_timeout` in seconds for wrappers that enable
 /// the result chunk download inactivity timer by default.
@@ -2265,6 +2273,28 @@ static PARAM_DEFS: &[ParamDef] = &[
         .sensitive(false)
         .auth(false)
         .description("Per-request timeout in seconds for a single HTTP attempt within a retry loop (0 = no timeout, absent = 300)")
+        .scopes(&[ParamScope::Connection])
+        .mutable_after_connect(false)
+        .build(),
+    ParamDef::builder()
+        .canonical_name(param_names::CLEANUP_WAIT.as_str())
+        .visible_to(visible_to!(DotNet))
+        .value_type(ValueType::Int)
+        .default(DefaultValue::Int(DEFAULT_CLEANUP_WAIT_SECS as i64))
+        .sensitive(false)
+        .auth(false)
+        .description("How long in seconds a cancelled operation waits for its cleanup, such as the abort request of a query, before it reports the cancellation (0 = wait until the cleanup finishes, negative = do not wait)")
+        .scopes(&[ParamScope::Connection])
+        .mutable_after_connect(false)
+        .build(),
+    ParamDef::builder()
+        .canonical_name(param_names::ABORT_REQUEST_TIMEOUT.as_str())
+        .visible_to(visible_to!(DotNet))
+        .value_type(ValueType::Int)
+        .default(DefaultValue::Int(DEFAULT_ABORT_REQUEST_TIMEOUT_SECS as i64))
+        .sensitive(false)
+        .auth(false)
+        .description("Wall-clock timeout in seconds for the request that aborts a cancelled or timed-out query (0 = no timeout)")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),

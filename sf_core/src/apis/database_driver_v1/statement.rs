@@ -353,6 +353,7 @@ impl DatabaseDriverV1 {
             put_get_policy,
             xp_backend,
             connection_crl,
+            cleanup_wait,
         ) = {
             let conn = conn_arc.lock().await;
             let connection_crl = conn.connection_crl_or(&self.crl_manager);
@@ -360,14 +361,15 @@ impl DatabaseDriverV1 {
             let flags = crate::stage_binding::StageBindingFlags {
                 stage_state: conn.stage_state.clone(),
             };
-            let put_get_policy = RetryPolicy::put_get(&conn.effective_settings());
+            let settings = conn.effective_settings();
             (
                 regional,
                 conn.session_parameters.clone(),
                 flags,
-                put_get_policy,
+                RetryPolicy::put_get(&settings),
                 conn.xp_backend_arc().context(QuerySnafu)?,
                 connection_crl,
+                conn.timeout_config.cleanup_wait,
             )
         };
 
@@ -385,7 +387,7 @@ impl DatabaseDriverV1 {
             &self.wrapper_presets,
             connection_crl,
             self.root_store_provider.clone(),
-            operation_ctx.map(OperationCtx::cleanup_scope),
+            operation_ctx.map(|operation_ctx| operation_ctx.bind_cleanup_scope(cleanup_wait)),
             xp_backend,
             self.governor.clone(),
         )
@@ -602,6 +604,7 @@ impl DatabaseDriverV1 {
                     get_fastfail,
                     stage_transport,
                     http_client_cache,
+                    cleanup_wait,
                 ) = {
                     let conn = conn.lock().await;
                     let effective_settings = conn.effective_settings();
@@ -628,10 +631,12 @@ impl DatabaseDriverV1 {
                             debug_assert!(false, "PUT/GET on a connection that never logged in");
                             crate::file_manager::StorageHttpClientCache::new()
                         }),
+                        conn.timeout_config.cleanup_wait,
                     )
                 };
                 perform_put_get_transfer(
-                    operation_ctx,
+                    operation_ctx
+                        .map(|operation_ctx| operation_ctx.bind_cleanup_scope(cleanup_wait)),
                     command,
                     &data,
                     &self.wrapper_presets,
@@ -743,6 +748,7 @@ impl DatabaseDriverV1 {
 
             let result = with_cleanup_opt(
                 operation_ctx,
+                transport.cleanup_wait,
                 abort_cleanup,
                 Box::pin(with_session_refresh(&conn_arc, |token| {
                     let transport = &transport;
@@ -942,10 +948,10 @@ impl DatabaseDriverV1 {
 /// Distinct from the cancellation cleanup: that one is armed against the operation
 /// token and disarmed as soon as the submit future returns, so it cannot cover a
 /// submit that *succeeded* at the HTTP level while yielding nothing the caller can
-/// abort with. Best-effort and bounded by
-/// [`ABORT_REQUEST_TIMEOUT`](super::query_submit::ABORT_REQUEST_TIMEOUT); the
-/// outcome is logged rather than returned, because the error the caller receives
-/// is not a cancellation and has nowhere to carry an abort acknowledgement.
+/// abort with. Best-effort, and bounded by the `abort_request_timeout`
+/// parameter unless that is `0` or negative; the outcome is logged rather than
+/// returned, because the error the caller receives is not a cancellation and
+/// has nowhere to carry an abort acknowledgement.
 async fn abort_unnameable_submission(
     conn_arc: &Arc<Mutex<Connection>>,
     request_id: uuid::Uuid,

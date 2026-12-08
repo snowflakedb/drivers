@@ -3645,6 +3645,25 @@ pub enum RestError {
     },
 }
 
+impl RestError {
+    /// Whether the external browser or OAuth authorization code flow ran past
+    /// `authentication_timeout`.
+    pub(crate) fn is_browser_flow_timeout(&self) -> bool {
+        match self {
+            RestError::ExternalBrowser { source, .. } => matches!(
+                source,
+                external_browser::ExternalBrowserError::AuthenticationTimeout { .. }
+            ),
+            RestError::OAuthFlow { source, .. } => matches!(
+                source,
+                oauth::OAuthError::BrowserTimeout { .. }
+                    | oauth::OAuthError::AuthenticationTimeout { .. }
+            ),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Snafu, error_trace::ErrorTrace)]
 pub enum SnowflakeResponseError {
     #[snafu(display("Failed to parse Snowflake response {source}"))]
@@ -3697,6 +3716,46 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn login_past_browser_flow_budget_names_authentication_timeout() {
+        let loc = snafu::location!();
+        let login = |source| crate::apis::database_driver_v1::ApiError::Login {
+            source: Box::new(source),
+            location: loc,
+        };
+        let browser = login(RestError::ExternalBrowser {
+            source: external_browser::ExternalBrowserError::AuthenticationTimeout {
+                budget: std::time::Duration::from_secs(1),
+                location: loc,
+            },
+            location: loc,
+        });
+        let oauth_browser = login(RestError::OAuthFlow {
+            source: oauth::OAuthError::BrowserTimeout { location: loc },
+            location: loc,
+        });
+        let oauth_budget = login(RestError::OAuthFlow {
+            source: oauth::OAuthError::AuthenticationTimeout {
+                elapsed_secs: 1,
+                location: loc,
+            },
+            location: loc,
+        });
+        let okta = login(RestError::NativeOkta {
+            source: native_okta::NativeOktaError::AuthenticationTimeout {
+                budget: std::time::Duration::from_secs(1),
+                location: loc,
+            },
+            location: loc,
+        });
+
+        let authentication_timeout = Some("authentication_timeout".to_owned());
+        assert_eq!(browser.parameter(), authentication_timeout);
+        assert_eq!(oauth_browser.parameter(), authentication_timeout);
+        assert_eq!(oauth_budget.parameter(), authentication_timeout);
+        assert_eq!(okta.parameter(), None);
+    }
 
     #[test]
     fn try_parse_gs_code_accepts_a_decimal_integer_and_rejects_missing_or_non_numeric_values() {

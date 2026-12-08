@@ -28,16 +28,17 @@ use sf_core::protobuf::generated::database_driver_v1::{
     ConnectionInitRequest, ConnectionInitResponse, ConnectionIsClosedRequest,
     ConnectionIsClosedResponse, ConnectionNewRequest, ConnectionNewResponse,
     ConnectionRollbackRequest, ConnectionSendHttpRequest, ConnectionSetAutocommitRequest,
-    ConnectionSetOptionsRequest, ConnectionSetOptionsResponse, ConnectionTokenRequest,
-    ConnectionUploadStreamBeginRequest, ConnectionUploadStreamBeginResponse,
-    ConnectionUploadStreamChunkRequest, ConnectionUploadStreamChunkResponse,
-    ConnectionUploadStreamFinishRequest, ConnectionUseDatabaseRequest, ConnectionUseSchemaRequest,
-    DatabaseFetchChunkRequest, DatabaseInitRequest, DatabaseInitResponse, DatabaseNewRequest,
-    DatabaseNewResponse, DriverException, ErrorKind, ExecuteQueryResponse, RemoteChunk,
-    ResultChunk, ResultSetGetStreamRequest, StatementExecuteAsyncRequest,
-    StatementExecuteQueryRequest, StatementHandle, StatementNewRequest, StatementNewResponse,
-    StatementPrepareRequest, StatementSetSqlQueryRequest, StatementSetSqlQueryResponse,
-    TokenRequestType, UploadStreamHandle, config_setting, connection_upload_stream_begin_request,
+    ConnectionSetOptionsRequest, ConnectionSetOptionsResponse, ConnectionStageUploadRequest,
+    ConnectionTokenRequest, ConnectionUploadStreamBeginRequest,
+    ConnectionUploadStreamBeginResponse, ConnectionUploadStreamChunkRequest,
+    ConnectionUploadStreamChunkResponse, ConnectionUploadStreamFinishRequest,
+    ConnectionUseDatabaseRequest, ConnectionUseSchemaRequest, DatabaseFetchChunkRequest,
+    DatabaseInitRequest, DatabaseInitResponse, DatabaseNewRequest, DatabaseNewResponse,
+    DriverException, ErrorKind, ExecuteQueryResponse, RemoteChunk, ResultChunk,
+    ResultSetGetStreamRequest, StatementExecuteAsyncRequest, StatementExecuteQueryRequest,
+    StatementHandle, StatementNewRequest, StatementNewResponse, StatementPrepareRequest,
+    StatementSetSqlQueryRequest, StatementSetSqlQueryResponse, TokenRequestType,
+    UploadStreamHandle, config_setting, connection_upload_stream_begin_request,
     execute_query_response, result_chunk,
 };
 use std::collections::HashMap;
@@ -160,9 +161,10 @@ const S3_CREATE_MULTIPART_OK: &str = r#"<?xml version="1.0" encoding="UTF-8"?><I
 
 /// A PUT answer for an unencrypted S3 stage whose endpoint is this mock. The
 /// one-byte `threshold` sends any non-empty upload down the multipart path.
-fn s3_upload_result(addr: SocketAddr) -> String {
+fn s3_upload_result(addr: SocketAddr, src_location: &str) -> String {
+    let src_location = serde_json::to_string(src_location).expect("a string encodes as JSON");
     format!(
-        r#"{{"success":true,"data":{{"command":"UPLOAD","src_locations":["{UPLOAD_FILE}"],"stageInfo":{{"locationType":"S3","location":"{UPLOAD_BUCKET}/","path":"","region":"us-east-1","endPoint":"http://{addr}","isClientSideEncrypted":false,"creds":{{"AWS_KEY_ID":"AKIAIOSFODNN7EXAMPLE","AWS_SECRET_KEY":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","AWS_TOKEN":""}}}},"autoCompress":false,"overwrite":true,"sourceCompression":"NONE","threshold":1}}}}"#
+        r#"{{"success":true,"data":{{"command":"UPLOAD","src_locations":[{src_location}],"stageInfo":{{"locationType":"S3","location":"{UPLOAD_BUCKET}/","path":"","region":"us-east-1","endPoint":"http://{addr}","isClientSideEncrypted":false,"creds":{{"AWS_KEY_ID":"AKIAIOSFODNN7EXAMPLE","AWS_SECRET_KEY":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","AWS_TOKEN":""}}}},"autoCompress":false,"overwrite":true,"sourceCompression":"NONE","threshold":1}}}}"#
     )
 }
 /// Query id for the finished-query lookups (`connection_get_result_set`,
@@ -261,8 +263,20 @@ struct HangingServer {
     /// Answer the query-request with [`s3_upload_result`]. Takes precedence over
     /// [`Self::gcs_download_result`].
     s3_upload_result: AtomicBool,
+    /// Local path the [`Self::s3_upload_result`] answer names as its source.
+    /// Unset, it is [`UPLOAD_FILE`], which the stream finish needs because it
+    /// has no file on disk.
+    s3_upload_source: Mutex<Option<String>>,
     /// Targets of every S3 `AbortMultipartUpload` (`DELETE` with `uploadId`).
     s3_multipart_aborts: Mutex<Vec<String>>,
+    /// Record each S3 `AbortMultipartUpload` and then never answer it, so the
+    /// cleanup that issued it stays in flight for as long as the caller's
+    /// `cleanup_wait` allows.
+    hang_multipart_abort: AtomicBool,
+    /// Record the cancellation cleanup's `POST /queries/v1/abort-request` and
+    /// then never answer it. Orthogonal to [`HangOn`], which parks the request
+    /// the operation itself is waiting on.
+    hang_cleanup_abort: AtomicBool,
     /// Request target the mock actually parked on. `HangOn::FinishedQueryLookup`
     /// matches two different endpoints, so without recording this a test could
     /// pass having hung the wrong one.
@@ -391,7 +405,13 @@ async fn spawn_hanging_server(
                         std::future::pending::<()>().await;
                     }
                     if state.s3_upload_result.load(Ordering::SeqCst) {
-                        s3_upload_result(addr)
+                        let src = state
+                            .s3_upload_source
+                            .lock()
+                            .unwrap()
+                            .clone()
+                            .unwrap_or_else(|| UPLOAD_FILE.to_string());
+                        s3_upload_result(addr, &src)
                     } else if state.gcs_download_result.load(Ordering::SeqCst) {
                         gcs_download_result(addr)
                     } else if state.remote_chunk_result.load(Ordering::SeqCst) {
@@ -403,6 +423,9 @@ async fn spawn_hanging_server(
                     }
                 } else if target.contains("/queries/v1/abort-request") {
                     state.abort_bodies.lock().unwrap().push(body);
+                    if state.hang_cleanup_abort.load(Ordering::SeqCst) {
+                        std::future::pending::<()>().await;
+                    }
                     ABORT_OK.to_string()
                 } else if target.contains("/abort-request") {
                     if hang_on == HangOn::QueryAbort {
@@ -496,6 +519,9 @@ async fn spawn_hanging_server(
                             .lock()
                             .unwrap()
                             .push(target.clone());
+                        if state.hang_multipart_abort.load(Ordering::SeqCst) {
+                            std::future::pending::<()>().await;
+                        }
                     }
                     write_response(&mut stream, "application/xml", "").await;
                     return;
@@ -675,6 +701,15 @@ async fn call<Req: prost::Message, Resp: prost::Message + Default>(
 /// Drive `database_new` → `database_init` → `connection_new` →
 /// `connection_set_options` against the mock, returning the init request.
 async fn connected(transport: &RustTransport, addr: SocketAddr) -> ConnectionInitRequest {
+    connected_with(transport, addr, &[]).await
+}
+
+/// [`connected`] with `extra` connection options on top of [`mock_options`].
+async fn connected_with(
+    transport: &RustTransport,
+    addr: SocketAddr,
+    extra: &[(&str, &str)],
+) -> ConnectionInitRequest {
     let db = call::<_, DatabaseNewResponse>(transport, "database_new", DatabaseNewRequest {})
         .await
         .db_handle
@@ -698,7 +733,10 @@ async fn connected(transport: &RustTransport, addr: SocketAddr) -> ConnectionIni
         "connection_set_options",
         ConnectionSetOptionsRequest {
             conn_handle: Some(conn),
-            options: mock_options(addr),
+            options: mock_options(addr)
+                .into_iter()
+                .chain(extra.iter().map(|(k, v)| (k.to_string(), setting(v))))
+                .collect(),
             no_connection_details: false,
             connections_file_path: None,
         },
@@ -722,14 +760,30 @@ async fn connected(transport: &RustTransport, addr: SocketAddr) -> ConnectionIni
 /// connection handle. Shared by the statement setup and by the tests that act on
 /// a query id directly and need no statement at all.
 async fn open_connection(transport: &RustTransport, addr: SocketAddr) -> ConnectionHandle {
-    let init = connected(transport, addr).await;
+    open_connection_with(transport, addr, &[]).await
+}
+
+async fn open_connection_with(
+    transport: &RustTransport,
+    addr: SocketAddr,
+    extra: &[(&str, &str)],
+) -> ConnectionHandle {
+    let init = connected_with(transport, addr, extra).await;
     let conn = init.conn_handle.expect("conn handle");
     let _: ConnectionInitResponse = call(transport, "connection_init", init).await;
     conn
 }
 
 async fn statement_with_slow_query(transport: &RustTransport, addr: SocketAddr) -> StatementHandle {
-    let conn = open_connection(transport, addr).await;
+    statement_with_slow_query_with(transport, addr, &[]).await
+}
+
+async fn statement_with_slow_query_with(
+    transport: &RustTransport,
+    addr: SocketAddr,
+    extra: &[(&str, &str)],
+) -> StatementHandle {
+    let conn = open_connection_with(transport, addr, extra).await;
 
     let stmt = call::<_, StatementNewResponse>(
         transport,
@@ -766,7 +820,10 @@ fn hanging_server_state() -> (Arc<HangingServer>, Receiver<()>) {
             remote_chunk_result: AtomicBool::new(false),
             gcs_download_result: AtomicBool::new(false),
             s3_upload_result: AtomicBool::new(false),
+            s3_upload_source: Mutex::new(None),
             s3_multipart_aborts: Mutex::new(Vec::new()),
+            hang_multipart_abort: AtomicBool::new(false),
+            hang_cleanup_abort: AtomicBool::new(false),
             hung_target: Mutex::new(None),
             logout_seen: AtomicUsize::new(0),
             connections: Mutex::new(Vec::new()),
@@ -1054,6 +1111,312 @@ async fn cancelling_an_in_flight_query_aborts_it_server_side() {
     // cleanup before reporting.
     assert_cancelled_with_abort(result, Some(CancellationAbortOutcome::Aborted));
     assert_aborted_the_submitted_query(&state);
+}
+
+/// Cancels an in-flight `statement_execute_query` on a connection opened with
+/// `options`, against a mock whose cancellation abort never answers. Returns
+/// the result and how long the cancelled call took.
+async fn cancel_query_whose_abort_hangs(
+    options: &[(&str, &str)],
+) -> (
+    Result<Vec<u8>, ProtoError<Vec<u8>>>,
+    Duration,
+    Arc<HangingServer>,
+) {
+    let (state, query_received) = hanging_server_state();
+    state.hang_cleanup_abort.store(true, Ordering::SeqCst);
+    let (addr, _server) = spawn_hanging_query(state.clone()).await;
+
+    let transport = Arc::new(RustTransport::new());
+    let stmt = statement_with_slow_query_with(&transport, addr, options).await;
+
+    let started = std::time::Instant::now();
+    let result = cancel_once_the_request_is_on_the_wire(
+        &transport,
+        query_received,
+        "statement_execute_query",
+        "query-request",
+        StatementExecuteQueryRequest {
+            stmt_handle: Some(stmt),
+            bindings: None,
+            timeout_seconds: None,
+        }
+        .encode_to_vec(),
+    )
+    .await;
+    (result, started.elapsed(), state)
+}
+
+/// Waits, bounded by `BOUND`, until the mock has received an abort-request.
+/// Used where the abort runs detached and may still be in flight when the
+/// cancelled call returns.
+async fn await_abort_request(state: &HangingServer) {
+    tokio::time::timeout(BOUND, async {
+        while state.abort_bodies.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the detached cleanup never sent its abort-request");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cleanup_wait_bounds_cancel_wait_for_hanging_abort() {
+    let (result, elapsed, _state) = cancel_query_whose_abort_hangs(&[("cleanup_wait", "1")]).await;
+
+    assert_cancelled_with_abort(result, Some(CancellationAbortOutcome::NotConfirmed));
+    assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "took {elapsed:?}, so the default 5 s wait applied"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn negative_cleanup_wait_reports_cancel_without_waiting_for_abort() {
+    let (result, elapsed, state) = cancel_query_whose_abort_hangs(&[("cleanup_wait", "-1")]).await;
+
+    assert_cancelled_with_abort(result, Some(CancellationAbortOutcome::NotConfirmed));
+    assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    await_abort_request(&state).await;
+    assert_aborted_the_submitted_query(&state);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn abort_request_timeout_bounds_abort_under_unbounded_cleanup_wait() {
+    let (result, elapsed, _state) =
+        cancel_query_whose_abort_hangs(&[("cleanup_wait", "0"), ("abort_request_timeout", "1")])
+            .await;
+
+    assert_cancelled_with_abort(result, Some(CancellationAbortOutcome::NotConfirmed));
+    assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cleanup_wait_bounds_prepare_cancel_for_hanging_abort() {
+    let (state, query_received) = hanging_server_state();
+    state.hang_cleanup_abort.store(true, Ordering::SeqCst);
+    let (addr, _server) = spawn_hanging_query(state.clone()).await;
+
+    let transport = Arc::new(RustTransport::new());
+    let stmt = statement_with_slow_query_with(&transport, addr, &[("cleanup_wait", "1")]).await;
+
+    let started = std::time::Instant::now();
+    let result = cancel_once_the_request_is_on_the_wire(
+        &transport,
+        query_received,
+        "statement_prepare",
+        "query-request",
+        StatementPrepareRequest {
+            stmt_handle: Some(stmt),
+            bindings: None,
+        }
+        .encode_to_vec(),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert_cancelled_with_abort(result, Some(CancellationAbortOutcome::NotConfirmed));
+    assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "took {elapsed:?}, so the default 5 s wait applied"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cleanup_wait_bounds_get_objects_cancel_for_hanging_abort() {
+    let (state, request_received) = hanging_server_state();
+    state.hang_cleanup_abort.store(true, Ordering::SeqCst);
+    let (addr, _server) = spawn_hanging_query(state.clone()).await;
+
+    let transport = Arc::new(RustTransport::new());
+    let conn = open_connection_with(&transport, addr, &[("cleanup_wait", "1")]).await;
+
+    let started = std::time::Instant::now();
+    let result = cancel_once_the_request_is_on_the_wire(
+        &transport,
+        request_received,
+        "connection_get_objects",
+        "query-request",
+        ConnectionGetObjectsRequest {
+            conn_handle: Some(conn),
+            depth: 1,
+            catalog: None,
+            db_schema: None,
+            table_name: None,
+            table_type: Vec::new(),
+            column_name: None,
+        }
+        .encode_to_vec(),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert_cancelled_with_abort(result, Some(CancellationAbortOutcome::NotConfirmed));
+    assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "took {elapsed:?}, so the default 5 s wait applied"
+    );
+}
+
+/// Within the `cleanup_wait=1` bound: at least the bound, and well under the 5 s
+/// default that would apply if the setting were ignored.
+fn assert_cleanup_wait_bound_applied(elapsed: Duration) {
+    assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "took {elapsed:?}, so the default 5 s wait applied"
+    );
+}
+
+/// Waits, bounded by `BOUND`, until the mock has recorded an S3 multipart abort.
+async fn await_multipart_abort(state: &HangingServer) {
+    tokio::time::timeout(BOUND, async {
+        while state.s3_multipart_aborts.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the detached cleanup never sent its multipart abort");
+}
+
+/// Mock state for a cancelled operation whose S3 multipart upload is parked on
+/// `UploadPart` and whose cleanup `AbortMultipartUpload` never answers. A PUT
+/// answer names `source` as its source location when one is given.
+fn hanging_multipart_abort_state(
+    source: Option<&std::path::Path>,
+) -> (Arc<HangingServer>, Receiver<()>) {
+    let (state, request_received) = hanging_server_state();
+    state.s3_upload_result.store(true, Ordering::SeqCst);
+    if let Some(source) = source {
+        *state.s3_upload_source.lock().unwrap() = Some(source.display().to_string());
+    }
+    state.hang_multipart_abort.store(true, Ordering::SeqCst);
+    (state, request_received)
+}
+
+/// The `file://` URL a PUT statement or stage upload takes for `path`. `Url`
+/// produces the three-slash form for Windows drive paths.
+fn file_url(path: &std::path::Path) -> String {
+    url::Url::from_file_path(path)
+        .expect("a temp file path is absolute")
+        .to_string()
+}
+
+/// Write a local file named [`UPLOAD_FILE`], returning its path and the
+/// directory that keeps it alive.
+fn upload_source_file() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join(UPLOAD_FILE);
+    std::fs::write(&source, b"payload").expect("write upload source");
+    (dir, source)
+}
+
+/// A cloud upload that `connection_upload_stream_finish` starts is registered
+/// on the connection's cleanup scope, so `cleanup_wait` bounds the cancelled finish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cleanup_wait_bounds_upload_stream_finish_cancel_for_hanging_multipart_abort() {
+    let (state, request_received) = hanging_multipart_abort_state(None);
+    let (addr, _server) = spawn_hanging_server(state.clone(), HangOn::UploadPart).await;
+
+    let transport = Arc::new(RustTransport::new());
+    let conn = open_connection_with(&transport, addr, &[("cleanup_wait", "1")]).await;
+    let upload_handle = upload_stream_with_data(&transport, conn).await;
+
+    let started = std::time::Instant::now();
+    let result = cancel_once_the_request_is_on_the_wire(
+        &transport,
+        request_received,
+        "connection_upload_stream_finish",
+        "S3 UploadPart",
+        upload_stream_finish_request(upload_handle),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert_cancelled_with_abort(result, None);
+    assert_cleanup_wait_bound_applied(elapsed);
+    await_multipart_abort(&state).await;
+}
+
+/// A PUT executed as a statement runs its upload under the statement's cleanup
+/// scope, so `cleanup_wait` bounds the cancelled execute.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cleanup_wait_bounds_put_cancel_for_hanging_multipart_abort() {
+    let (_dir, source) = upload_source_file();
+    let (state, request_received) = hanging_multipart_abort_state(Some(&source));
+    let (addr, _server) = spawn_hanging_server(state.clone(), HangOn::UploadPart).await;
+
+    let transport = Arc::new(RustTransport::new());
+    let stmt = statement_with_slow_query_with(&transport, addr, &[("cleanup_wait", "1")]).await;
+    let _: StatementSetSqlQueryResponse = call(
+        &transport,
+        "statement_set_sql_query",
+        StatementSetSqlQueryRequest {
+            stmt_handle: Some(stmt),
+            query: format!(
+                "PUT {} @cancel_stage AUTO_COMPRESS=FALSE OVERWRITE=TRUE",
+                file_url(&source)
+            ),
+        },
+    )
+    .await;
+
+    let started = std::time::Instant::now();
+    let result = cancel_once_the_request_is_on_the_wire(
+        &transport,
+        request_received,
+        "statement_execute_query",
+        "S3 UploadPart",
+        StatementExecuteQueryRequest {
+            stmt_handle: Some(stmt),
+            bindings: None,
+            timeout_seconds: None,
+        }
+        .encode_to_vec(),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert_cancelled_with_abort(result, None);
+    assert_cleanup_wait_bound_applied(elapsed);
+    await_multipart_abort(&state).await;
+}
+
+/// The XP `connection_stage_upload` runs its upload under its own cleanup scope,
+/// so `cleanup_wait` bounds the cancelled stage upload.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cleanup_wait_bounds_stage_upload_cancel_for_hanging_multipart_abort() {
+    let (_dir, source) = upload_source_file();
+    let (state, request_received) = hanging_multipart_abort_state(Some(&source));
+    let (addr, _server) = spawn_hanging_server(state.clone(), HangOn::UploadPart).await;
+
+    let transport = Arc::new(RustTransport::new());
+    let conn = open_connection_with(&transport, addr, &[("cleanup_wait", "1")]).await;
+
+    let started = std::time::Instant::now();
+    let result = cancel_once_the_request_is_on_the_wire(
+        &transport,
+        request_received,
+        "connection_stage_upload",
+        "S3 UploadPart",
+        ConnectionStageUploadRequest {
+            conn_handle: Some(conn),
+            local_file_name: format!("'{}'", file_url(&source)),
+            stage_location: "@cancel_stage".to_string(),
+            options: HashMap::new(),
+        }
+        .encode_to_vec(),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert_cancelled_with_abort(result, None);
+    assert_cleanup_wait_bound_applied(elapsed);
+    await_multipart_abort(&state).await;
 }
 
 /// The same guarantee for `statement_prepare`, which submits a `describe_only`

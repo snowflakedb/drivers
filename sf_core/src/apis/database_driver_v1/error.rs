@@ -7,6 +7,7 @@ pub use crate::apis::database_driver_v1::statement::StatementError;
 use crate::chunks::ChunkError;
 pub use crate::config::ConfigError;
 use crate::config::ConfigErrorContext;
+use crate::config::param_registry::param_names;
 pub use crate::rest::snowflake::RestError;
 use crate::rest::snowflake::master_token_terminal_detail;
 pub use crate::rest::snowflake::workload_identity::AttestationError;
@@ -28,7 +29,7 @@ pub enum CancellationAbortResult {
     /// abort.
     NotRunning,
     /// The abort was issued but its result is unknown: it failed, or it had not
-    /// finished when the cancelled caller was released (see `CLEANUP_WAIT`).
+    /// finished when the cancelled caller was released (see `cleanup_wait`).
     NotConfirmed,
 }
 
@@ -404,6 +405,12 @@ impl ApiError {
                 parameter_value: Some(provider.clone()),
                 ..ConfigErrorContext::default()
             },
+            ApiError::Login { source, .. } if source.is_browser_flow_timeout() => {
+                ConfigErrorContext {
+                    parameter: Some(param_names::AUTHENTICATION_TIMEOUT.as_str().to_string()),
+                    ..ConfigErrorContext::default()
+                }
+            }
             // no wildcard - explicit empty arms
             ApiError::FileTransfersDisabled { .. }
             | ApiError::RuntimeCreation { .. }
