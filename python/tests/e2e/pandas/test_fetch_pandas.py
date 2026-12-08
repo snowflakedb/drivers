@@ -43,6 +43,10 @@ def _assert_nullable_float64(df: pd.DataFrame) -> None:
         assert isinstance(nan_val, np.floating) and np.isnan(nan_val)
 
 
+def _is_naive_datetime64_ns(dtype) -> bool:
+    return dtype == np.dtype("datetime64[ns]")
+
+
 PANDAS_TYPE_CASES = [
     # (type_name, value_expr, null_expr, value_check, empty_column_dtype_check)
     ("number", "1::NUMBER", "NULL::NUMBER", lambda v: v == 1, pd.api.types.is_int64_dtype),
@@ -75,21 +79,21 @@ PANDAS_TYPE_CASES = [
         "'2026-03-23 10:30:00'::TIMESTAMP_NTZ",
         "NULL::TIMESTAMP_NTZ",
         lambda v: isinstance(v, pd.Timestamp) and (v.year, v.month, v.day, v.hour, v.minute) == (2026, 3, 23, 10, 30),
-        pd.api.types.is_datetime64_any_dtype,
+        _is_naive_datetime64_ns,
     ),
     (
         "timestamp_ltz",
         "'2026-03-23 10:30:00'::TIMESTAMP_LTZ",
         "NULL::TIMESTAMP_LTZ",
         lambda v: isinstance(v, pd.Timestamp) and (v.year, v.month, v.day, v.hour, v.minute) == (2026, 3, 23, 10, 30),
-        pd.api.types.is_datetime64_any_dtype,
+        _is_naive_datetime64_ns,
     ),
     (
         "timestamp_tz",
         "'2026-03-23 10:30:00 +0530'::TIMESTAMP_TZ",
         "NULL::TIMESTAMP_TZ",
         lambda v: isinstance(v, pd.Timestamp) and (v.year, v.month, v.day, v.hour, v.minute) == (2026, 3, 23, 5, 0),
-        pd.api.types.is_datetime64_any_dtype,
+        _is_naive_datetime64_ns,
     ),
     (
         "binary",
@@ -282,3 +286,22 @@ class TestResultBatchPicklePandas:
         # Then Fetching all deserialized batches via to_pandas should return 100000 total rows
         total_rows = sum(len(batch.to_pandas()) for batch in restored_batches)
         assert total_rows == LARGE_RESULT_SET_ROW_COUNT
+
+    def test_should_return_typed_empty_dataframe_from_result_batch_of_empty_result(self, cursor):
+        # When Query "SELECT 1::INTEGER, 2.3::DOUBLE, 'foo'::STRING, '2026-03-23'::TIMESTAMP_LTZ WHERE 1=0" is executed
+        cursor.execute("SELECT 1::INTEGER, 2.3::DOUBLE, 'foo'::STRING, '2026-03-23'::TIMESTAMP_LTZ WHERE 1=0")
+
+        # And get_result_batches is called
+        batches = cursor.get_result_batches()
+
+        # Then there should be one batch
+        assert len(batches) == 1
+
+        # And its pandas dtypes should be int64, float64, string, and naive datetime64[ns]
+        result = batches[0].to_pandas()
+        assert len(result) == 0
+        int_dtype, float_dtype, string_dtype, timestamp_dtype = result.dtypes
+        assert int_dtype == np.dtype("int64")
+        assert float_dtype == np.dtype("float64")
+        assert pd.api.types.is_string_dtype(string_dtype)
+        assert _is_naive_datetime64_ns(timestamp_dtype)
