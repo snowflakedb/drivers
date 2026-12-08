@@ -27,7 +27,7 @@ use super::result_set::{
 use super::stream_transfer::UploadStreamTarget;
 use super::xp_stage_listing::XpStageBackend;
 use crate::apis::operation_ctx::OperationCtx;
-use crate::config::retry::RetryPolicy;
+use crate::config::retry::{CleanupWait, RetryPolicy};
 use crate::file_manager::{self, ByteSource, MultipartParams, SourceCompressionParam, StageInfo};
 use crate::handle_manager::Handle;
 use crate::rest::snowflake::query_response::{self, RowsetData};
@@ -585,14 +585,17 @@ struct XpTransferSettings {
     put_tempdir: Option<std::path::PathBuf>,
     unsafe_file_write: bool,
     transport: file_manager::StageTransport,
+    cleanup_wait: CleanupWait,
 }
 
 impl DatabaseDriverV1 {
     async fn xp_transfer_settings(&self, conn: &Arc<Mutex<Connection>>) -> XpTransferSettings {
         let conn = conn.lock().await;
         let transfer = self.governor.register_command(1);
+        let settings = conn.effective_settings();
         XpTransferSettings {
-            retry_policy: RetryPolicy::put_get(&conn.effective_settings()),
+            retry_policy: RetryPolicy::put_get(&settings),
+            cleanup_wait: conn.timeout_config.cleanup_wait,
             put_compress_level: conn
                 .put_compress_level(self.wrapper_presets.put_compress_level_default),
             put_tempdir: conn.put_tempdir(),
@@ -701,10 +704,15 @@ impl DatabaseDriverV1 {
             cwd: None,
             transfer: settings.transport.transfer.clone(),
         };
-        let rowset_data =
-            upload_files_via_xp_backend(&upload_data, &settings.retry_policy, xp, operation_ctx)
-                .await
-                .context(QueryResponseProcessSnafu)?;
+        let rowset_data = upload_files_via_xp_backend(
+            &upload_data,
+            &settings.retry_policy,
+            xp,
+            operation_ctx
+                .map(|operation_ctx| operation_ctx.bind_cleanup_scope(settings.cleanup_wait)),
+        )
+        .await
+        .context(QueryResponseProcessSnafu)?;
         self.xp_transfer_result(conn, TransferDirection::Upload, rowset_data)
             .await
     }
@@ -801,10 +809,15 @@ impl DatabaseDriverV1 {
             cwd: None,
             transfer: settings.transport.transfer.clone(),
         };
-        let rowset_data =
-            download_files_via_xp_backend(download_data, &settings.retry_policy, xp, operation_ctx)
-                .await
-                .context(QueryResponseProcessSnafu)?;
+        let rowset_data = download_files_via_xp_backend(
+            download_data,
+            &settings.retry_policy,
+            xp,
+            operation_ctx
+                .map(|operation_ctx| operation_ctx.bind_cleanup_scope(settings.cleanup_wait)),
+        )
+        .await
+        .context(QueryResponseProcessSnafu)?;
         self.xp_transfer_result(conn, TransferDirection::Download, rowset_data)
             .await
     }

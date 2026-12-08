@@ -36,7 +36,7 @@ use super::like_pattern;
 use super::query_submit::{
     AbortReport, PollRefresh, abort_on_cancel, poll_until_complete, run_reporting_abort,
 };
-use crate::apis::operation_ctx::{CleanupScope, OperationCtx};
+use crate::apis::operation_ctx::{CleanupScope, CleanupWait, OperationCtx};
 use crate::chunks::PrefetchConfig;
 use crate::config::settings::Settings;
 use crate::handle_manager::Handle;
@@ -225,8 +225,7 @@ impl DatabaseDriverV1 {
         req: GetObjectsRequest,
     ) -> Result<super::result_set::ResultSetInfo, ApiError> {
         let report = AbortReport::default();
-        let show_cancel =
-            operation_ctx.map(|operation| (operation.cleanup_scope().clone(), report.clone()));
+        let show_report = report.clone();
         let fetch = async move {
             let conn_ptr =
                 self.connections
@@ -236,10 +235,16 @@ impl DatabaseDriverV1 {
                     })?;
             let _session_guard = self.lock_session_if_needed(&conn_ptr).await;
 
-            let (catalog_filter, schema_filter) = {
+            let (catalog_filter, schema_filter, cleanup_wait) = {
                 let conn = conn_ptr.lock().await;
                 apply_connection_context(&conn, req.catalog, req.db_schema).await
             };
+            let show_cancel = operation_ctx.map(|operation| {
+                (
+                    operation.bind_cleanup_scope(cleanup_wait).clone(),
+                    show_report,
+                )
+            });
 
             // `depth` arrives as a raw proto i32. Dispatch only the implemented depths
             // explicitly; reject COLUMNS (deferred) and unknown values rather than
@@ -315,14 +320,16 @@ async fn apply_connection_context(
     conn: &Connection,
     catalog: Option<String>,
     schema: Option<String>,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, CleanupWait) {
     let use_ctx = {
         let cache = conn.session_parameters.read().await;
         cache.get_bool_or("CLIENT_METADATA_REQUEST_USE_CONNECTION_CTX", false)
     };
 
+    let cleanup_wait = conn.timeout_config.cleanup_wait;
+
     if !use_ctx {
-        return (catalog, schema);
+        return (catalog, schema, cleanup_wait);
     }
 
     let final_names = conn.final_session_names.read().ok();
@@ -331,7 +338,7 @@ async fn apply_connection_context(
         catalog.or_else(|| final_names.as_ref().and_then(|n| n.database.clone()));
     let resolved_schema = schema.or_else(|| final_names.as_ref().and_then(|n| n.schema.clone()));
 
-    (resolved_catalog, resolved_schema)
+    (resolved_catalog, resolved_schema, cleanup_wait)
 }
 
 // ---------------------------------------------------------------------------

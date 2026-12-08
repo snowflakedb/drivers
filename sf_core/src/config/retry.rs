@@ -1,9 +1,9 @@
 use super::logout::LogoutConfig;
 use super::param_registry::{
-    DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_LOGIN_TIMEOUT_SECS, DEFAULT_PUT_GET_MAX_ATTEMPTS,
-    DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_RETRY_BACKOFF_BASE_MS, DEFAULT_RETRY_BACKOFF_CAP_MS,
-    DEFAULT_RETRY_BACKOFF_FACTOR, DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_TIMEOUT_SECS,
-    param_names,
+    DEFAULT_ABORT_REQUEST_TIMEOUT_SECS, DEFAULT_CLEANUP_WAIT_SECS, DEFAULT_CONNECT_TIMEOUT_SECS,
+    DEFAULT_LOGIN_TIMEOUT_SECS, DEFAULT_PUT_GET_MAX_ATTEMPTS, DEFAULT_QUERY_TIMEOUT_SECS,
+    DEFAULT_RETRY_BACKOFF_BASE_MS, DEFAULT_RETRY_BACKOFF_CAP_MS, DEFAULT_RETRY_BACKOFF_FACTOR,
+    DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_TIMEOUT_SECS, param_names,
 };
 use super::param_store::ParamStore;
 use std::collections::BTreeSet;
@@ -335,6 +335,54 @@ pub(crate) fn read_optional_duration_secs(
         .map(|v| Duration::from_secs(v as u64))
 }
 
+/// How long a cancelled caller waits for its registered cleanup before the
+/// cancellation is reported. `Bounded(Duration::ZERO)` does not wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupWait {
+    Bounded(Duration),
+    Unbounded,
+}
+
+impl Default for CleanupWait {
+    fn default() -> Self {
+        CleanupWait::Bounded(Duration::from_secs(DEFAULT_CLEANUP_WAIT_SECS))
+    }
+}
+
+/// Integer value of `key`. A value that is set but not an integer is logged and
+/// treated as unset, so the caller's default applies.
+fn int_param(params: &ParamStore, key: super::param_registry::ParamKey) -> Option<i64> {
+    let value = params.get_int(key);
+    if value.is_none() && params.get(key).is_some() {
+        tracing::warn!(
+            param = key.as_str(),
+            "ignoring non-integer timeout parameter; using its default"
+        );
+    }
+    value
+}
+
+/// `cleanup_wait` follows the timeout convention that `0` means no limit; a
+/// negative number means the caller does not wait at all.
+fn read_cleanup_wait(params: &ParamStore) -> CleanupWait {
+    match int_param(params, param_names::CLEANUP_WAIT) {
+        None => CleanupWait::default(),
+        Some(0) => CleanupWait::Unbounded,
+        Some(secs) if secs < 0 => CleanupWait::Bounded(Duration::ZERO),
+        Some(secs) => CleanupWait::Bounded(Duration::from_secs(secs as u64)),
+    }
+}
+
+/// Bound on the request that aborts a query: `None` when it is configured as
+/// `0` or a negative number, [`DEFAULT_ABORT_REQUEST_TIMEOUT_SECS`] when unset.
+fn read_abort_request_timeout(params: &ParamStore) -> Option<Duration> {
+    match int_param(params, param_names::ABORT_REQUEST_TIMEOUT) {
+        None => Some(Duration::from_secs(DEFAULT_ABORT_REQUEST_TIMEOUT_SECS)),
+        Some(secs) if secs > 0 => Some(Duration::from_secs(secs as u64)),
+        Some(_) => None,
+    }
+}
+
 /// Resolved operation-level timeout configuration.
 ///
 /// Built from the `ParamStore` once and carried through the connection
@@ -362,6 +410,10 @@ pub struct TimeoutConfig {
     /// How long a result chunk download may receive no data before it is
     /// retried. `None` means no inactivity timer.
     pub chunk_read_timeout: Option<Duration>,
+    /// How long a cancelled caller waits for registered cleanup.
+    pub cleanup_wait: CleanupWait,
+    /// Bound on the abort-request POST. `None` leaves it unbounded.
+    pub abort_request_timeout: Option<Duration>,
 }
 
 impl TimeoutConfig {
@@ -385,6 +437,8 @@ impl TimeoutConfig {
                 Some(_) => read_optional_duration_secs(params, param_names::CONNECT_TIMEOUT),
             },
             chunk_read_timeout: resolve_chunk_read_timeout(params, chunk_read_timeout_default),
+            cleanup_wait: read_cleanup_wait(params),
+            abort_request_timeout: read_abort_request_timeout(params),
         }
     }
 }
@@ -420,6 +474,8 @@ impl Default for TimeoutConfig {
             },
             connect_timeout: Some(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS)),
             chunk_read_timeout: None,
+            cleanup_wait: CleanupWait::default(),
+            abort_request_timeout: Some(Duration::from_secs(DEFAULT_ABORT_REQUEST_TIMEOUT_SECS)),
         }
     }
 }
@@ -435,6 +491,55 @@ mod tests {
             p.insert((*k).to_string(), v.clone());
         }
         p
+    }
+
+    #[test]
+    fn cleanup_wait_is_five_seconds_unless_set() {
+        let five_seconds = CleanupWait::Bounded(Duration::from_secs(5));
+        assert_eq!(read_cleanup_wait(&ParamStore::new()), five_seconds);
+        assert_eq!(
+            read_cleanup_wait(&ParamStore::with_registry_defaults()),
+            five_seconds
+        );
+        let set = |secs| params(&[(param_names::CLEANUP_WAIT.as_str(), Setting::Int(secs))]);
+        assert_eq!(
+            read_cleanup_wait(&set(2)),
+            CleanupWait::Bounded(Duration::from_secs(2))
+        );
+        assert_eq!(read_cleanup_wait(&set(0)), CleanupWait::Unbounded);
+        assert_eq!(
+            read_cleanup_wait(&set(-1)),
+            CleanupWait::Bounded(Duration::ZERO)
+        );
+        assert_eq!(
+            read_cleanup_wait(&set(-30)),
+            CleanupWait::Bounded(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn abort_request_timeout_is_thirty_seconds_unless_set() {
+        let thirty_seconds = Some(Duration::from_secs(30));
+        assert_eq!(
+            read_abort_request_timeout(&ParamStore::new()),
+            thirty_seconds
+        );
+        assert_eq!(
+            read_abort_request_timeout(&ParamStore::with_registry_defaults()),
+            thirty_seconds
+        );
+        let set = |secs| {
+            params(&[(
+                param_names::ABORT_REQUEST_TIMEOUT.as_str(),
+                Setting::Int(secs),
+            )])
+        };
+        assert_eq!(
+            read_abort_request_timeout(&set(120)),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(read_abort_request_timeout(&set(0)), None);
+        assert_eq!(read_abort_request_timeout(&set(-1)), None);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use super::connection::{
 use super::error::*;
 use crate::apis::operation_ctx::{OperationCtx, run_opt};
 use crate::config::rest_parameters::QueryParameters;
-use crate::config::retry::RetryPolicy;
+use crate::config::retry::{CleanupWait, RetryPolicy};
 use crate::rest::snowflake::query_response::Response;
 use crate::rest::snowflake::{
     AbortOutcome, DetachableQueryOutcome, DetachedContext, QueryExecutionMode, QueryInput,
@@ -24,16 +24,17 @@ use crate::rest::snowflake::{
 use crate::utils::sync::MutexRecoverExt;
 use crate::xp_backend::SnowflakeBackend;
 
-/// Upper bound on the abort POST itself. Distinct from `OperationCtx`'s cleanup
-/// wait, which bounds how long a cancelled caller blocks.
-pub(super) const ABORT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// Connection fields a query submission reads under one lock.
 pub(super) struct QueryTransport {
     pub(super) query_parameters: QueryParameters,
     pub(super) http_client: reqwest::Client,
     pub(super) retry_policy: RetryPolicy,
     pub(super) xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    /// Bound on the abort POST itself, from `abort_request_timeout`; `None`
+    /// leaves it unbounded. Distinct from `cleanup_wait`, which bounds how long
+    /// a cancelled caller blocks.
+    pub(super) abort_request_timeout: Option<Duration>,
+    pub(super) cleanup_wait: CleanupWait,
 }
 
 /// Slot the abort-cleanup writes so `Cancelled` can carry the acknowledgement.
@@ -196,7 +197,9 @@ pub(super) async fn submit_query(
         Some((operation_ctx, report)) => {
             // Armed here so a cancel during bind-stage upload issues no abort.
             let cleanup = abort_on_cancel(conn_arc.clone(), request_id, sql, report, "query");
-            operation_ctx.with_cleanup(cleanup, submit).await
+            operation_ctx
+                .with_cleanup(transport.cleanup_wait, cleanup, submit)
+                .await
         }
         None => submit.await,
     }
@@ -410,15 +413,27 @@ pub(super) async fn abort_query_by_request_id(
         }
     });
 
-    tokio::time::timeout(ABORT_REQUEST_TIMEOUT, cancel)
+    bound_abort(transport.abort_request_timeout, &request_id, cancel).await
+}
+
+/// Waits for `cancel` for at most `timeout`; `None` waits without a bound.
+async fn bound_abort<F>(
+    timeout: Option<Duration>,
+    request_id: &str,
+    cancel: F,
+) -> Result<AbortOutcome, ApiError>
+where
+    F: Future<Output = Result<AbortOutcome, ApiError>>,
+{
+    let Some(timeout) = timeout else {
+        return cancel.await;
+    };
+    tokio::time::timeout(timeout, cancel)
         .await
         .unwrap_or_else(|_elapsed| {
-            tracing::warn!(
-                timeout_secs = ABORT_REQUEST_TIMEOUT.as_secs(),
-                "abort-request timed out"
-            );
+            tracing::warn!(timeout_secs = timeout.as_secs(), "abort-request timed out");
             Err(CancelTimeoutSnafu {
-                timeout: ABORT_REQUEST_TIMEOUT,
+                timeout,
                 request_id,
             }
             .build())
@@ -434,14 +449,17 @@ pub(super) async fn query_context(
     if conn.close_state.load(Ordering::SeqCst) != CloseState::Open {
         return ConnectionClosedSnafu {}.fail();
     }
+    let settings = conn.effective_settings();
     Ok(QueryTransport {
         query_parameters: conn.query_transport_parameters().await?,
         http_client: conn
             .http_client
             .clone()
             .context(ConnectionNotInitializedSnafu)?,
-        retry_policy: RetryPolicy::query(&conn.effective_settings()),
+        retry_policy: RetryPolicy::query(&settings),
         xp_backend: conn.xp_backend_arc().context(QuerySnafu)?,
+        abort_request_timeout: conn.timeout_config.abort_request_timeout,
+        cleanup_wait: conn.timeout_config.cleanup_wait,
     })
 }
 
@@ -482,6 +500,41 @@ mod tests {
     use crate::apis::database_driver_v1::global_state::WrapperPresets;
     use crate::config::ParamStore;
     use crate::rest::snowflake::query_response::{Data, QueryContext, QueryContextEntry};
+
+    fn never_answers() -> impl Future<Output = Result<AbortOutcome, ApiError>> {
+        std::future::pending()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unbounded_abort_outlives_any_finite_timeout() {
+        let waited = tokio::time::timeout(
+            Duration::from_secs(3600),
+            bound_abort(None, "request-id", never_answers()),
+        )
+        .await;
+
+        assert!(waited.is_err(), "an unbounded abort returned on its own");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bounded_abort_reports_timeout_at_its_bound() {
+        let started = tokio::time::Instant::now();
+        let outcome =
+            bound_abort(Some(Duration::from_secs(30)), "request-id", never_answers()).await;
+
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
+        match outcome {
+            Err(ApiError::CancelTimeout {
+                timeout,
+                request_id,
+                ..
+            }) => {
+                assert_eq!(timeout, Duration::from_secs(30));
+                assert_eq!(request_id, "request-id");
+            }
+            other => panic!("expected CancelTimeout, got {other:?}"),
+        }
+    }
 
     #[tokio::test]
     async fn query_context_returns_transport_fields() {

@@ -471,7 +471,9 @@ impl DatabaseDriverV1 {
             }
 
             let rowset_data = build_and_upload_stream(
-                cancellation.map(|(operation_ctx, _)| operation_ctx),
+                cancellation.map(|(operation_ctx, _)| {
+                    operation_ctx.bind_cleanup_scope(query_transport.cleanup_wait)
+                }),
                 &gs_data,
                 &self.wrapper_presets,
                 Some(refresh_ctx),

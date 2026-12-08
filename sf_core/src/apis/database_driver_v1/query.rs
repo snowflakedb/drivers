@@ -3,7 +3,7 @@ use super::connection::{Connection, RefreshContext};
 use super::error::{ApiError, QueryResponseProcessSnafu};
 use super::global_state::{PutGetResultsetFlavor, WrapperPresets};
 use super::xp_stage_listing::XpStageBackend;
-use crate::apis::operation_ctx::OperationCtx;
+use crate::apis::operation_ctx::CleanupScope;
 use crate::arrow_utils::ArrowUtilsError;
 use crate::arrow_utils::{boxed_arrow_reader, create_schema};
 use crate::chunks::{
@@ -69,11 +69,11 @@ pub struct StageInfoRefreshContext {
 /// errors re-issue the original PUT/GET SQL for a fresh `StageInfoSnapshot` and
 /// retry the operation; non-PUT/GET callers pass `None`.
 ///
-/// `operation_ctx` is what the transfer registers its cancellation cleanup against; `None`
+/// `cleanup` is what the transfer registers its cancellation cleanup against; `None`
 /// makes it uncancellable.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn perform_put_get_transfer(
-    operation_ctx: Option<&OperationCtx>,
+    cleanup: Option<&CleanupScope>,
     command: &str,
     data: &query_response::Data,
     wrapper_presets: &WrapperPresets,
@@ -103,11 +103,8 @@ pub(super) async fn perform_put_get_transfer(
     let refresher_handle = refresher
         .as_ref()
         .map(|r| r as &dyn file_manager::StageInfoRefresher);
-    let transfer_ctx = file_manager::TransferCtx::new(
-        refresher_handle,
-        operation_ctx.map(OperationCtx::cleanup_scope),
-    )
-    .with_http_client_cache(http_client_cache);
+    let transfer_ctx = file_manager::TransferCtx::new(refresher_handle, cleanup)
+        .with_http_client_cache(http_client_cache);
 
     match command {
         "UPLOAD" => {
@@ -173,11 +170,11 @@ pub(super) async fn perform_put_get_transfer(
 /// overwrite, and encryption all follow the GS response, exactly as a normal
 /// file-path PUT.
 ///
-/// `operation_ctx` is what the upload registers its cancellation cleanup against; `None`
+/// `cleanup` is what the upload registers its cancellation cleanup against; `None`
 /// makes it uncancellable.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_and_upload_stream(
-    operation_ctx: Option<&OperationCtx>,
+    cleanup: Option<&CleanupScope>,
     data: &query_response::Data,
     wrapper_presets: &WrapperPresets,
     stage_info_refresh_context: Option<StageInfoRefreshContext>,
@@ -257,10 +254,7 @@ pub(super) async fn build_and_upload_stream(
         transfer: upload_data.transfer,
     };
 
-    let transfer_ctx = file_manager::TransferCtx::new(
-        refresher_handle,
-        operation_ctx.map(OperationCtx::cleanup_scope),
-    );
+    let transfer_ctx = file_manager::TransferCtx::new(refresher_handle, cleanup);
     let result = upload_prepared_source(payload, single, put_get_policy, transfer_ctx)
         .await
         .context(FileUploadSnafu)?;
@@ -273,11 +267,10 @@ pub(super) async fn upload_files_via_xp_backend(
     upload_data: &file_manager::UploadData,
     retry_policy: &RetryPolicy,
     xp: &XpStageBackend,
-    operation_ctx: Option<&OperationCtx>,
+    cleanup: Option<&CleanupScope>,
 ) -> Result<RowsetData, QueryResponseProcessingError> {
     let transfer_ctx =
-        file_manager::TransferCtx::new(None, operation_ctx.map(OperationCtx::cleanup_scope))
-            .with_xp_backend(xp.backend(), xp);
+        file_manager::TransferCtx::new(None, cleanup).with_xp_backend(xp.backend(), xp);
     let results = upload_files(upload_data, retry_policy, transfer_ctx)
         .await
         .context(FileUploadSnafu)?;
@@ -301,11 +294,10 @@ pub(super) async fn download_files_via_xp_backend(
     download_data: file_manager::DownloadData,
     retry_policy: &RetryPolicy,
     xp: &XpStageBackend,
-    operation_ctx: Option<&OperationCtx>,
+    cleanup: Option<&CleanupScope>,
 ) -> Result<RowsetData, QueryResponseProcessingError> {
     let transfer_ctx =
-        file_manager::TransferCtx::new(None, operation_ctx.map(OperationCtx::cleanup_scope))
-            .with_xp_backend(xp.backend(), xp);
+        file_manager::TransferCtx::new(None, cleanup).with_xp_backend(xp.backend(), xp);
     let results = download_files(download_data, retry_policy, transfer_ctx)
         .await
         .context(FileDownloadSnafu)?;

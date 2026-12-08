@@ -26,8 +26,8 @@
 //! instead of racing. Registration spawns a task that watches the token
 //! independently of the future tree, so it still runs when the operation future
 //! is dropped — and because it is not a race, it does not violate the invariant
-//! above. [`OperationCtx::run`] then waits (briefly, bounded) for those tasks
-//! before reporting cancellation.
+//! above. [`OperationCtx::run`] then waits for those tasks, for as long as the
+//! operation's [`CleanupWait`] allows, before reporting cancellation.
 //!
 //! A layer too deep to hold the operation_ctx takes a [`CleanupScope`] instead — the token
 //! plus the registry, minus the ability to cancel or complete the operation. The
@@ -35,20 +35,10 @@
 //! the per-cloud upload, which is where the upload id to abort first exists.
 
 use crate::apis::database_driver_v1::ApiError;
+pub use crate::config::retry::CleanupWait;
+use std::sync::{Arc, OnceLock};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-
-/// Upper bound on how long [`OperationCtx::run`] waits for registered cleanup
-/// before reporting the operation's outcome.
-///
-/// Deliberately short and deliberately *not* the same knob as the deadline a
-/// cleanup applies to its own work (e.g. `ABORT_REQUEST_TIMEOUT` bounds the
-/// abort-request POST itself). This one only decides how long the cancelled
-/// *caller* blocks: long enough that "the operation reported cancelled" implies
-/// "cleanup was issued" in the healthy case, short enough that a wedged cleanup
-/// is not felt as a hung cancel. Exceeding it does not abandon the cleanup —
-/// the task keeps running detached.
-const CLEANUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Identity and cancellation signal for one in-flight operation.
 ///
@@ -56,7 +46,7 @@ const CLEANUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// going out of scope would cancel a live operation. Pass `&OperationCtx` down
 /// the stack instead — or, for a layer that only needs to register cleanup and
 /// must not be able to cancel or complete the operation, the [`CleanupScope`]
-/// from [`Self::cleanup_scope`].
+/// from [`Self::bind_cleanup_scope`].
 #[derive(Debug)]
 pub struct OperationCtx {
     /// Held as one field so [`CleanupScope`] owns the arm/disarm logic and this
@@ -110,7 +100,22 @@ impl OperationCtx {
 
     /// This operation's cleanup registry, for a layer that must be able to
     /// register cleanup but not to cancel or complete the operation.
-    pub fn cleanup_scope(&self) -> &CleanupScope {
+    ///
+    /// `wait` bounds how long [`Self::run`] waits for the registered cleanup
+    /// once the operation is cancelled. It is the connection's `cleanup_wait`,
+    /// and it is distinct from the deadline a cleanup applies to its own work,
+    /// such as `abort_request_timeout` on the abort-request POST: it only
+    /// decides how long the cancelled *caller* blocks. Exceeding it does not
+    /// abandon the cleanup — the task keeps running detached. The first wait
+    /// given to an operation is the one it keeps; an operation runs on one
+    /// connection, so every caller passes the same value, and a differing value
+    /// fails a debug assertion.
+    pub fn bind_cleanup_scope(&self, wait: CleanupWait) -> &CleanupScope {
+        let bound = *self.scope.wait.get_or_init(|| wait);
+        debug_assert_eq!(
+            bound, wait,
+            "operation bound to two different cleanup waits"
+        );
         &self.scope
     }
 
@@ -147,34 +152,40 @@ impl OperationCtx {
 
     /// Run `work`, having registered `cleanup` to run if this operation is
     /// cancelled before `work` finishes. Delegates to
-    /// [`CleanupScope::with_cleanup`] — see it for the semantics.
-    pub async fn with_cleanup<T, C, F>(&self, cleanup: C, work: F) -> T
+    /// [`CleanupScope::with_cleanup`] — see it for the semantics, and
+    /// [`Self::bind_cleanup_scope`] for `wait`.
+    pub async fn with_cleanup<T, C, F>(&self, wait: CleanupWait, cleanup: C, work: F) -> T
     where
         C: Future<Output = ()> + Send + 'static,
         F: Future<Output = T>,
     {
-        self.scope.with_cleanup(cleanup, work).await
+        self.bind_cleanup_scope(wait)
+            .with_cleanup(cleanup, work)
+            .await
     }
 
-    /// Close the cleanup tracker and wait, bounded by [`CLEANUP_WAIT`], for any
-    /// registered cleanup to finish. Exceeding the bound leaves the task running
-    /// detached rather than abandoning the work.
+    /// Close the cleanup tracker and wait, bounded by the operation's
+    /// [`CleanupWait`], for any registered cleanup to finish. Exceeding the
+    /// bound leaves the task running detached rather than abandoning the work.
     async fn await_cleanup(&self, method: &str) {
         let tracker = &self.scope.cleanup;
         tracker.close();
         if tracker.is_empty() {
             return;
         }
-        if tokio::time::timeout(CLEANUP_WAIT, tracker.wait())
-            .await
-            .is_err()
-        {
-            tracing::warn!(
-                operation_id = self.id,
-                method,
-                wait_secs = CLEANUP_WAIT.as_secs(),
-                "cancellation cleanup did not finish in time; continuing detached"
-            );
+        let wait = self.scope.wait.get().copied().unwrap_or_default();
+        match wait {
+            CleanupWait::Unbounded => tracker.wait().await,
+            CleanupWait::Bounded(wait) => {
+                if tokio::time::timeout(wait, tracker.wait()).await.is_err() && !wait.is_zero() {
+                    tracing::warn!(
+                        operation_id = self.id,
+                        method,
+                        wait_secs = wait.as_secs(),
+                        "cancellation cleanup did not finish in time; continuing detached"
+                    );
+                }
+            }
         }
     }
 }
@@ -201,6 +212,11 @@ pub struct CleanupScope {
     /// [`OperationCtx::run`] can wait for them; spawned so they outlive a
     /// dropped operation future.
     cleanup: TaskTracker,
+    /// Bound on [`OperationCtx::run`]'s wait for `cleanup`, shared by every
+    /// clone and set by [`OperationCtx::bind_cleanup_scope`]. A scope is only
+    /// reachable through that call, so a registered cleanup always finds it
+    /// set.
+    wait: Arc<OnceLock<CleanupWait>>,
 }
 
 impl CleanupScope {
@@ -208,6 +224,7 @@ impl CleanupScope {
         Self {
             token,
             cleanup: TaskTracker::new(),
+            wait: Arc::default(),
         }
     }
 
@@ -324,6 +341,7 @@ where
 /// to respond to — so `work` simply runs and `cleanup` is dropped unused.
 pub async fn with_cleanup_opt<T, C, F>(
     operation_ctx: Option<&OperationCtx>,
+    wait: CleanupWait,
     cleanup: C,
     work: F,
 ) -> T
@@ -332,7 +350,7 @@ where
     F: Future<Output = T>,
 {
     with_cleanup_scope_opt(
-        operation_ctx.map(OperationCtx::cleanup_scope),
+        operation_ctx.map(|operation_ctx| operation_ctx.bind_cleanup_scope(wait)),
         cleanup,
         work,
     )
@@ -407,7 +425,11 @@ where
     F: Future<Output = T>,
 {
     let operation_ctx = OperationCtx::with_own_token();
-    let work = build(operation_ctx.cleanup_scope().clone());
+    let work = build(
+        operation_ctx
+            .bind_cleanup_scope(CleanupWait::default())
+            .clone(),
+    );
 
     let token = operation_ctx.token().clone();
     tokio::spawn(async move {
@@ -578,7 +600,10 @@ mod tests {
         let (ran, cleanup) = cleanup_probe();
 
         let result: Result<u8, ApiError> = operation_ctx
-            .run("op", operation_ctx.with_cleanup(cleanup, async { Ok(1) }))
+            .run(
+                "op",
+                operation_ctx.with_cleanup(CleanupWait::default(), cleanup, async { Ok(1) }),
+            )
             .await;
 
         assert!(matches!(result, Ok(1)), "expected Ok(1), got {result:?}");
@@ -601,7 +626,7 @@ mod tests {
         let result: Result<u8, ApiError> = operation_ctx
             .run(
                 "op",
-                operation_ctx.with_cleanup(cleanup, async {
+                operation_ctx.with_cleanup(CleanupWait::default(), cleanup, async {
                     crate::apis::database_driver_v1::error::InvalidArgumentSnafu {
                         argument: "bad handle".to_string(),
                     }
@@ -637,7 +662,7 @@ mod tests {
         let result: Result<u8, ApiError> = operation_ctx
             .run(
                 "op",
-                operation_ctx.with_cleanup(cleanup, async {
+                operation_ctx.with_cleanup(CleanupWait::default(), cleanup, async {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     Ok(1)
                 }),
@@ -673,6 +698,7 @@ mod tests {
             .run(
                 "op",
                 operation_ctx.with_cleanup(
+                    CleanupWait::default(),
                     // Cleanup deliberately outlasts the cancel by enough that a
                     // `run` which only spawned it would return with the flag unset.
                     async move {
@@ -699,6 +725,129 @@ mod tests {
         );
     }
 
+    const CANCEL_AFTER: Duration = Duration::from_millis(10);
+
+    /// Cancels an operation `CANCEL_AFTER` into its work, with a registered
+    /// cleanup that takes `cleanup_takes`. Every wait in `waits` is handed to
+    /// the operation in order; the last one registers the cleanup. Returns
+    /// whether the cleanup finished before the cancellation was reported, and
+    /// how long the operation took.
+    async fn cancel_while_cleanup_runs(
+        cleanup_takes: Duration,
+        waits: &[CleanupWait],
+    ) -> (bool, Duration) {
+        let token = CancellationToken::new();
+        let operation_ctx = OperationCtx::from_registered(14, token.clone());
+        let (registering_wait, earlier_waits) = waits.split_last().expect("at least one wait");
+        for wait in earlier_waits {
+            operation_ctx.bind_cleanup_scope(*wait);
+        }
+        let finished = Arc::new(AtomicBool::new(false));
+        tokio::spawn({
+            let token = token.clone();
+            async move {
+                tokio::time::sleep(CANCEL_AFTER).await;
+                token.cancel();
+            }
+        });
+
+        let flag = finished.clone();
+        let started = tokio::time::Instant::now();
+        let result: Result<u8, ApiError> = operation_ctx
+            .run(
+                "op",
+                operation_ctx.with_cleanup(
+                    *registering_wait,
+                    async move {
+                        tokio::time::sleep(cleanup_takes).await;
+                        flag.store(true, Ordering::SeqCst);
+                    },
+                    async {
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                        Ok(1)
+                    },
+                ),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(ApiError::Cancelled { .. })),
+            "expected Cancelled, got {result:?}"
+        );
+        (finished.load(Ordering::SeqCst), started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_cleanup_wait_reports_cancellation_without_waiting() {
+        let (finished, elapsed) = cancel_while_cleanup_runs(
+            Duration::from_secs(60),
+            &[CleanupWait::Bounded(Duration::ZERO)],
+        )
+        .await;
+
+        assert!(!finished);
+        assert!(
+            elapsed < CANCEL_AFTER + Duration::from_millis(5),
+            "waited {elapsed:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bounded_cleanup_wait_waits_for_bound_then_detaches_cleanup() {
+        let wait = Duration::from_secs(2);
+        let (finished, elapsed) =
+            cancel_while_cleanup_runs(Duration::from_secs(60), &[CleanupWait::Bounded(wait)]).await;
+
+        assert!(!finished);
+        assert!(elapsed >= CANCEL_AFTER + wait, "waited {elapsed:?}");
+        assert!(
+            elapsed < CANCEL_AFTER + wait + Duration::from_millis(5),
+            "waited {elapsed:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unbounded_cleanup_wait_waits_past_default_for_cleanup() {
+        let cleanup_takes = Duration::from_secs(60);
+        let (finished, elapsed) =
+            cancel_while_cleanup_runs(cleanup_takes, &[CleanupWait::Unbounded]).await;
+
+        assert!(finished);
+        assert!(
+            elapsed >= CANCEL_AFTER + cleanup_takes,
+            "waited {elapsed:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn default_cleanup_wait_detaches_cleanup_after_five_seconds() {
+        let (finished, elapsed) =
+            cancel_while_cleanup_runs(Duration::from_secs(60), &[CleanupWait::default()]).await;
+
+        assert!(!finished);
+        let five_seconds = Duration::from_secs(5);
+        assert!(elapsed >= CANCEL_AFTER + five_seconds, "waited {elapsed:?}");
+        assert!(
+            elapsed < CANCEL_AFTER + five_seconds + Duration::from_millis(5),
+            "waited {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn rebinding_the_same_cleanup_wait_is_accepted() {
+        let operation_ctx = OperationCtx::with_own_token();
+        operation_ctx.bind_cleanup_scope(CleanupWait::Unbounded);
+        operation_ctx.bind_cleanup_scope(CleanupWait::Unbounded);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "two different cleanup waits")]
+    fn binding_a_different_cleanup_wait_panics_in_debug() {
+        let operation_ctx = OperationCtx::with_own_token();
+        operation_ctx.bind_cleanup_scope(CleanupWait::Unbounded);
+        operation_ctx.bind_cleanup_scope(CleanupWait::Bounded(Duration::ZERO));
+    }
+
     #[tokio::test]
     async fn an_operation_cancelled_before_entry_registers_no_cleanup() {
         let token = CancellationToken::new();
@@ -707,7 +856,10 @@ mod tests {
         token.cancel();
 
         let result: Result<u8, ApiError> = operation_ctx
-            .run("op", operation_ctx.with_cleanup(cleanup, async { Ok(1) }))
+            .run(
+                "op",
+                operation_ctx.with_cleanup(CleanupWait::default(), cleanup, async { Ok(1) }),
+            )
             .await;
 
         assert!(
@@ -738,7 +890,7 @@ mod tests {
         let result: Result<u8, ApiError> = operation_ctx
             .run(
                 "op",
-                operation_ctx.with_cleanup(cleanup, async {
+                operation_ctx.with_cleanup(CleanupWait::default(), cleanup, async {
                     // The work is already complete when the cancel arrives.
                     token.cancel();
                     Ok(7)
@@ -760,7 +912,7 @@ mod tests {
     async fn with_cleanup_opt_without_a_ctx_runs_work_and_registers_nothing() {
         let (ran, cleanup) = cleanup_probe();
 
-        let out = with_cleanup_opt(None, cleanup, async { 7u8 }).await;
+        let out = with_cleanup_opt(None, CleanupWait::default(), cleanup, async { 7u8 }).await;
 
         assert_eq!(out, 7, "work must still run without an operation context");
         tokio::time::sleep(Duration::from_millis(10)).await;

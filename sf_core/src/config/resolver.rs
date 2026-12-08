@@ -1,4 +1,3 @@
-use crate::config::ConfigError;
 use crate::config::ParamStore;
 use crate::config::config_manager;
 use crate::config::param_names;
@@ -7,6 +6,7 @@ use crate::config::param_registry::{ODBC_DEFAULT_AUTHENTICATION_TIMEOUT_SECS, Wr
 use crate::config::path_resolver::ConfigPaths;
 use crate::config::settings::Setting;
 use crate::config::toml_loader::FilePermissionCheck;
+use crate::config::{ConfigError, connection_config};
 use crate::env_vars;
 use std::path::Path;
 use url::Url;
@@ -284,6 +284,9 @@ pub fn resolve_with_paths_for_wrapper(
     // Layer 1: Explicit programmatic settings (highest priority)
     merged.extend_from(explicit);
 
+    derive_account_from_host(&mut merged, wrapper);
+    derive_host_from_account(&mut merged);
+
     apply_wrapper_layer_fixups(
         &mut merged,
         wrapper,
@@ -293,9 +296,6 @@ pub fn resolve_with_paths_for_wrapper(
             login_timeout_from_user,
         },
     );
-
-    derive_account_from_host(&mut merged, wrapper);
-    derive_host_from_account(&mut merged);
 
     Ok(merged)
 }
@@ -311,7 +311,8 @@ struct TimeoutProvenance {
 }
 
 /// Wrapper-specific corrections that can only be applied once every layer has
-/// been merged, but still need to know which layer supplied a value.
+/// been merged and `host`/`account` have been derived. The ODBC timeout fixups
+/// also need to know which layer supplied a value.
 ///
 /// ODBC cannot address the canonical `login_timeout` parameter at all: its
 /// `LOGIN_TIMEOUT` connection-string key and `SQL_ATTR_LOGIN_TIMEOUT` attribute
@@ -334,10 +335,32 @@ fn apply_wrapper_layer_fixups(
     wrapper: Option<Wrapper>,
     provenance: TimeoutProvenance,
 ) {
-    if wrapper != Some(Wrapper::Odbc) {
+    match wrapper {
+        Some(Wrapper::Odbc) => apply_odbc_timeout_fixups(merged, provenance),
+        Some(Wrapper::DotNet) => strip_account_region(merged),
+        _ => {}
+    }
+}
+
+/// An account carrying characters outside the account allow-list is left
+/// whole, so `validate_settings` rejects the value the host was derived from.
+fn strip_account_region(merged: &mut ParamStore) {
+    let Some(account) = merged.get_string(param_names::ACCOUNT) else {
+        return;
+    };
+    if !account
+        .chars()
+        .all(connection_config::is_allowed_account_char)
+    {
         return;
     }
+    if let Some((name, _)) = account.split_once('.') {
+        let name = name.to_owned();
+        merged.insert(param_names::ACCOUNT.into(), Setting::String(name));
+    }
+}
 
+fn apply_odbc_timeout_fixups(merged: &mut ParamStore, provenance: TimeoutProvenance) {
     // ODBC's own default for the Okta auth budget, replacing the registry
     // default for this wrapper. Sits below `connections.toml`.
     if !provenance.auth_timeout_from_user {
@@ -1681,6 +1704,114 @@ password = "mypassword"
             resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Odbc)).unwrap();
 
         assert_eq!(resolved.get_int(param_names::LOGIN_TIMEOUT), Some(30));
+    }
+
+    #[test_case("myaccount.us-east-1", None, "myaccount", "myaccount.us-east-1.snowflakecomputing.com"; "region")]
+    #[test_case("myaccount.us-east-1.aws", None, "myaccount", "myaccount.us-east-1.aws.snowflakecomputing.com"; "region and cloud")]
+    #[test_case("myaccount", None, "myaccount", "myaccount.snowflakecomputing.com"; "no region")]
+    #[test_case("myaccount.us-east-1", Some("custom.snowflakecomputing.com"), "myaccount", "custom.snowflakecomputing.com"; "explicit host")]
+    fn dotnet_drops_region_from_account_not_host(
+        account: &str,
+        host: Option<&str>,
+        expected_account: &str,
+        expected_host: &str,
+    ) {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let mut explicit = ParamStore::new();
+        explicit.insert(param_names::ACCOUNT.into(), Setting::String(account.into()));
+        if let Some(host) = host {
+            explicit.insert(param_names::HOST.into(), Setting::String(host.into()));
+        }
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::DotNet))
+                .unwrap();
+
+        assert_eq!(
+            resolved.get_string(param_names::ACCOUNT).as_deref(),
+            Some(expected_account)
+        );
+        assert_eq!(
+            resolved.get_string(param_names::HOST).as_deref(),
+            Some(expected_host)
+        );
+    }
+
+    #[test]
+    fn dotnet_derives_region_free_account_when_only_host_is_set() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::HOST.into(),
+            Setting::String("myaccount.us-east-1.snowflakecomputing.com".into()),
+        );
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::DotNet))
+                .unwrap();
+
+        assert_eq!(
+            resolved.get_string(param_names::ACCOUNT).as_deref(),
+            Some("myaccount")
+        );
+        assert_eq!(
+            resolved.get_string(param_names::HOST).as_deref(),
+            Some("myaccount.us-east-1.snowflakecomputing.com")
+        );
+    }
+
+    #[test_case("acct.attacker.com#"; "fragment")]
+    #[test_case("acct.attacker.com/x"; "path")]
+    #[test_case("acct.attacker.com?x"; "query")]
+    #[test_case("acct.attacker.com@x"; "userinfo")]
+    fn dotnet_keeps_account_with_url_metacharacters_whole_for_validation(account: &str) {
+        use crate::config::connection_config::{ValidationCode, validate_settings};
+
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let mut explicit = ParamStore::new();
+        explicit.insert(param_names::ACCOUNT.into(), Setting::String(account.into()));
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::DotNet))
+                .unwrap();
+
+        assert_eq!(
+            resolved.get_string(param_names::ACCOUNT).as_deref(),
+            Some(account)
+        );
+        let account_issues: Vec<_> = validate_settings(&resolved)
+            .into_iter()
+            .filter(|issue| issue.parameter == param_names::ACCOUNT.as_str())
+            .collect();
+        assert_eq!(account_issues.len(), 1, "{account_issues:?}");
+        assert_eq!(account_issues[0].code, ValidationCode::InvalidValue);
+    }
+
+    #[test]
+    fn non_dotnet_wrappers_keep_region_in_account() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::ACCOUNT.into(),
+            Setting::String("myaccount.us-east-1".into()),
+        );
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Python))
+                .unwrap();
+
+        assert_eq!(
+            resolved.get_string(param_names::ACCOUNT).as_deref(),
+            Some("myaccount.us-east-1")
+        );
     }
 
     #[test]
