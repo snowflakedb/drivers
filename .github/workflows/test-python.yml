@@ -1015,9 +1015,11 @@ jobs:
   # @pytest.mark.flaky (excluded from every other job by the default
   # `-m "not flaky"` in python/pyproject.toml addopts). Failures here do
   # not gate merges and the job is intentionally omitted from python-status.
+  # Skipped on nightly (GHA cron and Buildkite-dispatched schedule) so the
+  # python-flaky quarantine does not noise GHA-vs-BK comparison.
   python_flaky_tests:
     needs: build_wheels
-    if: inputs.run_python
+    if: inputs.run_python && (inputs.ci_event || github.event_name) != 'schedule'
     runs-on: ubuntu-latest
     name: python_flaky_tests (ubuntu-latest, py3.13, aws)
     timeout-minutes: 10

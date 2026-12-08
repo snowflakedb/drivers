@@ -215,7 +215,7 @@ jobs:
           DRIVER_TYPE: OLD
 
       - name: Run flaky Old ODBC tests (Linux)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         run: ctest -L flaky -C Debug --test-dir odbc_tests/cmake-build --output-on-failure
         env:
@@ -241,7 +241,7 @@ jobs:
           DRIVER_MANAGER: ${{ matrix.driver_manager }}
 
       - name: Run flaky Old ODBC tests (macOS)
-        if: matrix.os == 'macos-latest'
+        if: matrix.os == 'macos-latest' && (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         run: ctest -L flaky -C Debug --test-dir odbc_tests/cmake-build --output-on-failure
         env:
@@ -263,7 +263,7 @@ jobs:
           .\scripts\odbc\run_tests_windows.ps1 -LE "flaky|long_running|requires_no_mfa" @repeatArgs
 
       - name: Run flaky Old ODBC tests (Windows)
-        if: matrix.os == 'windows-latest'
+        if: matrix.os == 'windows-latest' && (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         shell: pwsh
         run: ctest -L flaky -C Debug --test-dir odbc_tests/cmake-build --output-on-failure

@@ -812,6 +812,7 @@ jobs:
           retention-days: 14
 
       - name: Run flaky tests (non-blocking)
+        if: (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         run: |
           export PARAMETER_PATH=$(pwd)/parameters.json
@@ -1072,6 +1073,7 @@ jobs:
           cargo nextest run --locked --profile ci --package sf_core --target aarch64-pc-windows-msvc --no-fail-fast
 
       - name: Run flaky tests (non-blocking)
+        if: (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         shell: cmd
         env:
@@ -1089,7 +1091,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload flaky test results
-        if: always()
+        if: always() && (inputs.ci_event || github.event_name) != 'schedule'
         uses: actions/upload-artifact@v7
         with:
           name: rust-core-flaky-tests-windows-arm64
@@ -1315,6 +1317,7 @@ jobs:
           cargo nextest run --locked --profile ci --package sf_core --no-default-features --features protobuf --target i686-pc-windows-msvc --no-fail-fast
 
       - name: Run flaky tests (non-blocking)
+        if: (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         shell: cmd
         env:
@@ -1332,7 +1335,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload flaky test results
-        if: always()
+        if: always() && (inputs.ci_event || github.event_name) != 'schedule'
         uses: actions/upload-artifact@v7
         with:
           name: rust-core-flaky-tests-windows-x86

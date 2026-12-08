@@ -550,7 +550,7 @@ jobs:
       # (IM003) — see reference workflow flaky/cleanup steps for the same fix.
       # SF_ODBC_INI reuses the UTF-32 ini materialised by the gating run above.
       - name: Run flaky ODBC tests (Unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         run: ctest -L flaky -C Debug --test-dir odbc_tests/cmake-build --output-on-failure --output-junit "${{ github.workspace }}/odbc-flaky-junit.xml"
         env:
@@ -576,7 +576,7 @@ jobs:
             --output-junit "${{ github.workspace }}/odbc-junit.xml"
 
       - name: Run flaky ODBC tests (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         shell: pwsh
         run: ctest -L flaky -C Debug --test-dir odbc_tests/cmake-build --output-on-failure --output-junit "${{ github.workspace }}\odbc-flaky-junit.xml"
@@ -587,7 +587,7 @@ jobs:
           QUERY_RESULT_FORMAT: ${{ matrix.result_format == 'json' && 'JSON' || '' }}
 
       - name: Upload ODBC flaky test results
-        if: always()
+        if: always() && (inputs.ci_event || github.event_name) != 'schedule'
         uses: actions/upload-artifact@v7
         with:
           name: odbc-flaky-tests-${{ matrix.name }}-${{ matrix.cloud_provider }}
