@@ -1,0 +1,26 @@
+name: "Underscores in the account part of SERVER are replaced with hyphens before connecting"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  The driver connects to the `SERVER` host name as given. An underscore (`_`) in
+  the account part, for example `myorg-my_account.privatelink.snowflakecomputing.com`,
+  stays in the host name the driver resolves and connects to.
+new_driver_behavior: |
+  When the account identifier contains an underscore and the `SERVER` host name
+  starts with it, the driver replaces each underscore in that part with a hyphen
+  (`-`) before connecting, for example
+  `myorg-my-account.privatelink.snowflakecomputing.com`. Without `ACCOUNT`, the
+  account identifier is the first label of `SERVER`. An explicit `ACCOUNT` that
+  `SERVER` starts with gets the same replacement. With
+  `preserve_underscores_in_hostname=true`, the driver connects to `SERVER` as
+  given. When DNS resolves only the underscored host name, login fails with
+  SQLSTATE 28000 and this message:
+  `Failed to login: HTTP request failed after retries: login request`.
+description: |
+  Underscores aren't valid in DNS host names, and Snowflake accepts the hyphenated
+  form of an account name that contains underscores. A private connectivity DNS
+  zone that holds only the underscored records, which is enough for the old
+  driver, doesn't resolve the hyphenated host name.
