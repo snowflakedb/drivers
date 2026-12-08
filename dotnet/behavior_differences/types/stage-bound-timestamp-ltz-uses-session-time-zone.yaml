@@ -1,0 +1,32 @@
+name: "A stage-bound TIMESTAMP_LTZ value keeps the session wall-clock time"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: false
+impact: medium
+rationale: |
+  An array binding above `CLIENT_STAGE_ARRAY_BINDING_THRESHOLD` is uploaded to the bind stage
+  instead of being sent with the query. Both paths store the same values, so the row count of
+  a batch does not change what lands in a TIMESTAMP_NTZ or TIMESTAMP_TZ column.
+old_driver_behavior: |
+  By default (`HonorSessionTimezone=false`), a stage-bound TIMESTAMP_LTZ value is written in the
+  time zone of the machine running the application. Loaded into a TIMESTAMP_NTZ column it stores
+  that machine's wall-clock time, and into a TIMESTAMP_TZ column it stores that machine's offset,
+  while the same value bound with the query stores the session `TIMEZONE` wall-clock time and
+  offset. A TIMESTAMP_LTZ column stores the same instant either way.
+
+  With `HonorSessionTimezone=true`, the value is written in the session `TIMEZONE`, as in the new
+  driver. When that time zone cannot be resolved, the value is written in the machine time zone
+  and the bindings are still staged.
+
+  When the wall clock of `DateTimeOffset.MinValue` or `MaxValue` in the zone used falls outside
+  years 1 to 9999, the clamped wall clock is written with that zone's offset, which is a
+  different instant.
+new_driver_behavior: |
+  A stage-bound TIMESTAMP_LTZ value is written in the session `TIMEZONE`, so TIMESTAMP_NTZ,
+  TIMESTAMP_LTZ and TIMESTAMP_TZ columns store the same values as when the binding is sent with
+  the query. `HonorSessionTimezone` has no effect on staging. When the session `TIMEZONE` cannot
+  be resolved, the bindings are sent with the query.
+
+  A value whose session-zone wall clock would fall outside years 1 to 9999 is written with offset
+  `+00:00`, so the instant stays exact.

@@ -29,7 +29,7 @@ public sealed class SnowflakeDbParameterCollectionTest
         Assert.Equal(SFDataType.TIMESTAMP_LTZ, parameter.SFDataType);
         Assert.Equal(
             """{"1":{"type":"TIMESTAMP_LTZ","value":"1000000000"}}""",
-            System.Text.Encoding.UTF8.GetString(ParameterBindingsSerializer.Serialize(parameters)));
+            System.Text.Encoding.UTF8.GetString(ParameterBindingsSerializer.Serialize(ParameterBindings.Resolve(parameters))));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]

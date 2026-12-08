@@ -4,7 +4,8 @@ using Snowflake.Data.Proto;
 namespace Snowflake.Data.Interop.Handles;
 
 /// <summary>
-/// An unmanaged copy of the UTF-8 JSON bindings of one statement execution, which sf_core reads by address.
+/// An unmanaged copy of the bindings of one statement execution, which sf_core reads by address: UTF-8 JSON sent
+/// with the query, or a CSV file sf_core uploads to the bind stage.
 /// </summary>
 /// <remarks>
 /// sf_core reads the bytes in place until the call they are passed to has completed. A cancelled call still reads
@@ -13,13 +14,15 @@ namespace Snowflake.Data.Interop.Handles;
 internal sealed class BindingsBufferHandle : SafeHandle
 {
     private readonly int _length;
+    private readonly QueryBindings.BindingTypeOneofCase _encoding;
 
-    /// <summary>Copies <paramref name="json"/> into unmanaged memory.</summary>
-    internal BindingsBufferHandle(byte[] json) : base(nint.Zero, ownsHandle: true)
+    /// <summary>Copies <paramref name="bindings"/>, encoded as <paramref name="encoding"/>, into unmanaged memory.</summary>
+    internal BindingsBufferHandle(byte[] bindings, QueryBindings.BindingTypeOneofCase encoding) : base(nint.Zero, ownsHandle: true)
     {
-        SetHandle(Marshal.AllocHGlobal(json.Length));
-        Marshal.Copy(json, 0, handle, json.Length);
-        _length = json.Length;
+        SetHandle(Marshal.AllocHGlobal(bindings.Length));
+        Marshal.Copy(bindings, 0, handle, bindings.Length);
+        _length = bindings.Length;
+        _encoding = encoding;
     }
 
     public override bool IsInvalid => handle == nint.Zero;
@@ -31,7 +34,8 @@ internal sealed class BindingsBufferHandle : SafeHandle
         if (IsClosed)
             throw new ObjectDisposedException(nameof(BindingsBufferHandle));
 
-        return new QueryBindings { Json = new BinaryDataPtr { Value = PtrCodec.Encode64(handle), Length = _length } };
+        var pointer = new BinaryDataPtr { Value = PtrCodec.Encode64(handle), Length = _length };
+        return _encoding == QueryBindings.BindingTypeOneofCase.Csv ? new QueryBindings { Csv = pointer } : new QueryBindings { Json = pointer };
     }
 
     protected override bool ReleaseHandle()

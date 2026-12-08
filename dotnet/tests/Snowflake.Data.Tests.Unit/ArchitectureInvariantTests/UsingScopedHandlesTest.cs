@@ -70,6 +70,7 @@ public sealed class UsingScopedHandlesTest
         [
             $"Core/ResultSet/{nameof(SfCoreRecordBatchSource)}.cs:128: TryEnter(...)", // private helper called always as using var
             $"Core/Extensions/{nameof(ResultSetHandleExtensions)}.cs:20: new NativeArrowStream", // explicitly disposed inside
+            $"Core/{nameof(SnowflakeStatement)}.cs:346: new BindingsBufferHandle", // private helper called always as using var
         ];
         AssertUtil.AssertOnViolations(expectedViolations, violations);
     }
@@ -83,7 +84,7 @@ public sealed class UsingScopedHandlesTest
                 void A() { using var Handle = new ArrowArrayHandle(); }
                 void B() { using (var resultSet = new NativeResultSetHandle(d, h, l)) { } }
                 void D() { using ArrowSchemaHandle Handle = new(); }
-                void F(byte[] json) { using var bindings = json.Length == 0 ? null : new BindingsBufferHandle(json); }
+                void F(byte[] json) { using var bindings = json.Length == 0 ? null : new BindingsBufferHandle(json, QueryBindings.BindingTypeOneofCase.Json); }
                 async Task E() { using var statement = await CreateNativeStatementAsync(ctx, false, t).ConfigureAwait(false); }
                 async Task<NativeStatementHandle> CreateNativeStatementAsync(object ctx, bool a, CancellationToken t)
                 {

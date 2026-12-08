@@ -2,7 +2,6 @@ extern alias OldDriver;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Reflection;
 using System.Text;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
@@ -492,11 +491,8 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
     public async Task ShouldInsertRowsUsingStageArrayBindingAsync()
     {
-        // TODO(SNOW-4382600): stage binding
-        Skip.FutureMilestone();
-
         var tableName = UniqueTableName();
-        using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync("poolingEnabled=false", TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(
@@ -584,8 +580,10 @@ public sealed class SFBindTest : LiveE2ETestBase
 
             AddParameter(cmd, "6", DbType.DateTimeOffset, arrTz.ToArray());
 
+            Assert.False(BindStageExists(conn));
             var count = await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
             Assert.Equal(total * 3, count);
+            Assert.True(BindStageExists(conn));
 
             cmd.Parameters.Clear();
             cmd.CommandText = $"SELECT * FROM {tableName}";
@@ -601,11 +599,8 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldInsertIntegersUsingStageArrayBindingAsync()
     {
-        // TODO(SNOW-4382600): stage binding
-        Skip.FutureMilestone();
-
         var tableName = UniqueTableName();
-        using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync("poolingEnabled=false", TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola INTEGER");
@@ -619,8 +614,10 @@ public sealed class SFBindTest : LiveE2ETestBase
 
             AddParameter(cmd, "1", DbType.Int16, arrint.ToArray());
 
+            Assert.False(BindStageExists(conn));
             var count = await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
             Assert.Equal(70000, count);
+            Assert.True(BindStageExists(conn));
 
             cmd.CommandText = $"SELECT * FROM {tableName}";
             using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -629,6 +626,48 @@ public sealed class SFBindTest : LiveE2ETestBase
         finally
         {
             DropTableIfExists(conn, tableName);
+        }
+    }
+
+    [SnowflakeTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShouldStoreStageBoundTimestampLtzLikeInlineBoundInEveryTimestampColumnAsync(bool honorSessionTimezone)
+    {
+        if (!honorSessionTimezone)
+            Skip.OnOldDriver("BD#stage-bound-timestamp-ltz-uses-session-time-zone", "by default the old driver stages TIMESTAMP_LTZ values in the machine time zone");
+
+        const int StageBindingThreshold = 65280;
+        const int ColumnCount = 3;
+        DateTimeOffset[] values =
+        [
+            new(2023, 3, 15, 13, 17, 29, 207, TimeSpan.FromHours(5)),
+            new(1969, 12, 31, 23, 0, 0, TimeSpan.FromMinutes(-330)),
+            new(2024, 2, 29, 0, 0, 0, TimeSpan.Zero),
+        ];
+        var stagedRows = Enumerable.Repeat(values, (StageBindingThreshold / (values.Length * ColumnCount)) + 1).SelectMany(rows => rows).ToArray();
+        var inlineTable = UniqueTableName();
+        var stagedTable = UniqueTableName();
+        using var conn = await OpenConnectionAsync($"poolingEnabled=false;HonorSessionTimezone={(honorSessionTimezone ? "true" : "false")}", TestContext.Current.CancellationToken).ConfigureAwait(false);
+        try
+        {
+            ExecuteNonQuery(conn, "alter session set TIMEZONE = 'America/Los_Angeles'");
+            CreateOrReplaceTable(conn, inlineTable, "ntz TIMESTAMP_NTZ", "ltz TIMESTAMP_LTZ", "tz TIMESTAMP_TZ");
+            CreateOrReplaceTable(conn, stagedTable, "ntz TIMESTAMP_NTZ", "ltz TIMESTAMP_LTZ", "tz TIMESTAMP_TZ");
+
+            InsertTimestampLtzIntoEveryColumn(conn, inlineTable, values);
+            Assert.False(BindStageExists(conn));
+            InsertTimestampLtzIntoEveryColumn(conn, stagedTable, stagedRows);
+            Assert.True(BindStageExists(conn));
+
+            var inline = DistinctTimestampTexts(conn, inlineTable);
+            Assert.Equal(values.Length, inline.Count);
+            Assert.Equal(inline, DistinctTimestampTexts(conn, stagedTable));
+        }
+        finally
+        {
+            DropTableIfExists(conn, inlineTable);
+            DropTableIfExists(conn, stagedTable);
         }
     }
 
@@ -857,7 +896,7 @@ public sealed class SFBindTest : LiveE2ETestBase
         string comparisonFormat,
         string? timeZone)
     {
-        // TODO(SNOW-4382600): stage binding
+        // TODO(SNOW-4483010): DATE, TIME and TIMESTAMP result conversion
         Skip.FutureMilestone();
 
         string[] timestamps =
@@ -1152,10 +1191,11 @@ public sealed class SFBindTest : LiveE2ETestBase
                 AddParameter(insert, ParameterName(i + 2), binding, dateTimes[i]);
         }
 
+        Assert.False(BindStageExists(conn));
         var rowsAffected = insert.ExecuteNonQuery();
 
         Assert.Equal(1, rowsAffected);
-        Assert.Null(GetBindStage(insert));
+        Assert.False(BindStageExists(conn));
     }
 
     private static void InsertMultipleRecords(
@@ -1189,13 +1229,11 @@ public sealed class SFBindTest : LiveE2ETestBase
             }
         }
 
+        Assert.False(BindStageExists(conn));
         var rowsAffected = insert.ExecuteNonQuery();
 
         Assert.Equal(rowsCount, rowsAffected);
-        if (shouldUseBinding)
-            Assert.NotEmpty(GetBindStage(insert)!);
-        else
-            Assert.Null(GetBindStage(insert));
+        Assert.Equal(shouldUseBinding, BindStageExists(conn));
     }
 
     private async Task<ISnowflakeDbConnection> OpenConnectionAsync(
@@ -1392,13 +1430,33 @@ public sealed class SFBindTest : LiveE2ETestBase
         SnowflakeParameterType.Set(parameter, sfDataType);
     }
 
-    private static string? GetBindStage(DbCommand command)
+    private static bool BindStageExists(ISnowflakeDbConnection conn)
     {
-        var method = command.GetType().GetMethod(
-            "GetBindStage",
-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-        Assert.NotNull(method);
-        return (string?)method.Invoke(command, null);
+        using var reader = ExecuteReader(conn, "show stages like 'SYSTEM$BIND'");
+        return reader.Read();
+    }
+
+    private static void InsertTimestampLtzIntoEveryColumn(ISnowflakeDbConnection conn, string tableName, DateTimeOffset[] rows)
+    {
+        using var insert = CreateCommand(conn, $"insert into {tableName} values (?, ?, ?)");
+        foreach (var name in new[] { "1", "2", "3" })
+            SetSFDataType(AddParameter(insert, name, DbType.DateTimeOffset, rows), "TIMESTAMP_LTZ");
+
+        Assert.Equal(rows.Length, insert.ExecuteNonQuery());
+    }
+
+    private static List<string> DistinctTimestampTexts(ISnowflakeDbConnection conn, string tableName)
+    {
+        const string Format = "YYYY-MM-DD HH24:MI:SS.FF7";
+        const string FormatWithOffset = "YYYY-MM-DD HH24:MI:SS.FF7 TZH:TZM";
+        using var reader = ExecuteReader(
+            conn,
+            $"select distinct to_varchar(ntz, '{Format}'), to_varchar(ltz, '{FormatWithOffset}'), to_varchar(tz, '{FormatWithOffset}') from {tableName} order by 1");
+        var texts = new List<string>();
+        while (reader.Read())
+            texts.Add($"{reader.GetString(0)} | {reader.GetString(1)} | {reader.GetString(2)}");
+
+        return texts;
     }
 
     private static bool IsSnowflakeDbException(Exception exception) =>

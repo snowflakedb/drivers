@@ -55,7 +55,7 @@ public sealed class ParameterBindingsSerializerTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void NoParametersMeansNoBindings()
     {
-        Assert.Empty(ParameterBindingsSerializer.Serialize(_parameters));
+        Assert.True(ParameterBindings.Resolve(_parameters).IsEmpty);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -231,7 +231,7 @@ public sealed class ParameterBindingsSerializerTest
     {
         _parameters.Add(new SnowflakeDbParameter { ParameterName = "1", Value = new int?[] { 1, null } });
 
-        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindingsSerializer.Serialize(_parameters));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindings.Resolve(_parameters));
 
         Assert.Equal(SFError.UNSUPPORTED_DOTNET_TYPE, exception.Error);
     }
@@ -242,7 +242,7 @@ public sealed class ParameterBindingsSerializerTest
     {
         Add("1", DbType.String, value);
 
-        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindingsSerializer.Serialize(_parameters));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindings.Resolve(_parameters));
 
         Assert.Equal(SFError.INVALID_DATA_CONVERSION, exception.Error);
     }
@@ -252,7 +252,7 @@ public sealed class ParameterBindingsSerializerTest
     {
         Add("1", DbType.Date, new object[] { new DateTime(2024, 1, 1), "not a date" });
 
-        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindingsSerializer.Serialize(_parameters));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindings.Resolve(_parameters));
 
         Assert.Equal(SFError.INVALID_DATA_CONVERSION, exception.Error);
     }
@@ -263,7 +263,7 @@ public sealed class ParameterBindingsSerializerTest
         Add("1", DbType.Int32, 1);
         Add("2", DbType.Currency, 1.0m);
 
-        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindingsSerializer.Serialize(_parameters));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterBindings.Resolve(_parameters));
 
         Assert.Equal(SFError.UNSUPPORTED_DOTNET_TYPE, exception.Error);
     }
@@ -281,7 +281,7 @@ public sealed class ParameterBindingsSerializerTest
     private void Add(string name, DbType dbType, object? value) =>
         _parameters.Add(new SnowflakeDbParameter { ParameterName = name, DbType = dbType, Value = value });
 
-    private JsonDocument Serialize() => JsonDocument.Parse(ParameterBindingsSerializer.Serialize(_parameters));
+    private JsonDocument Serialize() => JsonDocument.Parse(ParameterBindingsSerializer.Serialize(ParameterBindings.Resolve(_parameters)));
 
-    private string SerializeToJson() => Encoding.UTF8.GetString(ParameterBindingsSerializer.Serialize(_parameters));
+    private string SerializeToJson() => Encoding.UTF8.GetString(ParameterBindingsSerializer.Serialize(ParameterBindings.Resolve(_parameters)));
 }

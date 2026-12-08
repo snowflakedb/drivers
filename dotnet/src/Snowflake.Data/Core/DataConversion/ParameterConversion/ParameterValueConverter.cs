@@ -17,7 +17,8 @@ namespace Snowflake.Data.Core.DataConversion.ParameterConversion;
 /// <para>
 /// Temporal values are sent as integers counted from the Unix epoch: DATE in milliseconds, TIME in nanoseconds since
 /// midnight, and the timestamps in nanoseconds. TIMESTAMP_TZ is followed by a space and the offset in minutes plus
-/// 1440. The <see cref="DateTimeKind"/> of a value is ignored. Errors carry the value as hidden.
+/// 1440. The <see cref="DateTimeKind"/> of a value is ignored. Errors carry the value as hidden. The
+/// <c>FromText</c> methods read that temporal text back.
 /// </para>
 /// </remarks>
 internal static class ParameterValueConverter
@@ -77,6 +78,21 @@ internal static class ParameterValueConverter
         DbType.Binary => SFDataType.BINARY,
         _ => throw new SnowflakeDriverException(SFError.UNSUPPORTED_DOTNET_TYPE, null, dbType),
     };
+
+    internal static DateTime DateFromText(string text) => UnixEpoch.AddMilliseconds(ParseLong(text));
+
+    internal static TimeSpan TimeFromText(string text) => TimeSpan.FromTicks(NanosTextToTicks(text));
+
+    internal static DateTime TimestampNtzFromText(string text) => UnixEpoch.AddTicks(NanosTextToTicks(text));
+
+    internal static DateTimeOffset TimestampLtzFromText(string text) => new(TimestampNtzFromText(text).Ticks, TimeSpan.Zero);
+
+    internal static DateTimeOffset TimestampTzFromText(string text)
+    {
+        var parts = text.Split(' ');
+        var offset = TimeSpan.FromMinutes(ParseLong(parts[1])) - TimestampTzOffsetBias;
+        return new DateTimeOffset(TimestampNtzFromText(parts[0]).Ticks + offset.Ticks, offset);
+    }
 
     private static T Expect<T>(object value, DbType target) => Expect<T>(value, target.ToString());
 
@@ -144,6 +160,11 @@ internal static class ParameterValueConverter
 
     private static string TicksToNanosText(long ticks) =>
         ticks == 0 ? "0" : ticks.ToString(CultureInfo.InvariantCulture) + "00";
+
+    private static long NanosTextToTicks(string nanos) =>
+        (long)(decimal.Parse(nanos, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture) / 100);
+
+    private static long ParseLong(string text) => long.Parse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
 
     private static string BinaryToText(byte[] value)
     {

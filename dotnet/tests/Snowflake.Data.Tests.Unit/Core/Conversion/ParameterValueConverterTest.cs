@@ -341,6 +341,23 @@ public sealed class ParameterValueConverterTest
         Assert.Equal(new object[] { type.ToString() }, exception.Args);
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TemporalTextReadsBackAsTheBoundValue()
+    {
+        var date = new DateTime(1969, 12, 31);
+        var time = new TimeSpan(23, 59, 59) + TimeSpan.FromTicks(1234567);
+        var ntz = new DateTime(9999, 12, 31, 23, 59, 59).AddTicks(9999999);
+        var ltz = new DateTimeOffset(1, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var tz = new DateTimeOffset(2024, 2, 29, 13, 45, 30, TimeSpan.FromMinutes(-330)).AddTicks(1234567);
+
+        Assert.Equal(date, ParameterValueConverter.DateFromText(ParameterValueConverter.ToSnowflakeText(SFDataType.DATE, date)!));
+        Assert.Equal(time, ParameterValueConverter.TimeFromText(ParameterValueConverter.ToSnowflakeText(SFDataType.TIME, time)!));
+        Assert.Equal(ntz, ParameterValueConverter.TimestampNtzFromText(ParameterValueConverter.ToSnowflakeText(SFDataType.TIMESTAMP_NTZ, ntz)!));
+        Assert.Equal(ltz, ParameterValueConverter.TimestampLtzFromText(ParameterValueConverter.ToSnowflakeText(SFDataType.TIMESTAMP_LTZ, ltz)!));
+        var readTz = ParameterValueConverter.TimestampTzFromText(ParameterValueConverter.ToSnowflakeText(SFDataType.TIMESTAMP_TZ, tz)!);
+        Assert.Equal((tz.DateTime, tz.Offset), (readTz.DateTime, readTz.Offset));
+    }
+
     private static (SFDataType Type, string? Text) Bind(DbType dbType, object? value)
     {
         var type = ParameterValueConverter.ToSnowflakeType(dbType);

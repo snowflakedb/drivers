@@ -745,9 +745,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldInsertWithArrayBindingAsync()
     {
-        // TODO(SNOW-4382600): stage binding
-        Skip.FutureMilestone();
-
         var tableName = $"SFDBCOMMANDASYNCTEST_{Guid.NewGuid():N}";
         await ArrayBindTestAsync(NonPooledConnectionString(), tableName, 7500, TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
@@ -755,9 +752,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldInsertWithArrayBindingFromMultipleThreadsAsync()
     {
-        // TODO(SNOW-4382600): stage binding
-        Skip.FutureMilestone();
-
         var t1TableName = $"SFDBCOMMANDASYNCTEST_1_{Guid.NewGuid():N}";
         var t2TableName = $"SFDBCOMMANDASYNCTEST_2_{Guid.NewGuid():N}";
         var connectionString = NonPooledConnectionString();
@@ -1531,10 +1525,12 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
             var tz3 = new DateTimeOffset(2007, 1, 1, 12, 0, 0, new TimeSpan(4, 0, 0));
             AddParameter(cmd, "6", DbType.DateTimeOffset, Triplicate(size, tz1, tz2, tz3));
 
+            Assert.False(BindStageExists(conn));
             var insert = cmd.ExecuteNonQueryAsync(externalCancel.Token);
             var completed = await Task.WhenAny(insert, Task.Delay(TimeSpan.FromSeconds(TimeoutSeconds), cancellationToken)).ConfigureAwait(false);
             Assert.Same(insert, completed);
             Assert.Equal(size * 3, await insert.ConfigureAwait(false));
+            Assert.True(BindStageExists(conn));
 
             cmd.CommandText = $"SELECT * FROM {tableName}";
             using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -1594,6 +1590,14 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
 
         using var sibling = conn.CreateCommand();
         return sibling.Connection;
+    }
+
+    private static bool BindStageExists(ISnowflakeDbConnection conn)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "show stages like 'SYSTEM$BIND'";
+        using var reader = cmd.ExecuteReader();
+        return reader.Read();
     }
 
     private static string CurrentSessionId(ISnowflakeDbConnection conn)

@@ -1,0 +1,26 @@
+name: "Only positional array bindings of equal length are staged, in position order"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  The server loads the staged file into the statement's parameters by column position, so a
+  column order taken from anything other than the parameter positions binds values to the wrong
+  parameters.
+old_driver_behavior: |
+  An array binding at or above `CLIENT_STAGE_ARRAY_BINDING_THRESHOLD` is staged whenever every
+  parameter value is a non-null array. Parameter names are not checked, and the columns of the
+  staged file follow the order in which the parameters were added. Positional parameters added as
+  `2` before `1` are staged with their columns swapped, which stores wrong data or fails with a
+  type error. Named parameters (`:a`, `:b`) are staged in the order they were added. A batch
+  large enough to be staged also works with `?` placeholders and parameter names other than `1`
+  to `n`; the same statement fails with `Bind variable ? not set` when sent with the query.
+  Arrays of different lengths fail the upload, and the bindings are sent with the query.
+new_driver_behavior: |
+  An array binding is staged only when every parameter is a non-empty array, all arrays have the
+  same length, and the parameters are named `1` to `n`. The columns of the staged file follow the
+  parameter positions, whatever order the parameters were added in. Named parameters and arrays
+  of different lengths are sent with the query, which can be slower for very large batches. A
+  batch with `?` placeholders and parameter names other than `1` to `n` fails with
+  `Bind variable ? not set` whatever its size.

@@ -27,7 +27,7 @@ public sealed class SnowflakeDbCommand : DbCommand
     private const int CommandTimeoutDefaultValue = 0;
 
     private readonly ISnowflakeStatement? _overrideStatement;
-    private readonly Func<DbParameterCollection, byte[]> _serializeBindings;
+    private readonly Func<DbParameterCollection, ParameterBindings> _resolveBindings;
     private readonly ILogger<SnowflakeDbCommand> _logger;
 
     private volatile ISnowflakeStatement? _statement;
@@ -49,11 +49,11 @@ public sealed class SnowflakeDbCommand : DbCommand
     internal SnowflakeDbCommand(
         ISnowflakeStatement? statement,
         ILogger<SnowflakeDbCommand> logger,
-        Func<DbParameterCollection, byte[]>? serializeBindings = null)
+        Func<DbParameterCollection, ParameterBindings>? resolveBindings = null)
     {
         logger.LogDebug("Constructing {DbCommandClass} class", nameof(SnowflakeDbCommand));
         _overrideStatement = statement;
-        _serializeBindings = serializeBindings ?? ParameterBindingsSerializer.Serialize;
+        _resolveBindings = resolveBindings ?? ParameterBindings.Resolve;
         _logger = logger;
     }
 
@@ -385,7 +385,7 @@ public sealed class SnowflakeDbCommand : DbCommand
         if (string.IsNullOrEmpty(CommandText))
             throw new SnowflakeDriverException(SFError.COMMAND_TEXT_NOT_SET, null);
 
-        var bindings = _serializeBindings(DbParameterCollection);
+        var bindings = _resolveBindings(DbParameterCollection);
         return new SnowflakeStatementCtx(CommandText, QueryTag, GetTimeout(), describeOnly, bindings);
     }
 

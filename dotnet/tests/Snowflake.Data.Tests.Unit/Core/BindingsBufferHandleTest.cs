@@ -14,7 +14,7 @@ public sealed class BindingsBufferHandleTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void TestProtoPointsAtAnUnmanagedCopyOfTheJson()
     {
-        using var handle = new BindingsBufferHandle(Json);
+        using var handle = new BindingsBufferHandle(Json, QueryBindings.BindingTypeOneofCase.Json);
 
         var bindings = handle.ToProto();
 
@@ -27,7 +27,7 @@ public sealed class BindingsBufferHandleTest
     public void TestCopyIsIndependentOfTheSourceArray()
     {
         var source = (byte[])Json.Clone();
-        using var handle = new BindingsBufferHandle(source);
+        using var handle = new BindingsBufferHandle(source, QueryBindings.BindingTypeOneofCase.Json);
 
         Array.Clear(source, 0, source.Length);
 
@@ -37,7 +37,7 @@ public sealed class BindingsBufferHandleTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void TestClosedHandleRefusesToPassItsAddress()
     {
-        var handle = new BindingsBufferHandle(Json);
+        var handle = new BindingsBufferHandle(Json, QueryBindings.BindingTypeOneofCase.Json);
 
         handle.Dispose();
 
