@@ -3600,21 +3600,23 @@ behavior_differences:
       snowflake.configure() accepts enableExperimentalMultipartUploads (default false).
       - false: PUT uploads each file in one request, and GET downloads each file in one
         request.
-      - true: PUT splits uploads of 64 MiB or more into parts on S3, Azure and GCS, and
-        sends the parts one at a time.
+      - true: PUT splits uploads of more than 64 MiB into 8 MiB parts on S3, Azure and GCS,
+        and sends the parts one at a time. GET still downloads each file in one request.
     new_driver_behavior: |
       ConfigureOptions has no enableExperimentalMultipartUploads, so TypeScript code that
       sets it does not compile. In JavaScript, configure() accepts it and ignores it.
       PUT and GET always transfer a file in parts on S3 and Azure when its size, after
       compression and encryption, is at least the limit that Snowflake sends for each
       command (200 MiB today):
-      - Parts are 8 MiB, or bigger when needed to stay within 10,000 parts on S3 and 50,000
-        on Azure.
+      - PUT parts are 64 MiB and GET parts are 8 MiB. Both are bigger when needed to stay
+        within 10,000 parts on S3 and 50,000 on Azure.
       - Parts are sent in parallel. PARALLEL limits the requests of the whole command, and
         one file uses at most 16 at once.
       - A failed part is retried on its own. A failed S3 upload is cancelled, which deletes
         the parts already sent.
-      On GCS, PUT always sends each file in one request.
+      On GCS, PUT always sends each file in one request. GET downloads in 8 MiB parts the
+      same way when the stage uses an access token, and in one request when it uses a
+      presigned URL.
     description: |
       On GCS, one request measured about three times faster than an upload in parts.
     status_rationale: |
