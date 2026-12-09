@@ -390,6 +390,17 @@ class ConnectionConfigMixin:
         These identify the driver family on the wire and are wrapper-owned;
         end users must use ``application`` to label their app instead.
         """
+        legacy_names = (
+            cls._LEGACY_REWRITES.keys()
+            | cls._DEPRECATED_REWRITES.keys()
+            | {"unsafe_skip_file_permissions_check", "network_timeout", "socket_timeout"}
+        )
+        kwargs = {(lower if (lower := key.lower()) in legacy_names else key): value for key, value in kwargs.items()}
+
+        def set_rewrite_default(name: str, value: Any) -> None:
+            if not any(key.lower() == name for key in kwargs):
+                kwargs[name] = value
+
         # Apply legacy rewrites first (silent — canonical replacements). A value
         # may be a bare canonical name (rename) or a ``(name, converter)`` tuple
         # that also maps the value to the core param's unit.
@@ -402,8 +413,7 @@ class ConnectionConfigMixin:
                         value = converter(value)
                 else:
                     new_name = spec
-                if new_name not in kwargs:
-                    kwargs[new_name] = value
+                set_rewrite_default(new_name, value)
 
         # Apply deprecated rewrites with a ``DeprecationWarning`` so callers
         # migrating from snowflake-connector-python see a pointer to the new
@@ -421,8 +431,7 @@ class ConnectionConfigMixin:
                     DeprecationWarning,
                     stacklevel=4,
                 )
-                if new_name not in kwargs:
-                    kwargs[new_name] = value
+                set_rewrite_default(new_name, value)
 
         # The old snowflake-connector-python exposed a single
         # ``unsafe_skip_file_permissions_check`` that governed BOTH the
@@ -435,8 +444,7 @@ class ConnectionConfigMixin:
                 "unsafe_skip_config_file_permissions_check",
                 "crl_unsafe_skip_file_permissions_check",
             ):
-                if target not in kwargs:
-                    kwargs[target] = legacy_skip
+                set_rewrite_default(target, legacy_skip)
 
         # The old snowflake-connector-python exposes network_timeout (wall-clock,
         # all non-login/query operations) and socket_timeout (per-attempt socket
@@ -458,8 +466,7 @@ class ConnectionConfigMixin:
                 stacklevel=4,
             )
             for target in ("query_timeout", "request_timeout"):
-                if target not in kwargs:
-                    kwargs[target] = legacy_network_timeout
+                set_rewrite_default(target, legacy_network_timeout)
 
         if "socket_timeout" in kwargs:
             legacy_socket_timeout = kwargs.pop("socket_timeout")
@@ -469,8 +476,7 @@ class ConnectionConfigMixin:
                 stacklevel=4,
             )
             for target in ("connect_timeout", "retry_timeout"):
-                if target not in kwargs:
-                    kwargs[target] = legacy_socket_timeout
+                set_rewrite_default(target, legacy_socket_timeout)
 
         for key in list(kwargs):
             lower_key = key.lower()
