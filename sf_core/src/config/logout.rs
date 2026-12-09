@@ -41,7 +41,7 @@ pub struct LogoutConfig {
     /// Maximum total attempts for logout requests (NOT number of retries)
     /// - Some(1): 1 attempt, 0 retries
     /// - Some(3): 3 attempts, 2 retries (Core default per DD)
-    /// - None: Skip Core override; RetryPolicy default (6 attempts) applies
+    /// - None: Skip Core override; RetryPolicy default (16 attempts) applies
     ///
     /// Note: This is TOTAL ATTEMPTS, not retry count. To disable retries, set to 1.
     /// Core default is Some(3); language wrappers override to their historical values.

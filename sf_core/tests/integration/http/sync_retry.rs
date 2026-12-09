@@ -11,12 +11,53 @@
 
 use sf_core::config::rest_parameters::test_fixtures::test_client_info;
 use sf_core::config::rest_parameters::{DEFAULT_LOG_MAX_QUERY_LENGTH, QueryParameters};
+use sf_core::config::{ParamStore, retry::RetryPolicy, settings::Setting};
+use sf_core::http::retry::HttpError;
+use sf_core::rest::snowflake::RestError;
 use sf_core::rest::snowflake::query_request;
 use sf_core::rest::snowflake::{QueryInput, QueryOptions, snowflake_query_with_client};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+#[tokio::test]
+async fn should_keep_the_retry_window_for_internal_query_result_polls() {
+    let (addr, server) = spawn_capture_server(2, |request| {
+        if request.starts_with("POST ") {
+            json_response(
+                r#"{"success":true,"code":"333334","data":{"queryId":"test-query-id","getResultUrl":"/queries/test-query-id/result"}}"#,
+            )
+        } else {
+            crate::common::test_server::service_unavailable_response("{}", 10)
+        }
+    })
+    .await;
+    let mut settings = ParamStore::new();
+    settings.insert("retry_window".to_owned(), Setting::Int(2));
+    let options = QueryOptions {
+        retry_policy: RetryPolicy::query(&settings),
+        ..Default::default()
+    };
+    let result = snowflake_query_with_client(
+        &reqwest::Client::new(),
+        test_query_params(&addr),
+        "test-token",
+        QueryInput::new("SELECT 1"),
+        options,
+        None,
+    )
+    .await;
+    server.await.unwrap();
+    match result {
+        Err(RestError::HttpRetry {
+            source: HttpError::RetryAfterExceeded { .. },
+            ..
+        }) => {}
+        Err(error) => panic!("unexpected poll error: {error:?}"),
+        Ok(_) => panic!("the internal query must exhaust the poll retry window"),
+    }
+}
 
 #[tokio::test]
 async fn should_include_request_id_in_query_parameters() {

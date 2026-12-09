@@ -616,13 +616,14 @@ async fn fetch_fresh_stage_info_with_sql(
         .context(QueryFailedSnafu)?;
     // `from_arc` already validates that `http_client` is present (via the
     // is_closed check + `RefreshContext::new`), so this lookup just clones it.
-    let (http_client, xp_slot) = {
+    let (http_client, xp_slot, retry_policy) = {
         let conn = stage_refresh_ctx.conn.lock().await;
         (
             conn.http_client
                 .clone()
                 .expect("http_client present after RefreshContext::from_arc succeeded"),
             std::sync::Arc::clone(&conn.xp_slot),
+            RetryPolicy::query(&conn.effective_settings()),
         )
     };
 
@@ -632,6 +633,7 @@ async fn fetch_fresh_stage_info_with_sql(
             let http_client = http_client.clone();
             let query_parameters = stage_refresh_ctx.query_parameters.clone();
             let query_input = query_input.clone();
+            let retry_policy = retry_policy.clone();
             let xp_slot = std::sync::Arc::clone(&xp_slot);
             async move {
                 let xp_backend = xp_slot.active()?.cloned();
@@ -640,7 +642,10 @@ async fn fetch_fresh_stage_info_with_sql(
                     query_parameters,
                     session_token.reveal(),
                     query_input,
-                    rest::snowflake::QueryOptions::default(),
+                    rest::snowflake::QueryOptions {
+                        retry_policy,
+                        ..Default::default()
+                    },
                     xp_backend.as_deref(),
                 )
                 .await
@@ -1462,6 +1467,46 @@ pub(crate) fn test_counting_coordinator(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::settings::Setting;
+    use crate::rest::snowflake::SessionTokens;
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn stage_credential_refresh_honors_the_explicit_attempt_limit() {
+        let server = MockServer::start().await;
+        Mock::given(path("/queries/v1/query-request"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut context = stub_ctx();
+        context.query_parameters.server_url = server.uri();
+        {
+            let mut conn = context.conn.lock().await;
+            conn.http_client = Some(reqwest::Client::new());
+            conn.server_url = Some(server.uri());
+            conn.client_info = Some(context.query_parameters.client_info.clone());
+            conn.connection_seed
+                .insert("retry_max_attempts".into(), Setting::Int(1));
+            *conn.tokens.write().await = Some(SessionTokens {
+                session_token: "session".into(),
+                master_token: "master".into(),
+                session_id: Some(1),
+                session_expires_at: None,
+                master_expires_at: None,
+                master_validity: None,
+            });
+        }
+        let result =
+            tokio::time::timeout(Duration::from_millis(500), fetch_fresh_stage_info(&context))
+                .await
+                .expect("the explicit one-attempt limit must stop the refresh immediately");
+        assert!(
+            result.is_err(),
+            "a failed credential refresh must surface its error"
+        );
+    }
 
     #[test]
     fn upload_column_metadata_has_correct_structure_python() {

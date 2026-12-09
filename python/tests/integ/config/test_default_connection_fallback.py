@@ -141,6 +141,7 @@ class TestBareConnectDefaultProfile:
             host = "127.0.0.1"
             port = 1
             login_timeout = 1
+            retry_max_attempts = 1
             network_timeout = 1
             """,
         )
@@ -162,6 +163,7 @@ class TestBareConnectDefaultProfile:
             host = "127.0.0.1"
             port = 1
             login_timeout = 1
+            retry_max_attempts = 1
             network_timeout = 1
             """,
         )
@@ -190,6 +192,7 @@ class TestBareConnectDefaultProfile:
             host = "127.0.0.1"
             port = 1
             login_timeout = 1
+            retry_max_attempts = 1
             network_timeout = 1
             """,
         )
@@ -334,6 +337,7 @@ class TestConnectionsFilePathOverride:
             host = "127.0.0.1"
             port = 1
             login_timeout = 1
+            retry_max_attempts = 1
             network_timeout = 1
             """,
         )
@@ -368,6 +372,7 @@ class TestConnectionsFilePathOverride:
             host = "127.0.0.1"
             port = 1
             login_timeout = 1
+            retry_max_attempts = 1
             network_timeout = 1
             """,
         )
@@ -396,6 +401,7 @@ class TestConnectionsFilePathOverride:
             host = "127.0.0.1"
             port = 1
             login_timeout = 1
+            retry_max_attempts = 1
             network_timeout = 1
             """,
         )
@@ -428,6 +434,7 @@ class TestConnectionsFilePathOverride:
             host = "127.0.0.1"
             port = 1
             login_timeout = 1
+            retry_max_attempts = 1
             network_timeout = 1
             """,
         )
@@ -462,6 +469,7 @@ class TestConnectionsFilePathOverride:
             host = "127.0.0.1"
             port = 1
             login_timeout = 1
+            retry_max_attempts = 1
             network_timeout = 1
             """,
         )
@@ -488,6 +496,7 @@ class TestConnectionsFilePathOverride:
             host = "127.0.0.1"
             port = 1
             login_timeout = 1
+            retry_max_attempts = 1
             network_timeout = 1
             """,
         )
@@ -516,6 +525,7 @@ class TestExplicitConnectionNameStillWorks:
             host = "127.0.0.1"
             port = 1
             login_timeout = 1
+            retry_max_attempts = 1
             network_timeout = 1
             """,
         )

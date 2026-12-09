@@ -334,6 +334,10 @@ struct TimeoutProvenance {
 /// wrapper's own default must not. Hence ODBC's 300 s default for
 /// `authentication_timeout` is applied here, below the config file, rather than
 /// being injected into the caller's options by the ODBC crate.
+///
+/// Node.js has one retry budget, `retryTimeout`, which resolves to
+/// `login_timeout`. Node.js cannot set `request_timeout`, so the same value
+/// also limits the retries of HTTP calls made after login.
 fn apply_wrapper_layer_fixups(
     merged: &mut ParamStore,
     wrapper: Option<Wrapper>,
@@ -342,7 +346,17 @@ fn apply_wrapper_layer_fixups(
     match wrapper {
         Some(Wrapper::Odbc) => apply_odbc_timeout_fixups(merged, provenance),
         Some(Wrapper::DotNet) => strip_account_region(merged),
+        Some(Wrapper::NodeJs) => mirror_login_timeout_onto_request_timeout(merged),
         _ => {}
+    }
+}
+
+fn mirror_login_timeout_onto_request_timeout(merged: &mut ParamStore) {
+    if let Some(login_timeout) = merged.get(param_names::LOGIN_TIMEOUT).cloned() {
+        merged.insert(
+            param_names::REQUEST_TIMEOUT.as_str().to_owned(),
+            login_timeout,
+        );
     }
 }
 
@@ -390,7 +404,7 @@ fn apply_odbc_timeout_fixups(merged: &mut ParamStore, provenance: TimeoutProvena
 mod tests {
     use super::*;
     use crate::config::param_names;
-    use crate::config::param_registry::DEFAULT_LOGIN_TIMEOUT_SECS;
+    use crate::config::param_registry::{DEFAULT_LOGIN_TIMEOUT_SECS, DEFAULT_REQUEST_TIMEOUT_SECS};
     use crate::config::path_resolver::ConfigPaths;
     use crate::config::settings::Setting;
     use std::fs;
@@ -1708,6 +1722,85 @@ password = "mypassword"
             resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Odbc)).unwrap();
 
         assert_eq!(resolved.get_int(param_names::LOGIN_TIMEOUT), Some(30));
+    }
+
+    #[test_case(2 ; "positive")]
+    #[test_case(0 ; "no limit")]
+    #[test_case(-1 ; "negative")]
+    fn nodejs_login_timeout_also_sets_request_timeout(login_timeout: i64) {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::LOGIN_TIMEOUT.into(),
+            Setting::Int(login_timeout),
+        );
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::NodeJs))
+                .unwrap();
+
+        assert_eq!(
+            resolved.get_int(param_names::REQUEST_TIMEOUT),
+            Some(login_timeout)
+        );
+    }
+
+    #[test]
+    fn nodejs_profile_retry_timeout_also_sets_request_timeout() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        write_profile(&temp_dir, "retry_timeout = 7");
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::CONNECTION_NAME.into(),
+            Setting::String("testconn".to_owned()),
+        );
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::NodeJs))
+                .unwrap();
+
+        assert_eq!(resolved.get_int(param_names::LOGIN_TIMEOUT), Some(7));
+        assert_eq!(resolved.get_int(param_names::REQUEST_TIMEOUT), Some(7));
+    }
+
+    #[test]
+    fn nodejs_default_request_timeout_matches_the_default_login_timeout() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let resolved = resolve_with_paths_for_wrapper(
+            &ParamStore::new(),
+            &paths,
+            false,
+            Some(Wrapper::NodeJs),
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolved.get_int(param_names::REQUEST_TIMEOUT),
+            Some(DEFAULT_LOGIN_TIMEOUT_SECS as i64)
+        );
+    }
+
+    #[test]
+    fn non_nodejs_wrappers_keep_request_timeout_independent() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let mut explicit = ParamStore::new();
+        explicit.insert(param_names::LOGIN_TIMEOUT.into(), Setting::Int(2));
+
+        for wrapper in [None, Some(Wrapper::Python), Some(Wrapper::Jdbc)] {
+            let resolved =
+                resolve_with_paths_for_wrapper(&explicit, &paths, false, wrapper).unwrap();
+
+            assert_eq!(
+                resolved.get_int(param_names::REQUEST_TIMEOUT),
+                Some(DEFAULT_REQUEST_TIMEOUT_SECS as i64),
+                "{wrapper:?} should keep the registry default"
+            );
+        }
     }
 
     #[test_case("myaccount.us-east-1", None, "myaccount", "myaccount.us-east-1.snowflakecomputing.com"; "region")]

@@ -416,6 +416,7 @@ fn build_auth_config(settings: &ParamStore) -> Result<AuthConfig, ConfigError> {
                 okta_url,
                 disable_saml_url_check: settings.get_bool(DISABLE_SAML_URL_CHECK).unwrap_or(false),
                 authentication_timeout_secs: parse_authentication_timeout(settings),
+                saml_max_attempts: NativeOktaConfig::saml_max_attempts_from_settings(settings),
             }))
         }
         "EXTERNALBROWSER" => Ok(AuthConfig::ExternalBrowser {
@@ -570,6 +571,7 @@ fn login_method_from_auth_config(auth: &AuthConfig) -> LoginMethod {
             okta_url: okta.okta_url.clone(),
             disable_saml_url_check: okta.disable_saml_url_check,
             authentication_timeout_secs: okta.authentication_timeout_secs,
+            saml_max_attempts: okta.saml_max_attempts,
         }),
         AuthConfig::ExternalBrowser {
             user,

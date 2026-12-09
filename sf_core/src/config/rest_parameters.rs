@@ -10,6 +10,7 @@ use super::token::{
 };
 use crate::config::configured_redirect_uri::ConfiguredRedirectUri;
 use crate::config::param_registry::param_names;
+use crate::config::retry::read_max_attempts;
 use crate::config::settings::Setting;
 use crate::config::settings::Settings;
 use crate::config::{
@@ -423,6 +424,14 @@ pub struct NativeOktaConfig {
     pub disable_saml_url_check: bool,
     /// End-to-end auth budget for the Okta flow, mapped onto retry max_elapsed.
     pub authentication_timeout_secs: u64,
+    /// Maximum number of times to mint a token and fetch the SAML form.
+    pub saml_max_attempts: u32,
+}
+
+impl NativeOktaConfig {
+    pub(super) fn saml_max_attempts_from_settings(settings: &dyn Settings) -> u32 {
+        read_max_attempts(settings, param_names::RETRY_MAX_ATTEMPTS, 6)
+    }
 }
 
 /// OAuth 2.0 Authorization Code (with PKCE) flow configuration.
@@ -1190,6 +1199,7 @@ impl LoginMethod {
                     okta_url,
                     disable_saml_url_check,
                     authentication_timeout_secs,
+                    saml_max_attempts: NativeOktaConfig::saml_max_attempts_from_settings(settings),
                 }))
             }
             "OAUTH" => Ok(Self::OAuthAccessToken {

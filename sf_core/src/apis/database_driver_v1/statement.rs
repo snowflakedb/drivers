@@ -8,8 +8,8 @@ use super::global_state::DatabaseDriverV1;
 use super::multistatement;
 use super::query::{StageInfoRefreshContext, perform_put_get_transfer};
 use super::query_submit::{
-    AbortReport, abort_on_cancel, abort_query_by_request_id, query_context, run_reporting_abort,
-    submit_query, update_caches,
+    AbortReport, SubmitDeadline, abort_on_cancel, abort_query_by_request_id, query_context,
+    run_reporting_abort, submit_query, update_caches,
 };
 use super::result_set::{
     ColumnMetadata, ExecuteQueryResult, fetch_query_response_data, resolve_reader_ctx,
@@ -34,7 +34,7 @@ use crate::config::retry::RetryPolicy;
 use crate::rest::snowflake::async_exec::submit_statement_async;
 use arrow::array::RecordBatchReader;
 use serde_json::value::RawValue;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 /// Pointer to raw bytes in memory - used by query bindings
 #[derive(Debug)]
@@ -482,6 +482,9 @@ impl DatabaseDriverV1 {
             let qctx = conn.query_context_cache.get_query_context_snapshot().await;
             (qctx, conn.timeout_config.query_timeout)
         };
+        let statement_timeout = timeout_seconds
+            .filter(|&seconds| seconds > 0)
+            .map(|seconds| Duration::from_secs(u64::from(seconds)));
 
         let query_input = QueryInput {
             sql: query.clone(),
@@ -499,7 +502,10 @@ impl DatabaseDriverV1 {
             query_input,
             execution_mode,
             request_id,
-            query_timeout,
+            SubmitDeadline::Statement {
+                query_timeout,
+                statement_timeout,
+            },
         )
         .await?;
 

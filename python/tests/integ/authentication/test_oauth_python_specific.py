@@ -228,6 +228,7 @@ def _full_error_text(exception: BaseException) -> str:
 
 
 def _attempt_oauth_connect(int_test_connection_factory, **kwargs):
+    kwargs.setdefault("login_timeout", 1)
     with pytest.raises(Exception) as exc_info:
         int_test_connection_factory(**kwargs)
     return exc_info.value

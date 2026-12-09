@@ -12,6 +12,8 @@ import {
   isRunningNewDriverWithBD,
 } from '../utils/index.js';
 import {
+  loginSuccess,
+  logoutSuccess,
   monitoringQueryFailure,
   monitoringQueryStatus,
   monitoringQueryStatuses,
@@ -160,8 +162,22 @@ describe('getResultsFromQueryId with Wiremock', () => {
       ...(isRunningNewDriverWithBD('BD#184') ? {} : { isFatal: true }),
     } satisfies Partial<SnowflakeError>);
   });
+});
 
+describe('getResultsFromQueryId monitoring failures with Wiremock', () => {
+  let wiremock: WiremockServer;
+  beforeAll(async () => {
+    wiremock = await WiremockServer.spawn();
+  });
+  afterAll(async () => {
+    await wiremock.destroy();
+  });
   it('should reject when monitoring returns HTTP 500', async () => {
+    await wiremock.stub([loginSuccess(), logoutSuccess()]);
+    const connection = await createLiveConnection({
+      ...wiremock.connectionOptions,
+      retryTimeout: 1,
+    });
     const queryId = '12345678-1234-4123-a123-123456789012';
     await wiremock.stub(
       monitoringQueryFailure(queryId, 500, {
@@ -174,13 +190,13 @@ describe('getResultsFromQueryId with Wiremock', () => {
       name: 'RequestFailedError',
       code: 401002,
       message: 'Request to Snowflake failed.',
-      ...(isRunningNewDriverWithBD('BD#46')
+      ...(isRunningNewDriverWithBD('BD#46') && isRunningNewDriverWithBD('BD#195')
         ? {
             response: { statusCode: 500, statusText: 'Internal Server Error' },
             cause: {
-              message:
-                'HTTP request failed after retries: query status: ' +
-                'max attempts (6) reached; last status 500 Internal Server Error',
+              message: expect.stringMatching(
+                /^HTTP request failed after retries: query status: deadline exceeded after [\d.]+[nµm]?s \(budget 1s\); \d+ attempts?; last status 500$/,
+              ),
             },
           }
         : { response: { statusCode: 500, statusText: 'Server Error' } }),

@@ -441,11 +441,17 @@ class ConnectionConfigMixin:
         # The old snowflake-connector-python exposes network_timeout (wall-clock,
         # all non-login/query operations) and socket_timeout (per-attempt socket
         # timeout) as single knobs. The universal core driver splits each concept
-        # further, so fan the legacy value out onto both underlying params
+        # further, so fan the legacy value out onto the underlying params
         # unless the caller set a specific one explicitly. Using the legacy
         # names emits a DeprecationWarning pointing callers at the split params.
         if "network_timeout" in kwargs:
             legacy_network_timeout = kwargs.pop("network_timeout")
+            if isinstance(legacy_network_timeout, str):
+                try:
+                    legacy_network_timeout = int(legacy_network_timeout)
+                except ValueError:
+                    # Keep invalid values for the usual option validation.
+                    pass
             warnings.warn(
                 "'network_timeout' is deprecated; use 'query_timeout' and 'request_timeout' instead.",
                 DeprecationWarning,

@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { createConnection } from './utils/fixtures.js';
 import {
   connectAsyncWithErrorBD,
+  FAIL_FAST_LOGIN_OPTIONS,
   findFreePort,
   IS_RUNNING_FOR_OLD_DRIVER,
   isRunningNewDriverWithBD,
@@ -15,8 +16,7 @@ describe('Network Errors', () => {
       host: '127.0.0.1',
       port: String(port),
       protocol: 'http',
-      // 3.x retries a refused login 7 times with backoff by default; the new driver rejects this option as unknown.
-      ...(IS_RUNNING_FOR_OLD_DRIVER ? { sfRetryMaxLoginRetries: 0 } : {}),
+      ...FAIL_FAST_LOGIN_OPTIONS,
     });
 
     await expect(connectAsyncWithErrorBD(connection)).rejects.toMatchObject({

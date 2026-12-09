@@ -34,6 +34,7 @@ pub mod telemetry;
 use std::collections::HashMap;
 
 use crate::auth::{AuthError, Credentials, create_credentials, load_key_pair_jwt};
+use crate::config::param_store::ParamStore;
 use crate::config::rest_parameters::ClientInfo;
 use crate::config::rest_parameters::{LoginMethod, LoginParameters, QueryParameters};
 use crate::config::retry::RetryPolicy;
@@ -415,9 +416,9 @@ fn get_retry_params(
 /// the paths that submit a query they may later have to abort, which pre-register
 /// the `requestId` (and select async execution) with struct-update syntax:
 /// `QueryOptions { request_id: Some(id), ..Default::default() }`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct QueryOptions {
-    /// HTTP-level retry policy. Defaults to [`RetryPolicy::default`].
+    /// HTTP-level retry policy. Defaults to [`RetryPolicy::query`].
     pub retry_policy: RetryPolicy,
     /// Sync (blocking) vs. async execution. Defaults to
     /// [`QueryExecutionMode::Blocking`].
@@ -428,6 +429,16 @@ pub struct QueryOptions {
     /// afterwards: the abort-request it fires on cancellation or on a client-side
     /// timeout is keyed on the `requestId` the query was sent with.
     pub request_id: Option<uuid::Uuid>,
+}
+
+impl Default for QueryOptions {
+    fn default() -> Self {
+        Self {
+            retry_policy: RetryPolicy::query(&ParamStore::new()),
+            execution_mode: QueryExecutionMode::Blocking,
+            request_id: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1381,7 +1392,7 @@ pub async fn snowflake_login(
     )
     .await?;
     let aws_sdk_http = aws_wif_sdk_http_client(login_parameters, crl_manager, roots).await?;
-    let policy = RetryPolicy::default();
+    let policy = RetryPolicy::login(&ParamStore::new());
     snowflake_login_with_client(
         &LoginClients::with_aws_sdk_http(&client, aws_sdk_http.as_ref()),
         login_parameters,
@@ -1418,6 +1429,15 @@ pub async fn snowflake_login_with_client(
     xp_backend: Option<&dyn crate::xp_backend::SnowflakeBackend>,
     login_deadline: Option<Instant>,
 ) -> Result<LoginResult, RestError> {
+    let mut policy = retry_policy.clone();
+    if let Some(deadline) = login_deadline.map(tokio::time::Instant::from_std) {
+        policy.operation_deadline = Some(
+            policy
+                .operation_deadline
+                .map_or(deadline, |existing| existing.min(deadline)),
+        );
+    }
+    let retry_policy = &policy;
     let client = clients.client;
     tracing::info!("Starting Snowflake login process");
 
@@ -2516,8 +2536,6 @@ async fn execute_sync_query<'a>(
     request_id: uuid::Uuid,
     retry_policy: &RetryPolicy,
 ) -> Result<DetachableQueryOutcome, RestError> {
-    use crate::http::retry::HttpContext;
-
     // guarded with: log_query_text, log_query_parameters
     let (sql, bindings) = query_log_fields(query_parameters, query_input);
     tracing::info!(
@@ -2576,7 +2594,7 @@ async fn execute_sync_query<'a>(
         .json(&query_request)
     };
 
-    let http_ctx = HttpContext::new(Method::POST, QUERY_REQUEST_PATH)
+    let http_ctx = async_exec::query_http_context(Method::POST, QUERY_REQUEST_PATH, retry_policy)
         .allow_post_retry()
         .with_dpop(query_parameters.dpop_binding(session_token));
 
@@ -5403,7 +5421,10 @@ mod tests {
                 &reqwest::Client::new(),
                 &params,
                 &auth_req,
-                &RetryPolicy::default(),
+                &RetryPolicy {
+                    max_elapsed: None,
+                    ..RetryPolicy::default()
+                },
                 LoginHttpOptions {
                     timeout: Some(Duration::from_millis(1100)),
                     allow_post_retry: true,

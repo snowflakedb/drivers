@@ -1062,6 +1062,11 @@ fn map_http_error(e: HttpError) -> GcsRequestError {
             configured,
             elapsed,
             ..
+        }
+        | HttpError::TransportDeadlineExceeded {
+            configured,
+            elapsed,
+            ..
         } => GcsRequestError::DeadlineExceeded {
             elapsed,
             budget: configured,
@@ -4530,6 +4535,8 @@ mod tests {
         let mapped = map_http_error(HttpError::DeadlineExceeded {
             configured,
             elapsed,
+            attempts: 2,
+            last_status: crate::http::retry::LastStatus::Transport,
             location: Location::default(),
         });
 

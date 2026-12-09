@@ -8,6 +8,7 @@ import {
   baseConnectionOptions,
   connectAsyncWithErrorBD,
   destroyConnectionAsync,
+  FAIL_FAST_LOGIN_OPTIONS,
   IS_RUNNING_FOR_OLD_DRIVER,
   isRunningNewDriverWithBD,
   resetGlobalConfig,
@@ -265,16 +266,15 @@ function getClientCredentialsOptions(): ConnectionOptions {
 }
 
 describe('tests/definitions/shared/authentication/oauth.feature', () => {
-  const FAKE_HOST_CONNECTION_OPTIONS = {
+  const FAKE_ACCOUNT_OPTIONS = {
     account: 'test-account',
-    host: '127.0.0.1',
     username: 'test-user',
+  };
+  const FAKE_HOST_CONNECTION_OPTIONS = {
+    ...FAKE_ACCOUNT_OPTIONS,
+    host: '127.0.0.1',
     browserActionTimeout: 2000,
-    retryTimeout: 300,
-    // TODO(SNOW-3996212): BD#90 — the old driver retries unreachable-host logins
-    // (default 7) unless this count is 0. The new driver does not accept the option
-    // and should also avoid those retries.
-    ...(isRunningNewDriverWithBD('BD#90') ? {} : { sfRetryMaxLoginRetries: 0 }),
+    ...FAIL_FAST_LOGIN_OPTIONS,
   };
 
   describe('OAuth wrapper validation', () => {
@@ -536,7 +536,8 @@ describe('tests/definitions/shared/authentication/oauth.feature', () => {
 
   function createWiremockClientCredentialsConnection(wiremock: WiremockServer): Connection {
     return snowflake.createConnection({
-      ...FAKE_HOST_CONNECTION_OPTIONS,
+      ...FAKE_ACCOUNT_OPTIONS,
+      ...wiremock.connectionOptions,
       authenticator: 'OAUTH_CLIENT_CREDENTIALS',
       role: 'ANALYST',
       oauthClientId: '123',
@@ -572,7 +573,7 @@ describe('tests/definitions/shared/authentication/oauth.feature', () => {
         logoutSuccess(),
       ]);
       const connection = snowflake.createConnection({
-        ...FAKE_HOST_CONNECTION_OPTIONS,
+        ...FAKE_ACCOUNT_OPTIONS,
         ...wiremock.connectionOptions,
         authenticator: 'OAUTH_CLIENT_CREDENTIALS',
         oauthClientId: '123',
@@ -605,7 +606,7 @@ describe('tests/definitions/shared/authentication/oauth.feature', () => {
         logoutSuccess(),
       ]);
       const connection = snowflake.createConnection({
-        ...FAKE_HOST_CONNECTION_OPTIONS,
+        ...FAKE_ACCOUNT_OPTIONS,
         ...wiremock.connectionOptions,
         authenticator: 'OAUTH_CLIENT_CREDENTIALS',
         role: 'ANALYST',

@@ -193,6 +193,7 @@ pub mod param_names {
     pub const LOGOUT_REQUEST_TIMEOUT_SECONDS: ParamKey = ParamKey("logout_request_timeout_seconds");
     // HTTP retry configuration
     pub const RETRY_MAX_ATTEMPTS: ParamKey = ParamKey("retry_max_attempts");
+    pub const RETRY_WINDOW: ParamKey = ParamKey("retry_window");
     // Exponential-backoff curve, shared by the HTTP and PUT/GET retry
     // pipelines (a single set of knobs overrides both).
     pub const RETRY_BACKOFF_BASE_MS: ParamKey = ParamKey("retry_backoff_base_ms");
@@ -375,8 +376,10 @@ pub mod param_names {
     pub const OCSP_FAIL_OPEN: ParamKey = ParamKey("ocsp_fail_open");
 }
 
-/// Default `retry_max_attempts` for general HTTP calls (mirrors the `ParamDef`).
-pub const DEFAULT_RETRY_MAX_ATTEMPTS: u32 = 6;
+/// Default `retry_max_attempts` for general HTTP calls.
+pub const DEFAULT_RETRY_MAX_ATTEMPTS: u32 = 16;
+pub const DEFAULT_CHUNK_DOWNLOAD_MAX_ATTEMPTS: u32 = 6;
+pub const DEFAULT_RETRY_WINDOW_SECS: u64 = 300;
 
 /// Default `put_get_max_attempts` (mirrors the `ParamDef`).
 pub const DEFAULT_PUT_GET_MAX_ATTEMPTS: u32 = 6;
@@ -400,6 +403,7 @@ pub const DEFAULT_QUERY_TIMEOUT_SECS: u64 = 0;
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 120;
 
 pub const DEFAULT_RETRY_TIMEOUT_SECS: u64 = 300;
+pub const DEFAULT_QUERY_RESPONSE_TIMEOUT_SECS: u64 = 60;
 
 /// Default `cleanup_wait` in seconds.
 pub const DEFAULT_CLEANUP_WAIT_SECS: u64 = 5;
@@ -415,11 +419,11 @@ pub const DEFAULT_CHUNK_DOWNLOAD_READ_TIMEOUT_SECS: u64 = 30;
 /// pipelines. These are the single source of truth: both the `ParamDef`
 /// defaults below and `RetryPolicy`'s backoff construction in
 /// [`crate::config::retry`] reference them.
-pub const DEFAULT_RETRY_BACKOFF_BASE_MS: u64 = 250;
-pub const DEFAULT_RETRY_BACKOFF_CAP_MS: u64 = 16_000;
+pub const DEFAULT_RETRY_BACKOFF_BASE_MS: u64 = 1000;
+pub const DEFAULT_RETRY_BACKOFF_CAP_MS: u64 = 60_000;
 pub const DEFAULT_RETRY_BACKOFF_FACTOR: f64 = 2.0;
 /// Default backoff jitter strategy (see `Jitter` in [`crate::config::retry`]).
-pub const DEFAULT_RETRY_BACKOFF_JITTER: &str = "decorrelated";
+pub const DEFAULT_RETRY_BACKOFF_JITTER: &str = "symmetric";
 
 /// Which API layer owns writes for a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2227,10 +2231,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .visible_to(all_except!(NodeJs))
         .aliases(&[Alias::scoped(Wrapper::Odbc, "MaxHttpRetries")])
         .value_type(ValueType::Int)
-        .default(DefaultValue::Int(DEFAULT_RETRY_MAX_ATTEMPTS as i64))
         .sensitive(false)
         .auth(false)
-        .description("Maximum total attempts for general HTTP calls (login, query, logout) and result chunk downloads. 1 = no retry")
+        .description("Maximum total attempts for general HTTP calls, query submission, and result chunk downloads. Defaults to 16 for HTTP and 6 for chunks. Set to 1 for a single attempt. Polls of an accepted query retry until query_timeout, a statement timeout, or cancellation. Logout has its own attempt limit")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),
@@ -2264,10 +2267,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::RETRY_BACKOFF_BASE_MS.as_str())
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::Int)
-        .default(DefaultValue::Int(DEFAULT_RETRY_BACKOFF_BASE_MS as i64))
         .sensitive(false)
         .auth(false)
-        .description("Initial exponential-backoff delay in milliseconds between retry attempts")
+        .description("Initial retry delay in milliseconds (absent = 1000 for ordinary HTTP requests, 250 for result chunks and PUT/GET)")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),
@@ -2275,10 +2277,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::RETRY_BACKOFF_CAP_MS.as_str())
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::Int)
-        .default(DefaultValue::Int(DEFAULT_RETRY_BACKOFF_CAP_MS as i64))
         .sensitive(false)
         .auth(false)
-        .description("Maximum exponential-backoff delay in milliseconds between retry attempts")
+        .description("Maximum retry delay in milliseconds (absent = 60000 for ordinary HTTP requests, 16000 for result chunks and PUT/GET)")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),
@@ -2297,14 +2298,23 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::RETRY_BACKOFF_JITTER.as_str())
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::String)
-        .default(DefaultValue::String(DEFAULT_RETRY_BACKOFF_JITTER))
         .sensitive(false)
         .auth(false)
-        .description("Backoff jitter strategy: 'none', 'full', or 'decorrelated'")
+        .description("Retry jitter: 'symmetric' (plus or minus 50%), 'none', 'full', or 'decorrelated' (absent = symmetric for ordinary HTTP, decorrelated for result chunks and PUT/GET)")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),
     // ── Timeout configuration ─────────────────────────────────────────
+    ParamDef::builder()
+        .canonical_name(param_names::RETRY_WINDOW.as_str())
+        .visible_to(VisibleTo::Only(&[]))
+        .value_type(ValueType::Int)
+        .sensitive(false)
+        .auth(false)
+        .description("Internal HTTP retry window in seconds. Defaults to 300 seconds or a longer request_timeout. Zero disables the window. For query submission and login it limits when attempts may start. Polls of an accepted query retry until query_timeout, a statement timeout, or cancellation")
+        .scopes(&[ParamScope::Connection])
+        .mutable_after_connect(false)
+        .build(),
     ParamDef::builder()
         .canonical_name(param_names::LOGIN_TIMEOUT.as_str())
         // `LOGIN_TIMEOUT` matches this canonical case-insensitively for every
@@ -2329,7 +2339,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .default(DefaultValue::Int(DEFAULT_QUERY_TIMEOUT_SECS as i64))
         .sensitive(false)
         .auth(false)
-        .description("Wall-clock timeout in seconds for query execution including retries (0 = no timeout)")
+        .description("Client-side wall-clock timeout in seconds for query execution, including submission and result polling for an accepted statement. When a positive statement timeout is also provided, the client uses the smaller of query_timeout and the statement timeout plus 60 seconds. Set to 0 for no connection-level query timeout")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),
@@ -2355,7 +2365,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .value_type(ValueType::Int)
         .sensitive(false)
         .auth(false)
-        .description("Per-request timeout in seconds for a single HTTP attempt within a retry loop (0 = no timeout, absent = 300)")
+        .description("Per-attempt HTTP timeout in seconds. Set to 0 to disable the per-attempt timeout. When unset, query submission and result polls have 60 seconds to receive response headers and a 300-second total timeout for the attempt, including the response body. Other HTTP attempts default to 300 seconds. An explicit value replaces the query header deadline and the total per-attempt timeout")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),
@@ -4412,7 +4422,11 @@ mod tests {
             assert_eq!(d.scopes, &[ParamScope::Connection], "key {key}");
             assert!(!d.mutable_after_connect, "key {key}");
             assert!(!d.sensitive, "key {key}");
-            assert!(d.default.is_some(), "key {key} must have a static default");
+            assert_eq!(
+                d.default.is_some(),
+                key == "retry_backoff_factor",
+                "key {key} must allow operation-specific defaults"
+            );
         }
     }
 

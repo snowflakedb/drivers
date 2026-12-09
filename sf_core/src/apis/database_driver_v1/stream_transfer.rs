@@ -67,7 +67,8 @@ use super::query::{
     open_download_stream_via_xp_backend, remote_file_not_found, stream_stage_info_refresher,
 };
 use super::query_submit::{
-    AbortReport, QueryTransport, query_context, run_reporting_abort, submit_query, update_caches,
+    AbortReport, QueryTransport, SubmitDeadline, query_context, run_reporting_abort, submit_query,
+    update_caches,
 };
 use super::result_set::{ResultSetInfo, resolve_reader_ctx, response_to_descriptor};
 use super::stage_transfer::{StageTransferOptions, XpStreamUpload, xp_download_stream_source};
@@ -810,7 +811,7 @@ async fn run_sql_against_gs(
         QueryInput::new(sql),
         QueryExecutionMode::Blocking,
         uuid::Uuid::new_v4(),
-        None,
+        SubmitDeadline::Request(None),
     )
     .await
 }

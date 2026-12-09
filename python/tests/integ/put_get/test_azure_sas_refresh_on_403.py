@@ -381,7 +381,7 @@ def test_should_surface_terminal_error_when_put_sas_refresh_itself_fails(int_tes
         # When File is uploaded using PUT command
         with pytest.raises(Error) as excinfo:
             with (
-                int_test_connection_factory(server_url=wiremock.http_url()) as connection,
+                int_test_connection_factory(server_url=wiremock.http_url(), retry_max_attempts=1) as connection,
                 connection.cursor() as cursor,
             ):
                 cursor.execute(_put_command())

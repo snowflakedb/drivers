@@ -93,3 +93,10 @@ Feature: Retry reason context on retried query requests
     When the client executes a query
     Then the request does not include retryCount
     And the request does not include retryReason
+
+  @core_int
+  Scenario: should observe query completion before its timeout with custom poll backoff
+    Given a query that completes after four seconds
+    And a five-second query timeout with polling backoff between 50 and 100 milliseconds
+    When the client executes the query
+    Then the result arrives before the query timeout

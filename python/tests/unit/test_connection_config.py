@@ -919,12 +919,23 @@ class TestLegacyNetworkAndSocketTimeout:
             config = ConnectionConfig.from_kwargs(socket_timeout=30)
         assert config.connect_timeout == 30
         assert config.retry_timeout == 30
+        assert config.to_proto_options()["retry_timeout"].int_value == 30
 
     def test_explicit_new_param_wins_over_network_timeout(self):
         with pytest.warns(DeprecationWarning, match="network_timeout"):
             config = ConnectionConfig.from_kwargs(network_timeout=45, request_timeout=60)
         assert config.query_timeout == 45
         assert config.request_timeout == 60
+
+    @pytest.mark.parametrize("network_timeout", [600, "600"])
+    def test_longer_network_timeout_sets_query_and_request_timeouts(self, network_timeout):
+        with pytest.warns(
+            DeprecationWarning,
+            match="'network_timeout' is deprecated; use 'query_timeout' and 'request_timeout' instead.",
+        ):
+            config = ConnectionConfig.from_kwargs(network_timeout=network_timeout)
+        assert config.query_timeout == 600
+        assert config.request_timeout == 600
 
     def test_explicit_new_param_wins_over_socket_timeout(self):
         with pytest.warns(DeprecationWarning, match="socket_timeout"):

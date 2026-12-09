@@ -251,18 +251,21 @@ describe.each(['getQueryStatus', 'getQueryStatusThrowIfError'] as const)(
         }),
       );
 
-      const connection = await createLiveConnection(wiremock.connectionOptions);
+      const connection = await createLiveConnection({
+        ...wiremock.connectionOptions,
+        retryTimeout: 1,
+      });
       await expect(connection[method](queryId)).rejects.toMatchObject({
         name: 'RequestFailedError',
         code: 401002,
         message: 'Request to Snowflake failed.',
-        ...(isRunningNewDriverWithBD('BD#46')
+        ...(isRunningNewDriverWithBD('BD#46') && isRunningNewDriverWithBD('BD#195')
           ? {
               response: { statusCode: 500, statusText: 'Internal Server Error' },
               cause: {
-                message:
-                  'HTTP request failed after retries: query status: ' +
-                  'max attempts (6) reached; last status 500 Internal Server Error',
+                message: expect.stringMatching(
+                  /^HTTP request failed after retries: query status: deadline exceeded after [\d.]+[nµm]?s \(budget 1s\); \d+ attempts?; last status 500$/,
+                ),
               },
             }
           : { response: { statusCode: 500, statusText: 'Server Error' } }),

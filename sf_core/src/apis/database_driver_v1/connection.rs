@@ -9,7 +9,7 @@ use super::error::*;
 use super::global_state::{DatabaseDriverV1, login_token_cache};
 use super::heartbeat::{HeartbeatHandle, compute_heartbeat_interval, spawn_heartbeat_task};
 use super::query_submit::{
-    AbortReport, query_context, run_reporting_abort, submit_query, update_caches,
+    AbortReport, SubmitDeadline, query_context, run_reporting_abort, submit_query, update_caches,
 };
 use super::spcs_token::read_spcs_token;
 use super::validation::{
@@ -368,7 +368,7 @@ impl DatabaseDriverV1 {
             QueryInput::new(sql),
             QueryExecutionMode::Blocking,
             uuid::Uuid::new_v4(),
-            query_timeout,
+            SubmitDeadline::Request(query_timeout),
         )
         .await?;
 
@@ -655,6 +655,9 @@ impl DatabaseDriverV1 {
                     conn.xp_backend_arc().context(LoginSnafu)?
                 };
 
+                let login_deadline = timeout_config
+                    .login_timeout
+                    .map(|budget| tokio::time::Instant::now() + budget);
                 let login_fut = async {
                     let aws_sdk_http = crate::rest::snowflake::aws_wif_sdk_http_client(
                         &login_parameters,
@@ -673,15 +676,15 @@ impl DatabaseDriverV1 {
                         Some(&self.prompt_locks),
                         &retry_policy,
                         xp_backend.as_deref(),
-                        timeout_config
-                            .login_timeout
-                            .map(|budget| std::time::Instant::now() + budget),
+                        login_deadline.map(tokio::time::Instant::into_std),
                     )
                     .await
                 };
 
-                let login_result = if let Some(budget) = timeout_config.login_timeout {
-                    match tokio::time::timeout(budget, login_fut).await {
+                let login_result = if let (Some(budget), Some(deadline)) =
+                    (timeout_config.login_timeout, login_deadline)
+                {
+                    match tokio::time::timeout_at(deadline, login_fut).await {
                         Ok(inner) => inner,
                         Err(_) => Err(crate::rest::snowflake::OperationTimeoutSnafu {
                             operation: "login".to_string(),
@@ -1785,9 +1788,9 @@ impl Connection {
     /// Wall-clock budget for one REST operation on this connection, or `None` when
     /// `request_timeout` is unset or configured as `0`.
     ///
-    /// This is [`RetryPolicy::http`]'s `max_elapsed`. A path that retries under a
-    /// policy carrying no `max_elapsed` of its own — [`RetryPolicy::query`] — has
-    /// to apply the budget as an outer deadline to be bounded at all.
+    /// Query submissions use a retry-start window and retain their full attempt
+    /// timeout. Callers with a hard request budget enforce it around the whole
+    /// operation and abort an accepted query when that budget expires.
     pub(crate) fn request_timeout_budget(&self) -> Option<Duration> {
         read_optional_duration_secs(&self.effective_settings(), param_names::REQUEST_TIMEOUT)
     }

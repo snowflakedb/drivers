@@ -2,6 +2,8 @@ use crate::common::mocks::okta;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
 use std::io::Write;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
 
 // =============================================================================
 // Test Fixture - Reduces boilerplate for Native Okta integration tests
@@ -106,6 +108,38 @@ fn should_login_with_native_okta_using_saml_flow() {
     // Then Login is successful and the login body carries the HTML the stub returned
     OktaTestFixture::assert_success(result, "Okta login to succeed");
     fixture.assert_login_body_has_saml();
+}
+
+#[test_case::test_case("1", "30"; "retry_window_is_shorter")]
+#[test_case::test_case("30", "1"; "authentication_timeout_is_shorter")]
+fn should_bound_native_okta_discovery_by_the_shorter_budget(
+    retry_window: &str,
+    authentication_timeout: &str,
+) {
+    let fixture = OktaTestFixture::new();
+    fixture
+        .set_option("retry_window", retry_window)
+        .set_option("authentication_timeout", authentication_timeout)
+        .set_option("retry_max_attempts", "2")
+        .set_option("retry_backoff_base_ms", "1000")
+        .set_option("retry_backoff_jitter", "none");
+    fixture.mock.mount(
+        Mock::given(method("POST"))
+            .and(path("/session/authenticator-request"))
+            .respond_with(ResponseTemplate::new(503)),
+    );
+
+    fixture.connect().expect_err("discovery should fail");
+    let discoveries = fixture
+        .mock
+        .received_requests()
+        .iter()
+        .filter(|request| request.url.path() == "/session/authenticator-request")
+        .count();
+    assert_eq!(
+        discoveries, 1,
+        "the 2-second backoff cannot fit in the window"
+    );
 }
 
 // =============================================================================
@@ -331,8 +365,12 @@ fn should_succeed_with_mismatched_postback_when_disable_saml_url_check_is_true()
     OktaTestFixture::assert_success(result, "Okta login to succeed with disable_saml_url_check");
 }
 
-#[test]
-fn should_fail_when_saml_html_is_missing_form_action() {
+#[test_case::test_case(None, 6; "default_limit")]
+#[test_case::test_case(Some("2"), 2; "configured_limit")]
+fn should_fail_when_saml_html_is_missing_form_action(
+    retry_max_attempts: Option<&str>,
+    expected_attempts: usize,
+) {
     // Given Wiremock is running with Snowflake authenticator-request mapping
     let fixture = OktaTestFixture::new().with_authenticator_request();
 
@@ -342,6 +380,9 @@ fn should_fail_when_saml_html_is_missing_form_action() {
     // And Wiremock has Okta SSO returning SAML HTML without form action
     fixture.mock.mount(okta::okta_sso_missing_form_action());
     fixture.set_option("authentication_timeout", "15");
+    if let Some(attempts) = retry_max_attempts {
+        fixture.set_option("retry_max_attempts", attempts);
+    }
 
     // When Trying to Connect
     let result = fixture.connect();
@@ -352,6 +393,13 @@ fn should_fail_when_saml_html_is_missing_form_action() {
         &["MissingSamlPostback", "postback", "form action"],
         "missing SAML postback error",
     );
+    let token_requests = fixture
+        .mock
+        .received_requests()
+        .iter()
+        .filter(|request| request.url.path() == "/api/v1/authn")
+        .count();
+    assert_eq!(token_requests, expected_attempts);
 }
 
 // =============================================================================

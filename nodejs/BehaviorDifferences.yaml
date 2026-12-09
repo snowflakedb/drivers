@@ -1085,8 +1085,8 @@ behavior_differences:
         "Internal Server Error" for 500, not the phrase the server sent.
       It has no body or headers, so they can't end up in logs by accident.
       `cause` is an Error that describes the failed request, including the status, for
-      example "HTTP request failed after retries: query status: max attempts (6) reached;
-      last status 500 Internal Server Error".
+      example "HTTP request failed after retries: query status: deadline exceeded after
+      1.02s (budget 1s); 2 attempts; last status 500".
       NetworkError 401001 and OperationFailedError are the same as in the old driver.
     status_rationale: |
       The new driver doesn't use axios, so it can't return an AxiosResponse. The status is
@@ -2109,7 +2109,7 @@ behavior_differences:
       a configurable login-retry count must use the new driver's timeout model instead.
 
   91:
-    name: 'retryTimeout maps to login_timeout with a different default, scope, and invalid-value error'
+    name: 'retryTimeout limits login and later HTTP retries, with a different default and invalid-value error'
     status: unknown
     type: unknown
     reviewed: false
@@ -2126,11 +2126,18 @@ behavior_differences:
       The thrown error is InvalidParameterError, its message is the string
       "undefined", and it has no code.
     new_driver_behavior: |
-      Omitted, login gives up after 120 seconds. 0 and any negative value, e.g. -1,
-      mean login has no deadline. A positive integer is used as the number of
-      seconds given, so 2 stays 2 and 400 stays 400. A non-integer fails configuration
-      validation: "Expected type Int for parameter 'retryTimeout'". The deadline
-      covers the whole login, including retries, rather than one request.
+      Omitted, it is 120 seconds. A positive integer is used as the number of seconds
+      given, so 2 stays 2 and 400 stays 400. A non-integer fails configuration
+      validation: "Expected type Int for parameter 'retryTimeout'". It limits:
+      - the whole login, including retries, rather than one request.
+      - after login, the retries of other HTTP requests, such as getQueryStatus and
+        getResultsFromQueryId (BD#195).
+      0 and any negative value, e.g. -1, remove the limit. The driver then stops
+      starting new retries after 300 seconds.
+      Query submission keeps its own 300-second retry window. A larger retryTimeout
+      makes that window longer, a smaller one does not shorten it. Result chunk
+      downloads and file transfers don't use retryTimeout. timeout still limits each
+      single attempt.
 
   92:
     name: 'Token cache failures do not fail connect'
@@ -4504,3 +4511,23 @@ behavior_differences:
       the same parser. The exported normalizeConnectionOptions helper still keeps the first
       spelling, so code that parses the TOML file and calls it gets a different value than
       the profile that connect() loads.
+
+  195:
+    name: 'Query status and result requests by query ID are retried until retryTimeout'
+    status: unknown
+    type: enhancement
+    reviewed: false
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      getQueryStatus, getQueryStatusThrowIfError and getResultsFromQueryId send each
+      request once. An HTTP 5xx or a network error fails the call at once. retryTimeout
+      applies only to login.
+    new_driver_behavior: |
+      HTTP 5xx, 408, 429 and network errors on these requests are retried with backoff
+      (1 second, doubling up to 60 seconds). The retries stop when retryTimeout runs out
+      (120 seconds by default, see BD#91), and the call then fails with RequestFailedError.
+    description: |
+      A short outage no longer fails a status check or a result fetch, but a call against a
+      server that keeps failing now takes up to retryTimeout to fail instead of failing at
+      once. Code that needs a fast failure sets a small retryTimeout.

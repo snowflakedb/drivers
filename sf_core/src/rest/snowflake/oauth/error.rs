@@ -230,7 +230,8 @@ impl From<HttpError> for OAuthError {
     fn from(err: HttpError) -> Self {
         match err {
             HttpError::Transport { source, .. } => TransportSnafu.into_error(source),
-            HttpError::DeadlineExceeded { elapsed, .. } => AuthenticationTimeoutSnafu {
+            HttpError::DeadlineExceeded { elapsed, .. }
+            | HttpError::TransportDeadlineExceeded { elapsed, .. } => AuthenticationTimeoutSnafu {
                 elapsed_secs: elapsed.as_secs(),
             }
             .build(),

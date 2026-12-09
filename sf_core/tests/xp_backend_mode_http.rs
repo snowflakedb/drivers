@@ -19,6 +19,8 @@ mod fixtures;
 #[cfg(target_os = "linux")]
 use sf_core::apis::database_driver_v1::DatabaseDriverV1;
 #[cfg(target_os = "linux")]
+use sf_core::config::retry::RetryPolicy;
+#[cfg(target_os = "linux")]
 use sf_core::rest::snowflake::{QueryInput, QueryOptions, RestError, snowflake_query_with_client};
 #[cfg(target_os = "linux")]
 use sf_core::xp_backend::ffi::sf_core_register_xp_backend;
@@ -50,7 +52,13 @@ async fn without_the_env_var_a_registered_backend_is_never_routed_to() {
         query_parameters(),
         "unused-session-token",
         QueryInput::new("select 1"),
-        QueryOptions::default(),
+        QueryOptions {
+            retry_policy: RetryPolicy {
+                max_attempts: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         xp_backend.map(|backend| backend.as_ref()),
     )
     .await

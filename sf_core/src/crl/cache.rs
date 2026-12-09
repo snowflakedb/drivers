@@ -1388,7 +1388,9 @@ impl CrlCache {
         let bytes = match execute_bytes_with_retry_capped(
             req_builder,
             &http_ctx,
-            &RetryPolicy::default(),
+            &RetryPolicy::crl_download(std::time::Duration::from_secs(
+                self.config.http_timeout.num_seconds() as u64,
+            )),
             self.config.max_download_size,
         )
         .await
@@ -1410,6 +1412,7 @@ impl CrlCache {
                         url: url.to_string(),
                     }),
                     HttpError::DeadlineExceeded { .. }
+                    | HttpError::TransportDeadlineExceeded { .. }
                     | HttpError::RetryAfterExceeded { .. }
                     | HttpError::ResponseTimeout { .. }
                     | HttpError::MaxAttempts { .. } => {
@@ -2366,7 +2369,12 @@ mod tests {
             ..Default::default()
         };
         let cache = CrlCache::new(cfg, &RootStoreProvider::new()).unwrap();
-        let _ = cache.get("http://example/test.crl").await;
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let _ = cache.get(&format!("{}/test.crl", server.uri())).await;
         assert!(logs_contain(
             "File permission check is disabled for CRL cache"
         ));
@@ -2830,7 +2838,7 @@ mod tests {
         assert_only_url(&f.one_stat(), &f.url);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn should_emit_crl_stats_when_the_connection_fails() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let closed = format!("http://{}/test-ca.crl", listener.local_addr().unwrap());

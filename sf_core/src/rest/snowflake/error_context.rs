@@ -11,7 +11,7 @@ use super::{
     SQLSTATE_AUTHORIZATION_FAILURE, SQLSTATE_CONNECTION_WAS_NOT_ESTABLISHED,
     SQLSTATE_TIMEOUT_EXPIRED, SnowflakeResponseError,
 };
-use crate::http::retry::HttpError;
+use crate::http::retry::{HttpError, LastStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct SnowflakeErrorContext {
@@ -58,9 +58,13 @@ impl SnowflakeErrorContext {
 fn retry_http_status(error: &HttpError) -> Option<StatusCode> {
     match error {
         HttpError::MaxAttempts { last_status, .. } => Some(*last_status),
-        HttpError::Transport { .. }
-        | HttpError::DeadlineExceeded { .. }
-        | HttpError::RetryAfterExceeded { .. }
+        HttpError::DeadlineExceeded { last_status, .. }
+        | HttpError::RetryAfterExceeded { last_status, .. } => match last_status {
+            LastStatus::Code(code) => StatusCode::from_u16(*code).ok(),
+            LastStatus::None | LastStatus::Transport => None,
+        },
+        HttpError::TransportDeadlineExceeded { .. }
+        | HttpError::Transport { .. }
         | HttpError::ResponseTooLarge { .. }
         | HttpError::ResponseTimeout { .. } => None,
     }
@@ -419,16 +423,44 @@ mod tests {
     }
 
     #[test]
+    fn http_retry_deadline_preserves_the_last_http_status() {
+        let error = HttpError::DeadlineExceeded {
+            configured: std::time::Duration::from_secs(300),
+            elapsed: std::time::Duration::from_secs(300),
+            attempts: 11,
+            last_status: LastStatus::Code(503),
+            location: loc(),
+        };
+        assert_eq!(
+            retry_http_status(&error),
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        assert!(error.to_string().contains("11 attempts"));
+        assert!(error.to_string().contains("last status 503"));
+    }
+
+    #[test]
+    fn retry_after_exceeds_budget_with_a_known_http_status() {
+        let error = HttpError::RetryAfterExceeded {
+            retry_after: std::time::Duration::from_secs(10),
+            remaining: std::time::Duration::from_secs(1),
+            last_status: LastStatus::Code(503),
+            location: loc(),
+        };
+        assert_eq!(
+            retry_http_status(&error),
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        );
+    }
+
+    #[test]
     fn http_retry_without_a_final_status_has_no_http_status() {
         for source in [
             HttpError::DeadlineExceeded {
                 configured: std::time::Duration::from_secs(1),
                 elapsed: std::time::Duration::from_secs(2),
-                location: loc(),
-            },
-            HttpError::RetryAfterExceeded {
-                retry_after: std::time::Duration::from_secs(60),
-                remaining: std::time::Duration::from_secs(1),
+                attempts: 1,
+                last_status: LastStatus::Transport,
                 location: loc(),
             },
             HttpError::ResponseTimeout {

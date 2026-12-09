@@ -218,7 +218,7 @@ behavior_differences:
       a configurable login-retry count must use the new driver's timeout model instead.
 
   91:
-    name: 'retryTimeout maps to login_timeout with a different default, scope, and invalid-value error'
+    name: 'retryTimeout limits login and later HTTP retries, with a different default and invalid-value error'
     status: unknown
     type: unknown
     reviewed: false
@@ -235,11 +235,18 @@ behavior_differences:
       The thrown error is InvalidParameterError, its message is the string
       "undefined", and it has no code.
     new_driver_behavior: |
-      Omitted, login gives up after 120 seconds. 0 and any negative value, e.g. -1,
-      mean login has no deadline. A positive integer is used as the number of
-      seconds given, so 2 stays 2 and 400 stays 400. A non-integer fails configuration
-      validation: "Expected type Int for parameter 'retryTimeout'". The deadline
-      covers the whole login, including retries, rather than one request.
+      Omitted, it is 120 seconds. A positive integer is used as the number of seconds
+      given, so 2 stays 2 and 400 stays 400. A non-integer fails configuration
+      validation: "Expected type Int for parameter 'retryTimeout'". It limits:
+      - the whole login, including retries, rather than one request.
+      - after login, the retries of other HTTP requests, such as getQueryStatus and
+        getResultsFromQueryId (BD#195).
+      0 and any negative value, e.g. -1, remove the limit. The driver then stops
+      starting new retries after 300 seconds.
+      Query submission keeps its own 300-second retry window. A larger retryTimeout
+      makes that window longer, a smaller one does not shorten it. Result chunk
+      downloads and file transfers don't use retryTimeout. timeout still limits each
+      single attempt.
 
   106:
     name: 'WIF validation and OIDC-impersonation error messages use snake_case core wording'
