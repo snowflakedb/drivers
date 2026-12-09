@@ -10,6 +10,7 @@
 //! `sf_core` runtime type, keeping this crate std-only. `sf_core` converts a
 //! `DefaultValue` into its own `Setting` at the boundary.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -457,6 +458,21 @@ pub enum Wrapper {
     DotNet,
 }
 
+/// How `config.toml` / `connections.toml` keys resolve for a wrapper.
+///
+/// `PythonKwargs` resolves under [`Wrapper::Python`] because the TOML format
+/// originates in `snowflake-connector-python`; other wrappers' wire/DSN keys
+/// (such as ODBC `server`, `uid`, `pwd`) are intentionally not accepted in
+/// TOML profiles. `NodeJsNormalized` mirrors `snowflake-connector-nodejs`,
+/// resolving `.toml_only()` aliases (`user`, `private_key_file`) and
+/// converting lowercase `snake_case` keys to camelCase before connection-option
+/// lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TomlKeyStyle {
+    PythonKwargs,
+    NodeJsNormalized,
+}
+
 impl Wrapper {
     /// When true, connection options from this wrapper that do not resolve to a
     /// registered parameter are dropped instead of forwarded.
@@ -464,6 +480,15 @@ impl Wrapper {
         match self {
             Wrapper::NodeJs => true,
             Wrapper::Odbc | Wrapper::Jdbc | Wrapper::Python | Wrapper::DotNet => false,
+        }
+    }
+
+    pub const fn toml_key_style(self) -> TomlKeyStyle {
+        match self {
+            Wrapper::NodeJs => TomlKeyStyle::NodeJsNormalized,
+            Wrapper::Odbc | Wrapper::Jdbc | Wrapper::Python | Wrapper::DotNet => {
+                TomlKeyStyle::PythonKwargs
+            }
         }
     }
 }
@@ -504,10 +529,7 @@ pub struct Alias {
     pub name: &'static str,
     pub wrapper: Option<Wrapper>,
     pub unit: AliasUnit,
-    /// When true, the alias replaces the canonical name for its wrapper:
-    /// [`ParamRegistry::resolve_connection_option_for`] does not resolve the canonical
-    /// name for that wrapper.
-    pub exclusive: bool,
+    pub toml_only: bool,
 }
 
 impl Alias {
@@ -516,7 +538,7 @@ impl Alias {
             name,
             wrapper: None,
             unit: AliasUnit::Native,
-            exclusive: false,
+            toml_only: false,
         }
     }
 
@@ -525,7 +547,7 @@ impl Alias {
             name,
             wrapper: Some(wrapper),
             unit: AliasUnit::Native,
-            exclusive: false,
+            toml_only: false,
         }
     }
 
@@ -534,12 +556,12 @@ impl Alias {
             name,
             wrapper: Some(wrapper),
             unit: AliasUnit::Milliseconds,
-            exclusive: false,
+            toml_only: false,
         }
     }
 
-    pub const fn exclusive(mut self) -> Self {
-        self.exclusive = true;
+    pub const fn toml_only(mut self) -> Self {
+        self.toml_only = true;
         self
     }
 }
@@ -585,7 +607,8 @@ pub struct ResolvedOption<'a> {
 ///   `Python`-scoped spelling is a legacy `snowflake-connector-python` kwarg from
 ///   its `DEFAULT_CONFIGURATION`.
 /// * `NodeJs` spellings are legacy snowflake-connector-nodejs connection options
-///   (`lib/connection/connection_config.js`). They are [`Alias::exclusive`], so
+///   (`lib/connection/connection_config.js`). Their parameters set
+///   [`ParamDef::exclude_canonical_name_for`] for [`Wrapper::NodeJs`] so
 ///   Node.js does not accept the canonical name in their place.
 ///
 /// A spelling that matches the canonical name case-insensitively (legacy ODBC's
@@ -694,6 +717,10 @@ pub struct ParamDef {
     /// [`ParamRegistry::is_known`] still returns true for every canonical.
     pub visible_to: VisibleTo,
 
+    /// Wrappers for which [`ParamRegistry::resolve_connection_option_for`] does
+    /// not accept the canonical name (requiring a wrapper-scoped alias instead).
+    pub exclude_canonical_name_for: &'static [Wrapper],
+
     /// Semantic type of the parameter's value, used for log sanitization.
     pub logical_type: LogicalType,
 
@@ -778,6 +805,7 @@ impl ParamDef {
             default: None,
             deprecated: None,
             visible_to: VisibleTo::All,
+            exclude_canonical_name_for: &[],
             logical_type: LogicalType::Unspecified,
             ignored: false,
             send_as_session_parameter: None,
@@ -789,7 +817,7 @@ impl ParamDef {
     pub fn alias_names_for(&self, wrapper: Wrapper) -> impl Iterator<Item = &'static str> + '_ {
         self.aliases
             .iter()
-            .filter(move |a| a.wrapper.is_none() || a.wrapper == Some(wrapper))
+            .filter(move |a| !a.toml_only && (a.wrapper.is_none() || a.wrapper == Some(wrapper)))
             .map(|a| a.name)
     }
 
@@ -833,6 +861,11 @@ impl ParamDef {
             VisibleTo::AllExcept(wrappers) => !wrappers.contains(&wrapper),
         }
     }
+
+    #[inline]
+    pub fn excludes_canonical_name_for(&self, wrapper: Wrapper) -> bool {
+        self.exclude_canonical_name_for.contains(&wrapper)
+    }
 }
 
 /// Accumulates a [`ParamDef`]. Required setters have no default.
@@ -851,6 +884,7 @@ pub struct ParamDefBuilder {
     default: Option<DefaultValue>,
     deprecated: Option<Deprecation>,
     visible_to: VisibleTo,
+    exclude_canonical_name_for: &'static [Wrapper],
     logical_type: LogicalType,
     ignored: bool,
     send_as_session_parameter: Option<SendAsSessionParameter>,
@@ -928,6 +962,11 @@ impl ParamDefBuilder {
         self
     }
 
+    pub const fn exclude_canonical_name_for(mut self, value: &'static [Wrapper]) -> Self {
+        self.exclude_canonical_name_for = value;
+        self
+    }
+
     pub const fn logical_type(mut self, value: LogicalType) -> Self {
         self.logical_type = value;
         self
@@ -984,6 +1023,7 @@ impl ParamDefBuilder {
             default: self.default,
             deprecated: self.deprecated,
             visible_to: self.visible_to,
+            exclude_canonical_name_for: self.exclude_canonical_name_for,
             logical_type: self.logical_type,
             ignored: self.ignored,
             send_as_session_parameter: self.send_as_session_parameter,
@@ -1049,7 +1089,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::SERVER_URL.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "accessUrl").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "accessUrl")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -1090,7 +1131,12 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::USER.as_str())
         // ODBC DSN `UID` (`Snowflake.h`). ODBC-only: the legacy Python connector
         // has no `uid` kwarg.
-        .aliases(&[Alias::scoped(Wrapper::Odbc, "UID"), Alias::scoped(Wrapper::NodeJs, "username").exclusive()])
+        .aliases(&[
+            Alias::scoped(Wrapper::Odbc, "UID"),
+            Alias::scoped(Wrapper::NodeJs, "username"),
+            Alias::scoped(Wrapper::NodeJs, "user").toml_only(),
+        ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .required(Required::Always)
         .sensitive(false)
@@ -1131,8 +1177,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "PRIV_KEY_BASE64"),
             Alias::scoped(Wrapper::Jdbc, "PRIVATE_KEY_BASE64"),
-            Alias::scoped(Wrapper::NodeJs, "privateKey").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "privateKey"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .additional_value_type(ValueType::Bytes)
         .required(Required::WhenAuthMethod("SNOWFLAKE_JWT"))
@@ -1149,8 +1196,10 @@ static PARAM_DEFS: &[ParamDef] = &[
         // ODBC DSN `PRIV_KEY_FILE`.
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "PRIV_KEY_FILE"),
-            Alias::scoped(Wrapper::NodeJs, "privateKeyPath").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "privateKeyPath"),
+            Alias::scoped(Wrapper::NodeJs, "private_key_file").toml_only(),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(true)
@@ -1175,8 +1224,9 @@ static PARAM_DEFS: &[ParamDef] = &[
             Alias::scoped(Wrapper::DotNet, "PRIVATE_KEY_PWD"),
             Alias::scoped(Wrapper::Jdbc, "PRIVATE_KEY_FILE_PWD"),
             Alias::scoped(Wrapper::Python, "PRIVATE_KEY_FILE_PWD"),
-            Alias::scoped(Wrapper::NodeJs, "privateKeyPass").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "privateKeyPass"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(true)
         .auth(true)
@@ -1202,7 +1252,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         // case-insensitively and so needs no alias. This alias is inert for any
         // wrapper that takes the `Default` presets — see
         // `WrapperPresets::default`.
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "tokenFilePath").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "tokenFilePath")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         // The path is not itself a credential, but supplying it is how the
         // caller presents one — a bad path is an auth failure, not a bad
@@ -1289,8 +1340,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         // JDBC-only camelCase property.
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "clientStoreTemporaryCredential"),
-            Alias::scoped(Wrapper::NodeJs, "clientStoreTemporaryCredential").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "clientStoreTemporaryCredential"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(true))
         .sensitive(false)
@@ -1344,8 +1396,9 @@ static PARAM_DEFS: &[ParamDef] = &[
             Alias::scoped(Wrapper::Odbc, "DISABLEQUERYCONTEXTCACHE"),
             Alias::scoped(Wrapper::DotNet, "DISABLEQUERYCONTEXTCACHE"),
             Alias::scoped(Wrapper::Jdbc, "disableQueryContextCache"),
-            Alias::scoped(Wrapper::NodeJs, "disableQueryContextCache").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "disableQueryContextCache"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(false))
         .sensitive(false)
@@ -1374,9 +1427,10 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "includeRetryReason"),
             Alias::scoped(Wrapper::DotNet, "INCLUDERETRYREASON"),
-            Alias::scoped(Wrapper::NodeJs, "includeRetryReason").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "includeRetryReason"),
             Alias::scoped(Wrapper::Python, "enable_retry_reason_in_query_response"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(true))
         .sensitive(false)
@@ -1389,7 +1443,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::JWT_TIMEOUT.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "jwtTimeout").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "jwtTimeout")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .default(DefaultValue::Int(DEFAULT_JWT_TIMEOUT_SECS))
         .sensitive(false)
@@ -1424,8 +1479,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "LOGIN_TIMEOUT"),
             Alias::scoped(Wrapper::DotNet, "BROWSER_RESPONSE_TIMEOUT"),
-            Alias::scoped_millis(Wrapper::NodeJs, "browserActionTimeout").exclusive(),
+            Alias::scoped_millis(Wrapper::NodeJs, "browserActionTimeout"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .default(DefaultValue::Int(120))
         .sensitive(false)
@@ -1436,7 +1492,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::BROWSER_REDIRECT_PORT.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "browserRedirectPort").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "browserRedirectPort")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .sensitive(false)
         .auth(true)
@@ -1459,7 +1516,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::DISABLE_SAML_URL_CHECK.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "disableSamlURLCheck").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "disableSamlURLCheck")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(false))
         .sensitive(false)
@@ -1495,8 +1553,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthClientId"),
             Alias::scoped(Wrapper::DotNet, "OAUTHCLIENTID"),
-            Alias::scoped(Wrapper::NodeJs, "oauthClientId").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "oauthClientId"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(true)
@@ -1509,8 +1568,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthClientSecret"),
             Alias::scoped(Wrapper::DotNet, "OAUTHCLIENTSECRET"),
-            Alias::scoped(Wrapper::NodeJs, "oauthClientSecret").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "oauthClientSecret"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(true)
         .auth(true)
@@ -1523,8 +1583,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthAuthorizationUrl"),
             Alias::scoped(Wrapper::DotNet, "OAUTHAUTHORIZATIONURL"),
-            Alias::scoped(Wrapper::NodeJs, "oauthAuthorizationUrl").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "oauthAuthorizationUrl"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(true)
@@ -1544,8 +1605,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthTokenRequestUrl"),
             Alias::scoped(Wrapper::DotNet, "OAUTHTOKENREQUESTURL"),
-            Alias::scoped(Wrapper::NodeJs, "oauthTokenRequestUrl").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "oauthTokenRequestUrl"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .required(Required::WhenAuthMethod("OAUTH_CLIENT_CREDENTIALS"))
         .sensitive(false)
@@ -1560,8 +1622,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthRedirectUri"),
             Alias::scoped(Wrapper::DotNet, "OAUTHREDIRECTURI"),
-            Alias::scoped(Wrapper::NodeJs, "oauthRedirectUri").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "oauthRedirectUri"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(true)
@@ -1575,8 +1638,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthScope"),
             Alias::scoped(Wrapper::DotNet, "OAUTHSCOPE"),
-            Alias::scoped(Wrapper::NodeJs, "oauthScope").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "oauthScope"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(true)
@@ -1589,8 +1653,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthEnableSingleUseRefreshTokens"),
             Alias::scoped(Wrapper::DotNet, "OAUTHENABLESINGLEUSEREFRESHTOKENS"),
-            Alias::scoped(Wrapper::NodeJs, "oauthEnableSingleUseRefreshTokens").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "oauthEnableSingleUseRefreshTokens"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(false))
         .sensitive(false)
@@ -1877,8 +1942,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_MODE"),
             Alias::scoped(Wrapper::Odbc, "CRL_ENABLED"),
-            Alias::scoped(Wrapper::NodeJs, "certRevocationCheckMode").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "certRevocationCheckMode"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         // Free-form string in core: the ODBC wrapper maps its `CRL_MODE` /
         // `CRL_ENABLED` wire spellings to the `DISABLED` / `ENABLED` / `ADVISORY`
         // tokens that `CrlConfig::from_settings` accepts before the value
@@ -1895,8 +1961,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::CRL_ENABLE_DISK_CACHING.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_DISK_CACHING"),
-            Alias::scoped(Wrapper::NodeJs, "crlOnDiskCache").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "crlOnDiskCache"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(true))
         .sensitive(false)
@@ -1909,8 +1976,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::CRL_ENABLE_MEMORY_CACHING.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_MEMORY_CACHING"),
-            Alias::scoped(Wrapper::NodeJs, "crlInMemoryCache").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "crlInMemoryCache"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(true))
         .sensitive(false)
@@ -1921,7 +1989,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CRL_CACHE_DIR.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "crlCacheDir").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "crlCacheDir")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -1931,7 +2000,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CRL_MAX_DOWNLOAD_SIZE.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "crlDownloadMaxSize").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "crlDownloadMaxSize")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .default(DefaultValue::Int(20 * 1024 * 1024))
         .sensitive(false)
@@ -1942,7 +2012,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CRL_VALIDITY_TIME.as_str())
-        .aliases(&[Alias::scoped_millis(Wrapper::NodeJs, "crlCacheValidityTime").exclusive()])
+        .aliases(&[Alias::scoped_millis(Wrapper::NodeJs, "crlCacheValidityTime")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .default(DefaultValue::Int(86400))
         .sensitive(false)
@@ -1999,8 +2070,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::CRL_ALLOW_CERTIFICATES_WITHOUT_CRL_URL.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_ALLOW_NO_CRL"),
-            Alias::scoped(Wrapper::NodeJs, "crlAllowCertificatesWithoutCrlURL").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "crlAllowCertificatesWithoutCrlURL"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(false))
         .sensitive(false)
@@ -2013,8 +2085,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::CRL_HTTP_TIMEOUT.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_DOWNLOAD_TIMEOUT"),
-            Alias::scoped_millis(Wrapper::NodeJs, "crlDownloadTimeout").exclusive(),
+            Alias::scoped_millis(Wrapper::NodeJs, "crlDownloadTimeout"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .default(DefaultValue::Int(10))
         .sensitive(false)
@@ -2037,7 +2110,8 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Client ──────────────────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::CONNECTION_NAME.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "connectionName").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "connectionName")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -2083,7 +2157,8 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Logout ────────────────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::SERVER_SESSION_KEEP_ALIVE.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "serverSessionKeepAlive").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "serverSessionKeepAlive")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .sensitive(false)
         .auth(false)
@@ -2231,7 +2306,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         // (see that param's `Alias::scoped(Wrapper::Odbc, "LOGIN_TIMEOUT")`).
         // `retryTimeout` is the legacy Node.js option for this same clock, not
         // for `retry_timeout`.
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "retryTimeout").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "retryTimeout")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .default(DefaultValue::Int(DEFAULT_LOGIN_TIMEOUT_SECS as i64))
         .sensitive(false)
@@ -2266,9 +2342,10 @@ static PARAM_DEFS: &[ParamDef] = &[
     ParamDef::builder()
         .canonical_name(param_names::RETRY_TIMEOUT.as_str())
         .aliases(&[
-            Alias::scoped_millis(Wrapper::NodeJs, "timeout").exclusive(),
+            Alias::scoped_millis(Wrapper::NodeJs, "timeout"),
             Alias::scoped(Wrapper::Jdbc, "HTTP_CLIENT_SOCKET_TIMEOUT"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .sensitive(false)
         .auth(false)
@@ -2452,7 +2529,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::QUERY_TAG.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "queryTag").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "queryTag")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -2568,7 +2646,8 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Session keep-alive ─────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::CLIENT_SESSION_KEEP_ALIVE.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "clientSessionKeepAlive").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "clientSessionKeepAlive")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .sensitive(false)
         .auth(false)
@@ -2579,7 +2658,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "clientSessionKeepAliveHeartbeatFrequency").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "clientSessionKeepAliveHeartbeatFrequency")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .sensitive(false)
         .auth(false)
@@ -2639,7 +2719,8 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Proxy ──────────────────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::PROXY_HOST.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyHost").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyHost")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         // The legacy ODBC `PROXY` DSN key uses a different *format* (full URL
         // with embedded creds), so it is registered as a distinct canonical
         // param `proxy` rather than aliased here. `build_proxy_config` parses
@@ -2653,7 +2734,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROXY_PORT.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyPort").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyPort")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .sensitive(false)
         .auth(false)
@@ -2663,7 +2745,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROXY_SCHEME.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyProtocol").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyProtocol")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -2673,7 +2756,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROXY_USER.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyUser").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyUser")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -2683,7 +2767,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROXY_PASSWORD.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyPassword").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyPassword")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(true)
         .auth(false)
@@ -2693,7 +2778,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::NO_PROXY.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "noProxy").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "noProxy")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         // No alias: legacy ODBC's DSN key is `NO_PROXY` (`Snowflake.h`
         // `SF_NO_PROXY_KEY`) and legacy Python's kwarg is `no_proxy`, both of
         // which match the canonical name case-insensitively. The separator-less
@@ -2710,8 +2796,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::WORKLOAD_IDENTITY_PROVIDER.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "workloadIdentityProvider"),
-            Alias::scoped(Wrapper::NodeJs, "workloadIdentityProvider").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "workloadIdentityProvider"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .required(Required::WhenAuthMethod("WORKLOAD_IDENTITY"))
         .sensitive(false)
@@ -2724,8 +2811,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::WORKLOAD_IDENTITY_ENTRA_RESOURCE.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "workloadIdentityEntraResource"),
-            Alias::scoped(Wrapper::NodeJs, "workloadIdentityAzureEntraIdResource").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "workloadIdentityAzureEntraIdResource"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(true)
@@ -2736,7 +2824,8 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::WORKLOAD_IDENTITY_AZURE_CLIENT_ID.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "workloadIdentityAzureClientId").exclusive()])
+        .aliases(&[Alias::scoped(Wrapper::NodeJs, "workloadIdentityAzureClientId")])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(true)
@@ -2749,9 +2838,10 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "workloadIdentityImpersonationPath"),
-            Alias::scoped(Wrapper::NodeJs, "workloadIdentityImpersonationPath").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "workloadIdentityImpersonationPath"),
             Alias::scoped(Wrapper::DotNet, "workload_impersonation_path"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(true)
@@ -2763,8 +2853,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .canonical_name(param_names::WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN.as_str())
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "workloadIdentityAwsUseOutboundToken"),
-            Alias::scoped(Wrapper::NodeJs, "workloadIdentityAwsUseOutboundToken").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "workloadIdentityAwsUseOutboundToken"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(false))
         .sensitive(false)
@@ -2781,9 +2872,10 @@ static PARAM_DEFS: &[ParamDef] = &[
             Alias::scoped(Wrapper::Jdbc, "workload_identity_host"),
             Alias::scoped(Wrapper::Python, "workload_identity_host"),
             Alias::scoped(Wrapper::DotNet, "workload_identity_host"),
-            Alias::scoped(Wrapper::NodeJs, "wifHost").exclusive(),
-            Alias::scoped(Wrapper::NodeJs, "workloadIdentityHost").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "wifHost"),
+            Alias::scoped(Wrapper::NodeJs, "workloadIdentityHost"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(true)
@@ -2808,8 +2900,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         // connection-string parser.
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "PROXYWITHENV"),
-            Alias::scoped(Wrapper::NodeJs, "useEnvProxy").exclusive(),
+            Alias::scoped(Wrapper::NodeJs, "useEnvProxy"),
         ])
+        .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
         // No registry default: unset must stay absent so connection init can
         // apply `WrapperPresets::use_proxy_env_default`. A stored false would
@@ -3169,6 +3262,7 @@ pub struct ParamRegistry {
     /// canonical) → index into `params` and, for an alias, its unit.
     /// Restricted canonicals map to `None`.
     wrapper_alias_index: HashMap<(Wrapper, String), (usize, Option<AliasUnit>)>,
+    toml_alias_index: HashMap<(Wrapper, String), (usize, AliasUnit)>,
     /// Lowercased canonical names of every registered parameter, including
     /// wrapper-restricted ones. Backs [`Self::is_known`].
     canonicals: HashSet<String>,
@@ -3178,6 +3272,7 @@ impl ParamRegistry {
     fn new(params: &'static [ParamDef]) -> Self {
         let mut alias_index = HashMap::new();
         let mut wrapper_alias_index = HashMap::new();
+        let mut toml_alias_index = HashMap::new();
         let mut canonicals = HashSet::new();
         for (i, param) in params.iter().enumerate() {
             let canonical = param.canonical_name.to_ascii_lowercase();
@@ -3193,6 +3288,12 @@ impl ParamRegistry {
                 }
             }
             for alias in param.aliases {
+                if alias.toml_only {
+                    if let Some(wrapper) = alias.wrapper {
+                        toml_alias_index.insert((wrapper, alias.name.to_owned()), (i, alias.unit));
+                    }
+                    continue;
+                }
                 let key = alias.name.to_ascii_lowercase();
                 match alias.wrapper {
                     None => {
@@ -3208,6 +3309,7 @@ impl ParamRegistry {
             params,
             alias_index,
             wrapper_alias_index,
+            toml_alias_index,
             canonicals,
         }
     }
@@ -3241,8 +3343,8 @@ impl ParamRegistry {
     /// Resolve a connection option supplied by `wrapper`.
     ///
     /// Resolves as [`Self::resolve_for`], except that a canonical name does not
-    /// resolve when the parameter has an [`Alias::exclusive`] alias for
-    /// `wrapper`. Case-insensitive.
+    /// resolve when the parameter excludes it via
+    /// [`ParamDef::exclude_canonical_name_for`]. Case-insensitive.
     pub fn resolve_connection_option_for(
         &self,
         wrapper: Wrapper,
@@ -3256,17 +3358,64 @@ impl ParamRegistry {
             });
         }
         let def = self.resolve_for(wrapper, key)?;
-        if def
-            .aliases
-            .iter()
-            .any(|a| a.exclusive && a.wrapper == Some(wrapper))
-        {
+        if def.excludes_canonical_name_for(wrapper) {
             return None;
         }
         Some(ResolvedOption {
             def,
             unit: AliasUnit::Native,
         })
+    }
+
+    pub fn normalize_nodejs_option_key<'a>(&self, key: &'a str) -> Cow<'a, str> {
+        if let Some(&(i, _)) = self
+            .toml_alias_index
+            .get(&(Wrapper::NodeJs, key.to_owned()))
+        {
+            if let Some(alias) = self.params[i]
+                .aliases
+                .iter()
+                .find(|a| a.wrapper == Some(Wrapper::NodeJs) && !a.toml_only)
+            {
+                return Cow::Borrowed(alias.name);
+            }
+            return Cow::Borrowed(self.params[i].canonical_name);
+        }
+        let camel = nodejs_toml_key_to_camel(key);
+        if matches!(camel, Cow::Borrowed(_)) {
+            return camel;
+        }
+        if let Some(resolved) = self.resolve_connection_option_for(Wrapper::NodeJs, &camel)
+            && let Some(alias) = resolved.def.aliases.iter().find(|a| {
+                a.wrapper == Some(Wrapper::NodeJs)
+                    && !a.toml_only
+                    && a.name.eq_ignore_ascii_case(&camel)
+            })
+        {
+            return Cow::Borrowed(alias.name);
+        }
+        camel
+    }
+
+    pub fn resolve_toml_option_for(
+        &self,
+        wrapper: Wrapper,
+        key: impl AsRef<str>,
+    ) -> Option<ResolvedOption<'_>> {
+        let key = key.as_ref();
+        match wrapper.toml_key_style() {
+            TomlKeyStyle::PythonKwargs => {
+                self.resolve_for(Wrapper::Python, key)
+                    .map(|def| ResolvedOption {
+                        def,
+                        unit: AliasUnit::Native,
+                    })
+            }
+            TomlKeyStyle::NodeJsNormalized => {
+                let normalized = self.normalize_nodejs_option_key(key);
+                self.resolve_connection_option_for(wrapper, normalized)
+            }
+        }
     }
 
     /// Canonical name for a key under wrapper-scoped resolution.
@@ -3329,6 +3478,24 @@ impl ParamRegistry {
     pub fn is_known(&self, key: &str) -> bool {
         self.canonicals.contains(&key.to_ascii_lowercase())
     }
+}
+
+fn nodejs_toml_key_to_camel(key: &str) -> Cow<'_, str> {
+    if !key.contains('_') || key.chars().any(char::is_uppercase) {
+        return Cow::Borrowed(key);
+    }
+    let mut camel = String::with_capacity(key.len());
+    let mut chars = key.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.peek() {
+            Some(&next) if c == '_' && next.is_ascii_lowercase() => {
+                camel.push(next.to_ascii_uppercase());
+                chars.next();
+            }
+            _ => camel.push(c),
+        }
+    }
+    Cow::Owned(camel)
 }
 
 static REGISTRY: LazyLock<ParamRegistry> = LazyLock::new(|| ParamRegistry::new(PARAM_DEFS));
@@ -4509,18 +4676,16 @@ mod tests {
             {
                 continue;
             }
-            let mut nodejs_aliases = param
+            let has_nodejs_alias = param
                 .aliases
                 .iter()
-                .filter(|a| a.wrapper == Some(Wrapper::NodeJs))
-                .peekable();
-            let has_nodejs_alias = nodejs_aliases.peek().is_some();
-            for alias in nodejs_aliases {
+                .any(|a| a.wrapper == Some(Wrapper::NodeJs) && !a.toml_only);
+            if has_nodejs_alias {
                 assert!(
-                    alias.exclusive,
-                    "NodeJs alias {:?} of {:?} is not exclusive, so NodeJs also accepts \
-                     the canonical name, which the old Node.js driver did not have",
-                    alias.name, param.canonical_name
+                    param.excludes_canonical_name_for(Wrapper::NodeJs),
+                    "{:?} has a NodeJs alias without exclude_canonical_name_for(&[Wrapper::NodeJs]), \
+                     so NodeJs also accepts the canonical name, which the old Node.js driver did not have",
+                    param.canonical_name
                 );
             }
             assert!(
@@ -4563,7 +4728,7 @@ mod tests {
         assert!(
             r.resolve_connection_option_for(Wrapper::NodeJs, "browser_redirect_port")
                 .is_none(),
-            "a NodeJs-only canonical with an exclusive alias must not resolve"
+            "a NodeJs-only canonical with an excluded canonical name must not resolve"
         );
         for canonical in [
             "jwt_timeout",
@@ -4580,7 +4745,152 @@ mod tests {
             assert!(
                 r.resolve_connection_option_for(Wrapper::Python, canonical)
                     .is_some(),
-                "{canonical:?} resolves for a wrapper without an exclusive alias"
+                "{canonical:?} resolves for a wrapper whose canonical name is not excluded"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_toml_option_for_matches_python_flavor_for_all_non_nodejs_wrappers() {
+        let r = registry();
+        let all_keys: Vec<&str> = r
+            .all_params()
+            .iter()
+            .flat_map(|p| std::iter::once(p.canonical_name).chain(p.aliases.iter().map(|a| a.name)))
+            .collect();
+
+        for wrapper in [
+            Wrapper::Odbc,
+            Wrapper::Jdbc,
+            Wrapper::Python,
+            Wrapper::DotNet,
+        ] {
+            for &key in &all_keys {
+                let actual = r.resolve_toml_option_for(wrapper, key);
+                let expected = r.resolve_for(Wrapper::Python, key);
+                assert_eq!(
+                    actual.map(|o| (o.def.canonical_name, o.unit)),
+                    expected.map(|d| (d.canonical_name, AliasUnit::Native)),
+                    "wrapper {wrapper:?} diverged from Python TOML resolution for key {key:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nodejs_toml_options_resolve_old_driver_spellings_and_units() {
+        use AliasUnit::{Milliseconds, Native};
+        let r = registry();
+        for (key, expected_canonical, expected_unit) in [
+            ("user", "user", Native),
+            ("username", "user", Native),
+            ("private_key_file", "private_key_file", Native),
+            ("privateKeyPath", "private_key_file", Native),
+            ("private_key_pass", "private_key_password", Native),
+            ("privateKeyPass", "private_key_password", Native),
+            ("jwt_timeout", "jwt_timeout", Native),
+            ("jwtTimeout", "jwt_timeout", Native),
+            (
+                "browser_action_timeout",
+                "authentication_timeout",
+                Milliseconds,
+            ),
+            ("timeout", "retry_timeout", Milliseconds),
+            ("crl_download_timeout", "crl_http_timeout", Milliseconds),
+            ("crl_cache_validity_time", "crl_validity_time", Milliseconds),
+            ("disable_saml_url_check", "disable_saml_url_check", Native),
+            ("disableSamlURLCheck", "disable_saml_url_check", Native),
+            (
+                "crl_allow_certificates_without_crl_url",
+                "crl_allow_certificates_without_crl_url",
+                Native,
+            ),
+            (
+                "client_session_keep_alive",
+                "CLIENT_SESSION_KEEP_ALIVE",
+                Native,
+            ),
+            ("accessUrl", "server_url", Native),
+            ("oauth_client_id", "oauth_client_id", Native),
+        ] {
+            let resolved = r.resolve_toml_option_for(Wrapper::NodeJs, key);
+            assert_eq!(
+                resolved.map(|o| (o.def.canonical_name, o.unit)),
+                Some((expected_canonical, expected_unit)),
+                "key {key:?} did not resolve as expected for NodeJs TOML"
+            );
+        }
+
+        for rejected in [
+            "USER",
+            "PRIVATE_KEY_FILE",
+            "private_key_file_pwd",
+            "private_key_password",
+            "server_url",
+            "JWT_TIMEOUT",
+            "Private_Key_Pass",
+            "not_a_real_option",
+        ] {
+            assert!(
+                r.resolve_toml_option_for(Wrapper::NodeJs, rejected)
+                    .is_none(),
+                "key {rejected:?} must not resolve for NodeJs TOML"
+            );
+        }
+
+        for toml_only in ["user", "private_key_file"] {
+            assert!(
+                r.resolve_connection_option_for(Wrapper::NodeJs, toml_only)
+                    .is_none(),
+                "toml-only alias {toml_only:?} must not resolve as a NodeJs connection option"
+            );
+        }
+
+        for param in r.all_params() {
+            for alias in param.aliases.iter().filter(|a| a.toml_only) {
+                let wrapper = alias.wrapper.expect("toml_only alias must be scoped");
+                assert_eq!(
+                    wrapper.toml_key_style(),
+                    TomlKeyStyle::NodeJsNormalized,
+                    "toml_only alias {:?} on {:?} is only consulted for NodeJsNormalized wrappers",
+                    alias.name,
+                    wrapper
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn normalize_nodejs_option_key_maps_aliases_acronyms_and_snake_case() {
+        let r = registry();
+        for (input, expected) in [
+            ("user", "username"),
+            ("private_key_file", "privateKeyPath"),
+            ("private_key_pass", "privateKeyPass"),
+            ("jwt_timeout", "jwtTimeout"),
+            ("browser_action_timeout", "browserActionTimeout"),
+            ("disable_saml_url_check", "disableSamlURLCheck"),
+            (
+                "crl_allow_certificates_without_crl_url",
+                "crlAllowCertificatesWithoutCrlURL",
+            ),
+            ("workload_identity_host", "workloadIdentityHost"),
+            ("oauth_client_id", "oauthClientId"),
+            ("unknown_snake_key", "unknownSnakeKey"),
+            ("account", "account"),
+            ("privateKeyPath", "privateKeyPath"),
+            ("Private_Key", "Private_Key"),
+            ("PROXY_HOST", "PROXY_HOST"),
+            ("ACCOUNT", "ACCOUNT"),
+            ("USER", "USER"),
+            ("PRIVATE_KEY_FILE", "PRIVATE_KEY_FILE"),
+            ("constructor", "constructor"),
+            ("toString", "toString"),
+        ] {
+            assert_eq!(
+                r.normalize_nodejs_option_key(input),
+                expected,
+                "normalize_nodejs_option_key({input:?})"
             );
         }
     }

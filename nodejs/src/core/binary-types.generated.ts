@@ -210,6 +210,8 @@ export interface LogEvent {
   message: string
 }
 
+export declare function normalizeConnectionOptionKey(key: string): string
+
 export declare enum QueryBindingFormat {
   Json = 0,
   Csv = 1,

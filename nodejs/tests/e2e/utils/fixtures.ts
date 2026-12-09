@@ -1,33 +1,13 @@
-import { onTestFinished, vi } from 'vitest';
+import { onTestFinished } from 'vitest';
 import { Connection, ConnectionOptions } from '../../types/sdk-types.js';
 import { TempDir, type TempDirOptions } from './files.js';
 import {
   destroyConnectionAsync,
   executeAsync,
-  IS_RUNNING_FOR_OLD_DRIVER,
   randomizeName,
   snowflake,
   TEST_CONNECTION_OPTIONS,
 } from './index.js';
-
-export function stubEnv(name: string, value: string): void {
-  vi.stubEnv(name, value);
-  onTestFinished(() => {
-    vi.unstubAllEnvs();
-  });
-}
-
-// NODE_TLS_REJECT_UNAUTHORIZED=0 stops Node from rejecting the certificate. The new driver maps
-// that to tls_skip_verify, which also skips revocation. The old driver still runs OCSP.
-export function acceptUntrustedHttps(): void {
-  stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0');
-  if (IS_RUNNING_FOR_OLD_DRIVER) {
-    snowflake.configure({ disableOCSPChecks: true });
-    onTestFinished(() => {
-      snowflake.configure({ disableOCSPChecks: false });
-    });
-  }
-}
 
 export function createConnection(overrides: Partial<ConnectionOptions> = {}): Connection {
   return snowflake.createConnection({

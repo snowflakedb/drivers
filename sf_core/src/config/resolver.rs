@@ -272,8 +272,12 @@ pub fn resolve_with_paths_for_wrapper(
     let mut login_timeout_from_user = explicit.get(param_names::LOGIN_TIMEOUT).is_some();
 
     if let Some(name) = &connection_name {
-        let file_settings =
-            config_manager::load_connection_config_with_paths(name, paths, permission_check)?;
+        let file_settings = config_manager::load_connection_config_for_wrapper(
+            name,
+            paths,
+            permission_check,
+            wrapper,
+        )?;
         for (k, v) in file_settings {
             auth_timeout_from_user |= k == param_names::AUTHENTICATION_TIMEOUT.as_str();
             login_timeout_from_user |= k == param_names::LOGIN_TIMEOUT.as_str();

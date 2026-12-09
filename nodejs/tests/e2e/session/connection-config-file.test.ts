@@ -1,75 +1,66 @@
-import type { Connection as NewConnection, Pool as NewPool } from 'snowflake-sdk';
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Connection } from '../../types/sdk-types.js';
-import { createTestDir, deletePathIgnoringErrors } from '../utils/files.js';
+import { createConsoleCapture } from '../../utils/fixtures.js';
+import { stubEnv } from '../utils/env.js';
+import { createTempDir } from '../utils/fixtures.js';
 import {
   connectAsyncWithErrorBD,
   destroyConnectionAsync,
-  executeAsync,
   isRunningNewDriverWithBD,
   snowflake,
   TEST_CONNECTION_OPTIONS,
 } from '../utils/index.js';
+import { getSessionParameterFromServer, verifySimpleQuery } from '../utils/query.js';
 
 describe('tests/definitions/shared/session/connection_config_file.feature', () => {
   it('should connect using the default profile when no connection options are given', async () => {
     // Given connections.toml defines a "default" profile with valid credentials
-    const home = createSnowflakeHome();
-    createConnectionsToml(home, { default: createValidProfile(home) });
+    createConnectionsToml({ default: createValidProfile() });
 
     // When a connection is opened with no connection options
     const connection = await createBareConnection();
 
     // Then SELECT 1 returns 1
-    await expectSelectOne(connection);
+    await verifySimpleQuery(connection);
   });
 
   it('should honor SNOWFLAKE_DEFAULT_CONNECTION_NAME', async () => {
     // Given connections.toml defines a valid "fromFile" profile and an invalid "default" profile
-    const home = createSnowflakeHome();
-    createConnectionsToml(home, {
+    createConnectionsToml({
       default: { account: 'not-a-real-account' },
-      fromFile: createValidProfile(home),
+      fromFile: createValidProfile(),
     });
     // And SNOWFLAKE_DEFAULT_CONNECTION_NAME is "fromFile"
-    process.env.SNOWFLAKE_DEFAULT_CONNECTION_NAME = 'fromFile';
+    stubEnv('SNOWFLAKE_DEFAULT_CONNECTION_NAME', 'fromFile');
 
     // When a connection is opened with no connection options
     const connection = await createBareConnection();
 
     // Then SELECT 1 returns 1
-    await expectSelectOne(connection);
+    await verifySimpleQuery(connection);
   });
 
   it('should connect a pool when no connection options are given', async () => {
     // Given connections.toml defines a "default" profile with valid credentials
-    const home = createSnowflakeHome();
-    createConnectionsToml(home, { default: createValidProfile(home) });
+    createConnectionsToml({ default: createValidProfile() });
 
     // When a pool is opened with no connection options
-    const pool = snowflake.createPool(undefined, { max: 1, min: 0 }) as NewPool<NewConnection>;
+    const pool = snowflake.createPool(undefined, { max: 1, min: 0 });
     onTestFinished(async () => {
       await pool.drain();
       await pool.clear();
     });
-    const connection = await pool.acquire();
-    onTestFinished(async () => {
-      if (pool.isBorrowedResource(connection)) {
-        await pool.release(connection);
-      }
-    });
 
     // Then SELECT 1 returns 1
-    await expectSelectOne(connection);
+    await pool.use((connection) => verifySimpleQuery(connection));
   });
 
   describe.skipIf(!isRunningNewDriverWithBD('BD#103'))('BD#103', () => {
     it('should connect using a named profile from connections.toml', async () => {
       // Given connections.toml defines a "fromFile" profile with valid credentials
-      const home = createSnowflakeHome();
-      createConnectionsToml(home, { fromFile: createValidProfile(home) });
+      createConnectionsToml({ fromFile: createValidProfile() });
 
       // When a connection is opened with connection name "fromFile"
       const connection = snowflake.createConnection({ connectionName: 'fromFile' });
@@ -79,13 +70,12 @@ describe('tests/definitions/shared/session/connection_config_file.feature', () =
       });
 
       // Then SELECT 1 returns 1
-      await expectSelectOne(connection);
+      await verifySimpleQuery(connection);
     });
 
     it('should fall back to a profile defined only in config.toml', async () => {
       // Given config.toml names "fromFile" as the default and defines that profile
-      const home = createSnowflakeHome();
-      writeConfigToml(home, 'fromFile', createValidProfile(home));
+      const home = createConfigToml('fromFile', createValidProfile());
       // And connections.toml does not exist
       expect(fs.existsSync(path.join(home, 'connections.toml'))).toBe(false);
 
@@ -93,13 +83,12 @@ describe('tests/definitions/shared/session/connection_config_file.feature', () =
       const connection = await createBareConnection();
 
       // Then SELECT 1 returns 1
-      await expectSelectOne(connection);
+      await verifySimpleQuery(connection);
     });
 
     it('should let explicit options override the profile', async () => {
       // Given connections.toml defines a "fromFile" profile with an invalid account
-      const home = createSnowflakeHome();
-      createConnectionsToml(home, { fromFile: { account: 'not-a-real-account' } });
+      createConnectionsToml({ fromFile: { account: 'not-a-real-account' } });
 
       // When a connection is opened with connection name "fromFile" and valid credentials
       const connection = snowflake.createConnection({
@@ -112,89 +101,194 @@ describe('tests/definitions/shared/session/connection_config_file.feature', () =
       });
 
       // Then SELECT 1 returns 1
-      await expectSelectOne(connection);
+      await verifySimpleQuery(connection);
     });
   });
 
   it('should fail when the named profile is missing', async () => {
     // Given connections.toml defines a "default" profile
-    const home = createSnowflakeHome();
-    createConnectionsToml(home, { default: { account: 'not-a-real-account' } });
+    createConnectionsToml({ default: { account: 'not-a-real-account' } });
 
     // When a connection is opened with connection name "missing"
-    const open = createMissingProfileConnection;
+    let createConnection = () => snowflake.createConnection({ connectionName: 'missing' });
+    if (!isRunningNewDriverWithBD('BD#103')) {
+      stubEnv('SNOWFLAKE_DEFAULT_CONNECTION_NAME', 'missing');
+      createConnection = () => snowflake.createConnection();
+    }
 
     // Then the connection fails because the profile does not exist
-    await expectProfileLoadFailure(open, /not found|does not exist/i);
+    await expectProfileLoadFailure(createConnection, {
+      name: 'InvalidParameterError',
+      code: undefined,
+      isFatal: true,
+      message: "Configuration error: Connection 'missing' not found in config files",
+    });
   });
 
   it.skipIf(process.platform === 'win32')(
     'should reject a group-or-world-writable connections.toml',
     async () => {
       // Given connections.toml is writable by others
-      const home = createSnowflakeHome();
-      const file = createConnectionsToml(home, { default: createValidProfile(home) });
+      const file = createConnectionsToml({ default: createValidProfile() });
       fs.chmodSync(file, 0o666);
 
       // When a connection is opened with no connection options
-      const open = () => snowflake.createConnection();
+      const createConnection = () => snowflake.createConnection();
 
       // Then the connection fails because the file permissions are unsafe
-      await expectProfileLoadFailure(open, /writable|permission/i);
+      await expectProfileLoadFailure(createConnection, {
+        name: 'Error',
+        code: undefined,
+        isFatal: true,
+        message: `Configuration error: Insecure file permissions on ${file}: File is writable by group or others`,
+      });
     },
   );
 });
 
-describe('unknown option in a connection profile', () => {
-  it('should connect when connections.toml contains an unknown option', async () => {
-    const home = createSnowflakeHome();
-    createConnectionsToml(home, {
-      default: { ...createValidProfile(home), not_a_real_option: 'value' },
+describe('Connection profile keys', () => {
+  it('should apply Node.js option names from a profile', async () => {
+    createConnectionsToml({
+      default: {
+        ...snowflake.normalizeConnectionOptions(createValidProfile()),
+        queryTag: 'node-option-name-in-profile',
+      },
     });
     const connection = await createBareConnection();
-    await expectSelectOne(connection);
+    expect(await getSessionParameterFromServer(connection, 'QUERY_TAG')).toBe(
+      'node-option-name-in-profile',
+    );
+  });
+
+  it('should fail naming the profile key when a value has the wrong type', async () => {
+    createConnectionsToml({
+      default: {
+        ...createValidProfile(),
+        clientSessionKeepAliveHeartbeatFrequency: 'not-a-number',
+      },
+    });
+    if (isRunningNewDriverWithBD('BD#101') && isRunningNewDriverWithBD('BD#191')) {
+      await expect(connectAsyncWithErrorBD(snowflake.createConnection())).rejects.toMatchObject({
+        name: 'InvalidParameterError',
+        code: undefined,
+        isFatal: true,
+        message:
+          "Configuration error: Configuration validation failed (1 issue(s)): clientSessionKeepAliveHeartbeatFrequency: Expected type Int for parameter 'clientSessionKeepAliveHeartbeatFrequency', got String",
+      });
+    } else {
+      expect(() => snowflake.createConnection()).toThrow(
+        expect.objectContaining({
+          name: 'InvalidParameterError',
+          code: 404024,
+          message:
+            'Invalid clientSessionKeepAliveHeartbeatFrequency. The specified value must be a number.',
+        }),
+      );
+    }
+  });
+
+  it('should use one value when a profile sets an option under two spellings', async () => {
+    createConnectionsToml({
+      default: {
+        ...createValidProfile(),
+        clientSessionKeepAlive: true,
+        clientSessionKeepAliveHeartbeatFrequency: 1800,
+        client_session_keep_alive_heartbeat_frequency: 900,
+      },
+    });
+    const connection = await createBareConnection();
+    const value = await getSessionParameterFromServer(
+      connection,
+      'CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY',
+    );
+    if (isRunningNewDriverWithBD('BD#194')) {
+      expect(value).toBe('900');
+    } else {
+      expect(value).toBe('1800');
+    }
+  });
+
+  it('should connect when connections.toml contains unknown or non-Node.js option names', async () => {
+    const stdout = createConsoleCapture();
+    createConnectionsToml({
+      default: {
+        ...createValidProfile(),
+        not_a_real_option: 'value',
+        private_key_file_pwd: 'ignored',
+        JWT_TIMEOUT: 30,
+      },
+    });
+    const connection = await createBareConnection();
+    await verifySimpleQuery(connection);
+    if (isRunningNewDriverWithBD('BD#102')) {
+      await vi.waitFor(
+        () => {
+          const output = stdout.join('');
+          expect(output).toContain("Unknown parameter 'not_a_real_option'");
+          expect(output).toContain("Unknown parameter 'private_key_file_pwd'");
+          expect(output).toContain("Unknown parameter 'JWT_TIMEOUT'");
+        },
+        { timeout: 2000 },
+      );
+    }
+  });
+
+  describe.skipIf(!isRunningNewDriverWithBD('BD#103'))('BD#103', () => {
+    it('should load Node.js option names from config.toml and let connections.toml override under a different spelling', async () => {
+      const configProfile = snowflake.normalizeConnectionOptions(createValidProfile());
+      delete configProfile.username;
+      const home = createConfigToml('default', {
+        ...configProfile,
+        user: 'wrong-user',
+      });
+      createConnectionsToml(
+        { default: { username: String(TEST_CONNECTION_OPTIONS.username) } },
+        home,
+      );
+      const connection = await createBareConnection();
+      await verifySimpleQuery(connection);
+    });
+
+    it('should fail naming the profile key when config.toml has a value of the wrong type', async () => {
+      createConfigToml('default', {
+        ...createValidProfile(),
+        jwtTimeout: 'not-a-number',
+      });
+      await expectProfileLoadFailure(() => snowflake.createConnection(), {
+        name: 'InvalidParameterError',
+        code: undefined,
+        isFatal: true,
+        message:
+          "Configuration error: Configuration validation failed (1 issue(s)): jwtTimeout: Expected type Int for parameter 'jwtTimeout', got String",
+      });
+    });
   });
 });
 
-async function expectProfileLoadFailure(open: () => Connection, reason: RegExp): Promise<void> {
-  if (!isRunningNewDriverWithBD('BD#103')) {
-    expect(open).toThrow('Connection options must be specified.');
-    return;
+async function expectProfileLoadFailure(
+  createConnection: () => Connection,
+  newDriverError: Record<string, unknown>,
+): Promise<void> {
+  if (isRunningNewDriverWithBD('BD#101') && isRunningNewDriverWithBD('BD#103')) {
+    await expect(connectAsyncWithErrorBD(createConnection())).rejects.toMatchObject(newDriverError);
+  } else {
+    expect(createConnection).toThrow(
+      expect.objectContaining({
+        name: 'MissingParameterError',
+        code: 404001,
+        message: 'Connection options must be specified.',
+      }),
+    );
   }
-  await expect(connectAsyncWithErrorBD(open())).rejects.toThrow(reason);
-}
-
-function createMissingProfileConnection(): Connection {
-  if (!isRunningNewDriverWithBD('BD#103')) {
-    process.env.SNOWFLAKE_DEFAULT_CONNECTION_NAME = 'missing';
-    return snowflake.createConnection();
-  }
-  return snowflake.createConnection({ connectionName: 'missing' });
 }
 
 function createSnowflakeHome(): string {
-  const previousHome = process.env.SNOWFLAKE_HOME;
-  const previousName = process.env.SNOWFLAKE_DEFAULT_CONNECTION_NAME;
-  const home = createTestDir('connection-config-file');
-  process.env.SNOWFLAKE_HOME = home;
-  delete process.env.SNOWFLAKE_DEFAULT_CONNECTION_NAME;
-  onTestFinished(() => {
-    restoreEnv('SNOWFLAKE_HOME', previousHome);
-    restoreEnv('SNOWFLAKE_DEFAULT_CONNECTION_NAME', previousName);
-    deletePathIgnoringErrors(home);
+  const home = createTempDir({ prefix: 'connection-config-file-' }).path;
+  stubEnv({
+    SNOWFLAKE_HOME: home,
+    SNOWFLAKE_DEFAULT_CONNECTION_NAME: undefined,
   });
   return home;
-}
-
-function restoreEnv(
-  name: 'SNOWFLAKE_HOME' | 'SNOWFLAKE_DEFAULT_CONNECTION_NAME',
-  previous?: string,
-) {
-  if (previous === undefined) {
-    delete process.env[name];
-  } else {
-    process.env[name] = previous;
-  }
 }
 
 async function createBareConnection(): Promise<Connection> {
@@ -206,14 +300,9 @@ async function createBareConnection(): Promise<Connection> {
   return connection;
 }
 
-async function expectSelectOne(connection: Connection): Promise<void> {
-  const { rows } = await executeAsync(connection, 'SELECT 1');
-  expect(Object.values(rows[0])).toEqual([1]);
-}
-
-function createValidProfile(home: string): Record<string, string> {
+function createValidProfile(): Record<string, unknown> {
   const options = TEST_CONNECTION_OPTIONS;
-  const profile: Record<string, string> = {
+  const profile: Record<string, unknown> = {
     account: String(options.account),
     user: String(options.username),
     warehouse: String(options.warehouse),
@@ -231,19 +320,22 @@ function createValidProfile(home: string): Record<string, string> {
     profile.authenticator = String(options.authenticator);
   }
   if (options.privateKey !== undefined) {
-    const keyPath = path.join(home, 'key.p8');
-    fs.writeFileSync(keyPath, String(options.privateKey), { mode: 0o600 });
+    const keyPath = createTempDir({ prefix: 'connection-config-key-' }).writeFile(
+      'key.p8',
+      String(options.privateKey),
+    );
+    fs.chmodSync(keyPath, 0o600);
     profile.private_key_file = keyPath;
   }
   if (options.privateKeyPass !== undefined) {
-    profile.private_key_file_pwd = String(options.privateKeyPass);
+    profile.private_key_pass = String(options.privateKeyPass);
   }
   return profile;
 }
 
 function createConnectionsToml(
-  home: string,
-  profiles: Record<string, Record<string, string>>,
+  profiles: Record<string, Record<string, unknown>>,
+  home = createSnowflakeHome(),
 ): string {
   const file = path.join(home, 'connections.toml');
   const body = Object.entries(profiles)
@@ -253,12 +345,14 @@ function createConnectionsToml(
   return file;
 }
 
-function writeConfigToml(home: string, name: string, fields: Record<string, string>): void {
+function createConfigToml(name: string, fields: Record<string, unknown>): string {
+  const home = createSnowflakeHome();
   const body = `default_connection_name = ${JSON.stringify(name)}\n\n[connections.${name}]\n${toTomlKeyValues(fields)}`;
   fs.writeFileSync(path.join(home, 'config.toml'), body, { mode: 0o600 });
+  return home;
 }
 
-function toTomlKeyValues(fields: Record<string, string>): string {
+function toTomlKeyValues(fields: Record<string, unknown>): string {
   return Object.entries(fields)
     .map(([key, value]) => `${key} = ${JSON.stringify(value)}`)
     .join('\n');

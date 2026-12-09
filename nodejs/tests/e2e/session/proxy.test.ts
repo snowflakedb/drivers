@@ -1,10 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
-import {
-  acceptUntrustedHttps,
-  createConnection,
-  createLiveConnection,
-  stubEnv,
-} from '../utils/fixtures.js';
+import { acceptUntrustedHttps, stubEnv } from '../utils/env.js';
+import { createConnection, createLiveConnection } from '../utils/fixtures.js';
 import {
   connectAsyncWithErrorBD,
   IS_RUNNING_FOR_OLD_DRIVER,

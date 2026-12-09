@@ -44,7 +44,7 @@ fn value_type_name(vt: ValueType) -> &'static str {
     }
 }
 
-fn value_type_names(primary: ValueType, additional: Option<ValueType>) -> String {
+pub(crate) fn value_type_names(primary: ValueType, additional: Option<ValueType>) -> String {
     match additional {
         Some(value_type) => format!(
             "{} or {}",
@@ -134,7 +134,7 @@ pub fn resolve_options(
     options: HashMap<String, Setting>,
 ) -> (HashMap<String, Setting>, Vec<ValidationIssue>) {
     let registry = param_registry::registry();
-    resolve_options_with(wrapper, options, true, |key| {
+    resolve_options_with(wrapper, options, true, false, |key| {
         registry
             .resolve_for(wrapper, key)
             .map(|def| ResolvedOption {
@@ -154,9 +154,27 @@ pub fn resolve_connection_options(
     options: HashMap<String, Setting>,
 ) -> (HashMap<String, Setting>, Vec<ValidationIssue>) {
     let registry = param_registry::registry();
-    resolve_options_with(wrapper, options, !wrapper.drops_unknown_options(), |key| {
-        registry.resolve_connection_option_for(wrapper, key)
-    })
+    resolve_options_with(
+        wrapper,
+        options,
+        !wrapper.drops_unknown_options(),
+        false,
+        |key| registry.resolve_connection_option_for(wrapper, key),
+    )
+}
+
+pub fn resolve_toml_options(
+    wrapper: Wrapper,
+    options: impl IntoIterator<Item = (String, Setting)>,
+) -> (HashMap<String, Setting>, Vec<ValidationIssue>) {
+    let registry = param_registry::registry();
+    resolve_options_with(
+        wrapper,
+        options,
+        !wrapper.drops_unknown_options(),
+        true,
+        |key| registry.resolve_toml_option_for(wrapper, key),
+    )
 }
 
 /// Converts a value given in `unit` to the parameter's native unit.
@@ -192,8 +210,9 @@ pub(crate) fn convert_alias_unit(unit: AliasUnit, value: Setting) -> Setting {
 
 fn resolve_options_with(
     wrapper: Wrapper,
-    options: HashMap<String, Setting>,
+    options: impl IntoIterator<Item = (String, Setting)>,
     keep_unknown: bool,
+    allow_duplicate_canonical: bool,
     lookup: impl Fn(&str) -> Option<ResolvedOption<'static>>,
 ) -> (HashMap<String, Setting>, Vec<ValidationIssue>) {
     let mut resolved = HashMap::new();
@@ -208,7 +227,9 @@ fn resolve_options_with(
             }) => {
                 let value = convert_alias_unit(unit, value);
                 let canonical_name = param_def.canonical_name.to_string();
-                if let Some(existing_key) = canonical_sources.get(&canonical_name) {
+                if !allow_duplicate_canonical
+                    && let Some(existing_key) = canonical_sources.get(&canonical_name)
+                {
                     // TODO: Move this to the ODBC-specific code.
                     // UID/PWD/SERVER conflict-tiebreak is ODBC-specific.
                     if wrapper == Wrapper::Odbc

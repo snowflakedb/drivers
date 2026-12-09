@@ -90,6 +90,13 @@ pub fn get_fips_status() -> FipsStatus {
     }
 }
 
+#[napi]
+pub fn normalize_connection_option_key(key: String) -> String {
+    sf_core::config::param_registry::registry()
+        .normalize_nodejs_option_key(&key)
+        .into_owned()
+}
+
 #[napi(object)]
 pub struct InitBridgeResult {
     pub troubleshooting: bool,

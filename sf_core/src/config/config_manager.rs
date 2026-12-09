@@ -1,27 +1,14 @@
+use super::connection_config::{ValidationCode, ValidationIssue, ValidationSeverity};
 use super::param_registry::Wrapper;
 use super::path_resolver::{ConfigPaths, get_config_paths};
 use super::settings::Setting;
 use super::toml_loader::{FilePermissionCheck, load_toml_file};
-use super::{ConfigError, ConnectionNotFoundSnafu};
+use super::{ConfigError, ConnectionNotFoundSnafu, ValidationSnafu};
+use crate::apis::database_driver_v1::validation::{
+    resolve_toml_options, unknown_parameter_warning, value_type_names,
+};
 use crate::env_vars;
 use std::collections::HashMap;
-
-/// Wrapper scope used to canonicalize TOML profile keys.
-///
-/// `config.toml` / `connections.toml` are the snowflake-connector-python
-/// configuration format, and the loader has no wrapper context of its own, so
-/// profile keys resolve under [`Wrapper::Python`] — the same scope the Python
-/// wrapper uses. That makes the legacy connector's own kwarg spellings (the
-/// only ones a legacy profile could contain) resolvable, and nothing else.
-///
-/// This is deliberately narrower than the pre-migration wrapper-agnostic
-/// `resolve`, which also remapped other wrappers' DSN keys: a profile written
-/// with the legacy ODBC spellings (`server`, `uid`, `pwd`) used to canonicalize
-/// and no longer does. No legacy driver accepted those keys in a TOML profile,
-/// so matching the connector exactly is the point rather than a regression.
-/// Keys that fail to resolve are kept verbatim by the callers below and
-/// surface as an `UnknownParameter` warning during validation.
-const TOML_ALIAS_FLAVOR: Wrapper = Wrapper::Python;
 
 /// Load configuration for a specific connection from TOML files
 pub fn load_connection_config(
@@ -41,52 +28,75 @@ pub fn load_connection_config_with_paths(
     paths: &ConfigPaths,
     permission_check: FilePermissionCheck,
 ) -> Result<HashMap<String, Setting>, ConfigError> {
-    let mut settings = HashMap::new();
+    load_connection_config_for_wrapper(connection_name, paths, permission_check, None)
+}
+
+/// Like [`load_connection_config_with_paths`], resolving TOML keys for
+/// `wrapper`.
+///
+/// For a wrapper that [`Wrapper::drops_unknown_options`], each TOML table goes
+/// through [`resolve_toml_options`]: a value of the wrong type fails with
+/// [`ConfigError::Validation`] naming the TOML key, and an unknown key is
+/// logged as a warning and dropped.
+pub fn load_connection_config_for_wrapper(
+    connection_name: &str,
+    paths: &ConfigPaths,
+    permission_check: FilePermissionCheck,
+    wrapper: Option<Wrapper>,
+) -> Result<HashMap<String, Setting>, ConfigError> {
     let empty_toml = toml::Value::Table(toml::map::Map::new());
-    let registry = super::param_registry::registry();
 
     let config_toml = match &paths.config_file {
         Some(p) => load_toml_file(p, permission_check)?,
         None => empty_toml.clone(),
     };
-
-    if let Some(connections_section) = config_toml.get("connections").and_then(|v| v.as_table())
-        && let Some(conn_config) = connections_section
-            .get(connection_name)
-            .and_then(|v| v.as_table())
-    {
-        for (key, value) in conn_config {
-            if let Some(setting) = toml_value_to_setting(value) {
-                let canonical = registry
-                    .resolve_for(TOML_ALIAS_FLAVOR, key)
-                    .map(|def| def.canonical_name.to_owned())
-                    .unwrap_or_else(|| key.clone());
-                settings.insert(canonical, setting);
-            }
-        }
-    }
-
     let connections_toml = match &paths.connections_file {
         Some(p) => load_toml_file(p, permission_check)?,
         None => empty_toml,
     };
 
-    if let Some(conn_config) = connections_toml
-        .get(connection_name)
-        .and_then(|v| v.as_table())
-    {
-        for (key, value) in conn_config {
-            if let Some(setting) = toml_value_to_setting(value) {
-                let canonical = registry
-                    .resolve_for(TOML_ALIAS_FLAVOR, key)
-                    .map(|def| def.canonical_name.to_owned())
-                    .unwrap_or_else(|| key.clone());
-                settings.insert(canonical, setting);
+    let tables = [
+        config_toml
+            .get("connections")
+            .and_then(|v| v.as_table())
+            .and_then(|section| section.get(connection_name))
+            .and_then(|v| v.as_table()),
+        connections_toml
+            .get(connection_name)
+            .and_then(|v| v.as_table()),
+    ];
+
+    let mut settings = HashMap::new();
+    let mut found_table = false;
+    for table in tables.into_iter().flatten() {
+        found_table = true;
+        match wrapper {
+            Some(wrapper) if wrapper.drops_unknown_options() => {
+                settings.extend(resolve_toml_table(wrapper, table)?)
+            }
+            _ => {
+                let registry = super::param_registry::registry();
+                let flavor = wrapper.unwrap_or(Wrapper::Python);
+                let raw = table.iter().filter_map(|(key, value)| {
+                    toml_value_to_setting(value).map(|s| (key.clone(), s))
+                });
+                settings.extend(raw.map(|(key, setting)| {
+                    let canonical = registry
+                        .resolve_toml_option_for(flavor, &key)
+                        .map(|resolved| resolved.def.canonical_name.to_owned())
+                        .unwrap_or(key);
+                    (canonical, setting)
+                }));
             }
         }
     }
 
-    if settings.is_empty() {
+    let missing = if wrapper.is_some_and(Wrapper::drops_unknown_options) {
+        !found_table
+    } else {
+        settings.is_empty()
+    };
+    if missing {
         return ConnectionNotFoundSnafu {
             name: connection_name,
         }
@@ -94,6 +104,49 @@ pub fn load_connection_config_with_paths(
     }
 
     Ok(settings)
+}
+
+fn resolve_toml_table(
+    wrapper: Wrapper,
+    table: &toml::map::Map<String, toml::Value>,
+) -> Result<HashMap<String, Setting>, ConfigError> {
+    let registry = super::param_registry::registry();
+    let mut entries: Vec<(&String, &toml::Value)> = table.iter().collect();
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+
+    let mut scalars = Vec::with_capacity(entries.len());
+    let mut non_scalar_issues = Vec::new();
+    for (key, value) in entries {
+        if let Some(setting) = toml_value_to_setting(value) {
+            scalars.push((key.clone(), setting));
+        } else if let Some(resolved) = registry.resolve_toml_option_for(wrapper, key) {
+            non_scalar_issues.push(ValidationIssue {
+                severity: ValidationSeverity::Error,
+                parameter: key.clone(),
+                message: format!(
+                    "Expected type {} for parameter '{key}', got {}",
+                    value_type_names(resolved.def.value_type, resolved.def.additional_value_type),
+                    value.type_str(),
+                ),
+                code: ValidationCode::InvalidType,
+            });
+        } else {
+            non_scalar_issues.push(unknown_parameter_warning(key));
+        }
+    }
+
+    let (resolved, mut issues) = resolve_toml_options(wrapper, scalars);
+    issues.extend(non_scalar_issues);
+    let (errors, warnings): (Vec<_>, Vec<_>) = issues
+        .into_iter()
+        .partition(|issue| issue.severity == ValidationSeverity::Error);
+    for warning in &warnings {
+        tracing::warn!("{}", warning.message);
+    }
+    if !errors.is_empty() {
+        return ValidationSnafu { issues: errors }.fail();
+    }
+    Ok(resolved)
 }
 
 /// Determine the default connection name to use for bare `connect()` calls.
@@ -389,6 +442,377 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    fn load_nodejs_profile(dir: &TempDir) -> Result<HashMap<String, Setting>, ConfigError> {
+        load_connection_config_for_wrapper(
+            "test",
+            &make_paths(dir),
+            FilePermissionCheck::Enabled,
+            Some(Wrapper::NodeJs),
+        )
+    }
+
+    #[test]
+    fn nodejs_profile_accepts_old_driver_spellings() {
+        let temp_dir = TempDir::new().unwrap();
+        write_config(
+            &temp_dir,
+            "connections.toml",
+            r#"
+[test]
+account = "acct"
+user = "alice"
+privateKeyPath = "/tmp/key.p8"
+jwt_timeout = 30
+browser_action_timeout = 120000
+timeout = 500
+crl_download_timeout = 3000
+crl_cache_validity_time = 86400000
+private_key_pass = "secret"
+disable_saml_url_check = true
+crl_allow_certificates_without_crl_url = true
+accessUrl = "https://acct.snowflakecomputing.com"
+oauth_client_id = "cid"
+workloadIdentityProvider = "AWS"
+client_session_keep_alive = true
+"#,
+        );
+
+        let settings = load_nodejs_profile(&temp_dir).unwrap();
+
+        assert!(matches!(settings.get("user"), Some(Setting::String(v)) if v == "alice"));
+        assert!(matches!(
+            settings.get("private_key_file"),
+            Some(Setting::String(v)) if v == "/tmp/key.p8"
+        ));
+        assert!(matches!(
+            settings.get("jwt_timeout"),
+            Some(Setting::Int(30))
+        ));
+        assert!(matches!(
+            settings.get("authentication_timeout"),
+            Some(Setting::Int(120))
+        ));
+        assert!(matches!(
+            settings.get("retry_timeout"),
+            Some(Setting::Int(1))
+        ));
+        assert!(matches!(
+            settings.get("crl_http_timeout"),
+            Some(Setting::Int(3))
+        ));
+        assert!(matches!(
+            settings.get("crl_validity_time"),
+            Some(Setting::Int(86400))
+        ));
+        assert!(matches!(
+            settings.get("private_key_password"),
+            Some(Setting::String(v)) if v == "secret"
+        ));
+        assert!(matches!(
+            settings.get("disable_saml_url_check"),
+            Some(Setting::Bool(true))
+        ));
+        assert!(matches!(
+            settings.get("crl_allow_certificates_without_crl_url"),
+            Some(Setting::Bool(true))
+        ));
+        assert!(matches!(
+            settings.get("server_url"),
+            Some(Setting::String(v)) if v == "https://acct.snowflakecomputing.com"
+        ));
+        assert!(matches!(
+            settings.get("oauth_client_id"),
+            Some(Setting::String(v)) if v == "cid"
+        ));
+        assert!(matches!(
+            settings.get("workload_identity_provider"),
+            Some(Setting::String(v)) if v == "AWS"
+        ));
+        assert!(matches!(
+            settings.get("CLIENT_SESSION_KEEP_ALIVE"),
+            Some(Setting::Bool(true))
+        ));
+    }
+
+    #[test]
+    fn nodejs_profile_coerces_toml_string_values() {
+        let temp_dir = TempDir::new().unwrap();
+        write_config(
+            &temp_dir,
+            "connections.toml",
+            r#"
+[test]
+account = "acct"
+jwt_timeout = "30"
+browser_action_timeout = "120000"
+disable_saml_url_check = "true"
+"#,
+        );
+
+        let settings = load_nodejs_profile(&temp_dir).unwrap();
+
+        assert!(matches!(
+            settings.get("jwt_timeout"),
+            Some(Setting::Int(30))
+        ));
+        assert!(matches!(
+            settings.get("authentication_timeout"),
+            Some(Setting::Int(120))
+        ));
+        assert!(matches!(
+            settings.get("disable_saml_url_check"),
+            Some(Setting::Bool(true))
+        ));
+    }
+
+    #[test]
+    fn nodejs_profile_merges_config_toml_and_connections_toml_across_spellings() {
+        let temp_dir = TempDir::new().unwrap();
+        write_config(
+            &temp_dir,
+            "config.toml",
+            r#"
+[connections.test]
+account = "acct"
+user = "from_config"
+private_key_file = "/from_config.p8"
+jwt_timeout = 30
+"#,
+        );
+        write_config(
+            &temp_dir,
+            "connections.toml",
+            r#"
+[test]
+username = "from_connections"
+privateKeyPath = "/from_connections.p8"
+clientSessionKeepAlive = true
+"#,
+        );
+
+        let settings = load_nodejs_profile(&temp_dir).unwrap();
+
+        assert!(matches!(settings.get("account"), Some(Setting::String(v)) if v == "acct"));
+        assert!(matches!(
+            settings.get("user"),
+            Some(Setting::String(v)) if v == "from_connections"
+        ));
+        assert!(matches!(
+            settings.get("private_key_file"),
+            Some(Setting::String(v)) if v == "/from_connections.p8"
+        ));
+        assert!(matches!(
+            settings.get("jwt_timeout"),
+            Some(Setting::Int(30))
+        ));
+        assert!(matches!(
+            settings.get("CLIENT_SESSION_KEEP_ALIVE"),
+            Some(Setting::Bool(true))
+        ));
+    }
+
+    #[test]
+    fn nodejs_profile_keeps_the_alphabetically_last_of_two_spellings_like_other_wrappers() {
+        for content in [
+            "[test]\naccount = \"acct\"\nprivate_key_file = \"/b.p8\"\nprivateKeyPath = \"/a.p8\"\n",
+            "[test]\naccount = \"acct\"\nprivateKeyPath = \"/a.p8\"\nprivate_key_file = \"/b.p8\"\n",
+        ] {
+            let temp_dir = TempDir::new().unwrap();
+            write_config(&temp_dir, "connections.toml", content);
+
+            let settings = load_nodejs_profile(&temp_dir).unwrap();
+
+            assert!(matches!(
+                settings.get("private_key_file"),
+                Some(Setting::String(v)) if v == "/b.p8"
+            ));
+        }
+    }
+
+    #[test]
+    fn nodejs_profile_drops_unknown_keys() {
+        let temp_dir = TempDir::new().unwrap();
+        write_config(
+            &temp_dir,
+            "connections.toml",
+            r#"
+[test]
+account = "acct"
+notARealOption = "x"
+not_a_real_option = "y"
+private_key_file_pwd = "python-spelling"
+private_key_password = "core-spelling"
+server_url = "https://core-spelling.snowflakecomputing.com"
+JWT_TIMEOUT = 30
+Private_Key_Pass = "mixed-case"
+"#,
+        );
+
+        let settings = load_nodejs_profile(&temp_dir).unwrap();
+
+        assert_eq!(settings.len(), 1);
+        assert!(settings.contains_key("account"));
+    }
+
+    #[test]
+    fn nodejs_profile_rejects_a_wrongly_typed_value_under_its_profile_key() {
+        for (line, expected_key, expected_message) in [
+            (
+                "jwtTimeout = \"not-a-number\"",
+                "jwtTimeout",
+                "Expected type Int for parameter 'jwtTimeout', got String",
+            ),
+            (
+                "jwt_timeout = \"not-a-number\"",
+                "jwt_timeout",
+                "Expected type Int for parameter 'jwt_timeout', got String",
+            ),
+            (
+                "client_session_keep_alive = \"not-a-bool\"",
+                "client_session_keep_alive",
+                "Expected type Bool for parameter 'client_session_keep_alive', got String",
+            ),
+            (
+                "retry_timeout = true",
+                "retry_timeout",
+                "Expected type Int for parameter 'retry_timeout', got Bool",
+            ),
+        ] {
+            let temp_dir = TempDir::new().unwrap();
+            write_config(
+                &temp_dir,
+                "connections.toml",
+                &format!("[test]\naccount = \"acct\"\n{line}\n"),
+            );
+
+            let err = load_nodejs_profile(&temp_dir).unwrap_err();
+
+            let ConfigError::Validation { issues, .. } = err else {
+                panic!("expected a validation error for {line}, got {err:?}");
+            };
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].parameter, expected_key);
+            assert_eq!(issues[0].message, expected_message);
+        }
+    }
+
+    #[test]
+    fn non_nodejs_profile_keeps_unknown_keys() {
+        for wrapper in [
+            None,
+            Some(Wrapper::Python),
+            Some(Wrapper::Jdbc),
+            Some(Wrapper::Odbc),
+            Some(Wrapper::DotNet),
+        ] {
+            let temp_dir = TempDir::new().unwrap();
+            write_config(
+                &temp_dir,
+                "connections.toml",
+                r#"
+[test]
+account = "acct"
+notARealOption = "x"
+private_key_file_pwd = "secret"
+privateKeyPath = "/untouched.p8"
+"#,
+            );
+
+            let settings = load_connection_config_for_wrapper(
+                "test",
+                &make_paths(&temp_dir),
+                FilePermissionCheck::Enabled,
+                wrapper,
+            )
+            .unwrap();
+
+            assert!(settings.contains_key("notARealOption"));
+            assert!(matches!(
+                settings.get("private_key_password"),
+                Some(Setting::String(v)) if v == "secret"
+            ));
+            assert!(matches!(
+                settings.get("privateKeyPath"),
+                Some(Setting::String(v)) if v == "/untouched.p8"
+            ));
+            assert!(!settings.contains_key("private_key_file"));
+        }
+    }
+
+    #[test]
+    fn nodejs_profile_rejects_non_scalar_value_for_known_key_and_drops_unknown_non_scalar() {
+        let temp_dir = TempDir::new().unwrap();
+        write_config(
+            &temp_dir,
+            "connections.toml",
+            "[test]\naccount = \"acct\"\njwtTimeout = [1, 2]\n",
+        );
+
+        let err = load_nodejs_profile(&temp_dir).unwrap_err();
+        let ConfigError::Validation { issues, .. } = err else {
+            panic!("expected validation error, got {err:?}");
+        };
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].parameter, "jwtTimeout");
+        assert_eq!(
+            issues[0].message,
+            "Expected type Int for parameter 'jwtTimeout', got array"
+        );
+
+        let temp_dir = TempDir::new().unwrap();
+        write_config(
+            &temp_dir,
+            "connections.toml",
+            "[test]\naccount = \"acct\"\nunknown_list = [1, 2]\n",
+        );
+        let settings = load_nodejs_profile(&temp_dir).unwrap();
+        assert_eq!(settings.len(), 1);
+        assert!(settings.contains_key("account"));
+    }
+
+    #[test]
+    fn nodejs_profile_with_only_unknown_keys_is_found_while_non_nodejs_empty_stays_not_found() {
+        let temp_dir = TempDir::new().unwrap();
+        write_config(
+            &temp_dir,
+            "connections.toml",
+            "[test]\nnot_a_real_option = \"x\"\n",
+        );
+        let settings = load_nodejs_profile(&temp_dir).unwrap();
+        assert!(settings.is_empty());
+
+        let missing = load_connection_config_for_wrapper(
+            "missing",
+            &make_paths(&temp_dir),
+            FilePermissionCheck::Enabled,
+            Some(Wrapper::NodeJs),
+        )
+        .unwrap_err();
+        assert!(matches!(missing, ConfigError::ConnectionNotFound { .. }));
+
+        let empty_dir = TempDir::new().unwrap();
+        write_config(&empty_dir, "connections.toml", "[test]\n");
+        for wrapper in [
+            None,
+            Some(Wrapper::Python),
+            Some(Wrapper::Jdbc),
+            Some(Wrapper::Odbc),
+            Some(Wrapper::DotNet),
+        ] {
+            let err = load_connection_config_for_wrapper(
+                "test",
+                &make_paths(&empty_dir),
+                FilePermissionCheck::Enabled,
+                wrapper,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, ConfigError::ConnectionNotFound { .. }),
+                "expected ConnectionNotFound for empty table under {wrapper:?}, got {err:?}"
+            );
         }
     }
 

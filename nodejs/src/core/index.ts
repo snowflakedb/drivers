@@ -78,6 +78,7 @@ export const CoreQueryBindingFormat = core.QueryBindingFormat;
 export const coreSetCustomCredentialManager = core.setCustomCredentialManager;
 export const coreLogEvent = core.logEvent;
 export const coreSetLogLevel = core.setLogLevel;
+export const coreNormalizeConnectionOptionKey = core.normalizeConnectionOptionKey;
 
 export type CoreConnectionInstance = InstanceType<typeof CoreConnection>;
 export type CoreStatementInstance = InstanceType<typeof CoreStatement>;

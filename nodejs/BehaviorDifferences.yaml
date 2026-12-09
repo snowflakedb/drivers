@@ -2320,8 +2320,9 @@ behavior_differences:
       InvalidParameterError, `error.code` undefined, and a message that names the failing
       settings. There is no MissingParameterError.
 
-      Values in a connections.toml or config.toml profile are not type-checked. A value that
-      cannot be read as the option's type is treated as not set.
+      Values in a connections.toml or config.toml profile are checked at connect too. A value
+      of the wrong type rejects with InvalidParameterError naming the profile key, for example
+      "Expected type Int for parameter 'jwtTimeout', got String".
     status_rationale: |
       connect() is the only step that can tell whether the settings work: it loads the
       profile, reads key and token files, and lets Snowflake check the credentials. In the
@@ -2358,7 +2359,8 @@ behavior_differences:
       createConnection ignores an option it does not know and always logs the warning
       "Unknown parameter '<key>'". This includes old-driver options the new driver does
       not support, and validateDefaultParameters itself. A connections.toml or config.toml
-      profile also ignores keys it does not know.
+      profile also ignores keys it does not know, with the same warning when connect() loads
+      the profile.
     status_rationale: |
       Ignoring unknown options keeps code that passes old-driver options working. TypeScript
       reports an unknown key only in an inline object literal, so options built in a variable,
@@ -2384,7 +2386,8 @@ behavior_differences:
       profile, and other options passed alongside it override the profile's values. Profiles
       can also live under `[connections.<name>]` in `config.toml`, whose
       `default_connection_name` names the default profile. When both files define the same
-      profile, the two are merged and `connections.toml` wins for keys set in both. A profile
+      profile, the two are merged and `connections.toml` wins for options set in both, even
+      under different spellings such as `user` and `username`. A profile
       that cannot be loaded fails at connect (BD#101) with an error that names the reason.
     description: |
       Profile loading is done by the core and matches the other universal-driver wrappers.
@@ -4475,3 +4478,29 @@ behavior_differences:
       example passes sessionParameters to createConnection, which the old driver ignored.
       That issue asks for session variables (SET name = value). This option sets session
       parameters only, not session variables.
+
+  194:
+    name: 'A profile that sets one option under two spellings uses the spelling that sorts last'
+    status: unknown
+    type: unknown
+    reviewed: false
+    is_breaking_change: true
+    impact: low
+    old_driver_behavior: |
+      When a connections.toml profile sets one option under two spellings, for example
+      `clientSessionKeepAliveHeartbeatFrequency` and
+      `client_session_keep_alive_heartbeat_frequency`, or `user` and `username`, the spelling
+      that comes first in the file is used.
+    new_driver_behavior: |
+      The spelling that sorts last by byte order is used, whatever its place in the file.
+      Uppercase letters sort before `_`, so a snake_case key wins over its camelCase form
+      (`jwt_timeout` over `jwtTimeout`), but `username` wins over `user`.
+    description: |
+      The TOML parser returns the keys of a profile table in sorted order and does not keep
+      their order in the file. When two keys name the same option, the later key in that
+      order replaces the earlier one. Keeping the first spelling in the file, as the old
+      driver does, needs a parser that keeps file order. That change would also decide which
+      spelling wins for the Python, JDBC, ODBC and .NET drivers, which read profiles through
+      the same parser. The exported normalizeConnectionOptions helper still keeps the first
+      spelling, so code that parses the TOML file and calls it gets a different value than
+      the profile that connect() loads.
