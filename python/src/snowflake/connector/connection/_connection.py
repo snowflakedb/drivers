@@ -16,6 +16,7 @@ from typing import Any, TypeVar, cast, overload
 
 from .._common.telemetry import TelemetryClient as _InternalTelemetryClient
 from .._internal.api_client.client_api import core_driver
+from .._internal.arrow_context import serialize_parameters
 from .._internal.binding_converters import JsonBindingConverter
 from .._internal.browser_opener import CallerThreadBrowserOpener, register_browser_opener
 from .._internal.config_utils import create_config_settings_from_dict
@@ -618,7 +619,7 @@ class Connection(ConnectionMixin):
         """
         if not params:
             return None
-        return JsonBindingConverter._process_params(params)
+        return JsonBindingConverter._process_params(serialize_parameters(self, params))
 
     @property
     def _errorhandler_connection(self) -> Connection:

@@ -1,4 +1,4 @@
-"""Converters that customise how fetched values are turned into Python objects.
+"""Converters that customise how fetched values become Python objects and how bind parameters are sent.
 
 Pass a subclass of :class:`ArrowConverterContext` as ``converter_class`` to ``connect``.
 """

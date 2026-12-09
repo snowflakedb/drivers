@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from snowflake.connector._internal.arrow_context import ArrowConverterContext
 from snowflake.connector._internal.binding_converters import JsonBindingConverter, ParamStyle
 from snowflake.connector._internal.connection import CURRENT_VERSION_SQL
 from snowflake.connector._internal.errorcode import ER_INVALID_VALUE, ER_INVALID_WIF_SETTINGS
@@ -2123,6 +2124,18 @@ class TestProcessParamsQmarks:
         assert connection._process_params_qmarks(["a"], cursor=MagicMock()) == {
             "1": {"type": "TEXT", "value": "a"},
         }
+
+    def test_converter_class_serializes_params(self, mock_db_api, isolate_application_detection):
+        class DictToJson(ArrowConverterContext):
+            serialized_types = (dict,)
+
+            def serialize(self, value):
+                return json.dumps(value)
+
+        conn = Connection(user="test_user", account="test_account", converter_class=DictToJson)
+        conn.auto_cleanup = False
+
+        assert conn._process_params_qmarks([{"a": 1}]) == {"1": {"type": "TEXT", "value": '{"a": 1}'}}
 
     def test_unsupported_type_raises_programming_error(self, connection):
         with pytest.raises(ProgrammingError):

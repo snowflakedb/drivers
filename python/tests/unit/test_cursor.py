@@ -2347,6 +2347,7 @@ class TestDescribe:
     @pytest.fixture
     def mock_connection(self, mock_core_client):
         conn = MagicMock()
+        conn.config.converter_class = None
         conn.conn_handle = ConnectionHandle(id=1)
         conn.is_closed.return_value = False
         mock_core_client.statement_new.return_value.stmt_handle = StatementHandle(id=1)
@@ -4053,6 +4054,7 @@ class TestDescribeInternal:
     @pytest.fixture
     def mock_connection(self, mock_core_client):
         conn = MagicMock()
+        conn.config.converter_class = None
         conn.conn_handle = ConnectionHandle(id=1)
         conn.is_closed.return_value = False
         mock_core_client.statement_new.return_value.stmt_handle = StatementHandle(id=1)
@@ -4212,6 +4214,7 @@ class TestDescribeAsync:
     @pytest.fixture
     def mock_connection(self):
         conn = MagicMock()
+        conn.config.converter_class = None
         conn.conn_handle = ConnectionHandle(id=1)
         conn.is_closed.return_value = False
         return conn
@@ -4279,6 +4282,7 @@ class TestExecutemanyMultirowInsertRewrite:
     @pytest.fixture
     def mock_connection(self, mock_core_client):
         conn = MagicMock()
+        conn.config.converter_class = None
         conn.conn_handle = ConnectionHandle(id=1)
         conn.is_closed.return_value = False
         conn.paramstyle = ParamStyle.PYFORMAT
