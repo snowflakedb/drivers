@@ -387,10 +387,10 @@ class ValidatePrLinksTests(_GitRepoTestCase):
     def _stack_on_parent_branch(self) -> None:
         self._git("checkout", "-q", "-b", "parent")
         self._write("python/CHANGELOG.md", UPCOMING)
-        self._write("python/changelog/unreleased/parent.md", _bugfix("- Fixed parent. (snowflakedb/drivers#5)"))
+        self._write("python/changelog/unreleased/parent.md", _bugfix(f"- Fixed parent. ({INTERNAL_REPO}#5)"))
         self._git("add", "-A")
         self._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "parent")
-        self._write("python/changelog/unreleased/child.md", _bugfix("- Fixed child. (snowflakedb/drivers#6)"))
+        self._write("python/changelog/unreleased/child.md", _bugfix(f"- Fixed child. ({INTERNAL_REPO}#6)"))
 
     def test_pr_base_limits_link_checks_to_the_stacked_pull_request(self) -> None:
         self._stack_on_parent_branch()
@@ -412,7 +412,7 @@ class ValidatePrLinksTests(_GitRepoTestCase):
 
         self.assertEqual(
             (code, stderr.getvalue()),
-            (1, "python/changelog/unreleased/parent.md:5: cites snowflakedb/drivers#5, but this pull request is #6\n"),
+            (1, f"python/changelog/unreleased/parent.md:5: cites {INTERNAL_REPO}#5, but this pull request is #6\n"),
         )
 
     def test_rejects_a_non_numeric_pr_number(self) -> None:

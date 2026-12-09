@@ -10,6 +10,13 @@ on:
     branches: [ main ]
   merge_group:
     types: [ checks_requested ]
+  # mirror-gate.yml calls this workflow to run the hooks on the tree the
+  # outbound mirror would publish.
+  workflow_call:
+    inputs:
+      mirror_preview:
+        type: boolean
+        default: false
   # Buildkite (ci:buildkite PRs) dispatches this on the PR head branch. The
   # pr_* inputs stand in for the pull_request payload.
   workflow_dispatch:
@@ -85,6 +92,35 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Replace the workspace with the tree the mirror would publish
+        if: inputs.mirror_preview
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch -q --no-tags --depth=2 origin "$GITHUB_SHA"
+          out="${RUNNER_TEMP}/mirror-preview"
+          mkdir -p "${out}"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git config --global "http.https://github.com/${GITHUB_REPOSITORY_OWNER}/.extraHeader" "Authorization: Basic ${auth}"
+          git config --global user.name "Mirror Bot"
+          git config --global user.email "mirror-bot@snowflake.com"
+          docker build -q -t copybara:local -f ci/mirroring/Dockerfile.copybara ci/mirroring
+          docker run --rm -e GITHUB_TOKEN \
+            -v "${GITHUB_WORKSPACE}:/workdir" \
+            -v "${HOME}/.gitconfig:/root/.gitconfig:ro" \
+            -v "${out}:/out" \
+            copybara:local migrate ci/mirroring/copy.bara.sky mirror "$GITHUB_SHA" \
+            --to-folder --folder-dir=/out --last-rev "$(git rev-parse "$GITHUB_SHA^1")"
+          sudo chown -R "$(id -u):$(id -g)" "${out}"
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "${out}/." .
+          git config --global --unset-all "http.https://github.com/${GITHUB_REPOSITORY_OWNER}/.extraHeader"
+          git add -A
+          git commit -q -m "mirror preview"
+          git update-ref refs/remotes/origin/main HEAD
+          echo "BD_BASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Add Rust components (rustfmt, clippy)
         run: |
@@ -207,6 +243,7 @@ jobs:
           echo "BK_MERGE_BASE=$base" >> "$GITHUB_ENV"
 
       - name: Fetch main for the changelog fragment check
+        if: "!inputs.mirror_preview"
         # The changelog hook compares against origin/main. A default checkout
         # is one commit and does not include that ref. A Buildkite dispatch
         # points it at the merge base instead (see above). A merge_group run
@@ -235,7 +272,7 @@ jobs:
         # the tip of main. A pull request's base branch can be gone by the
         # time this runs (Graphite deletes its temporary graphite-base/<PR>
         # branch after a restack), so the event's base commit is the fallback.
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event.inputs.buildkite_job_id != ''
+        if: "!inputs.mirror_preview && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event.inputs.buildkite_job_id != '')"
         env:
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
@@ -297,9 +334,10 @@ jobs:
           ADDED_LINES_BASE: ${{ env.BD_BASE_SHA }}
           CHANGELOG_PR_BASE: ${{ env.BD_BASE_SHA }}
           BK_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
+          MIRROR_PREVIEW: ${{ inputs.mirror_preview }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "push" ] || \
+          if [ "$MIRROR_PREVIEW" = "true" ] || [ "${{ github.event_name }}" = "push" ] || \
              { [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "$BK_JOB_ID" ]; }; then
             pre-commit run --all-files --show-diff-on-failure
             exit 0
