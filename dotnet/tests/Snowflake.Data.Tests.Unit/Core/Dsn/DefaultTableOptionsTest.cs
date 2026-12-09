@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
@@ -36,7 +35,7 @@ public sealed class DefaultTableOptionsTest
                 ["account"] = "myacc",
                 ["user"] = "u",
                 ["password"] = "p",
-                ["APPLICATION"] = ReadProcessName(),
+                ["APPLICATION"] = DriverMetadata.ProcessName,
                 ["VALIDATE_DEFAULT_PARAMETERS"] = "true",
                 ["CLIENT_STORE_TEMPORARY_CREDENTIAL"] = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "true" : "false",
             },
@@ -150,6 +149,12 @@ public sealed class DefaultTableOptionsTest
         Assert.Equal(application, Options($"account=myacc;application={application}")["application"]);
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void EmptyApplicationSendsProcessName()
+    {
+        Assert.Equal(DriverMetadata.ProcessName, Options("account=myacc;application=")["application"]);
+    }
+
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("1app")]
     [InlineData("a")]
@@ -201,12 +206,6 @@ public sealed class DefaultTableOptionsTest
 
         Assert.False(options.ContainsKey("disable_console_login"));
         AssertLogged(ConsoleLoginNotSupportedEventId, warnings);
-    }
-
-    internal static string ReadProcessName()
-    {
-        using var process = Process.GetCurrentProcess();
-        return process.ProcessName;
     }
 
     private Dictionary<string, string> Options(string connectionString)

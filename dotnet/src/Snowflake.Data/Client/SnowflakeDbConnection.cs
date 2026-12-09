@@ -357,19 +357,11 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
     {
         ConnHandle = connHandle,
         DbHandle = dbHandle,
-        WrapperIdentity = BuildWrapperIdentity(),
+        WrapperIdentity = DriverMetadata.WrapperIdentity,
     };
 
     private static string SecretSetterNotSupported([CallerMemberName] string? propertyName = null) =>
         $"Setting {propertyName} is not supported yet; supply it in the connection string.";
-
-    private static WrapperIdentity BuildWrapperIdentity() => new()
-    {
-        DriverName = ".NET",
-        DriverVersion = "7.0.0-rc0",
-        LanguageRuntime = ".NET",
-        LanguageVersion = Environment.Version.ToString(),
-    };
 
     private sealed record ResolvedOptions(MapField<string, ConfigSetting> Options, bool NoConnectionDetails);
 }

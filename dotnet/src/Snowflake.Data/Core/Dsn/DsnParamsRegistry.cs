@@ -1,5 +1,4 @@
 using System.Collections;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using Snowflake.Data.Core.Dsn.Handlers;
@@ -85,7 +84,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         WriteHandlers: [],
         ReadHandlers: [],
         Validators: [ApplicationName.Instance],
-        Default: ReadProcessName());
+        Default: DriverMetadata.ProcessName);
 
     /// <summary>Whether the server checks at login that the database, schema and warehouse exist.</summary>
     /// <remarks>
@@ -535,11 +534,5 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     {
         foreach (var param in _params)
             param.Accept(visitor);
-    }
-
-    private static string ReadProcessName()
-    {
-        using var process = Process.GetCurrentProcess();
-        return process.ProcessName;
     }
 }
