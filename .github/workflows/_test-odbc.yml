@@ -1,8 +1,7 @@
 name: ODBC Driver Tests
 
-# Reusable workflow that builds the UD ODBC driver per-platform and runs
-# the full test matrix (generated from ci/test_matrix/) plus per-cloud
-# parameter cleanup.
+# Reusable workflow that runs the generated UD ODBC test matrix on independent
+# platform paths, followed by per-cloud parameter cleanup.
 
 on:
   workflow_call:
@@ -22,54 +21,65 @@ jobs:
   load-odbc-matrix:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
-      build-matrix: ${{ steps.build.outputs.matrix }}
+      linux-tests: ${{ steps.matrix.outputs.ubuntu }}
+      macos-tests: ${{ steps.matrix.outputs.macos }}
+      windows-tests: ${{ steps.matrix.outputs.windows }}
+      linux-builds: ${{ steps.build.outputs.ubuntu }}
+      windows-builds: ${{ steps.build.outputs.windows }}
     steps:
       - uses: actions/checkout@v7
       - id: matrix
+        shell: bash
         env:
           CI_EVENT: ${{ inputs.ci_event || github.event_name }}
           LABELS: ${{ inputs.ci_labels || join(github.event.pull_request.labels.*.name, ',') }}
         run: |
-          LEVEL_ARG=""
+          LEVEL_ARGS=()
           # workflow_dispatch selects nightly too, so the full matrix can be run by hand.
           if [[ "$CI_EVENT" == "schedule" ]] || \
              [[ "$CI_EVENT" == "workflow_dispatch" ]] || \
              [[ "$CI_EVENT" == "push" && "$GITHUB_REF" == refs/heads/release/* ]]; then
-            LEVEL_ARG="--level nightly"
+            LEVEL_ARGS=(--level nightly)
           fi
-          python ci/test_matrix/generate_matrix.py \
-            --driver odbc --event "$CI_EVENT" --labels "$LABELS" --emit-active $LEVEL_ARG \
-            >> "$GITHUB_OUTPUT"
+          matrix=$(python ci/test_matrix/generate_matrix.py \
+            --driver odbc --event "$CI_EVENT" --labels "$LABELS" --emit-active "${LEVEL_ARGS[@]}" \
+            | sed -n 's/^matrix=//p')
+          jq -e 'length > 0' <<< "$matrix" > /dev/null
+          for os in ubuntu macos windows; do
+            rows=$(jq -c --arg prefix "$os-" 'map(select(.os | startswith($prefix)))' <<< "$matrix")
+            echo "$os=$rows" >> "$GITHUB_OUTPUT"
+          done
       - id: build
+        shell: bash
         env:
           CI_EVENT: ${{ inputs.ci_event || github.event_name }}
           LABELS: ${{ inputs.ci_labels || join(github.event.pull_request.labels.*.name, ',') }}
         run: |
-          LEVEL_ARG=""
+          LEVEL_ARGS=()
           # workflow_dispatch selects nightly too, so the full matrix can be run by hand.
           if [[ "$CI_EVENT" == "schedule" ]] || \
              [[ "$CI_EVENT" == "workflow_dispatch" ]] || \
              [[ "$CI_EVENT" == "push" && "$GITHUB_REF" == refs/heads/release/* ]]; then
-            LEVEL_ARG="--level nightly"
+            LEVEL_ARGS=(--level nightly)
           fi
-          python ci/test_matrix/generate_matrix.py \
-            --driver odbc --event "$CI_EVENT" --labels "$LABELS" --emit-build-matrix $LEVEL_ARG \
-            >> "$GITHUB_OUTPUT"
+          matrix=$(python ci/test_matrix/generate_matrix.py \
+            --driver odbc --event "$CI_EVENT" --labels "$LABELS" --emit-build-matrix "${LEVEL_ARGS[@]}" \
+            | sed -n 's/^matrix=//p')
+          for os in ubuntu windows; do
+            rows=$(jq -c --arg prefix "$os-" 'map(select(.os | startswith($prefix)))' <<< "$matrix")
+            echo "$os=$rows" >> "$GITHUB_OUTPUT"
+          done
 
-  # Build ODBC driver once per platform and share via artifact.
-  # Matrix is generated from ci/test_matrix/mappings/odbc.py via
-  # `--emit-build-matrix`; only platforms whose test rows are active at the
-  # current trigger level appear here.
-  build_odbc_driver:
+  build_odbc_driver_linux:
     needs: load-odbc-matrix
+    if: needs.load-odbc-matrix.outputs.linux-builds != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.load-odbc-matrix.outputs.build-matrix) }}
+        include: ${{ fromJSON(needs.load-odbc-matrix.outputs.linux-builds) }}
     runs-on: ${{ matrix.os }}
     name: build_odbc_driver (${{ matrix.name }})
-    steps:
+    steps: &build_driver_steps
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -88,12 +98,6 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y unixodbc-dev
 
-      - name: Install dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install unixodbc go
-          echo "ODBC_PREFIX=$(brew --prefix unixodbc)" >> $GITHUB_ENV
-
       - name: Install Rust target
         if: matrix.cargo_target
         run: rustup target add ${{ matrix.cargo_target }}
@@ -110,10 +114,6 @@ jobs:
         run: cargo build --locked --package odbc
         env:
           RUSTFLAGS: "-C link-arg=-Wl,--undefined-version"
-
-      - name: Build ODBC driver (macOS)
-        if: runner.os == 'macOS'
-        run: cargo build --locked --package odbc
 
       - name: Build ODBC driver (Windows)
         if: runner.os == 'Windows'
@@ -155,9 +155,20 @@ jobs:
           name: odbc-driver-${{ matrix.name }}
           path: ${{ matrix.cargo_target && format('target/{0}/debug', matrix.cargo_target) || 'target/debug' }}/${{ matrix.driver_lib }}
 
+  build_odbc_driver_windows:
+    needs: load-odbc-matrix
+    if: needs.load-odbc-matrix.outputs.windows-builds != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.load-odbc-matrix.outputs.windows-builds) }}
+    runs-on: ${{ matrix.os }}
+    name: build_odbc_driver (${{ matrix.name }})
+    steps: *build_driver_steps
+
   build_odbc_tests_cpp:
     needs: [load-odbc-matrix]
-    if: ${{ contains(needs.load-odbc-matrix.outputs.build-matrix, 'vcpkg_triplet') }}
+    if: needs.load-odbc-matrix.outputs.windows-builds != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -348,24 +359,18 @@ jobs:
           key-suffix: ${{ matrix.vcpkg_triplet }}
           cache-hit: ${{ steps.vcpkg-cache-cpp.outputs.cache-hit }}
 
-  odbc_tests:
-    needs: [build_odbc_driver, build_odbc_tests_cpp, load-odbc-matrix]
-    # build_odbc_tests_cpp is skipped when no active row is a Windows lane
-    # (e.g. a Linux-only merge-queue matrix). Without this condition the skip
-    # cascades and odbc_tests is skipped too, which odbc-status reads as green.
-    if: >-
-      !cancelled()
-      && needs.build_odbc_driver.result == 'success'
-      && (needs.build_odbc_tests_cpp.result == 'success'
-          || needs.build_odbc_tests_cpp.result == 'skipped')
+  # macOS builds the driver in the test job to avoid a second runner queue.
+  odbc_tests_macos:
+    needs: load-odbc-matrix
+    if: needs.load-odbc-matrix.outputs.macos-tests != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.load-odbc-matrix.outputs.matrix) }}
+        include: ${{ fromJSON(needs.load-odbc-matrix.outputs.macos-tests) }}
     runs-on: ${{ matrix.os }}
-    name: odbc_tests (${{ matrix.name }}, ${{ matrix.cloud_provider }}${{ matrix.result_format && format(', {0}', matrix.result_format) || '' }})
+    name: &test_job_name odbc_tests (${{ matrix.name }}, ${{ matrix.cloud_provider }}${{ matrix.result_format && format(', {0}', matrix.result_format) || '' }})
     timeout-minutes: 60
-    steps:
+    steps: &test_steps
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -373,13 +378,14 @@ jobs:
         uses: ./.github/actions/setup-odbc-build-env
 
       - name: Download pre-built ODBC driver
+        if: runner.os != 'macOS'
         uses: actions/download-artifact@v8
         with:
           name: odbc-driver-${{ matrix.driver_artifact }}
           path: target/debug
 
-      - name: Make driver executable (Unix)
-        if: runner.os != 'Windows'
+      - name: Make downloaded driver executable (Linux)
+        if: runner.os == 'Linux'
         run: chmod +x target/debug/${{ matrix.driver_lib }}
 
       # upload-artifact strips the common ancestor (odbc_tests/cmake-build/) from
@@ -491,8 +497,21 @@ jobs:
           # `libiodbc` is installed unconditionally so the unixODBC and iODBC matrix cells
           # share the same dependency-install step (and therefore the same Homebrew cache key).
           # The chosen DM is selected later by `DRIVER_MANAGER` when invoking `run_tests_unix.sh`.
-          brew install unixodbc libiodbc ccache ninja
+          brew install unixodbc libiodbc ccache ninja go
           echo "ODBC_PREFIX=$(brew --prefix unixodbc)" >> $GITHUB_ENV
+
+      - name: Cache Rust dependencies (macOS)
+        id: rust-cache
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: restore
+          shared-key: odbc
+
+      - name: Build ODBC driver (macOS)
+        if: runner.os == 'macOS'
+        run: cargo build --locked --package odbc
 
       # C++ harness was pre-built by build_odbc_tests_cpp; only cmake (for ctest)
       # and MSVC env setup are needed here.  ccache, vcpkg, and the full build
@@ -649,11 +668,42 @@ jobs:
           kind: brew
           cache-hit: ${{ steps.brew-cache.outputs.cache-hit }}
 
+      - name: Save Rust cache (macOS)
+        if: always() && runner.os == 'macOS'
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: save
+          slim-mode: aggressive
+          shared-key: odbc
+          registry-cache-hit: ${{ steps.rust-cache.outputs.registry-cache-hit }}
+          target-cache-hit: ${{ steps.rust-cache.outputs.target-cache-hit }}
+
+  odbc_tests_linux:
+    needs: [load-odbc-matrix, build_odbc_driver_linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.load-odbc-matrix.outputs.linux-tests) }}
+    runs-on: ${{ matrix.os }}
+    name: *test_job_name
+    timeout-minutes: 60
+    steps: *test_steps
+
+  odbc_tests_windows:
+    needs: [load-odbc-matrix, build_odbc_driver_windows, build_odbc_tests_cpp]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.load-odbc-matrix.outputs.windows-tests) }}
+    runs-on: ${{ matrix.os }}
+    name: *test_job_name
+    timeout-minutes: 60
+    steps: *test_steps
+
   cleanup_odbc:
-    needs: odbc_tests
-    # The parent already gates the entire reusable-workflow call on
-    # detect-changes; whenever this workflow runs at all we want cleanup
-    # to follow odbc_tests regardless of pass/fail/cancel.
+    needs: [odbc_tests_linux, odbc_tests_macos, odbc_tests_windows]
     if: always()
     strategy:
       fail-fast: false

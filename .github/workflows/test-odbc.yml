@@ -321,9 +321,7 @@ jobs:
 
           # Each `needs.<X>.result` for a reusable-workflow call aggregates
           # every job inside the called workflow:
-          #   needs.odbc_tests          → _test-odbc.yml
-          #                               (load-odbc-matrix, build_odbc_driver,
-          #                                odbc_tests, cleanup_odbc)
+          #   needs.odbc_tests          → _test-odbc.yml (platform tests and cleanup)
           #   needs.odbc_tests_reference → _test-odbc-reference.yml
           # — any internal failure surfaces here. This must run before the
           # "tests skipped" check below: a failure in an upstream job can cause
