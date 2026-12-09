@@ -17,6 +17,7 @@ use std::time::Duration;
 use backend_downloader::ChunkTransport;
 
 use crate::apis::database_driver_v1::Setting;
+use crate::config::param_store::ParamStore;
 use crate::config::retry::RetryPolicy;
 use crate::config::settings::Settings;
 use crate::http::retry::{HttpContext, HttpError, execute_with_retry, next_delay_ms};
@@ -67,7 +68,7 @@ impl Default for PrefetchConfig {
             prefetch_threads: DEFAULT_PREFETCH_THREADS,
             memory_limit_mb: DEFAULT_MEMORY_LIMIT_MB,
             chunk_read_timeout: None,
-            chunk_retry_policy: RetryPolicy::default(),
+            chunk_retry_policy: RetryPolicy::chunk_download(&ParamStore::new()),
         }
     }
 }
@@ -88,7 +89,7 @@ impl PrefetchConfig {
             prefetch_threads,
             memory_limit_mb,
             chunk_read_timeout: None,
-            chunk_retry_policy: RetryPolicy::default(),
+            chunk_retry_policy: RetryPolicy::chunk_download(&ParamStore::new()),
         }
     }
 }
@@ -543,7 +544,7 @@ pub struct InitialChunkData {
 /// stall is retried the same way; without one there is no inactivity timer.
 /// Each of those attempts also runs `execute_with_retry` with the same policy,
 /// so a mix of status or header failures and body failures can issue up to
-/// `max_attempts` squared GETs. [`get_chunk_data`] uses [`RetryPolicy::default`];
+/// `max_attempts` squared GETs. [`get_chunk_data`] uses [`RetryPolicy::chunk_download`];
 /// the prefetch pipeline calls [`get_chunk_data_with_policy`] with
 /// [`RetryPolicy::chunk_download`].
 pub async fn get_chunk_data(
@@ -551,7 +552,8 @@ pub async fn get_chunk_data(
     chunk: ChunkDownloadData,
     read_timeout: Option<Duration>,
 ) -> Result<Vec<u8>, ChunkError> {
-    get_chunk_data_with_policy(client, chunk, read_timeout, &RetryPolicy::default()).await
+    let policy = RetryPolicy::chunk_download(&ParamStore::new());
+    get_chunk_data_with_policy(client, chunk, read_timeout, &policy).await
 }
 
 pub(super) async fn get_chunk_data_with_policy(
@@ -600,8 +602,8 @@ pub(super) async fn get_chunk_data_with_policy(
                     %error,
                     "Retrying chunk download"
                 );
-                sleep_ms = next_delay_ms(sleep_ms, &policy.backoff);
-                tokio::time::sleep(Duration::from_millis(sleep_ms as u64)).await;
+                let delay_ms = next_delay_ms(&mut sleep_ms, &policy.backoff);
+                tokio::time::sleep(Duration::from_millis(delay_ms as u64)).await;
                 attempt += 1;
             }
             Err(ChunkAttemptError::Retryable(error) | ChunkAttemptError::Fatal(error)) => {
@@ -645,12 +647,12 @@ where
                         read_timeout: timeout,
                     }
                     .build(),
-                    HttpError::DeadlineExceeded { .. } | HttpError::RetryAfterExceeded { .. } => {
-                        UnsuccessfulHttpStatusCodeSnafu {
-                            status: reqwest::StatusCode::REQUEST_TIMEOUT,
-                        }
-                        .build()
+                    HttpError::DeadlineExceeded { .. }
+                    | HttpError::TransportDeadlineExceeded { .. }
+                    | HttpError::RetryAfterExceeded { .. } => UnsuccessfulHttpStatusCodeSnafu {
+                        status: reqwest::StatusCode::REQUEST_TIMEOUT,
                     }
+                    .build(),
                     HttpError::MaxAttempts { last_status, .. } => UnsuccessfulHttpStatusCodeSnafu {
                         status: last_status,
                     }
@@ -811,6 +813,7 @@ fn inflate_gzip(data: &[u8], reservation: usize, max_bytes: usize) -> Result<Vec
 
 #[cfg(test)]
 mod tests {
+    use crate::config::retry::{BackoffConfig, Jitter, RetryDeadlinePolicy};
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -884,6 +887,25 @@ mod tests {
         let config = PrefetchConfig::from_session_params(&HashMap::new());
         assert_eq!(config.prefetch_threads, DEFAULT_PREFETCH_THREADS);
         assert_eq!(config.memory_limit_mb, DEFAULT_MEMORY_LIMIT_MB);
+    }
+
+    #[test]
+    fn connectionless_prefetch_keeps_the_transfer_retry_policy() {
+        for config in [
+            PrefetchConfig::default(),
+            PrefetchConfig::from_session_params(&HashMap::new()),
+        ] {
+            let policy = config.chunk_retry_policy;
+            assert_eq!(policy.max_attempts, 6);
+            assert_eq!(policy.max_elapsed, None);
+            assert_eq!(
+                policy.deadline_policy,
+                RetryDeadlinePolicy::CompleteWithinBudget
+            );
+            assert_eq!(policy.backoff.base, Duration::from_millis(250));
+            assert_eq!(policy.backoff.cap, Duration::from_secs(16));
+            assert!(matches!(policy.backoff.jitter, Jitter::Decorrelated));
+        }
     }
 
     #[test]
@@ -1450,11 +1472,12 @@ mod tests {
     fn fixed_backoff_policy(delay: Duration) -> RetryPolicy {
         RetryPolicy {
             max_attempts: TEST_MAX_ATTEMPTS,
-            backoff: crate::config::retry::BackoffConfig {
+            max_elapsed: None,
+            backoff: BackoffConfig {
                 base: delay,
                 factor: 1.0,
                 cap: delay,
-                jitter: crate::config::retry::Jitter::None,
+                jitter: Jitter::None,
             },
             ..RetryPolicy::default()
         }

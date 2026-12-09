@@ -1,14 +1,26 @@
 use super::logout::LogoutConfig;
 use super::param_registry::{
-    DEFAULT_ABORT_REQUEST_TIMEOUT_SECS, DEFAULT_CLEANUP_WAIT_SECS, DEFAULT_CONNECT_TIMEOUT_SECS,
-    DEFAULT_LOGIN_TIMEOUT_SECS, DEFAULT_PUT_GET_MAX_ATTEMPTS, DEFAULT_QUERY_TIMEOUT_SECS,
+    DEFAULT_ABORT_REQUEST_TIMEOUT_SECS, DEFAULT_CHUNK_DOWNLOAD_MAX_ATTEMPTS,
+    DEFAULT_CLEANUP_WAIT_SECS, DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_LOGIN_TIMEOUT_SECS,
+    DEFAULT_PUT_GET_MAX_ATTEMPTS, DEFAULT_QUERY_RESPONSE_TIMEOUT_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
     DEFAULT_RETRY_BACKOFF_BASE_MS, DEFAULT_RETRY_BACKOFF_CAP_MS, DEFAULT_RETRY_BACKOFF_FACTOR,
-    DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_TIMEOUT_SECS, param_names,
+    DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_TIMEOUT_SECS, DEFAULT_RETRY_WINDOW_SECS, param_names,
 };
 use super::param_store::ParamStore;
+use super::settings::Settings;
 use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::time::Duration;
+
+/// Whether a retry deadline limits request starts or request completion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RetryDeadlinePolicy {
+    /// Each admitted attempt keeps its per-request timeout.
+    StartAttemptsWithinWindow,
+    /// Attempts must finish within the budget; a backoff that cannot fit fails immediately.
+    #[default]
+    CompleteWithinBudget,
+}
 
 /// Global retry policy used by the driver. Keep it minimal at the HTTP layer;
 /// layers above (Snowflake query logic, etc.) can compose their own semantics.
@@ -20,20 +32,22 @@ pub struct RetryPolicy {
     pub http: HttpPolicy,
     /// Maximum number of attempts for a request.
     pub max_attempts: u32,
+    /// Whether the HTTP retry loop enforces `max_attempts`.
+    pub limit_attempts: bool,
     /// Configuration for exponential backoff between attempts.
     pub backoff: BackoffConfig,
-    /// Optional total-duration budget enforced within the retry loop itself.
+    /// Cadence between successful query status polls that report work in progress.
+    pub poll_backoff: BackoffConfig,
+    /// Optional retry duration, interpreted according to `deadline_policy`.
     ///
     /// When `None`, the retry loop retries up to `max_attempts` with no
     /// internal deadline — the caller is expected to enforce a wall-clock
-    /// budget via `tokio::time::timeout` (operation-level timeout). This is the
-    /// `login`/`query` path, whose budgets span multiple HTTP requests.
+    /// budget via `tokio::time::timeout` (operation-level timeout).
     ///
-    /// When `Some`, the retry loop checks the budget at the top of each
-    /// iteration and applies `min(per_request_timeout, remaining_budget)` as
-    /// the per-attempt timeout. Used by general HTTP ops (`request_timeout` via
-    /// [`http`](Self::http)), logout (`logout_total_timeout`), and PUT/GET cloud
-    /// transfer (self-contained 600s budget).
+    /// General HTTP, logout, and PUT/GET requests clamp each attempt to the
+    /// remaining completion budget. Login and query retry windows limit starts;
+    /// an accepted request keeps its per-request timeout after the window closes.
+    /// An `operation_deadline` can impose an earlier hard completion budget.
     ///
     /// `Some(Duration::ZERO)` means the budget is already exhausted on the first
     /// iteration, so the loop returns `DeadlineExceeded` immediately without
@@ -41,13 +55,19 @@ pub struct RetryPolicy {
     /// timeout of `0` is interpreted as "no timeout" (`None`) when read from the
     /// [`ParamStore`], so `Some(0)` can only arise from a hand-built policy.
     pub max_elapsed: Option<Duration>,
-    /// Optional per-request socket timeout. If Some, each HTTP request gets
-    /// this timeout (clamped to remaining budget when `max_elapsed` is also
-    /// set). If None and `max_elapsed` is also None, no per-attempt timeout
-    /// is applied — the outer operation timeout is the only guard.
+    /// Controls whether `max_elapsed` bounds attempt starts or completion.
+    pub deadline_policy: RetryDeadlinePolicy,
+    /// Absolute outer operation deadline, shared across authentication requests.
+    pub operation_deadline: Option<tokio::time::Instant>,
+    /// Optional timeout for each HTTP attempt. Retry-start windows do not
+    /// shorten it; completion budgets and winning hard operation deadlines do.
+    /// If None and no completion budget applies, the outer operation timeout
+    /// is the only guard.
     /// Note: `cloud_http` enforces a `REQUEST_TIMEOUT_SECS` fallback in the
     /// `(None, None)` case regardless.
     pub per_request_timeout: Option<Duration>,
+    /// Deadline for response headers on query submission and result polls.
+    pub query_response_timeout: Option<Duration>,
     /// Additional HTTP status codes to treat as retryable beyond the built-in set
     /// (408, 429, 307, 308, and 5xx). Cloud-specific policies extend this set
     /// rather than replacing it.
@@ -67,6 +87,7 @@ pub enum Jitter {
     None,
     Full,
     Decorrelated,
+    Symmetric,
 }
 
 impl FromStr for Jitter {
@@ -79,6 +100,7 @@ impl FromStr for Jitter {
             "none" => Ok(Jitter::None),
             "full" => Ok(Jitter::Full),
             "decorrelated" => Ok(Jitter::Decorrelated),
+            "symmetric" => Ok(Jitter::Symmetric),
             _ => Err(()),
         }
     }
@@ -102,25 +124,43 @@ impl Default for RetryPolicy {
                 retry_idempotent_writes: true,
                 retry_post_patch: false,
             },
-            max_attempts: 6,
+            max_attempts: DEFAULT_RETRY_MAX_ATTEMPTS,
+            limit_attempts: true,
             backoff: default_backoff(),
+            poll_backoff: BackoffConfig {
+                jitter: Jitter::None,
+                ..transfer_backoff()
+            },
             max_elapsed: None,
+            deadline_policy: RetryDeadlinePolicy::CompleteWithinBudget,
+            operation_deadline: None,
             per_request_timeout: None,
+            query_response_timeout: None,
             extra_retryable_statuses: BTreeSet::new(),
         }
     }
 }
 
-/// The common exponential-backoff curve shared by every retry pipeline.
+/// The default exponential-backoff curve for ordinary HTTP requests.
 ///
-/// Values come from the `DEFAULT_RETRY_BACKOFF_*` constants, which are also
-/// the registered defaults for the `retry_backoff_*` connection parameters, so
-/// there is a single source of truth for the shape.
+/// Values come from the `DEFAULT_RETRY_BACKOFF_*` constants. Connection
+/// parameters can override the curve for HTTP and transfers.
 fn default_backoff() -> BackoffConfig {
     BackoffConfig {
         base: Duration::from_millis(DEFAULT_RETRY_BACKOFF_BASE_MS),
         factor: DEFAULT_RETRY_BACKOFF_FACTOR,
         cap: Duration::from_millis(DEFAULT_RETRY_BACKOFF_CAP_MS),
+        jitter: Jitter::Symmetric,
+    }
+}
+
+const LEGACY_BACKOFF_BASE: Duration = Duration::from_millis(250);
+
+fn transfer_backoff() -> BackoffConfig {
+    BackoffConfig {
+        base: LEGACY_BACKOFF_BASE,
+        factor: DEFAULT_RETRY_BACKOFF_FACTOR,
+        cap: Duration::from_secs(16),
         jitter: Jitter::Decorrelated,
     }
 }
@@ -135,84 +175,139 @@ fn default_backoff() -> BackoffConfig {
 /// sleep.
 const MAX_BACKOFF_MS: i64 = 300_000;
 
-/// Build the backoff curve from connection parameters, falling back to
-/// [`default_backoff`] for any field that is absent or out of range.
-///
-/// The four `retry_backoff_*` parameters form a single shared set: whatever is
-/// configured applies to both the HTTP and PUT/GET pipelines.
-fn backoff_from_params(params: &ParamStore) -> BackoffConfig {
-    let defaults = default_backoff();
+fn read_backoff_duration(
+    params: &ParamStore,
+    key: super::param_registry::ParamKey,
+) -> Option<Duration> {
+    params
+        .get_int(key)
+        .filter(|v| (0..=MAX_BACKOFF_MS).contains(v))
+        .map(|v| Duration::from_millis(v as u64))
+}
+
+fn backoff_curve_from_params(params: &ParamStore, defaults: BackoffConfig) -> BackoffConfig {
     BackoffConfig {
-        base: params
-            .get_int(param_names::RETRY_BACKOFF_BASE_MS)
-            .filter(|v| (0..=MAX_BACKOFF_MS).contains(v))
-            .map(|v| Duration::from_millis(v as u64))
+        base: read_backoff_duration(params, param_names::RETRY_BACKOFF_BASE_MS)
             .unwrap_or(defaults.base),
         factor: params
             .get_double(param_names::RETRY_BACKOFF_FACTOR)
             .filter(|v| *v > 0.0)
             .unwrap_or(defaults.factor),
-        cap: params
-            .get_int(param_names::RETRY_BACKOFF_CAP_MS)
-            .filter(|v| (0..=MAX_BACKOFF_MS).contains(v))
-            .map(|v| Duration::from_millis(v as u64))
+        cap: read_backoff_duration(params, param_names::RETRY_BACKOFF_CAP_MS)
             .unwrap_or(defaults.cap),
-        jitter: params
-            .get_string(param_names::RETRY_BACKOFF_JITTER)
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(defaults.jitter),
+        ..defaults
+    }
+}
+
+/// Build the backoff curve from connection parameters, falling back to the
+/// supplied defaults for any field that is absent or out of range.
+///
+/// The four `retry_backoff_*` parameters form a single shared set: whatever is
+/// configured applies to both the HTTP and PUT/GET pipelines.
+fn backoff_from_params(params: &ParamStore, defaults: BackoffConfig) -> BackoffConfig {
+    let mut backoff = backoff_curve_from_params(params, defaults);
+    backoff.jitter = params
+        .get_string(param_names::RETRY_BACKOFF_JITTER)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(backoff.jitter);
+    if matches!(backoff.jitter, Jitter::Decorrelated) && backoff.base >= backoff.cap {
+        if read_backoff_duration(params, param_names::RETRY_BACKOFF_BASE_MS).is_some() {
+            tracing::warn!(
+                base_ms = backoff.base.as_millis(),
+                cap_ms = backoff.cap.as_millis(),
+                "decorrelated retry backoff base reaches or exceeds the cap; jittered delays use the cap"
+            );
+        } else if backoff.base > backoff.cap {
+            // Preserve the 5.x curve for configurations that only set a small cap.
+            backoff.base = LEGACY_BACKOFF_BASE;
+        }
+    }
+    backoff
+}
+
+fn retry_window(params: &ParamStore) -> Option<Duration> {
+    match params.get_int(param_names::RETRY_WINDOW) {
+        None => Some(
+            read_optional_duration_secs(params, param_names::REQUEST_TIMEOUT)
+                .unwrap_or_default()
+                .max(Duration::from_secs(DEFAULT_RETRY_WINDOW_SECS)),
+        ),
+        Some(_) => read_optional_duration_secs(params, param_names::RETRY_WINDOW),
     }
 }
 
 impl RetryPolicy {
     /// Shared builder for the operation-level HTTP policies.
     ///
-    /// Reads the common retry knobs — `retry_max_attempts`, the `retry_backoff_*`
-    /// curve, `retry_extra_status_codes`, and `retry_timeout` (as
-    /// `per_request_timeout`) — and applies the caller-supplied `max_elapsed`.
-    /// The public constructors ([`http`](Self::http), [`login`](Self::login),
-    /// [`query`](Self::query), [`logout`](Self::logout),
-    /// [`chunk_download`](Self::chunk_download)) share those knobs. They differ
-    /// in `max_elapsed`; [`chunk_download`](Self::chunk_download) also clears
-    /// `per_request_timeout`.
-    fn operation(params: &ParamStore, max_elapsed: Option<Duration>) -> Self {
-        let max_attempts = params
-            .get_int(param_names::RETRY_MAX_ATTEMPTS)
-            .filter(|v| *v > 0 && *v <= u32::MAX as i64)
-            .map(|v| v as u32)
-            .unwrap_or(DEFAULT_RETRY_MAX_ATTEMPTS);
+    /// Reads the attempt limit, backoff curve, extra retryable statuses, and
+    /// per-request timeout and applies the caller-supplied budget.
+    fn operation(
+        params: &ParamStore,
+        max_elapsed: Option<Duration>,
+        backoff_defaults: BackoffConfig,
+    ) -> Self {
+        let default_attempts = max_elapsed.map_or(DEFAULT_RETRY_MAX_ATTEMPTS, |budget| {
+            budget
+                .as_secs()
+                .div_ceil(DEFAULT_RETRY_WINDOW_SECS)
+                .max(1)
+                .saturating_mul(DEFAULT_RETRY_MAX_ATTEMPTS as u64)
+                .min(u32::MAX as u64) as u32
+        });
+        let max_attempts =
+            read_max_attempts(params, param_names::RETRY_MAX_ATTEMPTS, default_attempts);
 
+        let retry_timeout = params.get_int(param_names::RETRY_TIMEOUT);
+        let defaults = Self::default();
         Self {
             max_attempts,
-            backoff: backoff_from_params(params),
+            backoff: backoff_from_params(params, backoff_defaults),
+            poll_backoff: backoff_curve_from_params(params, defaults.poll_backoff),
             max_elapsed,
-            per_request_timeout: match params.get_int(param_names::RETRY_TIMEOUT) {
+            per_request_timeout: match retry_timeout {
                 None => Some(Duration::from_secs(DEFAULT_RETRY_TIMEOUT_SECS)),
                 Some(_) => read_optional_duration_secs(params, param_names::RETRY_TIMEOUT),
             },
+            query_response_timeout: retry_timeout
+                .is_none()
+                .then_some(Duration::from_secs(DEFAULT_QUERY_RESPONSE_TIMEOUT_SECS)),
             extra_retryable_statuses: parse_extra_statuses(params),
-            ..Self::default()
+            ..defaults
         }
     }
 
-    /// Retry policy for general HTTP operations — token refresh, `SHOW`,
-    /// query-status polling, and other non-login, non-query REST calls.
+    /// Retry policy for general HTTP operations such as token refresh.
     /// Result-chunk downloads use [`chunk_download`](Self::chunk_download).
     ///
-    /// `max_elapsed` is set to `request_timeout` (0/absent ⇒ `None`), giving the
-    /// retry loop a self-contained wall-clock budget per request. Login and query
-    /// deliberately use their own constructors so they do NOT inherit this budget
-    /// (their operation-level budgets span multiple HTTP requests and are enforced
-    /// by outer `tokio::time::timeout` wraps instead).
+    /// The retry budget defaults to 300 seconds, extended by a longer
+    /// `request_timeout` unless `retry_window` is explicitly set. A
+    /// positive `request_timeout` also caps the complete request, including
+    /// attempts and backoff; zero disables that cap, not the retry budget.
+    /// This policy fails immediately when the next backoff cannot fit.
+    /// Login and query use separate windows for starting attempts and retain
+    /// their normal per-attempt timeouts, subject to outer operation deadlines.
     ///
-    /// Reads `retry_max_attempts`, `retry_backoff_*`, `retry_extra_status_codes`,
-    /// `retry_timeout` (as `per_request_timeout`), and `request_timeout` (as
-    /// `max_elapsed`) from the [`ParamStore`].
+    /// Reads `retry_window`, `retry_max_attempts`, `retry_backoff_*`,
+    /// `retry_extra_status_codes`, `retry_timeout`, and `request_timeout`.
     pub fn http(params: &ParamStore) -> Self {
-        Self::operation(
-            params,
-            read_optional_duration_secs(params, param_names::REQUEST_TIMEOUT),
-        )
+        let request_budget = read_optional_duration_secs(params, param_names::REQUEST_TIMEOUT);
+        let max_elapsed = match (request_budget, retry_window(params)) {
+            (Some(request), Some(retry)) => Some(request.min(retry)),
+            (request, retry) => request.or(retry),
+        };
+        Self::operation(params, max_elapsed, default_backoff())
+    }
+
+    /// CRL downloads keep their independent six-attempt transfer curve and
+    /// client HTTP timeout; ordinary Snowflake retry settings do not apply.
+    pub(crate) fn crl_download(http_timeout: Duration) -> Self {
+        Self {
+            max_attempts: 6,
+            backoff: transfer_backoff(),
+            max_elapsed: None,
+            per_request_timeout: Some(http_timeout),
+            ..Self::default()
+        }
     }
 
     /// Retry policy for result-chunk HTTP downloads.
@@ -224,30 +319,51 @@ impl RetryPolicy {
     /// bounded separately by [`TimeoutConfig::chunk_read_timeout`].
     pub fn chunk_download(params: &ParamStore) -> Self {
         Self {
+            max_attempts: read_max_attempts(
+                params,
+                param_names::RETRY_MAX_ATTEMPTS,
+                DEFAULT_CHUNK_DOWNLOAD_MAX_ATTEMPTS,
+            ),
+            max_elapsed: None,
+            backoff: backoff_from_params(params, transfer_backoff()),
             per_request_timeout: None,
-            ..Self::operation(params, None)
+            extra_retryable_statuses: parse_extra_statuses(params),
+            ..Self::default()
         }
     }
 
     /// Retry policy for the login operation.
     ///
-    /// `max_elapsed` is `None`: login is bounded by an outer
-    /// `tokio::time::timeout(login_timeout)` that spans the whole login flow
-    /// (which may issue several HTTP requests). A per-request `max_elapsed`
-    /// cannot express that, and would also wrongly inherit `request_timeout`.
+    /// Each request uses `retry_window`; an outer
+    /// `tokio::time::timeout(login_timeout)` spans the whole login flow,
+    /// which may issue several HTTP requests. A longer `request_timeout` extends
+    /// the retry window when `retry_window` is unset.
     /// Same knobs as [`http`](Self::http) otherwise.
     pub fn login(params: &ParamStore) -> Self {
-        Self::operation(params, None)
+        Self {
+            deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
+            ..Self::operation(params, retry_window(params), default_backoff())
+        }
     }
 
-    /// Retry policy for query execution.
+    /// Retry policy for query submission and standalone result requests.
     ///
-    /// `max_elapsed` is `None` for the same reason as [`login`](Self::login): the
-    /// query poll loop is bounded by an outer `tokio::time::timeout`
-    /// spanning submit + status polls + token refreshes. Same knobs as
-    /// [`http`](Self::http) otherwise.
+    /// A longer `request_timeout` extends the window when
+    /// `retry_window` is unset. Accepted statements with a deadline or
+    /// cancellation handle use [`Self::for_accepted_query_poll`].
     pub fn query(params: &ParamStore) -> Self {
-        Self::operation(params, None)
+        Self {
+            deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
+            ..Self::operation(params, retry_window(params), default_backoff())
+        }
+    }
+
+    pub(crate) fn for_accepted_query_poll(&self) -> Self {
+        Self {
+            limit_attempts: false,
+            max_elapsed: None,
+            ..self.clone()
+        }
     }
 
     /// Retry policy for the logout operation.
@@ -256,7 +372,11 @@ impl RetryPolicy {
     /// [`LogoutConfig`] values: `logout_total_timeout` as `max_elapsed`, its own
     /// per-request timeout, and (optionally) attempt count.
     pub fn logout(params: &ParamStore, config: &LogoutConfig) -> Self {
-        let mut policy = Self::operation(params, Some(config.logout_total_timeout));
+        let mut policy = Self::operation(
+            params,
+            Some(config.logout_total_timeout),
+            transfer_backoff(),
+        );
         if let Some(max_attempts) = config.max_attempts {
             policy.max_attempts = max_attempts;
         }
@@ -276,20 +396,32 @@ impl RetryPolicy {
     /// retryable statuses on top of the user-configured ones, per-request
     /// timeout).
     pub fn put_get(params: &ParamStore) -> Self {
-        let max_attempts = params
-            .get_int(param_names::PUT_GET_MAX_ATTEMPTS)
-            .filter(|v| *v > 0 && *v <= u32::MAX as i64)
-            .map(|v| v as u32)
-            .unwrap_or(DEFAULT_PUT_GET_MAX_ATTEMPTS);
+        let max_attempts = read_max_attempts(
+            params,
+            param_names::PUT_GET_MAX_ATTEMPTS,
+            DEFAULT_PUT_GET_MAX_ATTEMPTS,
+        );
 
         Self {
             max_attempts,
-            backoff: backoff_from_params(params),
+            backoff: backoff_from_params(params, transfer_backoff()),
             max_elapsed: Some(Duration::from_secs(600)),
             extra_retryable_statuses: parse_extra_statuses(params),
             ..Self::default()
         }
     }
+}
+
+pub(super) fn read_max_attempts(
+    settings: &dyn Settings,
+    key: super::param_registry::ParamKey,
+    fallback: u32,
+) -> u32 {
+    settings
+        .get_u64(key.as_str())
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(fallback)
 }
 
 /// Parses `retry_extra_status_codes` (comma-separated) into a set of extra
@@ -421,9 +553,8 @@ impl TimeoutConfig {
     ///
     /// Each field interprets a configured `0` as "no timeout" (`None`) via
     /// [`read_optional_duration_secs`]. An absent `connect_timeout` defaults to
-    /// 60 seconds. Note that `request_timeout` is not here — it is a retry-loop
-    /// budget consumed as [`RetryPolicy::http`]'s `max_elapsed`, not an outer-wrap
-    /// operation timeout.
+    /// 60 seconds. `request_timeout` is read separately by HTTP policies and
+    /// callers that enforce an outer request budget for query submissions.
     ///
     /// `chunk_read_timeout` comes from `chunk_download_read_timeout`. When that
     /// is unset and the wrapper has a default, an explicit `retry_timeout` wins
@@ -494,6 +625,79 @@ mod tests {
     }
 
     #[test]
+    fn operation_defaults_allow_the_retry_budget_to_expire_before_the_attempt_limit() {
+        let store = ParamStore::with_registry_defaults();
+        let policy = RetryPolicy::query(&store);
+        assert_eq!(policy.max_attempts, 16);
+        assert_eq!(policy.max_elapsed, Some(Duration::from_secs(300)));
+        assert_eq!(policy.backoff.base, Duration::from_secs(1));
+        assert!(matches!(policy.backoff.jitter, Jitter::Symmetric));
+        assert_eq!(RetryPolicy::chunk_download(&store).max_attempts, 6);
+        assert_eq!(RetryPolicy::chunk_download(&store).max_elapsed, None);
+        assert_eq!(RetryPolicy::put_get(&store).max_attempts, 6);
+        assert_eq!(
+            RetryPolicy::put_get(&store).max_elapsed,
+            Some(Duration::from_secs(600))
+        );
+    }
+
+    #[test]
+    fn accepted_query_poll_keeps_configured_retry_backoff_and_polling_cadence() {
+        let store = params(&[
+            (
+                param_names::RETRY_BACKOFF_BASE_MS.as_str(),
+                Setting::Int(50),
+            ),
+            (
+                param_names::RETRY_BACKOFF_CAP_MS.as_str(),
+                Setting::Int(100),
+            ),
+            (
+                param_names::RETRY_BACKOFF_FACTOR.as_str(),
+                Setting::Double(3.0),
+            ),
+            (
+                param_names::RETRY_BACKOFF_JITTER.as_str(),
+                Setting::String("decorrelated".to_owned()),
+            ),
+        ]);
+        let policy = RetryPolicy::query(&store).for_accepted_query_poll();
+        assert!(!policy.limit_attempts);
+        assert_eq!(policy.max_elapsed, None);
+        assert_eq!(policy.backoff.base, Duration::from_millis(50));
+        assert_eq!(policy.backoff.factor, 3.0);
+        assert_eq!(policy.backoff.cap, Duration::from_millis(100));
+        assert!(matches!(policy.backoff.jitter, Jitter::Decorrelated));
+        assert_eq!(policy.poll_backoff.base, Duration::from_millis(50));
+        assert_eq!(policy.poll_backoff.factor, 3.0);
+        assert_eq!(policy.poll_backoff.cap, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn retry_budget_and_attempt_limit_honor_explicit_overrides() {
+        let store = params(&[
+            (param_names::RETRY_WINDOW.as_str(), Setting::Int(600)),
+            (param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(1)),
+            (param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(90)),
+        ]);
+        let policy = RetryPolicy::query(&store);
+        assert_eq!(policy.max_elapsed, Some(Duration::from_secs(600)));
+        assert_eq!(policy.max_attempts, 1);
+        assert_eq!(
+            RetryPolicy::login(&store).max_elapsed,
+            Some(Duration::from_secs(600))
+        );
+        assert_eq!(
+            RetryPolicy::http(&store).max_elapsed,
+            Some(Duration::from_secs(90))
+        );
+        assert_eq!(RetryPolicy::chunk_download(&store).max_attempts, 1);
+
+        let unlimited = params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
+        assert_eq!(RetryPolicy::query(&unlimited).max_elapsed, None);
+    }
+
+    #[test]
     fn cleanup_wait_is_five_seconds_unless_set() {
         let five_seconds = CleanupWait::Bounded(Duration::from_secs(5));
         assert_eq!(read_cleanup_wait(&ParamStore::new()), five_seconds);
@@ -546,24 +750,27 @@ mod tests {
     fn backoff_from_params_applies_valid_values_and_ignores_invalid() {
         // Valid values are applied; an uppercase jitter name exercises the
         // case-insensitive parse.
-        let good = backoff_from_params(&params(&[
-            (
-                param_names::RETRY_BACKOFF_BASE_MS.as_str(),
-                Setting::Int(100),
-            ),
-            (
-                param_names::RETRY_BACKOFF_CAP_MS.as_str(),
-                Setting::Int(5000),
-            ),
-            (
-                param_names::RETRY_BACKOFF_FACTOR.as_str(),
-                Setting::Double(1.5),
-            ),
-            (
-                param_names::RETRY_BACKOFF_JITTER.as_str(),
-                Setting::String("FULL".to_string()),
-            ),
-        ]));
+        let good = backoff_from_params(
+            &params(&[
+                (
+                    param_names::RETRY_BACKOFF_BASE_MS.as_str(),
+                    Setting::Int(100),
+                ),
+                (
+                    param_names::RETRY_BACKOFF_CAP_MS.as_str(),
+                    Setting::Int(5000),
+                ),
+                (
+                    param_names::RETRY_BACKOFF_FACTOR.as_str(),
+                    Setting::Double(1.5),
+                ),
+                (
+                    param_names::RETRY_BACKOFF_JITTER.as_str(),
+                    Setting::String("FULL".to_string()),
+                ),
+            ]),
+            default_backoff(),
+        );
         assert_eq!(good.base, Duration::from_millis(100));
         assert_eq!(good.cap, Duration::from_millis(5000));
         assert_eq!(good.factor, 1.5);
@@ -572,48 +779,56 @@ mod tests {
         // Negative duration, non-positive factor, unknown jitter, and a value
         // past MAX_BACKOFF_MS each fall back to the common default; the bound
         // itself is accepted.
-        let bad = backoff_from_params(&params(&[
-            (
-                param_names::RETRY_BACKOFF_BASE_MS.as_str(),
-                Setting::Int(-1),
-            ),
-            (
-                param_names::RETRY_BACKOFF_CAP_MS.as_str(),
-                Setting::Int(MAX_BACKOFF_MS + 1),
-            ),
-            (
-                param_names::RETRY_BACKOFF_FACTOR.as_str(),
-                Setting::Double(0.0),
-            ),
-            (
-                param_names::RETRY_BACKOFF_JITTER.as_str(),
-                Setting::String("nonsense".to_string()),
-            ),
-        ]));
-        assert_eq!(bad.base, Duration::from_millis(250));
-        assert_eq!(bad.cap, Duration::from_secs(16));
+        let bad = backoff_from_params(
+            &params(&[
+                (
+                    param_names::RETRY_BACKOFF_BASE_MS.as_str(),
+                    Setting::Int(-1),
+                ),
+                (
+                    param_names::RETRY_BACKOFF_CAP_MS.as_str(),
+                    Setting::Int(MAX_BACKOFF_MS + 1),
+                ),
+                (
+                    param_names::RETRY_BACKOFF_FACTOR.as_str(),
+                    Setting::Double(0.0),
+                ),
+                (
+                    param_names::RETRY_BACKOFF_JITTER.as_str(),
+                    Setting::String("nonsense".to_string()),
+                ),
+            ]),
+            default_backoff(),
+        );
+        assert_eq!(bad.base, Duration::from_secs(1));
+        assert_eq!(bad.cap, Duration::from_secs(60));
         assert_eq!(bad.factor, 2.0);
-        assert!(matches!(bad.jitter, Jitter::Decorrelated));
+        assert!(matches!(bad.jitter, Jitter::Symmetric));
 
-        let at_bound = backoff_from_params(&params(&[(
-            param_names::RETRY_BACKOFF_CAP_MS.as_str(),
-            Setting::Int(MAX_BACKOFF_MS),
-        )]));
+        let at_bound = backoff_from_params(
+            &params(&[(
+                param_names::RETRY_BACKOFF_CAP_MS.as_str(),
+                Setting::Int(MAX_BACKOFF_MS),
+            )]),
+            default_backoff(),
+        );
         assert_eq!(at_bound.cap, Duration::from_millis(MAX_BACKOFF_MS as u64));
     }
 
     #[test]
-    fn http_and_put_get_derive_from_the_common_backoff() {
-        let http = RetryPolicy::http(&ParamStore::new());
-        let put_get = RetryPolicy::put_get(&ParamStore::new());
-        for b in [&http.backoff, &put_get.backoff] {
+    fn http_and_transfers_keep_separate_default_backoff_curves() {
+        let defaults = ParamStore::with_registry_defaults();
+        let http = RetryPolicy::http(&defaults);
+        let put_get = RetryPolicy::put_get(&defaults);
+        let chunk = RetryPolicy::chunk_download(&defaults);
+        assert_eq!(http.backoff.base, Duration::from_secs(1));
+        assert_eq!(http.backoff.cap, Duration::from_secs(60));
+        assert!(matches!(http.backoff.jitter, Jitter::Symmetric));
+        for b in [&put_get.backoff, &chunk.backoff] {
             assert_eq!(b.base, Duration::from_millis(250));
             assert_eq!(b.cap, Duration::from_secs(16));
-            assert_eq!(b.factor, 2.0);
             assert!(matches!(b.jitter, Jitter::Decorrelated));
         }
-        // http() has no internal deadline when request_timeout is unset (as here).
-        assert_eq!(http.max_elapsed, None);
         // put_get() keeps a self-contained 600s budget for cloud transfer modules.
         assert_eq!(put_get.max_elapsed, Some(Duration::from_secs(600)));
 
@@ -639,6 +854,57 @@ mod tests {
             Setting::String(value.to_string()),
         );
         params
+    }
+
+    #[test]
+    fn longer_existing_request_timeout_extends_the_retry_window() {
+        let mut settings = ParamStore::with_registry_defaults();
+        settings.insert(
+            param_names::REQUEST_TIMEOUT.as_str().to_owned(),
+            Setting::Int(600),
+        );
+        for policy in [RetryPolicy::http(&settings), RetryPolicy::query(&settings)] {
+            assert_eq!(policy.max_elapsed, Some(Duration::from_secs(600)));
+            assert_eq!(
+                policy.max_attempts, 32,
+                "the default attempt guard must allow the longer window"
+            );
+        }
+        settings.insert(
+            param_names::RETRY_WINDOW.as_str().to_owned(),
+            Setting::Int(900),
+        );
+        assert_eq!(
+            RetryPolicy::query(&settings).max_elapsed,
+            Some(Duration::from_secs(900))
+        );
+        assert_eq!(
+            RetryPolicy::http(&settings).max_elapsed,
+            Some(Duration::from_secs(600))
+        );
+        assert_eq!(
+            RetryPolicy::http(&settings).deadline_policy,
+            RetryDeadlinePolicy::CompleteWithinBudget
+        );
+    }
+
+    #[test]
+    fn general_http_uses_a_hard_completion_budget() {
+        for (operation_seconds, expected) in [(302, 300), (300, 300), (30, 30)] {
+            let settings = params(&[
+                (
+                    param_names::REQUEST_TIMEOUT.as_str(),
+                    Setting::Int(operation_seconds),
+                ),
+                (param_names::RETRY_WINDOW.as_str(), Setting::Int(300)),
+            ]);
+            let policy = RetryPolicy::http(&settings);
+            assert_eq!(
+                policy.deadline_policy,
+                RetryDeadlinePolicy::CompleteWithinBudget
+            );
+            assert_eq!(policy.max_elapsed, Some(Duration::from_secs(expected)));
+        }
     }
 
     fn status_set(codes: &[u16]) -> BTreeSet<u16> {
@@ -801,22 +1067,25 @@ mod tests {
             Some(Duration::from_secs(90))
         );
 
-        // Zero (and absent) means no internal deadline.
         let zero = params(&[(param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(0))]);
-        assert_eq!(RetryPolicy::http(&zero).max_elapsed, None);
-        assert_eq!(RetryPolicy::http(&ParamStore::new()).max_elapsed, None);
+        assert_eq!(
+            RetryPolicy::http(&zero).max_elapsed,
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            RetryPolicy::http(&ParamStore::new()).max_elapsed,
+            Some(Duration::from_secs(300))
+        );
     }
 
     #[test]
     fn login_and_query_opt_out_of_request_timeout() {
-        // Even when request_timeout is set, login/query keep max_elapsed None:
-        // their operation budget is owned by an outer tokio::time::timeout wrap.
         let store = params(&[
             (param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(90)),
             (param_names::RETRY_TIMEOUT.as_str(), Setting::Int(15)),
         ]);
         for policy in [RetryPolicy::login(&store), RetryPolicy::query(&store)] {
-            assert_eq!(policy.max_elapsed, None);
+            assert_eq!(policy.max_elapsed, Some(Duration::from_secs(300)));
             // Still read the shared knobs (retry_timeout -> per_request_timeout).
             assert_eq!(policy.per_request_timeout, Some(Duration::from_secs(15)));
         }
@@ -825,7 +1094,10 @@ mod tests {
     #[test]
     fn chunk_download_reads_retry_knobs_without_request_or_attempt_deadlines() {
         let default_policy = RetryPolicy::chunk_download(&ParamStore::new());
-        assert_eq!(default_policy.max_attempts, DEFAULT_RETRY_MAX_ATTEMPTS);
+        assert_eq!(
+            default_policy.max_attempts,
+            DEFAULT_CHUNK_DOWNLOAD_MAX_ATTEMPTS
+        );
         assert_eq!(default_policy.max_elapsed, None);
         assert_eq!(default_policy.per_request_timeout, None);
 
@@ -853,10 +1125,14 @@ mod tests {
             max_attempts: Some(3),
             ..LogoutConfig::default()
         };
-        let policy = RetryPolicy::logout(&ParamStore::new(), &config);
+        let store = params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(5))]);
+        let policy = RetryPolicy::logout(&store, &config);
         assert_eq!(policy.max_elapsed, Some(Duration::from_secs(45)));
         assert_eq!(policy.per_request_timeout, Some(Duration::from_secs(9)));
         assert_eq!(policy.max_attempts, 3);
+        assert_eq!(policy.backoff.base, Duration::from_millis(250));
+        assert_eq!(policy.backoff.cap, Duration::from_secs(16));
+        assert!(matches!(policy.backoff.jitter, Jitter::Decorrelated));
     }
 
     #[test]

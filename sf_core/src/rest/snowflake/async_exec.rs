@@ -3,9 +3,9 @@ use crate::config::retry::{BackoffConfig, RetryPolicy};
 use crate::http::retry::{HttpContext, RetryState, execute_with_retry, execute_with_retry_state};
 use crate::rest::snowflake::{
     AsyncPollResultNotFoundSnafu, DetachedContext, HttpRetrySnafu, InvalidUrlSnafu,
-    MissingQueryIdSnafu, MissingResultUrlSnafu, OperationTimeoutSnafu, QUERY_REQUEST_PATH,
-    QueryIds, QueryInput, RestError, UrlJoinSnafu, apply_json_content_type, apply_query_headers,
-    get_retry_params, into_query_result, parse_external_session_header, parse_service_name_header,
+    MissingQueryIdSnafu, MissingResultUrlSnafu, QUERY_REQUEST_PATH, QueryIds, QueryInput,
+    RestError, UrlJoinSnafu, apply_json_content_type, apply_query_headers, get_retry_params,
+    into_query_result, parse_external_session_header, parse_service_name_header,
     query_failed_from_response, query_log_fields, query_request, query_response,
     read_response_json, try_parse_gs_code,
 };
@@ -22,13 +22,6 @@ pub(crate) const INLINE_SHORT_POLL_DELAYS: &[Duration] = &[
     Duration::from_millis(40),
 ];
 const QUERY_SEQUENCE_ID: u64 = 1;
-
-/// Maximum wall-clock time the driver will spend polling for a single
-/// statement's completion. `None` means unbounded — poll until Snowflake
-/// returns data or a terminal error.
-///
-/// TODO: plumb a caller-supplied `statement_timeout` (e.g. configuration) so users can cap long-running queries.
-pub(crate) const STATEMENT_POLL_DEADLINE: Option<Duration> = None;
 
 /// Metrics for async query execution phases, logged for monitoring and debugging.
 ///
@@ -155,6 +148,18 @@ async fn parse_submit_response(
     })
 }
 
+pub(super) fn query_http_context(
+    method: Method,
+    path: impl Into<String>,
+    policy: &RetryPolicy,
+) -> HttpContext {
+    let context = HttpContext::new(method, path);
+    match policy.query_response_timeout {
+        Some(timeout) => context.with_response_timeout(timeout),
+        None => context,
+    }
+}
+
 pub async fn submit_statement_async<'a>(
     client: &reqwest::Client,
     params: &QueryParameters,
@@ -209,7 +214,7 @@ pub async fn submit_statement_async<'a>(
         .json(&request_body)
     };
 
-    let http_ctx = HttpContext::new(Method::POST, QUERY_REQUEST_PATH)
+    let http_ctx = query_http_context(Method::POST, QUERY_REQUEST_PATH, policy)
         .allow_post_retry()
         .with_dpop(params.dpop_binding(session_token));
     let response =
@@ -247,7 +252,7 @@ pub(super) async fn poll_query_status(
             service_name_header.as_ref(),
         )
     };
-    let http_ctx = HttpContext::new(Method::GET, get_result_url.to_string())
+    let http_ctx = query_http_context(Method::GET, get_result_url, policy)
         .with_dpop(query_parameters.dpop_binding(session_token));
     let response = execute_with_retry(poll_request, &http_ctx, policy, |r| async move { Ok(r) })
         .await
@@ -408,13 +413,11 @@ async fn inline_poll_for_completion(
 }
 
 /// Poll Snowflake for completion, starting with a burst of short delays
-/// and then degrading into retry-policy-driven exponential backoff.
+/// and then using the configured polling backoff.
 /// Each HTTP poll flows through the shared retry helper so transport
 /// or retryable status failures are retried automatically.
 ///
-/// The outer loop is bounded only by [`STATEMENT_POLL_DEADLINE`] (unbounded
-/// by default). `policy.max_elapsed` bounds each individual HTTP poll's
-/// internal retry budget — it does NOT cap total query wall-clock time.
+/// The internal query path keeps the retry budget of each individual poll.
 async fn wait_for_completion(
     client: &reqwest::Client,
     query_parameters: &QueryParameters,
@@ -423,42 +426,20 @@ async fn wait_for_completion(
     policy: &RetryPolicy,
     ids: &QueryIds,
 ) -> Result<(query_response::Response, usize), RestError> {
-    let start = Instant::now();
     let mut attempt: usize = 0;
-    let mut sleep_ms = policy.backoff.base.as_millis() as f64;
+    let mut sleep_ms = policy.poll_backoff.base.as_millis() as f64;
     let mut polls: usize = 0;
 
     loop {
-        if let Some(deadline) = STATEMENT_POLL_DEADLINE
-            && start.elapsed() >= deadline
-        {
-            return OperationTimeoutSnafu {
-                operation: "statement poll",
-                budget: deadline,
-                ids: ids.clone(),
-            }
-            .fail();
-        }
-
         let delay = if attempt < INLINE_SHORT_POLL_DELAYS.len() {
             INLINE_SHORT_POLL_DELAYS[attempt]
         } else {
-            sleep_ms = next_poll_delay_ms(sleep_ms, &policy.backoff);
+            sleep_ms = next_poll_delay_ms(sleep_ms, &policy.poll_backoff);
             Duration::from_millis(sleep_ms as u64)
         };
         attempt += 1;
 
         if !delay.is_zero() {
-            if let Some(deadline) = STATEMENT_POLL_DEADLINE
-                && start.elapsed() + delay >= deadline
-            {
-                return OperationTimeoutSnafu {
-                    operation: "statement poll",
-                    budget: deadline,
-                    ids: ids.clone(),
-                }
-                .fail();
-            }
             tokio::time::sleep(delay).await;
         }
 
@@ -609,16 +590,11 @@ fn snowflake_failure(
 
 pub(crate) fn next_poll_delay_ms(prev_ms: f64, backoff: &BackoffConfig) -> f64 {
     let base = backoff.base.as_millis() as f64;
-    let mut next = if prev_ms <= 0.0 {
+    if prev_ms <= 0.0 {
         base
     } else {
-        prev_ms.max(base) * backoff.factor
-    };
-    let cap = backoff.cap.as_millis() as f64;
-    if next > cap {
-        next = cap;
+        (prev_ms.max(base) * backoff.factor).min(backoff.cap.as_millis() as f64)
     }
-    next
 }
 
 /// Returns true if a successful response still requires more polling.
@@ -656,6 +632,19 @@ fn handle_poll_response(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn healthy_query_polling_keeps_its_short_schedule() {
+        let backoff = RetryPolicy::default().poll_backoff;
+        let mut delay_ms = backoff.base.as_millis() as f64;
+        for expected_ms in [500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0, 16000.0] {
+            delay_ms = next_poll_delay_ms(delay_ms, &backoff);
+            assert_eq!(
+                delay_ms, expected_ms,
+                "HTTP failure backoff must not slow healthy completion polling"
+            );
+        }
+    }
 
     fn response_from_json(value: serde_json::Value) -> query_response::Response {
         serde_json::from_value(value).expect("valid response JSON")

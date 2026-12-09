@@ -35,9 +35,11 @@ use super::global_state::DatabaseDriverV1;
 use super::like_pattern;
 use super::query_submit::{
     AbortReport, PollRefresh, abort_on_cancel, poll_until_complete, run_reporting_abort,
+    spawn_abort_after_timeout,
 };
 use crate::apis::operation_ctx::{CleanupScope, CleanupWait, OperationCtx};
 use crate::chunks::PrefetchConfig;
+use crate::config::retry::RetryPolicy;
 use crate::config::settings::Settings;
 use crate::handle_manager::Handle;
 use crate::rest::snowflake::{
@@ -787,14 +789,14 @@ async fn execute_rows(
     sql: &str,
     show_cancel: ShowCancel,
 ) -> Result<Vec<Vec<(String, String)>>, ApiError> {
-    let (query_parameters, http_client, retry_policy, prefetch_config, xp_backend) = {
+    let (query_parameters, http_client, retry_policy, prefetch_config, xp_backend, request_budget) = {
         let conn = conn_ptr.lock().await;
         let http_client = conn
             .http_client
             .clone()
             .context(ConnectionNotInitializedSnafu)?;
         let query_parameters = conn.query_transport_parameters().await?;
-        let retry_policy = conn.retry_policy.clone();
+        let retry_policy = RetryPolicy::query(&conn.effective_settings());
         let prefetch_config = conn.prefetch_config().await;
         (
             query_parameters,
@@ -802,6 +804,7 @@ async fn execute_rows(
             retry_policy,
             prefetch_config,
             conn.xp_backend_arc().context(QuerySnafu)?,
+            conn.request_timeout_budget(),
         )
     };
 
@@ -815,7 +818,7 @@ async fn execute_rows(
         let query_input = query_input.clone();
         let retry_policy = retry_policy.clone();
         let xp_backend = xp_backend.clone();
-        let posted = with_valid_session(conn_ptr, |token| {
+        let post = with_valid_session(conn_ptr, |token| {
             let http_client = http_client.clone();
             let query_parameters = query_parameters.clone();
             let query_input = query_input.clone();
@@ -840,16 +843,31 @@ async fn execute_rows(
                     DetachableQueryOutcome::Detached(detached_ctx) => Ok(Err(*detached_ctx)),
                 }
             }
-        })
-        .await?;
+        });
+        let posted = match request_budget {
+            Some(budget) => match tokio::time::timeout(budget, post).await {
+                Ok(result) => result,
+                Err(_) => {
+                    spawn_abort_after_timeout(conn_ptr, request_id, sql_owned.clone());
+                    return Err(QueryTimeoutSnafu {
+                        budget,
+                        statement_timeout: None,
+                        request_id,
+                    }
+                    .build());
+                }
+            },
+            None => post.await,
+        }?;
         match posted {
             Ok(response) => Ok(response),
             Err(detached_ctx) => {
+                let poll_retry_policy = conn_ptr.lock().await.retry_policy.clone();
                 poll_until_complete(
                     conn_ptr,
                     &http_client,
                     &query_parameters,
-                    &retry_policy,
+                    &poll_retry_policy,
                     detached_ctx,
                     PollRefresh::ValidSession,
                 )

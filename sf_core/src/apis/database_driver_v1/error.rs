@@ -264,9 +264,15 @@ pub enum ApiError {
         location: Location,
     },
     #[non_exhaustive]
-    #[snafu(display("Query timed out after {budget:?}"))]
+    #[snafu(display(
+        "Query timed out after {budget:?}{details}",
+        details = statement_timeout
+            .map(|timeout| format!(" ({timeout:?} statement timeout plus client grace)"))
+            .unwrap_or_default()
+    ))]
     QueryTimeout {
         budget: Duration,
+        statement_timeout: Option<Duration>,
         request_id: String,
         #[snafu(implicit)]
         location: Location,

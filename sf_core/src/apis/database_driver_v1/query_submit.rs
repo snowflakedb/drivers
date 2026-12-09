@@ -24,6 +24,8 @@ use crate::rest::snowflake::{
 use crate::utils::sync::MutexRecoverExt;
 use crate::xp_backend::SnowflakeBackend;
 
+const STATEMENT_TIMEOUT_GRACE: Duration = Duration::from_secs(60);
+
 /// Connection fields a query submission reads under one lock.
 pub(super) struct QueryTransport {
     pub(super) query_parameters: QueryParameters,
@@ -35,6 +37,14 @@ pub(super) struct QueryTransport {
     /// a cancelled caller blocks.
     pub(super) abort_request_timeout: Option<Duration>,
     pub(super) cleanup_wait: CleanupWait,
+}
+
+pub(super) enum SubmitDeadline {
+    Statement {
+        query_timeout: Option<Duration>,
+        statement_timeout: Option<Duration>,
+    },
+    Request(Option<Duration>),
 }
 
 /// Slot the abort-cleanup writes so `Cancelled` can carry the acknowledgement.
@@ -159,8 +169,8 @@ pub(super) fn abort_on_cancel(
 /// Submit `query_input` with session refresh. Cancellation and client-side
 /// timeout abort the query server-side. `cancellation` is `None` when the
 /// caller cannot be cancelled. `request_id` is minted by the caller so submit
-/// and abort share one identity. `query_timeout` bounds the whole
-/// submit-and-refresh loop; `None` leaves only the retry policy.
+/// and abort share one identity. The client deadline spans submission,
+/// result polling, and session refresh.
 pub(super) async fn submit_query(
     cancellation: Option<(&OperationCtx, &AbortReport)>,
     conn_arc: &Arc<Mutex<Connection>>,
@@ -168,9 +178,28 @@ pub(super) async fn submit_query(
     query_input: QueryInput<'_>,
     execution_mode: QueryExecutionMode,
     request_id: uuid::Uuid,
-    query_timeout: Option<Duration>,
+    deadline: SubmitDeadline,
 ) -> Result<Response, ApiError> {
     let sql = query_input.sql.clone();
+    let (budget, statement_timeout, retry_polls_until_stopped) = match deadline {
+        SubmitDeadline::Statement {
+            query_timeout,
+            statement_timeout,
+        } => {
+            if let Some(timeout) = statement_timeout
+                && query_timeout.is_none_or(|deadline| timeout + STATEMENT_TIMEOUT_GRACE < deadline)
+            {
+                (Some(timeout + STATEMENT_TIMEOUT_GRACE), Some(timeout), true)
+            } else {
+                (
+                    query_timeout,
+                    None,
+                    query_timeout.is_some() || cancellation.is_some(),
+                )
+            }
+        }
+        SubmitDeadline::Request(budget) => (budget, None, false),
+    };
 
     let submit = Box::pin(async {
         let attempt = post_then_poll(
@@ -179,14 +208,20 @@ pub(super) async fn submit_query(
             query_input.clone(),
             execution_mode,
             request_id,
+            retry_polls_until_stopped,
         );
 
-        match query_timeout {
+        match budget {
             Some(budget) => match tokio::time::timeout(budget, attempt).await {
                 Ok(result) => result,
                 Err(_elapsed) => {
                     spawn_abort_after_timeout(conn_arc, request_id, query_input.sql.clone());
-                    Err(QueryTimeoutSnafu { budget, request_id }.build())
+                    Err(QueryTimeoutSnafu {
+                        budget,
+                        statement_timeout,
+                        request_id,
+                    }
+                    .build())
                 }
             },
             None => attempt.await,
@@ -226,13 +261,13 @@ pub(super) async fn poll_until_complete(
 ) -> Result<Response, ApiError> {
     let mut is_first_poll = true;
     let mut delay_i = 0;
-    let mut sleep_ms = retry_policy.backoff.base.as_millis() as f64;
+    let mut sleep_ms = retry_policy.poll_backoff.base.as_millis() as f64;
     loop {
         if !is_first_poll {
             let delay = if delay_i < INLINE_SHORT_POLL_DELAYS.len() {
                 INLINE_SHORT_POLL_DELAYS[delay_i]
             } else {
-                sleep_ms = next_poll_delay_ms(sleep_ms, &retry_policy.backoff);
+                sleep_ms = next_poll_delay_ms(sleep_ms, &retry_policy.poll_backoff);
                 Duration::from_millis(sleep_ms as u64)
             };
             delay_i += 1;
@@ -281,6 +316,7 @@ async fn post_then_poll(
     query_input: QueryInput<'_>,
     execution_mode: QueryExecutionMode,
     request_id: uuid::Uuid,
+    retry_polls_until_stopped: bool,
 ) -> Result<Response, ApiError> {
     let posted = with_session_refresh(conn_arc, |token| {
         let query_input = query_input.clone();
@@ -311,11 +347,13 @@ async fn post_then_poll(
     let result = match posted {
         Ok(Posted::Done(response)) => Ok(*response),
         Ok(Posted::Poll(detached_ctx)) => {
+            let poll_policy =
+                retry_polls_until_stopped.then(|| transport.retry_policy.for_accepted_query_poll());
             let polled = poll_until_complete(
                 conn_arc,
                 &transport.http_client,
                 &transport.query_parameters,
-                &transport.retry_policy,
+                poll_policy.as_ref().unwrap_or(&transport.retry_policy),
                 detached_ctx,
                 PollRefresh::Submit,
             )
@@ -371,7 +409,7 @@ async fn post_then_poll(
 }
 
 /// Spawned so `QueryTimeout` surfaces at the deadline, not deadline + abort latency.
-fn spawn_abort_after_timeout(
+pub(super) fn spawn_abort_after_timeout(
     conn_arc: &Arc<Mutex<Connection>>,
     request_id: uuid::Uuid,
     sql: String,

@@ -315,7 +315,12 @@ class ConnectionConfig(ConnectionConfigMixin):
     """Maximum total attempts for a single PUT/GET file transfer (1 = no retry). Default: 6"""
 
     query_timeout: int | None = 0
-    """Wall-clock timeout in seconds for query execution including retries (0 = no timeout). Default: 0"""
+    """Client-side wall-clock timeout in seconds for query execution, including submission and result polling for an
+    accepted statement. When a positive statement timeout is also provided, the client uses the smaller of query_timeout
+    and the statement timeout plus 60 seconds. Set to 0 for no connection-level query timeout.
+
+    Default: 0
+    """
 
     request_timeout: int | None = 120
     """Wall-clock timeout in seconds for all other operations (close session, heartbeat, etc.) including retries (0 = no
@@ -324,31 +329,40 @@ class ConnectionConfig(ConnectionConfigMixin):
     Default: 120
     """
 
-    retry_backoff_base_ms: int | None = 250
-    """Initial exponential-backoff delay in milliseconds between retry attempts. Default: 250"""
+    retry_backoff_base_ms: int | None = None
+    """Initial retry delay in milliseconds (absent = 1000 for ordinary HTTP requests, 250 for result chunks and PUT/GET)
+    """
 
-    retry_backoff_cap_ms: int | None = 16000
-    """Maximum exponential-backoff delay in milliseconds between retry attempts. Default: 16000"""
+    retry_backoff_cap_ms: int | None = None
+    """Maximum retry delay in milliseconds (absent = 60000 for ordinary HTTP requests, 16000 for result chunks and
+    PUT/GET)
+    """
 
     retry_backoff_factor: float | None = 2
     """Multiplier applied to the backoff delay after each retry attempt. Default: 2"""
 
-    retry_backoff_jitter: str | None = "decorrelated"
-    """Backoff jitter strategy: 'none', 'full', or 'decorrelated'. Default: 'decorrelated'"""
+    retry_backoff_jitter: str | None = None
+    """Retry jitter: 'symmetric' (plus or minus 50%), 'none', 'full', or 'decorrelated' (absent = symmetric for ordinary
+    HTTP, decorrelated for result chunks and PUT/GET)
+    """
 
     retry_extra_status_codes: str | None = None
     """Additional HTTP status codes (comma-separated) to retry on general HTTP and PUT/GET calls, beyond the built-in
     408/429/307/308/5xx set
     """
 
-    retry_max_attempts: int | None = 6
-    """Maximum total attempts for general HTTP calls (login, query, logout) and result chunk downloads. 1 = no retry.
-
-    Default: 6
+    retry_max_attempts: int | None = None
+    """Maximum total attempts for general HTTP calls, query submission, and result chunk downloads. Defaults to 16 for
+    HTTP and 6 for chunks. Set to 1 for a single attempt. Polls of an accepted query retry until query_timeout, a
+    statement timeout, or cancellation. Logout has its own attempt limit
     """
 
     retry_timeout: int | None = None
-    """Per-request timeout in seconds for a single HTTP attempt within a retry loop (0 = no timeout, absent = 300)"""
+    """Per-attempt HTTP timeout in seconds. Set to 0 to disable the per-attempt timeout. When unset, query submission
+    and result polls have 60 seconds to receive response headers and a 300-second total timeout for the attempt,
+    including the response body. Other HTTP attempts default to 300 seconds. An explicit value replaces the query header
+    deadline and the total per-attempt timeout
+    """
 
     secondary_roles: str | None = None
     """Secondary-roles activation mode sent at login (e.g. ALL or NONE)"""

@@ -40,7 +40,7 @@ class TestIsExpiredNotSet:
         wiremock.add_mapping("auth/login_success_jwt.json")
         wiremock.add_mapping("session/query_500_always.json")
 
-        with closing(int_test_connection_factory(server_url=wiremock.http_url())) as connection:
+        with closing(int_test_connection_factory(server_url=wiremock.http_url(), retry_max_attempts=1)) as connection:
             try:
                 with connection.cursor() as cur:
                     cur.execute("SELECT 1")

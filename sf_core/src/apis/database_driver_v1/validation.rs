@@ -625,6 +625,35 @@ mod tests {
     }
 
     #[test]
+    fn hidden_retry_window_is_an_unknown_connection_option() {
+        let key = param_names::RETRY_WINDOW.as_str();
+        for wrapper in [
+            Wrapper::Python,
+            Wrapper::Jdbc,
+            Wrapper::Odbc,
+            Wrapper::DotNet,
+            Wrapper::NodeJs,
+        ] {
+            let (resolved, issues) = resolve_connection_options(
+                wrapper,
+                HashMap::from([(key.to_owned(), Setting::Int(1))]),
+            );
+
+            assert_eq!(issues.len(), 1, "{wrapper:?}: {issues:?}");
+            assert_eq!(issues[0].code, ValidationCode::UnknownParameter);
+            assert_eq!(
+                resolved.get(key),
+                if wrapper == Wrapper::NodeJs {
+                    None
+                } else {
+                    Some(&Setting::Int(1))
+                },
+                "{wrapper:?}"
+            );
+        }
+    }
+
+    #[test]
     fn dotnet_legacy_wif_keys_resolve_to_canonical_parameters() {
         let legacy = [
             (
@@ -1260,6 +1289,29 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].parameter, "jwt_timeout");
         assert_eq!(issues[0].code, ValidationCode::UnknownParameter);
+    }
+
+    #[test_case(Wrapper::Jdbc, "HTTP_CLIENT_SOCKET_TIMEOUT", 90; "jdbc_socket_timeout")]
+    #[test_case(Wrapper::NodeJs, "timeout", 90_000; "node_timeout")]
+    #[test_case(Wrapper::Python, "retry_timeout", 90; "python_socket_timeout_canonical_key")]
+    fn explicit_query_attempt_timeout_replaces_the_default_header_deadline(
+        wrapper: Wrapper,
+        key: &str,
+        value: i64,
+    ) {
+        let options = HashMap::from([(key.to_owned(), Setting::Int(value))]);
+        let (resolved, issues) = resolve_connection_options(wrapper, options);
+        assert!(issues.is_empty(), "{issues:?}");
+        let mut params = ParamStore::new();
+        for (key, value) in resolved {
+            params.insert(key, value);
+        }
+        let policy = crate::config::retry::RetryPolicy::query(&params);
+        assert_eq!(
+            policy.per_request_timeout,
+            Some(std::time::Duration::from_secs(90))
+        );
+        assert_eq!(policy.query_response_timeout, None);
     }
 
     #[test_case(Setting::String("120000".into()), Setting::Int(120) ; "string")]

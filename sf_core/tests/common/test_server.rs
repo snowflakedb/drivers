@@ -6,10 +6,30 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const CONNECTION_CLOSE: &str = "Connection: close";
+
+pub async fn run_with_virtual_time<T: Send + 'static>(
+    future: impl Future<Output = T> + Send + 'static,
+    seconds: u64,
+) -> T {
+    tokio::time::pause();
+    let task = tokio::spawn(future);
+    for _ in 0..seconds {
+        for _ in 0..1000 {
+            tokio::task::yield_now().await;
+        }
+        if task.is_finished() {
+            return task.await.expect("task must complete without panicking");
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    assert!(task.is_finished(), "task exceeded its time budget");
+    task.await.expect("task must complete without panicking")
+}
 
 /// Read the full incoming HTTP request bytes from a stream.
 ///

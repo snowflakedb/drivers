@@ -1195,6 +1195,35 @@ async fn should_succeed_when_logout_response_arrives_before_deadline() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn should_retry_logout_inside_a_one_second_budget() {
+    let (addr, attempts, server) = spawn_test_server(2, |attempt| async move {
+        if attempt == 1 {
+            service_unavailable_response("{}", 0)
+        } else {
+            json_response(r#"{"success":true}"#)
+        }
+    })
+    .await;
+    let config = LogoutConfig {
+        logout_total_timeout: Duration::from_secs(1),
+        ..LogoutConfig::default()
+    };
+    let policy = RetryPolicy::logout(&sf_core::config::ParamStore::new(), &config);
+    let result = logout_session(
+        &reqwest::Client::builder().no_proxy().build().unwrap(),
+        &format!("http://{addr}"),
+        &SensitiveString::from("test_token"),
+        &test_client_info(),
+        &policy,
+        None,
+    )
+    .await;
+    server.abort();
+    result.expect("the default logout backoff fits in one second");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
 /// A response that never arrives is abandoned at `max_elapsed`, not awaited
 /// forever.
 ///
@@ -1260,7 +1289,7 @@ async fn should_fail_when_logout_response_exceeds_deadline() {
         matches!(
             err,
             RestError::HttpRetry {
-                source: HttpError::DeadlineExceeded { .. },
+                source: HttpError::TransportDeadlineExceeded { .. },
                 ..
             }
         ),
@@ -1793,18 +1822,16 @@ async fn should_throw_on_timeout_with_strict_strategy() {
         elapsed
     );
 
-    //Then Close throws timeout error
-    assert!(result.is_err(), "Strict strategy should fail on timeout");
-
-    let error_msg = format!("{:?}", result.unwrap_err());
+    let error = result.expect_err("Strict strategy should fail on timeout");
     assert!(
-        error_msg.contains("TimedOut")
-            || error_msg.contains("timeout")
-            || error_msg.contains("timed out")
-            || error_msg.contains("Timeout")
-            || error_msg.contains("deadline"),
-        "Error should be timeout-related, got: {}",
-        error_msg
+        matches!(
+            &error,
+            RestError::HttpRetry {
+                source: HttpError::Transport { source, .. },
+                ..
+            } if source.is_timeout()
+        ),
+        "The explicit attempt limit must preserve the underlying timeout, got: {error:?}"
     );
 
     server.abort();

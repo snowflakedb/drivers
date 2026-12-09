@@ -1013,6 +1013,9 @@ fn should_fail_client_credentials_when_idp_returns_500() {
     // Given the CC fixture is wired with an IdP that returns server_error
     let user = unique_user("oauth_cc_500");
     let fixture = OAuthTestFixture::with_client_credentials(&user);
+    fixture
+        .client
+        .set_connection_option_int("retry_max_attempts", 1);
     fixture.mock.mount(oauth::idp_token_endpoint_server_error());
 
     // When Trying to Connect

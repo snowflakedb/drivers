@@ -1487,6 +1487,11 @@ fn map_http_error(e: HttpError) -> AzureRequestError {
             configured,
             elapsed,
             ..
+        }
+        | HttpError::TransportDeadlineExceeded {
+            configured,
+            elapsed,
+            ..
         } => AzureRequestError::DeadlineExceeded {
             elapsed,
             budget: configured,

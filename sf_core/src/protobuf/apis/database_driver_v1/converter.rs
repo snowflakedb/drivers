@@ -1265,6 +1265,7 @@ mod tests {
     fn query_timeout_carries_request_id_and_hyt00() {
         let err = crate::apis::database_driver_v1::error::QueryTimeoutSnafu {
             budget: std::time::Duration::from_secs(1),
+            statement_timeout: None,
             request_id: "req-123".to_owned(),
         }
         .build();

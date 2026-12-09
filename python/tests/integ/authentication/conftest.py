@@ -34,6 +34,7 @@ def make_dummy_jwt(sub: str = "test-service", iss: str = "https://accounts.examp
 
 def connect_expecting_error(int_test_connection_factory, **kwargs) -> BaseException:
     """Call int_test_connection_factory, assert it raises, and return the exception."""
+    kwargs.setdefault("login_timeout", 1)
     with pytest.raises(Exception) as exc_info:
         int_test_connection_factory(**kwargs)
     return exc_info.value

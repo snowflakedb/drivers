@@ -178,6 +178,13 @@ impl SnowflakeTestClient {
     }
 
     pub fn connect_integration_test(server_url: Option<&str>) -> Self {
+        Self::connect_integration_test_with_options(server_url, |_| {})
+    }
+
+    pub fn connect_integration_test_with_options(
+        server_url: Option<&str>,
+        configure: impl FnOnce(&Self),
+    ) -> Self {
         let mut test_client = Self::with_int_tests_params(server_url);
 
         test_client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
@@ -185,6 +192,8 @@ impl SnowflakeTestClient {
             .expect("Failed to create test private key file");
         test_client
             .set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+
+        configure(&test_client);
 
         test_client
             .client

@@ -123,7 +123,10 @@ async fn should_not_set_is_expired_on_query_500() {
 
     let server_uri = server.uri();
     let is_expired = tokio::task::spawn_blocking(move || {
-        let client = SnowflakeTestClient::connect_integration_test(Some(&server_uri));
+        let client = SnowflakeTestClient::connect_integration_test_with_options(
+            Some(&server_uri),
+            |client| client.set_connection_option_int("retry_max_attempts", 1),
+        );
         let _ = client.execute_query_no_unwrap("SELECT 1");
         client.connection_is_expired_blocking().unwrap()
     })
@@ -218,7 +221,10 @@ async fn should_not_set_is_expired_on_successful_token_refresh() {
 
     let server_uri = server.uri();
     let is_expired = tokio::task::spawn_blocking(move || {
-        let client = SnowflakeTestClient::connect_integration_test(Some(&server_uri));
+        let client = SnowflakeTestClient::connect_integration_test_with_options(
+            Some(&server_uri),
+            |client| client.set_connection_option_int("retry_max_attempts", 1),
+        );
         let _ = client.execute_query_no_unwrap("SELECT 1");
         client.connection_is_expired_blocking().unwrap()
     })

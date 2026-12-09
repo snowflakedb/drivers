@@ -305,7 +305,9 @@ def test_wrapper_error_telemetry_sent_on_execute_failure(int_test_connection_fac
     wiremock.add_mapping("telemetry/telemetry_send_success.json")
     wiremock.add_mapping("session/query_500_always.json")
 
-    connection = int_test_connection_factory(server_url=wiremock.http_url(), **jwt_private_key_params())
+    connection = int_test_connection_factory(
+        server_url=wiremock.http_url(), retry_max_attempts=1, **jwt_private_key_params()
+    )
     try:
         with pytest.raises(Exception) as excinfo:
             with connection.cursor() as cursor:
