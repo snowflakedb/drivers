@@ -16,6 +16,10 @@ pub const DEFAULT_CRL_ON_DISK_CACHE_REMOVAL_DELAY_SECS: i64 = 7 * 24 * 60 * 60;
 /// Default interval, in seconds, between background CRL cache cleanup passes.
 pub const DEFAULT_CRL_CACHE_CLEANUP_INTERVAL_SECS: i64 = 60 * 60;
 
+/// Shortest delay before a background CRL refresh, and the remaining lifetime at
+/// or below which a cached CRL is no longer scheduled.
+pub(crate) const MIN_REFRESH_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum CertRevocationCheckMode {
     /// Default - disables CRL checking (TLS handshake still in place)
@@ -54,6 +58,8 @@ pub struct CrlConfig {
     pub unsafe_skip_file_permissions_check: bool,
     pub http_timeout: Duration,
     pub connection_timeout: Duration,
+    #[cfg(test)]
+    pub(crate) min_refresh_retry: std::time::Duration,
 }
 
 impl Default for CrlConfig {
@@ -74,11 +80,23 @@ impl Default for CrlConfig {
             unsafe_skip_file_permissions_check: false,
             http_timeout: Duration::seconds(10),
             connection_timeout: Duration::seconds(10),
+            #[cfg(test)]
+            min_refresh_retry: MIN_REFRESH_RETRY,
         }
     }
 }
 
 impl CrlConfig {
+    #[cfg(test)]
+    pub(crate) fn min_refresh_retry(&self) -> std::time::Duration {
+        self.min_refresh_retry
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn min_refresh_retry(&self) -> std::time::Duration {
+        MIN_REFRESH_RETRY
+    }
+
     pub fn default_cache_dir() -> Option<PathBuf> {
         dirs::cache_dir().map(|mut p| {
             p.push("snowflake");
@@ -163,6 +181,8 @@ impl CrlConfig {
             unsafe_skip_file_permissions_check,
             http_timeout,
             connection_timeout,
+            #[cfg(test)]
+            min_refresh_retry: MIN_REFRESH_RETRY,
         })
     }
 }

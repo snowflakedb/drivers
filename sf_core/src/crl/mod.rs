@@ -3,6 +3,7 @@ pub mod certificate_parser;
 pub mod config;
 pub mod error;
 pub mod manager;
+mod refresh_schedule;
 mod stats_buffer;
 pub mod validator;
 pub mod worker;

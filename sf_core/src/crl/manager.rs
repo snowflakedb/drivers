@@ -66,10 +66,17 @@ impl CrlManager {
             CrlCache::open_cache(config, self.0.default_cache_dir.clone(), roots)
         })?;
         let mut slot = self.0.refresher.lock_recover();
-        if slot.is_none() {
+        if slot.as_ref().is_none_or(BackgroundRefresher::is_finished) {
             *slot = CrlCache::spawn_background_refresher(Arc::clone(cache));
         }
         Ok(Arc::clone(cache))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cancel_refresher(&self) {
+        if let Some(refresher) = self.0.refresher.lock_recover().as_ref() {
+            refresher.cancel();
+        }
     }
 
     /// A copy that shares this manager's worker and caches and carries a new
@@ -247,5 +254,36 @@ mod tests {
         assert!(!Arc::ptr_eq(&first_cache, &second_cache));
         drop(second);
         second_cache.wait_for_scheduler(false);
+    }
+
+    #[test]
+    fn should_replace_a_finished_refresher_on_the_next_cache_call() {
+        let manager = CrlManager::new();
+        let cache = manager
+            .cache(memory_only(), &RootStoreProvider::new().snapshot())
+            .expect("cache");
+        cache.wait_for_scheduler(true);
+        manager.cancel_refresher();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !manager
+            .0
+            .refresher
+            .lock_recover()
+            .as_ref()
+            .is_some_and(BackgroundRefresher::is_finished)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "crl-refresh thread did not exit"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!cache.scheduler_is_published());
+
+        manager
+            .cache(memory_only(), &RootStoreProvider::new().snapshot())
+            .expect("cache");
+
+        cache.wait_for_scheduler(true);
     }
 }

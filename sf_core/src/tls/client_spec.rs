@@ -65,6 +65,8 @@ impl CrlSpec {
             unsafe_skip_file_permissions_check: _,
             http_timeout: _,
             connection_timeout: _,
+            #[cfg(test)]
+                min_refresh_retry: _,
         } = &self.0;
         (check_mode, *allow_certificates_without_crl_url)
     }

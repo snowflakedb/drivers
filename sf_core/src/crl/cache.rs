@@ -4,6 +4,7 @@ use crate::crl::error::{
     CrlDistributionPointSnafu, CrlDownloadSnafu, CrlError, InvalidCrlSignatureSnafu,
     MutexPoisonedSnafu, TlsConfigBuildSnafu, VerificationTaskSnafu,
 };
+use crate::crl::refresh_schedule::{RefreshSchedule, RefreshTasks};
 use crate::crl::stats_buffer::PreSessionStatsBuffer;
 use crate::http::retry::{HttpContext, HttpError, execute_bytes_with_retry_capped};
 #[cfg(any(test, feature = "test-utils"))]
@@ -19,7 +20,6 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio_stream::StreamExt;
 use tracing::instrument::WithSubscriber;
 
 const TEMP_PREFIX: &str = ".crl-tmp-";
@@ -38,7 +38,6 @@ const PROBE_PREFIX: &str = ".crl-probe-";
 /// every 30 minutes, so a one-hour floor still reaps orphans promptly relative
 /// to their (unbounded) lifetime while never threatening a live writer.
 const ORPHAN_AGE_THRESHOLD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-const MIN_REFRESH_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 const MAX_REFRESH_DELAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone)]
@@ -81,6 +80,19 @@ pub(crate) struct BackgroundRefresher {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+impl BackgroundRefresher {
+    pub(crate) fn is_finished(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cancel(&self) {
+        self.cancel.cancel();
+    }
+}
+
 impl Drop for BackgroundRefresher {
     fn drop(&mut self) {
         self.cancel.cancel();
@@ -88,6 +100,28 @@ impl Drop for BackgroundRefresher {
             && thread.thread().id() != std::thread::current().id()
         {
             let _ = thread.join();
+        }
+    }
+}
+
+struct SchedulerGuard {
+    cache: Arc<CrlCache>,
+    tx: tokio::sync::mpsc::Sender<SchedulerMsg>,
+}
+
+impl Drop for SchedulerGuard {
+    fn drop(&mut self) {
+        {
+            let mut published = self.cache.scheduler_tx.lock_recover();
+            if published
+                .as_ref()
+                .is_some_and(|tx| tx.same_channel(&self.tx))
+            {
+                *published = None;
+            }
+        }
+        if std::thread::panicking() {
+            tracing::error!(target: "sf_core::crl", "CRL background refresher stopped after a panic");
         }
     }
 }
@@ -403,9 +437,13 @@ impl CrlCache {
         }
     }
 
-    fn next_refresh_delay(entry: &CachedCrl, now: DateTime<Utc>) -> Option<std::time::Duration> {
+    fn next_refresh_delay(
+        entry: &CachedCrl,
+        min_retry: std::time::Duration,
+        now: DateTime<Utc>,
+    ) -> Option<std::time::Duration> {
         let remaining = (entry.expires_at - now).to_std().ok()?;
-        if remaining <= MIN_REFRESH_RETRY {
+        if remaining <= min_retry {
             return None;
         }
         let delay = Self::compute_half_life_duration(entry, now)?;
@@ -414,7 +452,7 @@ impl CrlCache {
         } else {
             delay
         };
-        Some(delay.clamp(MIN_REFRESH_RETRY, MAX_REFRESH_DELAY))
+        Some(delay.max(min_retry).min(MAX_REFRESH_DELAY))
     }
 
     #[cfg(test)]
@@ -435,29 +473,32 @@ impl CrlCache {
     }
 
     // Reschedule a URL in the delay queue based on current cache state
-    async fn reschedule_url(
-        &self,
-        dq: &mut tokio_util::time::DelayQueue<String>,
-        keys: &mut HashMap<String, tokio_util::time::delay_queue::Key>,
-        url: &str,
-    ) {
+    async fn reschedule_url(&self, schedule: &mut RefreshSchedule, url: &str) {
         if let Ok(Some(entry)) = self.get_from_memory_cache(url).await
-            && let Some(dur) = Self::next_refresh_delay(&entry, Utc::now())
+            && let Some(delay) =
+                Self::next_refresh_delay(&entry, self.config.min_refresh_retry(), Utc::now())
         {
-            if let Some(old) = keys.remove(url) {
-                let _ = dq.remove(&old);
-            }
-            let key = dq.insert(url.to_string(), dur);
-            keys.insert(url.to_string(), key);
+            schedule.schedule(url, delay);
         } else {
-            keys.remove(url);
+            schedule.unschedule(url);
         }
     }
+
+    async fn refresh_one(self: Arc<Self>, url: String) {
+        let Ok(lock) = self.get_url_lock(&url) else {
+            return;
+        };
+        let _guard = lock.lock().await;
+        if let Ok(Some(entry)) = self.get_from_memory_cache(&url).await
+            && Utc::now() < entry.expires_at
+        {
+            let _ = self.fetch_from_network_and_cache(&url).await;
+        }
+    }
+
     // Spawn a singleton scheduler using DelayQueue keyed to CRL half-life deadlines,
     // plus jittered orphan-temp sweeps when disk caching is enabled.
     pub(crate) fn spawn_background_refresher(this: Arc<Self>) -> Option<BackgroundRefresher> {
-        use tokio_util::time::DelayQueue;
-
         let disk_cache_dir = this.config.cache_dir.clone();
         if this.memory_cache.is_none() && disk_cache_dir.is_none() {
             return None;
@@ -472,11 +513,31 @@ impl CrlCache {
             .name(thread_name)
             .spawn(move || {
                 let _log_guard = tracing::dispatcher::set_default(&dispatch);
-                let rt = tokio::runtime::Builder::new_current_thread()
+                let rt = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .expect("Failed to create CRL refresh runtime");
-                let cache = this.clone();
+                {
+                    Ok(rt) => rt,
+                    Err(error) => {
+                        tracing::error!(
+                            target: "sf_core::crl",
+                            error_type = std::any::type_name_of_val(&error),
+                            kind = ?error.kind(),
+                            "CRL background refresher could not start its runtime"
+                        );
+                        tracing::debug!(
+                            target: "sf_core::crl",
+                            %error,
+                            "CRL background refresher could not start its runtime"
+                        );
+                        return;
+                    }
+                };
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<SchedulerMsg>(128);
+                let _scheduler_guard = SchedulerGuard {
+                    cache: this.clone(),
+                    tx: tx.clone(),
+                };
                 let refresh = async move {
                     if let Some(dir) = disk_cache_dir {
                         tokio::spawn(async move {
@@ -493,10 +554,23 @@ impl CrlCache {
                             .await;
                             loop {
                                 let dir = dir.clone();
-                                let _ = tokio::task::spawn_blocking(move || {
+                                if let Err(error) = tokio::task::spawn_blocking(move || {
                                     sweep_orphan_temp_files(&dir, SWEEP_BUDGET)
                                 })
-                                .await;
+                                .await
+                                {
+                                    tracing::warn!(
+                                        target: "sf_core::crl",
+                                        error_type = std::any::type_name_of_val(&error),
+                                        panicked = error.is_panic(),
+                                        "CRL cache temp-file sweep failed"
+                                    );
+                                    tracing::debug!(
+                                        target: "sf_core::crl",
+                                        %error,
+                                        "CRL cache temp-file sweep failed"
+                                    );
+                                }
                                 let jitter = std::time::Duration::from_secs(
                                     rand::random::<u64>() % FIVE_MINUTES,
                                 );
@@ -514,38 +588,30 @@ impl CrlCache {
                         }
                     }
 
-                    // control channel to receive schedule updates
-                    let (tx, mut rx) = tokio::sync::mpsc::channel::<SchedulerMsg>(128);
                     // publish tx to instance so put()/fetch can notify
                     *this.scheduler_tx.lock_recover() = Some(tx);
 
-                    let mut dq: DelayQueue<String> = DelayQueue::new();
-                    let mut keys: HashMap<String, tokio_util::time::delay_queue::Key> =
-                        HashMap::new();
+                    let mut schedule = RefreshSchedule::default();
+                    let mut refreshes = RefreshTasks::default();
 
                     // Periodic cache cleanup. The first tick fires immediately,
                     // so stale entries left over from a previous process are
                     // pruned shortly after startup. The interval is configurable
                     // and the whole pass is gated on `cache_start_cleanup`.
-                    let cleanup_secs = this
-                        .config
-                        .cache_cleanup_interval
-                        .num_seconds()
-                        .max(1) as u64;
+                    let cleanup_secs =
+                        this.config.cache_cleanup_interval.num_seconds().max(1) as u64;
                     let start_cleanup = this.config.cache_start_cleanup;
                     let mut cleanup_interval =
                         tokio::time::interval(std::time::Duration::from_secs(cleanup_secs));
 
                     // Seed existing entries
-                    if let Some(memory) = &this.memory_cache
-                        && let Ok(cache) = memory.lock()
-                    {
-                        for (url, entry) in cache.iter() {
-                            if let Some(dur) = Self::next_refresh_delay(entry, Utc::now()) {
-                                let key = dq.insert(url.clone(), dur);
-                                keys.insert(url.clone(), key);
-                            }
-                        }
+                    let cached_urls: Vec<String> = this
+                        .memory_cache
+                        .as_ref()
+                        .map(|memory| memory.lock_recover().keys().cloned().collect())
+                        .unwrap_or_default();
+                    for url in cached_urls {
+                        this.reschedule_url(&mut schedule, &url).await;
                     }
 
                     loop {
@@ -557,30 +623,19 @@ impl CrlCache {
                                 this.cleanup_on_disk_cache().await;
                             }
                             // Next scheduled refresh
-                            maybe_item = dq.next(), if !dq.is_empty() => {
-                                if let Some(expired) = maybe_item { // a url is due
-                                    let url = expired.into_inner();
-                                    let me = this.clone();
-                                    // refresh with per-URL lock and then reschedule based on new data
-                                    let url_for_task = url.clone();
-                                    let _ = tokio::spawn(async move {
-                                        let lock = match me.get_url_lock(&url_for_task) { Ok(l) => l, Err(_) => return };
-                                        let _guard = lock.lock().await;
-                                        if let Ok(Some(entry)) = me.get_from_memory_cache(&url_for_task).await
-                                            && Utc::now() < entry.expires_at
-                                        {
-                                            let _ = me.fetch_from_network_and_cache(&url_for_task).await;
-                                        }
-                                    }.with_current_subscriber()).await;
-                                    // After refresh, look up updated entry and reschedule
-                                    this.reschedule_url(&mut dq, &mut keys, &url).await;
-                                }
+                            Some(url) = schedule.next(), if !schedule.is_empty() => {
+                                let task = Self::refresh_one(this.clone(), url.clone())
+                                    .with_current_subscriber();
+                                refreshes.start(url, task);
+                            }
+                            Some(url) = refreshes.next_finished(), if !refreshes.is_empty() => {
+                                this.reschedule_url(&mut schedule, &url).await;
                             }
                             // Updates from cache changes
                             Some(msg) = rx.recv() => {
                                 match msg {
                                     SchedulerMsg::Schedule(url) => {
-                                        this.reschedule_url(&mut dq, &mut keys, &url).await;
+                                        this.reschedule_url(&mut schedule, &url).await;
                                     }
                                 }
                             }
@@ -597,7 +652,6 @@ impl CrlCache {
                         () = refresh => {}
                     }
                 });
-                *cache.scheduler_tx.lock_recover() = None;
             })
             .ok()?;
         Some(BackgroundRefresher {
@@ -1056,11 +1110,19 @@ impl CrlCache {
             guard.clone()
         };
         if let Some(tx) = tx
-            && let Some(memory) = &self.memory_cache
-            && let Ok(cache) = memory.lock()
-            && let Some(entry) = cache.get(&url_key)
+            && self.memory_cache.as_ref().is_some_and(|memory| {
+                memory
+                    .lock()
+                    .is_ok_and(|cache| cache.contains_key(&url_key))
+            })
+            && let Err(tokio::sync::mpsc::error::TrySendError::Full(_)) =
+                tx.try_send(SchedulerMsg::Schedule(url_key.clone()))
         {
-            let _ = tx.try_send(SchedulerMsg::Schedule(entry.url.clone()));
+            tracing::warn!(
+                target: "sf_core::crl",
+                "CRL refresh scheduler queue is full; {} will refresh on demand",
+                crate::logging::url_for_log(&url_key)
+            );
         }
         Ok(())
     }
@@ -1506,6 +1568,7 @@ impl CrlCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crl::config::MIN_REFRESH_RETRY;
     use crate::tls::revocation::RevocationOutcome;
     use tokio::runtime::Builder;
     use tokio::time::timeout;
@@ -1742,7 +1805,8 @@ mod tests {
             revoked_serials: vec![],
         })
         .await
-        .crl_der;
+        .crl_der()
+        .to_vec();
         let cache = CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache");
         let now = Utc::now();
         let crl = |url: &str, crl_number, bytes: &[u8], download_time| CachedCrl {
@@ -1849,6 +1913,7 @@ mod tests {
                     expires_at: now + expires_in,
                     crl_number: Some(1),
                 },
+                MIN_REFRESH_RETRY,
                 now,
             )
         };
@@ -1875,15 +1940,14 @@ mod tests {
         assert_eq!(delay(Age::zero(), Age::days(3650)), Some(MAX_REFRESH_DELAY));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn should_back_off_when_a_refresh_leaves_the_entry_unchanged() {
         use std::time::Duration;
 
         let cache = CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache");
         let now = Utc::now();
-        let mut dq = tokio_util::time::DelayQueue::new();
-        let mut keys = HashMap::new();
-        let tolerance = Duration::from_secs(5);
+        let mut schedule = RefreshSchedule::default();
+        let tolerance = Duration::from_secs(1);
 
         for (url, expires_in, expected) in [
             (
@@ -1908,19 +1972,226 @@ mod tests {
                 .expect("put");
             let before = tokio::time::Instant::now();
 
-            cache.reschedule_url(&mut dq, &mut keys, url).await;
+            cache.reschedule_url(&mut schedule, url).await;
 
-            let key = keys
-                .get(url)
-                .expect("reschedule_url should schedule the entry");
-            let delay = dq.deadline(key) - before;
+            let delay = schedule
+                .deadline(url)
+                .expect("reschedule_url should schedule the entry")
+                - before;
             assert!(
-                delay >= MIN_REFRESH_RETRY
-                    && delay + tolerance >= expected
-                    && delay <= expected + tolerance,
+                delay >= MIN_REFRESH_RETRY && delay <= expected && delay + tolerance >= expected,
                 "{url}: expected about {expected:?}, scheduled after {delay:?}"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_reschedule_a_popped_url_at_half_its_remaining_lifetime() {
+        use std::time::Duration;
+
+        let cache = CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache");
+        let url = "http://example/crl";
+        let now = Utc::now();
+        cache
+            .put(CachedCrl {
+                crl: vec![],
+                download_time: now - chrono::Duration::hours(3),
+                url: url.to_string(),
+                expires_at: now + chrono::Duration::hours(1),
+                crl_number: Some(1),
+            })
+            .expect("put");
+        let mut schedule = RefreshSchedule::default();
+        schedule.schedule(url, Duration::ZERO);
+        let popped = schedule.next().await.expect("due");
+        let before = tokio::time::Instant::now();
+
+        cache.reschedule_url(&mut schedule, &popped).await;
+
+        assert_eq!(schedule.len(), 1);
+        let delay = schedule
+            .deadline(url)
+            .expect("reschedule_url should schedule a cached URL")
+            - before;
+        let half_remaining = Duration::from_secs(30 * 60);
+        assert!(
+            delay <= half_remaining && delay + Duration::from_secs(1) >= half_remaining,
+            "scheduled in {delay:?}, expected about {half_remaining:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_unschedule_a_url_that_is_no_longer_cached() {
+        let cache = CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache");
+        let url = "http://example/crl";
+        let mut schedule = RefreshSchedule::default();
+        schedule.schedule(url, std::time::Duration::from_secs(3600));
+
+        cache.reschedule_url(&mut schedule, url).await;
+
+        assert!(schedule.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_unschedule_a_cached_crl_that_expires_within_the_retry_floor() {
+        let cache = CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache");
+        let url = "http://example/crl";
+        let now = Utc::now();
+        cache
+            .put(CachedCrl {
+                crl: vec![],
+                download_time: now - chrono::Duration::hours(1),
+                url: url.to_string(),
+                expires_at: now + chrono::Duration::seconds(30),
+                crl_number: Some(1),
+            })
+            .expect("put");
+        let mut schedule = RefreshSchedule::default();
+        schedule.schedule(url, std::time::Duration::from_secs(3600));
+
+        cache.reschedule_url(&mut schedule, url).await;
+
+        assert!(schedule.is_empty());
+    }
+
+    #[tokio::test]
+    async fn should_reschedule_a_crl_whose_refresh_download_fails() {
+        use std::time::Duration;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let cache =
+            Arc::new(CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache"));
+        let url = format!("{}/crl", server.uri());
+        let now = Utc::now();
+        cache
+            .put(CachedCrl {
+                crl: vec![],
+                download_time: now - chrono::Duration::hours(3),
+                url: url.clone(),
+                expires_at: now + chrono::Duration::hours(1),
+                crl_number: Some(1),
+            })
+            .expect("put");
+
+        Arc::clone(&cache).refresh_one(url.clone()).await;
+        let mut schedule = RefreshSchedule::default();
+        let before = tokio::time::Instant::now();
+        cache.reschedule_url(&mut schedule, &url).await;
+
+        let delay = schedule
+            .deadline(&url)
+            .expect("a failed refresh keeps the cached CRL scheduled")
+            - before;
+        let half_remaining = Duration::from_secs(30 * 60);
+        let tolerance = Duration::from_secs(5);
+        assert!(
+            delay <= half_remaining + tolerance && delay + tolerance >= half_remaining,
+            "scheduled in {delay:?}, expected about {half_remaining:?}"
+        );
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn should_clear_the_scheduler_and_log_when_the_refresher_panics() {
+        let cache =
+            Arc::new(CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache"));
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        *cache.scheduler_tx.lock_recover() = Some(tx.clone());
+        let guard = SchedulerGuard {
+            cache: Arc::clone(&cache),
+            tx,
+        };
+        let dispatch = tracing::dispatcher::get_default(|d| d.clone());
+        let span = tracing::Span::current();
+
+        let joined = std::thread::spawn(move || {
+            let _log_guard = tracing::dispatcher::set_default(&dispatch);
+            let _span = span.enter();
+            let _guard = guard;
+            panic!("refresher bug");
+        })
+        .join();
+
+        assert!(joined.is_err());
+        assert!(!cache.scheduler_is_published());
+        assert!(logs_contain(
+            "CRL background refresher stopped after a panic"
+        ));
+    }
+
+    #[test]
+    fn should_keep_a_newer_scheduler_when_an_old_refresher_exits() {
+        let cache =
+            Arc::new(CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache"));
+        let (old_tx, _old_rx) = tokio::sync::mpsc::channel(1);
+        let (new_tx, _new_rx) = tokio::sync::mpsc::channel(1);
+        let old_guard = SchedulerGuard {
+            cache: Arc::clone(&cache),
+            tx: old_tx,
+        };
+        *cache.scheduler_tx.lock_recover() = Some(new_tx.clone());
+
+        drop(old_guard);
+
+        assert!(
+            cache
+                .scheduler_tx
+                .lock_recover()
+                .as_ref()
+                .is_some_and(|published| published.same_channel(&new_tx))
+        );
+    }
+
+    fn cached_crl_for(url: &str) -> CachedCrl {
+        let now = Utc::now();
+        CachedCrl {
+            crl: vec![],
+            download_time: now,
+            url: url.to_string(),
+            expires_at: now + chrono::Duration::days(7),
+            crl_number: Some(1),
+        }
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn should_warn_when_the_refresh_schedule_queue_is_full() {
+        let cache = CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache");
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send(SchedulerMsg::Schedule("http://example/other.crl".into()))
+            .expect("fill the queue");
+        *cache.scheduler_tx.lock_recover() = Some(tx);
+
+        cache
+            .put(cached_crl_for("http://example/full.crl?token=secret"))
+            .expect("put");
+
+        assert!(logs_contain(
+            "CRL refresh scheduler queue is full; example/full.crl will refresh on demand"
+        ));
+        assert!(!logs_contain("token=secret"));
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn should_not_warn_when_the_refresh_scheduler_has_stopped() {
+        let cache = CrlCache::new(test_config(), &RootStoreProvider::new()).expect("cache");
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        drop(rx);
+        *cache.scheduler_tx.lock_recover() = Some(tx);
+
+        cache
+            .put(cached_crl_for("http://example/stopped.crl"))
+            .expect("put");
+
+        assert!(!logs_contain("CRL refresh scheduler queue is full"));
     }
 
     #[test]
@@ -2434,7 +2705,7 @@ mod tests {
             .expect_err("a body that is not a CRL fails the check");
         let stat = f.one_stat();
         assert_eq!(stat["crl_url"], f.url);
-        assert_eq!(stat["crl_bytes"], f.crl_der.len() as i64);
+        assert_eq!(stat["crl_bytes"], f.crl_der().len() as i64);
         assert!(
             stat["crl_download_time_ms"]
                 .as_i64()
@@ -2617,7 +2888,7 @@ mod tests {
         );
         let stat = f.one_stat();
         assert_eq!(stat["crl_url"], f.url);
-        assert_eq!(stat["crl_bytes"], f.crl_der.len() as i64);
+        assert_eq!(stat["crl_bytes"], f.crl_der().len() as i64);
         assert!(stat["crl_download_time_ms"].is_number());
         assert!(stat["crl_parse_time_ms"].is_number());
         assert!(stat["crl_revoked_certificates"].is_number());
@@ -2680,23 +2951,246 @@ mod tests {
         );
     }
 
+    fn short_retry_config() -> CrlConfig {
+        CrlConfig {
+            min_refresh_retry: std::time::Duration::from_secs(1),
+            ..test_config()
+        }
+    }
+
+    async fn wait_for_scheduler_async(cache: &CrlCache, published: bool) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while cache.scheduler_is_published() != published {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "scheduler published state did not become {published}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn was_requested(server: &wiremock::MockServer, path: &str) -> bool {
+        server
+            .received_requests()
+            .await
+            .expect("wiremock records requests")
+            .iter()
+            .any(|request| request.url.path() == path)
+    }
+
+    fn per_request_crls() -> CrlBytes {
+        CrlBytes::PerRequest {
+            valid_for: time::Duration::seconds(8),
+        }
+    }
+
+    #[tokio::test]
+    async fn should_keep_refreshing_after_repeated_half_life_refreshes() {
+        use tokio::time::Instant;
+
+        let f = crl_fixture_with(per_request_crls(), None, short_retry_config(), 200, None).await;
+        wait_for_scheduler_async(&f.cache, true).await;
+        let tx = f
+            .cache
+            .scheduler_tx
+            .lock_recover()
+            .clone()
+            .expect("scheduler published");
+        f.check().await.expect("revocation check");
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let mut second_download = None;
+        let third_download = loop {
+            assert!(!tx.is_closed(), "crl-refresh stopped");
+            let downloads = f.downloads().await;
+            if downloads >= 2 {
+                second_download.get_or_insert_with(Instant::now);
+            }
+            if downloads >= 3 {
+                break Instant::now();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "only {downloads} CRL downloads in 30 s"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+
+        let gap = third_download - second_download.expect("second download observed");
+        assert!(
+            gap >= std::time::Duration::from_secs(2),
+            "refreshes {gap:?} apart; the 1 s retry floor would put them about 1 s apart"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_resume_refreshing_a_cached_crl_after_the_refresher_restarts() {
+        let roots = RootStoreProvider::new();
+        let f = crl_fixture_with(per_request_crls(), None, short_retry_config(), 200, None).await;
+        wait_for_scheduler_async(&f.cache, true).await;
+        f.check().await.expect("revocation check");
+        f.crl.cancel_refresher();
+        wait_for_scheduler_async(&f.cache, false).await;
+        let downloads_before_restart = f.downloads().await;
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !f.cache.scheduler_is_published() {
+            f.crl
+                .cache(short_retry_config(), &roots.snapshot())
+                .expect("cache");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "cache() did not replace the finished refresher"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while f.downloads().await <= downloads_before_restart {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the restarted refresher did not refresh the cached CRL"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refresh_another_crl_while_a_slow_refresh_is_downloading() {
+        use std::time::Duration;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/slow.crl"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(8)))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/fast.crl"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let cache = Arc::new(
+            CrlCache::new(short_retry_config(), &RootStoreProvider::new()).expect("cache"),
+        );
+        let _refresher =
+            CrlCache::spawn_background_refresher(Arc::clone(&cache)).expect("refresher thread");
+        wait_for_scheduler_async(&cache, true).await;
+        let due_in_a_second = |path: &str| {
+            let now = Utc::now();
+            CachedCrl {
+                crl: vec![],
+                download_time: now - chrono::Duration::seconds(10),
+                url: format!("{}{path}", server.uri()),
+                expires_at: now + chrono::Duration::seconds(3),
+                crl_number: Some(1),
+            }
+        };
+
+        cache.put(due_in_a_second("/slow.crl")).expect("put");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !was_requested(&server, "/slow.crl").await {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the slow refresh did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        cache.put(due_in_a_second("/fast.crl")).expect("put");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !was_requested(&server, "/fast.crl").await {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the fast refresh waited for the slow download"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn should_retry_a_crl_whose_background_refresh_failed() {
+        use std::time::Duration;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let cache = Arc::new(
+            CrlCache::new(short_retry_config(), &RootStoreProvider::new()).expect("cache"),
+        );
+        let _refresher =
+            CrlCache::spawn_background_refresher(Arc::clone(&cache)).expect("refresher thread");
+        wait_for_scheduler_async(&cache, true).await;
+        let now = Utc::now();
+
+        cache
+            .put(CachedCrl {
+                crl: vec![],
+                download_time: now - chrono::Duration::seconds(10),
+                url: format!("{}/retry.crl", server.uri()),
+                expires_at: now + chrono::Duration::seconds(6),
+                crl_number: Some(1),
+            })
+            .expect("put");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let attempts = server
+                .received_requests()
+                .await
+                .expect("wiremock records requests")
+                .len();
+            if attempts >= 2 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "only {attempts} refresh attempts for a CRL whose download keeps failing"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     enum CrlBytes {
         Raw(Vec<u8>),
         Signed { revoked_serials: Vec<u64> },
+        PerRequest { valid_for: time::Duration },
     }
 
     struct CrlFixture {
-        server: wiremock::MockServer,
+        // Declared before `server`: dropping `crl` stops the refresher before
+        // wiremock returns `server` to its shared pool.
         crl: crate::crl::ConnectionCrl,
+        server: wiremock::MockServer,
         cache: Arc<CrlCache>,
         ee_der: Vec<u8>,
         ca_der: Vec<u8>,
         roots: Arc<rustls::RootCertStore>,
         url: String,
-        crl_der: Vec<u8>,
+        crl_der: Option<Vec<u8>>,
     }
 
     impl CrlFixture {
+        fn crl_der(&self) -> &[u8] {
+            self.crl_der
+                .as_deref()
+                .expect("the fixture serves the same CRL on every request")
+        }
+
+        async fn downloads(&self) -> usize {
+            self.server
+                .received_requests()
+                .await
+                .expect("wiremock records requests")
+                .len()
+        }
+
         async fn check(
             &self,
         ) -> Result<RevocationOutcome, crate::tls::revocation::RevocationError> {
@@ -2740,7 +3234,7 @@ mod tests {
     fn assert_downloaded(stat: &serde_json::Value, f: &CrlFixture, revoked_certificates: i64) {
         assert_eq!(stat["type"], "client_crl_stats");
         assert_eq!(stat["crl_url"], f.url);
-        assert_eq!(stat["crl_bytes"], f.crl_der.len() as i64);
+        assert_eq!(stat["crl_bytes"], f.crl_der().len() as i64);
         assert_eq!(stat["crl_revoked_certificates"], revoked_certificates);
         for field in ["crl_download_time_ms", "crl_parse_time_ms"] {
             assert!(
@@ -2771,46 +3265,72 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let ca_key = KeyPair::generate().unwrap();
+        let ca_key = Arc::new(KeyPair::generate().expect("CA key"));
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let ca_cert = Arc::new(ca_params.self_signed(&ca_key).expect("CA certificate"));
         let ca_der = ca_cert.der().to_vec();
-        let crl_der = match body {
-            CrlBytes::Raw(bytes) => bytes,
+        let sign_crl = |ca_cert: &rcgen::Certificate,
+                        ca_key: &KeyPair,
+                        crl_number: u64,
+                        valid_for: time::Duration,
+                        revoked_serials: &[u64]| {
+            let now = time::OffsetDateTime::now_utc();
+            CertificateRevocationListParams {
+                this_update: now,
+                next_update: now + valid_for,
+                crl_number: SerialNumber::from(crl_number),
+                issuing_distribution_point: None,
+                revoked_certs: revoked_serials
+                    .iter()
+                    .map(|&serial| RevokedCertParams {
+                        serial_number: SerialNumber::from(serial),
+                        revocation_time: now,
+                        reason_code: None,
+                        invalidity_date: None,
+                    })
+                    .collect(),
+                key_identifier_method: rcgen::KeyIdMethod::Sha256,
+            }
+            .signed_by(ca_cert, ca_key)
+            .expect("signed CRL")
+            .der()
+            .to_vec()
+        };
+        type Body = Box<dyn Fn() -> Vec<u8> + Send + Sync>;
+        let (crl_der, body): (Option<Vec<u8>>, Body) = match body {
+            CrlBytes::Raw(bytes) => (Some(bytes.clone()), Box::new(move || bytes.clone())),
             CrlBytes::Signed { revoked_serials } => {
-                let now = time::OffsetDateTime::now_utc();
-                CertificateRevocationListParams {
-                    this_update: now,
-                    next_update: now + time::Duration::days(7),
-                    crl_number: SerialNumber::from(1u64),
-                    issuing_distribution_point: None,
-                    revoked_certs: revoked_serials
-                        .into_iter()
-                        .map(|serial| RevokedCertParams {
-                            serial_number: SerialNumber::from(serial),
-                            revocation_time: now,
-                            reason_code: None,
-                            invalidity_date: None,
-                        })
-                        .collect(),
-                    key_identifier_method: rcgen::KeyIdMethod::Sha256,
-                }
-                .signed_by(&ca_cert, &ca_key)
-                .unwrap()
-                .der()
-                .to_vec()
+                let der = sign_crl(
+                    &ca_cert,
+                    &ca_key,
+                    1,
+                    time::Duration::days(7),
+                    &revoked_serials,
+                );
+                (Some(der.clone()), Box::new(move || der.clone()))
+            }
+            CrlBytes::PerRequest { valid_for } => {
+                let (ca_cert, ca_key) = (Arc::clone(&ca_cert), Arc::clone(&ca_key));
+                let next_number = std::sync::atomic::AtomicU64::new(1);
+                (
+                    None,
+                    Box::new(move || {
+                        let number = next_number.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        sign_crl(&ca_cert, &ca_key, number, valid_for, &[])
+                    }),
+                )
             }
         };
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .respond_with(
+            .respond_with(move |_: &wiremock::Request| {
                 ResponseTemplate::new(status)
                     .insert_header("content-type", "application/pkix-crl")
-                    .set_body_bytes(crl_der.clone()),
-            )
+                    .set_body_bytes(body())
+            })
             .mount(&server)
             .await;
         let url = endpoint.unwrap_or_else(|| format!("{}/test-ca.crl", server.uri()));
@@ -2835,8 +3355,8 @@ mod tests {
             .cache(config, &RootStoreProvider::new().snapshot())
             .expect("cache");
         CrlFixture {
-            server,
             crl,
+            server,
             cache,
             ee_der,
             ca_der,
