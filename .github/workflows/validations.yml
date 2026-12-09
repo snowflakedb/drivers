@@ -122,6 +122,9 @@ jobs:
     needs: [ route ]
     if: "!cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'test-data')"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -164,6 +167,11 @@ jobs:
           fi
           git fetch --no-tags --depth=1 origin "$base"
           echo "sha=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Read changelog override labels
+        uses: ./.github/actions/changelog-override-labels
+        with:
+          route-labels: ${{ needs.route.outputs.labels }}
 
       - name: Check changelog fragments
         run: python3 scripts/check_changelog.py --base "${{ steps.base.outputs.sha }}"

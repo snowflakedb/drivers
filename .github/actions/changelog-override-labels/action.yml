@@ -1,0 +1,57 @@
+name: Read changelog override labels
+description: >
+  Exports CHANGELOG_ALLOW_RELEASED_EDITS=1 when the pull request carries
+  changelog:edit-released-versions. scripts/check_changelog.py reads it. A
+  pull_request run and a Buildkite dispatch read route-labels,
+  the route job's labels output. A merge_group payload has no labels, so a
+  merge_group run reads them from the queued pull request, which needs
+  `pull-requests: read` on the job. If that lookup fails three times, the run
+  warns and turns on no override, so only a change that needs it fails.
+
+inputs:
+  route-labels:
+    description: Comma list of PR labels from the route job's labels output
+    required: false
+    default: ''
+  retry-delay-seconds:
+    description: Seconds between attempts of the merge_group label lookup
+    required: false
+    default: '5'
+
+runs:
+  using: composite
+  steps:
+    - name: Read changelog override labels
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EVENT_NAME: ${{ github.event_name }}
+        ROUTE_LABELS: ${{ inputs.route-labels }}
+        MERGE_GROUP_REF: ${{ github.event.merge_group.head_ref }}
+        RETRY_DELAY_SECONDS: ${{ inputs.retry-delay-seconds }}
+      run: |
+        set -euo pipefail
+        if [[ "$EVENT_NAME" == "merge_group" ]]; then
+          if [[ ! "$MERGE_GROUP_REF" =~ /pr-([1-9][0-9]*)-[0-9a-f]+$ ]]; then
+            echo "::error::Cannot read a PR number from merge group ref '$MERGE_GROUP_REF'"
+            exit 1
+          fi
+          pr="${BASH_REMATCH[1]}"
+          for attempt in 1 2 3; do
+            if labels="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" --jq '[.labels[].name] | join(",")')"; then
+              break
+            fi
+            labels=""
+            if [[ $attempt -eq 3 ]]; then
+              echo "::warning::Cannot read the labels of PR #${pr}; checking the changelog without overrides"
+              break
+            fi
+            sleep "$RETRY_DELAY_SECONDS"
+          done
+        else
+          labels="$ROUTE_LABELS"
+        fi
+        if [[ ",$labels," == *",changelog:edit-released-versions,"* ]]; then
+          echo "::notice::changelog:edit-released-versions is set: files and sections of released changelog versions may be added, edited, or deleted"
+          echo "CHANGELOG_ALLOW_RELEASED_EDITS=1" >> "$GITHUB_ENV"
+        fi

@@ -173,7 +173,7 @@ repos:
         language: python
     -   id: changelog-fragments
         name: Changelog fragment check
-        description: Validate changelog fragments and reject edits to shipped CHANGELOG sections
+        description: Validate changelog fragments and reject edits to shipped CHANGELOG sections unless an override allows them
         entry: python3 scripts/check_changelog.py --base origin/main
         pass_filenames: false
         files: (^[^/]+/CHANGELOG\.md$|^[^/]+/changelog/|^dotnet/behavior_differences/|^scripts/(check_changelog\.py|changelog_freeze_ignore\.txt)$)

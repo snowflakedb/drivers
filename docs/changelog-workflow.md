@@ -48,9 +48,10 @@ both, and on a pull request it also rejects an added fragment that cites a
 different pull request number. A bullet that does not start with a past-tense
 verb is only a warning.
 
-The comparison also rejects edits to released sections and released version
-folders. It also rejects `internal-improvements`, `test-improvements`, and
-`known-issues` under `changelog/unreleased/`. Those categories are valid only
+Unless a pull request label allows it (see "Override the release checks"
+below), the comparison also rejects edits to released sections and released
+version folders. It also rejects `internal-improvements`,
+`test-improvements`, and `known-issues` under `changelog/unreleased/`. Those categories are valid only
 in a version folder that already shipped them. CI passes the pull request's
 base commit instead of `origin/main`.
 
@@ -126,8 +127,37 @@ omits `internal` fragments. It preserves older release sections and
 leaves fragments not selected for the release under `unreleased/`.
 
 After the release lands, both the version folder and its matching
-`CHANGELOG.md` section are frozen. Corrections go through a new unreleased
-fragment rather than rewriting shipped history.
+`CHANGELOG.md` section are frozen. By default, corrections go through a new
+unreleased fragment rather than rewriting shipped history.
+
+## Override the release checks
+
+The pull request label `changelog:edit-released-versions` relaxes the
+comparison in CI. It allows adding, editing, or deleting files in version
+folders and `CHANGELOG.md` sections that already exist on the base, for
+example to bring a shipped section on `main` in line with its release branch.
+Fragments the pull request adds to or edits in those folders still need a
+`(snowflakedb/drivers#N)` link citing the pull request that made the change.
+The check prints each problem the label lifts as a warning, and the rest of
+the comparison still applies. Renaming a released version folder is still an
+error, because the new folder accepts only added files and files moved
+unchanged from `unreleased/`.
+
+A release pull request needs no label to add notes to its new version folder:
+the folder accepts added files and files moved unchanged from `unreleased/`.
+
+Adding or removing the label re-runs `pre-commit` and `validations` on a pull
+request that runs its checks on GitHub Actions: `label-dispatch.yml` cancels
+the runs in flight and re-runs them, and a re-run reads the live labels. On a
+pull request labelled `ci:buildkite`, adding the label does not re-run
+anything, so the required `pre-commit` check stays red. Push a commit to start
+a build that sees the label. Alternatively, rebuild in Buildkite and then use
+"Re-run all jobs" on the pull request's Buildkite route workflow run once the
+rebuild has finished. In the merge queue, the labels are read from the queued pull
+request; if that lookup fails, the check runs without the override.
+
+Locally, `CHANGELOG_ALLOW_RELEASED_EDITS=1` (or `--allow-released-edits`) has
+the same effect.
 
 When a note has to join a release that is on `main` but not yet tagged, list the
 release in `scripts/changelog_freeze_ignore.txt`, one `<component>/<version>` per line,
@@ -142,6 +172,8 @@ is absent by default. Delete the line, and the file, when the release is tagged.
 - `.github/workflows/validations.yml` runs the comparison against the pull
   request base.
 - `.pre-commit-config.yaml` runs the same check against `origin/main`.
+- `.github/actions/changelog-override-labels` turns the pull request labels
+  into the environment variables `scripts/check_changelog.py` reads.
 - `.claude/rules/changelog-format.md` and
   `.cursor/rules/changelog-format.mdc` give coding agents the same format,
   classification, and release rules.

@@ -79,6 +79,9 @@ jobs:
     needs: [ route ]
     if: "!cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true'))"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -206,12 +209,19 @@ jobs:
       - name: Fetch main for the changelog fragment check
         # The changelog hook compares against origin/main. A default checkout
         # is one commit and does not include that ref. A Buildkite dispatch
-        # points it at the merge base instead (see above).
+        # points it at the merge base instead (see above). A merge_group run
+        # points it at the queue entry's parent commit: the tip of main would
+        # count the entries queued ahead of this one as part of this change,
+        # and the changelog override labels are read from this entry's PR only.
         env:
           BK_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           if [ -n "$BK_JOB_ID" ]; then
             git update-ref refs/remotes/origin/main "${BK_MERGE_BASE:?merge base not resolved}"
+          elif [ "${{ github.event_name }}" = "merge_group" ]; then
+            git fetch --no-tags --depth=1 origin "${MERGE_GROUP_BASE_SHA:?merge group base_sha missing}"
+            git update-ref refs/remotes/origin/main "$MERGE_GROUP_BASE_SHA"
           else
             git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
           fi
@@ -219,17 +229,23 @@ jobs:
       - name: Fetch behavior-difference baseline
         # The checkout is the pull-request tree, so a diff against HEAD cannot
         # see integer keys added or removed on the branch. The validator reads
-        # BD_BASE_SHA as that baseline. A base branch can be gone by the time
-        # this runs (Graphite deletes its temporary graphite-base/<PR> branch
-        # after a restack), so the event's base commit is the fallback.
+        # BD_BASE_SHA as that baseline. A merge_group run uses the queue
+        # entry's parent commit, as the changelog check does. Fetching the
+        # main branch by name would also move refs/remotes/origin/main back to
+        # the tip of main. A pull request's base branch can be gone by the
+        # time this runs (Graphite deletes its temporary graphite-base/<PR>
+        # branch after a restack), so the event's base commit is the fallback.
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event.inputs.buildkite_job_id != ''
+        env:
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             ref="refs/heads/${{ github.base_ref }}"
             base_sha="${{ github.event.pull_request.base.sha }}"
           elif [ "${{ github.event_name }}" = "merge_group" ]; then
-            ref="${{ github.event.merge_group.base_ref }}"
-            base_sha="${{ github.event.merge_group.base_sha }}"
+            git fetch --no-tags --depth=1 origin "${MERGE_GROUP_BASE_SHA:?merge group base_sha missing}"
+            echo "BD_BASE_SHA=$MERGE_GROUP_BASE_SHA" >> "$GITHUB_ENV"
+            exit 0
           else
             echo "BD_BASE_SHA=${BK_MERGE_BASE:?merge base not resolved}" >> "$GITHUB_ENV"
             exit 0
@@ -240,6 +256,11 @@ jobs:
             git update-ref refs/bd-base "${base_sha}"
           fi
           echo "BD_BASE_SHA=$(git rev-parse refs/bd-base)" >> "$GITHUB_ENV"
+
+      - name: Read changelog override labels
+        uses: ./.github/actions/changelog-override-labels
+        with:
+          route-labels: ${{ needs.route.outputs.labels }}
 
       - name: Setup FIPS build environment
         # rust-clippy and rust-cargo-check pass --all-features, so they build
