@@ -324,7 +324,8 @@ class ConnectionConfig(ConnectionConfigMixin):
 
     request_timeout: int | None = 120
     """Wall-clock timeout in seconds for all other operations (close session, heartbeat, etc.) including retries (0 = no
-    timeout).
+    timeout). Retries of a result fetched by query ID may start only within this time; an attempt that has started keeps
+    its full retry_timeout.
 
     Default: 120
     """
@@ -352,16 +353,19 @@ class ConnectionConfig(ConnectionConfigMixin):
     """
 
     retry_max_attempts: int | None = None
-    """Maximum total attempts for general HTTP calls, query submission, and result chunk downloads. Defaults to 16 for
-    HTTP and 6 for chunks. Set to 1 for a single attempt. Polls of an accepted query retry until query_timeout, a
-    statement timeout, or cancellation. Logout has its own attempt limit
+    """Maximum total attempts for general HTTP calls, query submission, and result chunk downloads. Defaults to 16 per
+    300 seconds of retry window for HTTP and 6 for chunks. Without a retry window, as in Python by default, statement
+    submission and login have no attempt limit and other HTTP calls default to 16. Set to 1 for a single attempt. Values
+    below 1 keep the default. Polls of an accepted query retry until query_timeout, a statement timeout, or
+    cancellation. Logout has its own attempt limit
     """
 
     retry_timeout: int | None = None
     """Per-attempt HTTP timeout in seconds. Set to 0 to disable the per-attempt timeout. When unset, query submission
     and result polls have 60 seconds to receive response headers and a 300-second total timeout for the attempt,
     including the response body. Other HTTP attempts default to 300 seconds. An explicit value replaces the query header
-    deadline and the total per-attempt timeout
+    deadline and the total per-attempt timeout. Snowflake can hold a query or result request for about 45 seconds before
+    it responds, so a value below about 45 ends each attempt before the first byte arrives; use 60 or more
     """
 
     secondary_roles: str | None = None

@@ -8,8 +8,8 @@ use super::global_state::DatabaseDriverV1;
 use super::multistatement;
 use super::query::{StageInfoRefreshContext, perform_put_get_transfer};
 use super::query_submit::{
-    AbortReport, SubmitDeadline, abort_on_cancel, abort_query_by_request_id, query_context,
-    run_reporting_abort, submit_query, update_caches,
+    AbortReport, QueryTransport, SubmitDeadline, abort_on_cancel, abort_query_by_request_id,
+    query_context, run_reporting_abort, submit_query, update_caches,
 };
 use super::result_set::{
     ColumnMetadata, ExecuteQueryResult, fetch_query_response_data, resolve_reader_ctx,
@@ -477,14 +477,22 @@ impl DatabaseDriverV1 {
             None
         };
 
-        let (query_context, query_timeout) = {
-            let conn = conn_arc.lock().await;
-            let qctx = conn.query_context_cache.get_query_context_snapshot().await;
-            (qctx, conn.timeout_config.query_timeout)
-        };
         let statement_timeout = timeout_seconds
             .filter(|&seconds| seconds > 0)
             .map(|seconds| Duration::from_secs(u64::from(seconds)));
+        let (query_context, query_timeout, transport) = {
+            let conn = conn_arc.lock().await;
+            let qctx = conn.query_context_cache.get_query_context_snapshot().await;
+            let query_timeout = conn.timeout_config.query_timeout;
+            let transport = QueryTransport {
+                retry_policy: RetryPolicy::statement_submission(
+                    &conn.effective_settings(),
+                    query_timeout.is_some() || statement_timeout.is_some(),
+                ),
+                ..transport
+            };
+            (qctx, query_timeout, transport)
+        };
 
         let query_input = QueryInput {
             sql: query.clone(),
@@ -730,9 +738,17 @@ impl DatabaseDriverV1 {
                 None
             };
 
-            let query_context = {
+            let (query_context, transport) = {
                 let conn = stmt.conn.lock().await;
-                conn.query_context_cache.get_query_context_snapshot().await
+                let qctx = conn.query_context_cache.get_query_context_snapshot().await;
+                let transport = QueryTransport {
+                    retry_policy: RetryPolicy::statement_submission(
+                        &conn.effective_settings(),
+                        false,
+                    ),
+                    ..transport
+                };
+                (qctx, transport)
             };
             let query_input = QueryInput {
                 sql: query.clone(),

@@ -2,7 +2,9 @@
 category: change
 ---
 - Changed query submission to stop starting retries after 300 seconds by
-  default or after a longer request_timeout. The last retry starts at a
+  default or after a longer request_timeout when neither query_timeout nor
+  SQL_ATTR_QUERY_TIMEOUT is set; with either set, the client deadline ends the
+  retries and aborts the query. The last retry starts at a
   random point in the last half of the remaining window, up to 30 seconds before it
   closes with default backoff. The default window covers about 270 seconds
   of retryable failures.

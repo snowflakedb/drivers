@@ -3,7 +3,10 @@ use crate::common::mocks::password;
 use arrow::array::{Array, AsArray};
 use proto_utils::ProtoError;
 use serde_json::{Value, json};
-use sf_core::protobuf::apis::database_driver_v1::{DatabaseDriverClient, database_driver_client};
+use sf_core::protobuf::apis::database_driver_v1::{
+    DatabaseDriverClient, DriverProviders, WrapperPresets, database_driver_client,
+    database_driver_client_with,
+};
 use sf_core::protobuf::generated::database_driver_v1::*;
 use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -17,7 +20,34 @@ pub(super) async fn connect_with_options(
     overrides: &[(&str, &str)],
 ) -> (DatabaseDriverClient, ConnectionHandle, DatabaseHandle) {
     password::login_success().mount(server).await;
-    let client = database_driver_client();
+    connect_to(&server.uri(), overrides).await
+}
+
+pub(super) async fn connect_with_presets(
+    server: &MockServer,
+    overrides: &[(&str, &str)],
+    wrapper_presets: WrapperPresets,
+) -> (DatabaseDriverClient, ConnectionHandle, DatabaseHandle) {
+    password::login_success().mount(server).await;
+    let client = database_driver_client_with(DriverProviders {
+        wrapper_presets,
+        ..Default::default()
+    });
+    connect_client_to(client, &server.uri(), overrides).await
+}
+
+pub(super) async fn connect_to(
+    server_url: &str,
+    overrides: &[(&str, &str)],
+) -> (DatabaseDriverClient, ConnectionHandle, DatabaseHandle) {
+    connect_client_to(database_driver_client(), server_url, overrides).await
+}
+
+async fn connect_client_to(
+    client: DatabaseDriverClient,
+    server_url: &str,
+    overrides: &[(&str, &str)],
+) -> (DatabaseDriverClient, ConnectionHandle, DatabaseHandle) {
     let db = client
         .database_new(DatabaseNewRequest {})
         .await
@@ -45,7 +75,7 @@ pub(super) async fn connect_with_options(
                 ("password", "test_password"), // pragma: allowlist secret
                 ("host", "localhost"),
                 ("protocol", "http"),
-                ("server_url", &server.uri()),
+                ("server_url", server_url),
             ]
             .into_iter()
             .map(|(key, value)| {
@@ -89,7 +119,7 @@ async fn mount_show(server: &MockServer, sql: &str, response: Value) {
         .await;
 }
 
-fn show_rows(columns: &[&str], rows: Value) -> Value {
+pub(super) fn show_rows(columns: &[&str], rows: Value) -> Value {
     let rowtype: Vec<_> = columns
         .iter()
         .map(|name| {

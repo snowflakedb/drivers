@@ -789,19 +789,28 @@ async fn execute_rows(
     sql: &str,
     show_cancel: ShowCancel,
 ) -> Result<Vec<Vec<(String, String)>>, ApiError> {
-    let (query_parameters, http_client, retry_policy, prefetch_config, xp_backend, request_budget) = {
+    let (
+        query_parameters,
+        http_client,
+        retry_policy,
+        poll_retry_policy,
+        prefetch_config,
+        xp_backend,
+        request_budget,
+    ) = {
         let conn = conn_ptr.lock().await;
         let http_client = conn
             .http_client
             .clone()
             .context(ConnectionNotInitializedSnafu)?;
         let query_parameters = conn.query_transport_parameters().await?;
-        let retry_policy = RetryPolicy::query(&conn.effective_settings());
+        let settings = conn.effective_settings();
         let prefetch_config = conn.prefetch_config().await;
         (
             query_parameters,
             http_client,
-            retry_policy,
+            RetryPolicy::query(&settings),
+            RetryPolicy::query_result_fetch(&settings),
             prefetch_config,
             conn.xp_backend_arc().context(QuerySnafu)?,
             conn.request_timeout_budget(),
@@ -862,7 +871,6 @@ async fn execute_rows(
         match posted {
             Ok(response) => Ok(response),
             Err(detached_ctx) => {
-                let poll_retry_policy = conn_ptr.lock().await.retry_policy.clone();
                 poll_until_complete(
                     conn_ptr,
                     &http_client,

@@ -80,6 +80,8 @@ nothing matches, use the [deep-dive index](index.md) or
 | error 612, `AsyncPollResultNotFound` | [query-execution.md](core/query-execution.md) → "Symptom: error 612" |
 | multi-statement returns wrong / missing child-result count | [query-execution.md](core/query-execution.md) → "Symptom: multi-statement returns the wrong number" |
 | intermittent 503s; retries / backoff behavior; "max attempts (N) reached", "deadline exceeded", `HttpRetry`; `retry_timeout` | [query-execution.md](core/query-execution.md) → "Retries & 503s" |
+| long query fails with "operation timed out" / "deadline exceeded … last status transport error" while it keeps running; `retry_timeout`, `retry_max_attempts`, `query_timeout`, `connect_timeout`, `socket_timeout`, `MaxHttpRetries`, `HTTP_CLIENT_SOCKET_TIMEOUT` | [query-execution.md](core/query-execution.md) → "How query retries and timeouts work" |
+| submission gives up after 300 s despite a longer timeout; Python retries a submission with no time limit; retry window vs `query_timeout`, `setQueryTimeout`, `SQL_ATTR_QUERY_TIMEOUT`; `retry_window` | [query-execution.md](core/query-execution.md) → "How query retries and timeouts work" → "Retry window rules" |
 | `RestError` classification / taxonomy | [query-execution.md](core/query-execution.md) → "RestError taxonomy" |
 | bind-stage upload fails before the query runs | [query-execution.md](core/query-execution.md) → "Symptom: bind-stage upload fails" |
 | OOM / out-of-memory on a large result set | [query-execution.md](core/query-execution.md) → "Symptom: OOM on a large result set" |
@@ -88,7 +90,7 @@ nothing matches, use the [deep-dive index](index.md) or
 | Arrow IPC parse error, result type mismatch | [query-execution.md](core/query-execution.md) → "Symptom: Arrow IPC parse error" |
 | rows disappear after re-executing the same statement | [query-execution.md](core/query-execution.md) → "Symptom: rows disappear" |
 | same DML ran twice / duplicate rows / duplicate side effects; idempotent DML, `MERGE`, `IF NOT EXISTS`, `WHERE NOT EXISTS` | [query-execution.md](core/query-execution.md) → "Symptom: the same DML appears to run twice" |
-| legitimately long-running query (not hung); submit-and-poll vs one blocking call; `retry_timeout` does not bound query runtime | [query-execution.md](core/query-execution.md) → "Symptom: a legitimately long-running query" |
+| legitimately long-running query (not hung); submit-and-poll vs one blocking call; do not use `retry_timeout` to bound query runtime | [query-execution.md](core/query-execution.md) → "Symptom: a legitimately long-running query" |
 
 ## Stage / cloud storage (PUT / GET)
 
