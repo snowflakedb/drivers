@@ -2152,7 +2152,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .value_type(ValueType::Int)
         .sensitive(false)
         .auth(false)
-        .description("Maximum total attempts for general HTTP calls, query submission, and result chunk downloads. Defaults to 16 for HTTP and 6 for chunks. Set to 1 for a single attempt. Polls of an accepted query retry until query_timeout, a statement timeout, or cancellation. Logout has its own attempt limit")
+        .description("Maximum total attempts for general HTTP calls, query submission, and result chunk downloads. Defaults to 16 per 300 seconds of retry window for HTTP and 6 for chunks. Without a retry window, as in Python by default, statement submission and login have no attempt limit and other HTTP calls default to 16. Set to 1 for a single attempt. Values below 1 keep the default. Polls of an accepted query retry until query_timeout, a statement timeout, or cancellation. Logout has its own attempt limit")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),
@@ -2230,7 +2230,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .value_type(ValueType::Int)
         .sensitive(false)
         .auth(false)
-        .description("Internal HTTP retry window in seconds. Defaults to 300 seconds or a longer request_timeout. Zero disables the window. For query submission and login it limits when attempts may start. Polls of an accepted query retry until query_timeout, a statement timeout, or cancellation")
+        .description("Internal HTTP retry window in seconds. Defaults to 300 seconds or a longer request_timeout; Python has no window unless one is set. Zero disables the window; unless retry_max_attempts is set, statement execution and login then retry until they succeed or query_timeout or login_timeout expires, while other requests keep 16 attempts. For query submission and login it limits when attempts may start. Results fetched by query ID and other HTTP calls use request_timeout instead; an explicit value only shortens it. query_timeout or a statement timeout replaces the default window for statement submission; an explicit value still applies, so it can only shorten those retries. Polls of an accepted query retry until query_timeout, a statement timeout, or cancellation")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),
@@ -2269,7 +2269,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .default(DefaultValue::Int(DEFAULT_REQUEST_TIMEOUT_SECS as i64))
         .sensitive(false)
         .auth(false)
-        .description("Wall-clock timeout in seconds for all other operations (close session, heartbeat, etc.) including retries (0 = no timeout)")
+        .description("Wall-clock timeout in seconds for all other operations (close session, heartbeat, etc.) including retries (0 = no timeout). Retries of a result fetched by query ID may start only within this time; an attempt that has started keeps its full retry_timeout")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),
@@ -2282,7 +2282,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .value_type(ValueType::Int)
         .sensitive(false)
         .auth(false)
-        .description("Per-attempt HTTP timeout in seconds. Set to 0 to disable the per-attempt timeout. When unset, query submission and result polls have 60 seconds to receive response headers and a 300-second total timeout for the attempt, including the response body. Other HTTP attempts default to 300 seconds. An explicit value replaces the query header deadline and the total per-attempt timeout")
+        .description("Per-attempt HTTP timeout in seconds. Set to 0 to disable the per-attempt timeout. When unset, query submission and result polls have 60 seconds to receive response headers and a 300-second total timeout for the attempt, including the response body. Other HTTP attempts default to 300 seconds. An explicit value replaces the query header deadline and the total per-attempt timeout. Snowflake can hold a query or result request for about 45 seconds before it responds, so a value below about 45 ends each attempt before the first byte arrives; use 60 or more")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),

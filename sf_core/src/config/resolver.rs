@@ -334,6 +334,9 @@ struct TimeoutProvenance {
 /// Node.js has one retry budget, `retryTimeout`, which resolves to
 /// `login_timeout`. Node.js cannot set `request_timeout`, so the same value
 /// also limits the retries of HTTP calls made after login.
+///
+/// Python has no retry window unless one is set, as in the legacy Python
+/// connector: `retry_window` becomes `0` when no layer supplied it.
 fn apply_wrapper_layer_fixups(
     merged: &mut ParamStore,
     wrapper: Option<Wrapper>,
@@ -343,7 +346,17 @@ fn apply_wrapper_layer_fixups(
         Some(Wrapper::Odbc) => apply_odbc_timeout_fixups(merged, provenance),
         Some(Wrapper::DotNet) => strip_account_region(merged),
         Some(Wrapper::NodeJs) => mirror_login_timeout_onto_request_timeout(merged),
+        Some(Wrapper::Python) => disable_unset_retry_window(merged),
         _ => {}
+    }
+}
+
+fn disable_unset_retry_window(merged: &mut ParamStore) {
+    if merged.get(param_names::RETRY_WINDOW).is_none() {
+        merged.insert(
+            param_names::RETRY_WINDOW.as_str().to_owned(),
+            Setting::Int(0),
+        );
     }
 }
 
@@ -1797,6 +1810,69 @@ password = "mypassword"
                 "{wrapper:?} should keep the registry default"
             );
         }
+    }
+
+    #[test]
+    fn python_disables_an_unset_retry_window() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let resolved = resolve_with_paths_for_wrapper(
+            &ParamStore::new(),
+            &paths,
+            false,
+            Some(Wrapper::Python),
+        )
+        .unwrap();
+
+        assert_eq!(resolved.get_int(param_names::RETRY_WINDOW), Some(0));
+    }
+
+    #[test]
+    fn python_keeps_an_explicit_retry_window() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let mut explicit = ParamStore::new();
+        explicit.insert(param_names::RETRY_WINDOW.into(), Setting::Int(60));
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Python))
+                .unwrap();
+
+        assert_eq!(resolved.get_int(param_names::RETRY_WINDOW), Some(60));
+    }
+
+    #[test]
+    fn python_keeps_a_profile_retry_window() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        write_profile(&temp_dir, "retry_window = 45");
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::CONNECTION_NAME.into(),
+            Setting::String("testconn".to_owned()),
+        );
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Python))
+                .unwrap();
+
+        assert_eq!(resolved.get_int(param_names::RETRY_WINDOW), Some(45));
+    }
+
+    #[test_case(None ; "no wrapper")]
+    #[test_case(Some(Wrapper::Jdbc) ; "jdbc")]
+    #[test_case(Some(Wrapper::Odbc) ; "odbc")]
+    #[test_case(Some(Wrapper::DotNet) ; "dotnet")]
+    #[test_case(Some(Wrapper::NodeJs) ; "nodejs")]
+    fn non_python_wrappers_leave_the_retry_window_unset(wrapper: Option<Wrapper>) {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&ParamStore::new(), &paths, false, wrapper).unwrap();
+
+        assert_eq!(resolved.get(param_names::RETRY_WINDOW), None);
     }
 
     #[test_case("myaccount.us-east-1", None, "myaccount", "myaccount.us-east-1.snowflakecomputing.com"; "region")]

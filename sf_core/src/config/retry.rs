@@ -236,11 +236,24 @@ fn retry_window(params: &ParamStore) -> Option<Duration> {
     }
 }
 
+fn request_budget(params: &ParamStore) -> Option<Duration> {
+    match (
+        read_optional_duration_secs(params, param_names::REQUEST_TIMEOUT),
+        retry_window(params),
+    ) {
+        (Some(request), Some(retry)) => Some(request.min(retry)),
+        (request, retry) => request.or(retry),
+    }
+}
+
 impl RetryPolicy {
     /// Shared builder for the operation-level HTTP policies.
     ///
     /// Reads the attempt limit, backoff curve, extra retryable statuses, and
     /// per-request timeout and applies the caller-supplied budget.
+    ///
+    /// Without `retry_max_attempts`, the attempt limit scales with the budget
+    /// (16 attempts per 300 seconds) and is 16 when there is no budget.
     fn operation(
         params: &ParamStore,
         max_elapsed: Option<Duration>,
@@ -290,12 +303,7 @@ impl RetryPolicy {
     /// Reads `retry_window`, `retry_max_attempts`, `retry_backoff_*`,
     /// `retry_extra_status_codes`, `retry_timeout`, and `request_timeout`.
     pub fn http(params: &ParamStore) -> Self {
-        let request_budget = read_optional_duration_secs(params, param_names::REQUEST_TIMEOUT);
-        let max_elapsed = match (request_budget, retry_window(params)) {
-            (Some(request), Some(retry)) => Some(request.min(retry)),
-            (request, retry) => request.or(retry),
-        };
-        Self::operation(params, max_elapsed, default_backoff())
+        Self::operation(params, request_budget(params), default_backoff())
     }
 
     /// CRL downloads keep their independent six-attempt transfer curve and
@@ -338,23 +346,76 @@ impl RetryPolicy {
     /// `tokio::time::timeout(login_timeout)` spans the whole login flow,
     /// which may issue several HTTP requests. A longer `request_timeout` extends
     /// the retry window when `retry_window` is unset.
+    /// With `retry_window=0` and no `retry_max_attempts`, attempts are
+    /// unlimited and only `login_timeout` stops the login.
     /// Same knobs as [`http`](Self::http) otherwise.
     pub fn login(params: &ParamStore) -> Self {
         Self {
             deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
             ..Self::operation(params, retry_window(params), default_backoff())
         }
+        .unlimited_without_window(params)
     }
 
-    /// Retry policy for query submission and standalone result requests.
+    /// Retry policy for query requests that no `query_timeout` bounds, such as
+    /// metadata query submissions and session statements.
     ///
     /// A longer `request_timeout` extends the window when
     /// `retry_window` is unset. Accepted statements with a deadline or
-    /// cancellation handle use [`Self::for_accepted_query_poll`].
+    /// cancellation handle use [`Self::for_accepted_query_poll`]. Results
+    /// fetched by query ID and metadata query polls use
+    /// [`Self::query_result_fetch`].
     pub fn query(params: &ParamStore) -> Self {
         Self {
             deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
             ..Self::operation(params, retry_window(params), default_backoff())
+        }
+    }
+
+    /// Retry policy for fetching a result by query ID and for polling the
+    /// result of a metadata query.
+    ///
+    /// Attempts may start within the [`http`](Self::http) budget:
+    /// `request_timeout`, shortened by an explicit positive `retry_window`.
+    /// `retry_window=0` leaves `request_timeout` in place, and the retry
+    /// window applies only when `request_timeout` is `0`. An attempt that
+    /// starts within the budget keeps its full per-request timeout. Without a
+    /// budget, the default attempt limit of 16 still applies.
+    pub fn query_result_fetch(params: &ParamStore) -> Self {
+        Self {
+            deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
+            ..Self::operation(params, request_budget(params), default_backoff())
+        }
+    }
+
+    /// Retry policy for submitting a user statement and polling its result.
+    ///
+    /// Same as [`query`](Self::query), except that a `client_deadline`
+    /// (`query_timeout` or a statement timeout) replaces the default retry
+    /// window. An explicit `retry_window` is kept alongside the client
+    /// deadline, so it can only shorten the retries; `retry_window=0` removes
+    /// the window. Without a window and without `retry_max_attempts`, attempts
+    /// are unlimited and only the client deadline, a statement timeout, or
+    /// cancellation stops them.
+    pub fn statement_submission(params: &ParamStore, client_deadline: bool) -> Self {
+        let window = match params.get_int(param_names::RETRY_WINDOW) {
+            None if client_deadline => None,
+            _ => retry_window(params),
+        };
+        Self {
+            deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
+            ..Self::operation(params, window, default_backoff())
+        }
+        .unlimited_without_window(params)
+    }
+
+    fn unlimited_without_window(self, params: &ParamStore) -> Self {
+        match self.max_elapsed {
+            Some(_) => self,
+            None => Self {
+                max_attempts: read_max_attempts(params, param_names::RETRY_MAX_ATTEMPTS, u32::MAX),
+                ..self
+            },
         }
     }
 
@@ -695,6 +756,218 @@ mod tests {
 
         let unlimited = params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
         assert_eq!(RetryPolicy::query(&unlimited).max_elapsed, None);
+    }
+
+    fn registry_params(pairs: &[(&str, Setting)]) -> ParamStore {
+        let mut store = ParamStore::with_registry_defaults();
+        for (key, value) in pairs {
+            store.insert((*key).to_owned(), value.clone());
+        }
+        store
+    }
+
+    #[test]
+    fn disabled_retry_window_removes_the_statement_submission_and_login_attempt_limit() {
+        let store = registry_params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
+        for policy in [
+            RetryPolicy::statement_submission(&store, false),
+            RetryPolicy::login(&store),
+        ] {
+            assert_eq!(policy.max_elapsed, None);
+            assert_eq!(policy.max_attempts, u32::MAX);
+            assert!(policy.limit_attempts);
+            assert_eq!(
+                policy.deadline_policy,
+                RetryDeadlinePolicy::StartAttemptsWithinWindow
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_retry_window_keeps_the_default_attempt_limit_for_other_query_requests() {
+        let store = registry_params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
+        let policy = RetryPolicy::query(&store);
+        assert_eq!(policy.max_elapsed, None);
+        assert_eq!(policy.max_attempts, DEFAULT_RETRY_MAX_ATTEMPTS);
+        assert!(policy.limit_attempts);
+        assert_eq!(
+            policy.deadline_policy,
+            RetryDeadlinePolicy::StartAttemptsWithinWindow
+        );
+    }
+
+    #[test]
+    fn client_deadline_replaces_the_statement_submission_window() {
+        let store = registry_params(&[]);
+        let policy = RetryPolicy::statement_submission(&store, true);
+        assert_eq!(policy.max_elapsed, None);
+        assert_eq!(policy.max_attempts, u32::MAX);
+        assert_eq!(
+            RetryPolicy::statement_submission(&store, false).max_elapsed,
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            RetryPolicy::query(&store).max_elapsed,
+            Some(Duration::from_secs(300))
+        );
+    }
+
+    #[test]
+    fn explicit_retry_window_still_limits_a_submission_with_a_client_deadline() {
+        let store = registry_params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(60))]);
+        let policy = RetryPolicy::statement_submission(&store, true);
+        assert_eq!(policy.max_elapsed, Some(Duration::from_secs(60)));
+        assert_eq!(policy.max_attempts, DEFAULT_RETRY_MAX_ATTEMPTS);
+        assert_eq!(
+            policy.deadline_policy,
+            RetryDeadlinePolicy::StartAttemptsWithinWindow
+        );
+
+        let disabled = registry_params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
+        let policy = RetryPolicy::statement_submission(&disabled, true);
+        assert_eq!(policy.max_elapsed, None);
+        assert_eq!(policy.max_attempts, u32::MAX);
+    }
+
+    #[test]
+    fn longer_request_timeout_does_not_restore_the_window_under_a_client_deadline() {
+        let store = registry_params(&[(param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(900))]);
+        let policy = RetryPolicy::statement_submission(&store, true);
+        assert_eq!(policy.max_elapsed, None);
+        assert_eq!(policy.max_attempts, u32::MAX);
+    }
+
+    #[test]
+    fn explicit_attempt_limit_caps_a_submission_with_a_client_deadline() {
+        let store = registry_params(&[(param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(7))]);
+        let policy = RetryPolicy::statement_submission(&store, true);
+        assert_eq!(policy.max_elapsed, None);
+        assert_eq!(policy.max_attempts, 7);
+    }
+
+    #[test_case::test_case(&[], Some(120), 16; "default_request_timeout")]
+    #[test_case::test_case(&[("request_timeout", 60)], Some(60), 16; "shorter_request_timeout")]
+    #[test_case::test_case(&[("request_timeout", 600)], Some(600), 32; "longer_request_timeout")]
+    #[test_case::test_case(&[("retry_window", 0)], Some(120), 16; "disabled_retry_window")]
+    #[test_case::test_case(
+        &[("retry_window", 0), ("request_timeout", 60)], Some(60), 16;
+        "disabled_retry_window_and_a_shorter_request_timeout"
+    )]
+    #[test_case::test_case(&[("retry_window", 30)], Some(30), 16; "shorter_explicit_retry_window")]
+    #[test_case::test_case(&[("retry_window", 600)], Some(120), 16; "longer_explicit_retry_window")]
+    #[test_case::test_case(&[("request_timeout", 0)], Some(300), 16; "disabled_request_timeout")]
+    #[test_case::test_case(
+        &[("request_timeout", 0), ("retry_window", 0)], None, 16;
+        "disabled_request_timeout_and_retry_window"
+    )]
+    fn query_result_fetch_starts_attempts_within_the_request_timeout(
+        settings: &[(&str, i64)],
+        window_secs: Option<u64>,
+        attempts: u32,
+    ) {
+        let settings: Vec<_> = settings
+            .iter()
+            .map(|&(key, value)| (key, Setting::Int(value)))
+            .collect();
+        let policy = RetryPolicy::query_result_fetch(&registry_params(&settings));
+        assert_eq!(policy.max_elapsed, window_secs.map(Duration::from_secs));
+        assert_eq!(
+            policy.deadline_policy,
+            RetryDeadlinePolicy::StartAttemptsWithinWindow
+        );
+        assert_eq!(policy.max_attempts, attempts);
+        assert!(policy.limit_attempts);
+    }
+
+    #[test]
+    fn disabled_retry_window_keeps_the_http_attempt_limit_of_its_request_budget() {
+        let store = registry_params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
+        let policy = RetryPolicy::http(&store);
+        assert_eq!(policy.max_elapsed, Some(Duration::from_secs(120)));
+        assert_eq!(policy.max_attempts, DEFAULT_RETRY_MAX_ATTEMPTS);
+    }
+
+    #[test]
+    fn disabled_retry_window_and_request_timeout_keep_the_http_attempt_limit() {
+        let store = registry_params(&[
+            (param_names::RETRY_WINDOW.as_str(), Setting::Int(0)),
+            (param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(0)),
+        ]);
+        let policy = RetryPolicy::http(&store);
+        assert_eq!(policy.max_elapsed, None);
+        assert_eq!(policy.max_attempts, DEFAULT_RETRY_MAX_ATTEMPTS);
+    }
+
+    #[test]
+    fn explicit_attempt_limit_caps_a_disabled_retry_window() {
+        let store = registry_params(&[
+            (param_names::RETRY_WINDOW.as_str(), Setting::Int(0)),
+            (param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(0)),
+            (param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(40)),
+        ]);
+        for policy in [
+            RetryPolicy::statement_submission(&store, false),
+            RetryPolicy::query(&store),
+            RetryPolicy::query_result_fetch(&store),
+            RetryPolicy::login(&store),
+            RetryPolicy::http(&store),
+        ] {
+            assert_eq!(policy.max_elapsed, None);
+            assert_eq!(policy.max_attempts, 40);
+        }
+    }
+
+    #[test_case::test_case(1, 16; "shorter_than_the_default_window")]
+    #[test_case::test_case(300, 16; "default_window")]
+    #[test_case::test_case(301, 32; "just_above_the_default_window")]
+    #[test_case::test_case(900, 48; "three_default_windows")]
+    fn default_attempt_limit_scales_with_the_retry_window(window_secs: i64, expected: u32) {
+        let store = registry_params(&[(
+            param_names::RETRY_WINDOW.as_str(),
+            Setting::Int(window_secs),
+        )]);
+        for policy in [
+            RetryPolicy::statement_submission(&store, false),
+            RetryPolicy::query(&store),
+            RetryPolicy::login(&store),
+        ] {
+            assert_eq!(
+                policy.max_elapsed,
+                Some(Duration::from_secs(window_secs as u64))
+            );
+            assert_eq!(policy.max_attempts, expected);
+        }
+    }
+
+    #[test]
+    fn zero_retry_max_attempts_keeps_the_default_attempt_limits() {
+        let store = registry_params(&[
+            (param_names::RETRY_WINDOW.as_str(), Setting::Int(0)),
+            (param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(0)),
+        ]);
+        assert_eq!(
+            RetryPolicy::statement_submission(&store, false).max_attempts,
+            u32::MAX
+        );
+        assert_eq!(
+            RetryPolicy::query(&store).max_attempts,
+            DEFAULT_RETRY_MAX_ATTEMPTS
+        );
+        assert_eq!(
+            RetryPolicy::http(&store).max_attempts,
+            DEFAULT_RETRY_MAX_ATTEMPTS
+        );
+        assert_eq!(
+            RetryPolicy::chunk_download(&store).max_attempts,
+            DEFAULT_CHUNK_DOWNLOAD_MAX_ATTEMPTS
+        );
+
+        let windowed =
+            registry_params(&[(param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(0))]);
+        assert_eq!(
+            RetryPolicy::query(&windowed).max_attempts,
+            DEFAULT_RETRY_MAX_ATTEMPTS
+        );
     }
 
     #[test]

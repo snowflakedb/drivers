@@ -9,6 +9,7 @@ use super::query::{
 };
 use crate::apis::operation_ctx::{OperationCtx, run_opt};
 use crate::chunks::{ChunkDownloadData, ChunkFormatKind, PrefetchConfig, override_reader_schema};
+use crate::config::retry::RetryPolicy;
 use crate::handle_manager::Handle;
 use crate::query_types::statement_type::{
     DML_AFFECTED_ROWS_COLUMN_PREFIXES, DML_AFFECTED_ROWS_COLUMNS, QueryType, ResultKind,
@@ -468,7 +469,7 @@ pub(super) async fn fetch_query_response_data(
             conn.http_client
                 .clone()
                 .context(ConnectionNotInitializedSnafu)?,
-            conn.retry_policy.clone(),
+            RetryPolicy::query_result_fetch(&conn.effective_settings()),
             conn.xp_backend_arc().context(QuerySnafu)?,
         )
     };
