@@ -171,6 +171,14 @@ repos:
         additional_dependencies: ['pyyaml']
         files: ^scripts/(validate_behavior_differences\.py|test_validate_behavior_differences\.py)$
         language: python
+    -   id: jdbc-coverage-refresh-test
+        name: JDBC coverage refresh tests
+        description: Unit tests for scripts/jdbc_coverage_refresh.py
+        entry: python3 -m unittest scripts/test_jdbc_coverage_refresh.py
+        pass_filenames: false
+        additional_dependencies: ['pyyaml']
+        files: ^scripts/(jdbc_coverage_refresh|test_jdbc_coverage_refresh)\.py$
+        language: python
     -   id: changelog-fragments
         name: Changelog fragment check
         description: Validate changelog fragments and reject edits to shipped CHANGELOG sections unless an override allows them
