@@ -52,6 +52,9 @@ class ConnectionConfig(ConnectionConfigMixin):
     authenticator: str | None = None
     """Authenticator type for the connection"""
 
+    browser_redirect_port: int | None = None
+    """Local callback port for EXTERNALBROWSER login. 0 or omitted binds an ephemeral port on 127.0.0.1"""
+
     chunk_download_read_timeout: int | None = None
     """Seconds a result chunk download may receive no data, while waiting for the response or between body reads, before
     the download is retried. 0 or a negative value disables the timer. When unset, an explicit retry_timeout applies,

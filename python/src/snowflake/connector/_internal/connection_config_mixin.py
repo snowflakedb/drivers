@@ -567,6 +567,9 @@ class ConnectionConfigMixin:
           ``__version__``.
         * ``autocommit`` - type-checked (must be ``bool``), then merged into
           ``session_parameters["AUTOCOMMIT"]``.
+        * ``browser_redirect_port`` - must be an ``int`` from 0 to 65535. When
+          unset, the core falls back to a connection profile, then to the
+          ``SF_AUTH_SOCKET_PORT`` environment variable.
         * ``mfa_callback`` - type-checked (must be callable).
         * ``open_external_browser_callback`` - type-checked (must be callable),
           and rejected together with ``mfa_callback``.
@@ -609,6 +612,12 @@ class ConnectionConfigMixin:
             if config.session_parameters is None:
                 config.session_parameters = {}
             config.session_parameters["AUTOCOMMIT"] = str(config.autocommit).lower()
+
+        port = config.browser_redirect_port  # type: ignore[attr-defined]
+        if port is not None and (isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535):
+            raise ProgrammingError(
+                f"Invalid browser_redirect_port parameter: {port!r}. Pass a TCP port from 0 to 65535, or None."
+            )
 
         if config.mfa_callback is not None and not callable(config.mfa_callback):
             raise ProgrammingError(f"Invalid mfa_callback parameter: {config.mfa_callback!r}. Pass a callable or None.")
