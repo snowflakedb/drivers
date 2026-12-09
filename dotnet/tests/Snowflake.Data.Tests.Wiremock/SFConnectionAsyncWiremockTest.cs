@@ -112,15 +112,13 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldRejectUnknownAuthenticatorAsync()
     {
-        // TODO(SNOW-4382591): unknown authenticators surface as ServiceException, not SnowflakeDbException
-        Skip.FutureMilestone();
-
-        string[] wrongAuthenticators =
+        List<string> wrongAuthenticators =
         [
             "http://snowflakecomputing.okta.com",
-            "https://snowflake.com",
             "unknown",
         ];
+        if (BehaviorDifference.OldDriverOnly("BD#authenticator-accepts-more-values"))
+            wrongAuthenticators.Add("https://snowflake.com");
 
         foreach (var wrongAuthenticator in wrongAuthenticators)
         {

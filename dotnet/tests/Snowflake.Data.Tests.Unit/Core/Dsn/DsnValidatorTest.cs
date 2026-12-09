@@ -17,6 +17,11 @@ public sealed class DsnValidatorTest
 
     private readonly DsnParamStore _store = new(NullLogger.Instance);
 
+    public DsnValidatorTest()
+    {
+        _store.SetValue("account", "myacc");
+    }
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void RunValidatorsCollectsEveryFailureInTableOrder()
     {
@@ -114,8 +119,25 @@ public sealed class DsnValidatorTest
         paramValidator.DidNotReceiveWithAnyArgs().TryValidate(default!, default!, default, out _);
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void RunValidatorsReportsEmptyValidatorFailureOnlyForParamWithoutValueOrDefault()
+    {
+        var failure = new SnowflakeDriverException(SFError.MISSING_CONNECTION_PROPERTY, null, "NODEFAULT");
+        var noDefault = Text("NODEFAULT", null, failure);
+        var withDefault = Text("WITHDEFAULT", "fallback", failure);
+        var set = Text("SET", null, failure);
+        _store.SetValue("SET", "value");
+
+        var failures = new DsnValidator(new DsnParamsRegistry([noDefault, withDefault, set])).RunValidators(_store);
+
+        Assert.Same(failure, Assert.Single(failures));
+    }
+
+    private static DsnParam<string> Text(string name, string? defaultValue, SnowflakeDriverException emptyFailure) =>
+        new(name, DsnParamForwarding.Forwarded, [], [], [new RejectingEmpty<string>(emptyFailure)], defaultValue);
+
     private static DsnParam<int> Checked(string name, params IDsnParamValidator<int>[] validators) =>
-        new DsnParam<int>(Name: name, Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: validators, Default: 1);
+        new(Name: name, Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: validators, Default: 1);
 
     private static DsnValidator Validator(params DsnParam<int>[] dsnParams) => new(new DsnParamsRegistry(dsnParams));
 
@@ -132,6 +154,8 @@ public sealed class DsnValidatorTest
             error = null;
             return true;
         }
+
+        public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
     }
 
     private sealed class Rejecting : IDsnParamValidator<int>
@@ -141,6 +165,27 @@ public sealed class DsnValidatorTest
         public Rejecting(SnowflakeDriverException failure) => _failure = failure;
 
         public bool TryValidate(DsnParamContext context, IReadOnlyDsnParamStore store, int read, [NotNullWhen(false)] out SnowflakeDriverException? error)
+        {
+            error = _failure;
+            return false;
+        }
+
+        public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
+    }
+
+    private sealed class RejectingEmpty<T> : IDsnParamValidator<T>
+    {
+        private readonly SnowflakeDriverException _failure;
+
+        public RejectingEmpty(SnowflakeDriverException failure) => _failure = failure;
+
+        public bool TryValidate(DsnParamContext context, IReadOnlyDsnParamStore store, T read, [NotNullWhen(false)] out SnowflakeDriverException? error)
+        {
+            error = null;
+            return true;
+        }
+
+        public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error)
         {
             error = _failure;
             return false;

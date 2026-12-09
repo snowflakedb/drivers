@@ -25,4 +25,6 @@ internal sealed class IntRange : IDsnParamValidator<int>
         error = read >= _minimum ? null : new(SFError.INVALID_CONNECTION_STRING, null, $"Invalid value of parameter {context.ParamName}.");
         return error is null;
     }
+
+    public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
 }

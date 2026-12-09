@@ -41,4 +41,6 @@ internal sealed class OAuthPoolingNeedsUser : IDsnParamValidator<string>
 
         return false;
     }
+
+    public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
 }

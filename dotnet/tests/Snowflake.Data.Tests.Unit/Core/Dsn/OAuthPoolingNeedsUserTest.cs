@@ -14,6 +14,11 @@ public sealed class OAuthPoolingNeedsUserTest
 
     private readonly DsnParamStore _store = new(NullLogger.Instance);
 
+    public OAuthPoolingNeedsUserTest()
+    {
+        _store.SetValue("account", "myacc");
+    }
+
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("oauth_authorization_code", "true", null, false)]
     [InlineData("OAUTH_AUTHORIZATION_CODE", "TRUE", "", false)]

@@ -29,10 +29,8 @@ internal sealed class DsnHandler : IDsnHandler
 
     internal static DsnHandler Instance { get; } = new();
 
-    /// <inheritdoc />
     public void ApplyHandlers(string key, IDsnParamStore store) => ApplyHandlers(key, null, store);
 
-    /// <inheritdoc />
     public void Load(string connectionString, IDsnParamStore store)
     {
         var parsed = RawConnectionString.Parse(connectionString);
@@ -48,7 +46,6 @@ internal sealed class DsnHandler : IDsnHandler
         }
     }
 
-    /// <inheritdoc />
     public IReadOnlyDsnParamStore Resolve(IReadOnlyDsnParamStore store)
     {
         var resolved = WithDefaults(store).GetMemento();
@@ -56,8 +53,9 @@ internal sealed class DsnHandler : IDsnHandler
         return failures.Count == 0 ? resolved : throw failures[0];
     }
 
-    /// <inheritdoc />
     public MapField<string, ConfigSetting> ToCoreOptions(IReadOnlyDsnParamStore store) => ForwardedOptions(Resolve(store));
+
+    public bool HasConnectionDetails(IReadOnlyDsnParamStore store) => store.Keys.Any(key => !_dsnParamsRegistry.TryGet(key, out var param) || param.Forwarding == DsnParamForwarding.Forwarded);
 
     private void ApplyHandlers(string key, string? rawValue, IDsnParamStore store)
     {
@@ -69,10 +67,17 @@ internal sealed class DsnHandler : IDsnHandler
             handler.OnWrite(context, store);
     }
 
+    /// <summary>Copies <paramref name="store"/> and writes the defaults of the forwarded parameters it leaves absent or empty.</summary>
+    /// <remarks>
+    /// No default is written when <paramref name="store"/> sets no key sent to sf_core: sf_core then reads the
+    /// connection from <c>connections.toml</c>, and a value sent with the options would override the file.
+    /// </remarks>
     private DsnParamStore WithDefaults(IReadOnlyDsnParamStore store)
     {
         var resolved = new DsnParamStore(store);
-        _dsnParamsRegistry.Accept(new DefaultWriter(this, resolved));
+        if (HasConnectionDetails(store))
+            _dsnParamsRegistry.Accept(new DefaultWriter(this, resolved));
+
         return resolved;
     }
 
@@ -109,7 +114,7 @@ internal sealed class DsnHandler : IDsnHandler
         }
     }
 
-    /// <summary>Gets the default of <paramref name="param"/> to send to sf_core when the caller did not set it.</summary>
+    /// <summary>Gets the default of <paramref name="param"/> to send to sf_core when the caller left it absent or empty.</summary>
     /// <returns>
     /// <see langword="true"/> when the parameter is <see cref="DsnParamForwarding.Forwarded"/> and has a default, which
     /// <paramref name="value"/> holds formatted by the parameter's parser.
@@ -133,7 +138,7 @@ internal sealed class DsnHandler : IDsnHandler
 
         public void Visit<T>(DsnParam<T> param)
         {
-            if (_resolved.TryGetValue(param.Name, out _) || !TryGetForwardedDefault(param, out var value))
+            if ((_resolved.TryGetValue(param.Name, out var current) && current.Length != 0) || !TryGetForwardedDefault(param, out var value))
                 return;
 
             _resolved.SetValue(param.Name, value);

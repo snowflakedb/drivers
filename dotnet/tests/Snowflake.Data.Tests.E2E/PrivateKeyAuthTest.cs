@@ -101,7 +101,7 @@ public sealed class PrivateKeyAuthTest : IDisposable
 
         // When Trying to Connect
         var exception = ConnectionOpenAssert.Throws(
-            connection.Open, ConnectionFailureKind.InvalidParameterValue, OldDriverInternalErrorCode);
+            connection.Open, ConnectionFailureKind.AuthenticationError, OldDriverInternalErrorCode, OldDriverPrivateKeyReadErrorCode);
 
         // Then There is error returned
         if (BehaviorDifference.NewDriverOnly("BD#auth-validation-error-messages"))

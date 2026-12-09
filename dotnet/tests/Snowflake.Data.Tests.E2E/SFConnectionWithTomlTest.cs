@@ -192,10 +192,11 @@ public sealed class SFConnectionWithTomlTest : LiveE2ETestBase, IDisposable
             {
                 var separator = property.IndexOf('=');
                 var key = property.Substring(0, separator);
+                var tomlKey = string.Equals(key, "db", StringComparison.OrdinalIgnoreCase) ? "database" : key;
                 var value = overrideValue is { } o && string.Equals(o.Key, key, StringComparison.OrdinalIgnoreCase)
                     ? o.Value
                     : property.Substring(separator + 1);
-                toml.Append(key).Append(" = \"").Append(value.Replace("\\", "\\\\").Replace("\"", "\\\"")).Append("\"\n");
+                toml.Append(tomlKey).Append(" = \"").Append(value.Replace("\\", "\\\\").Replace("\"", "\\\"")).Append("\"\n");
             }
         }
 

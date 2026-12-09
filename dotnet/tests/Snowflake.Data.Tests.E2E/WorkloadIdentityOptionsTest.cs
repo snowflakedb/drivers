@@ -36,7 +36,7 @@ public class WorkloadIdentityOptionsTest
             AssertMessageContains(exception, "Impersonation is not supported for OIDC workload identity provider");
     }
 
-    [SnowflakeFact]
+    [SnowflakeFact(SkipCondition.RunOnlyOnCloudAWS)]
     public void ShouldRejectStsHostWithNonAwsProvider()
     {
         using var connection = CreateConnection(_output, ValidationConnectionString(

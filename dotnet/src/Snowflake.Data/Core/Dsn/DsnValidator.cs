@@ -18,6 +18,10 @@ internal sealed class DsnValidator
     internal static DsnValidator Instance { get; } = new(DsnParamsRegistry.Instance);
 
     /// <summary>Runs the validators of every parameter in the table against <paramref name="store"/>.</summary>
+    /// <remarks>
+    /// A parameter that is absent or empty and has no default is checked by
+    /// <see cref="IDsnParamValidator{T}.TryValidateEmpty"/> instead of <see cref="IDsnParamValidator{T}.TryValidate"/>.
+    /// </remarks>
     /// <param name="store">Every parameter, after defaults and handlers.</param>
     /// <returns>The failures, in table order; empty when every value is accepted.</returns>
     internal IReadOnlyList<SnowflakeDriverException> RunValidators(IReadOnlyDsnParamStore store)

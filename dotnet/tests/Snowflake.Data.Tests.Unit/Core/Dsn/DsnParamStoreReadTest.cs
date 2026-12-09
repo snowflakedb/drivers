@@ -78,6 +78,81 @@ public sealed class DsnParamStoreReadTest
         AssertLogged(EmptyParameterUsesDefaultEventId, 0);
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(null)]
+    [InlineData("")]
+    public void AbsentOrEmptyValueWithoutDefaultIsRejectedByEmptyValidator(string? raw)
+    {
+        var failure = new SnowflakeDriverException(SFError.MISSING_CONNECTION_PROPERTY, null, "MYTEXT");
+        var param = NoDefaultText(new RejectEmpty<string>(failure));
+        if (raw is not null)
+            _store.SetValue(param.Name, raw);
+        var failures = new List<SnowflakeDriverException>();
+
+        Assert.False(_store.TryRead(param, out _, failures));
+
+        Assert.Same(failure, Assert.Single(failures));
+        Assert.Same(failure, Assert.Throws<SnowflakeDriverException>(() => _store.Read(param)));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void EveryEmptyValidatorFailureIsReported()
+    {
+        var first = new SnowflakeDriverException(SFError.MISSING_CONNECTION_PROPERTY, null, "first");
+        var second = new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, null, "second");
+        var param = NoDefaultText(new RejectEmpty<string>(first), new RejectEmpty<string>(second));
+        var failures = new List<SnowflakeDriverException>();
+
+        Assert.False(_store.TryRead(param, out _, failures));
+
+        Assert.Equal([first, second], failures);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void EmptyValidatorIsNotRunForSetValue()
+    {
+        var param = NoDefaultText(new RejectEmpty<string>(new SnowflakeDriverException(SFError.MISSING_CONNECTION_PROPERTY, null, "MYTEXT")));
+        _store.SetValue(param.Name, "value");
+        var failures = new List<SnowflakeDriverException>();
+
+        Assert.True(_store.TryRead(param, out var read, failures));
+
+        Assert.Equal("value", read);
+        Assert.Empty(failures);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(null)]
+    [InlineData("")]
+    public void EmptyValidatorIsNotRunWhenDefaultApplies(string? raw)
+    {
+        var failure = new SnowflakeDriverException(SFError.MISSING_CONNECTION_PROPERTY, null, "MYTIMEOUT");
+        var param = Timeout(Fallback, validators: [new RejectEmpty<TimeSpan>(failure)]);
+        if (raw is not null)
+            _store.SetValue(param.Name, raw);
+        var failures = new List<SnowflakeDriverException>();
+
+        Assert.True(_store.TryRead(param, out var read, failures));
+
+        Assert.Equal(Fallback, read);
+        Assert.Empty(failures);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void EmptyValidatorIsNotRunAfterUnparsedValue()
+    {
+        var failure = new SnowflakeDriverException(SFError.MISSING_CONNECTION_PROPERTY, null, "MYTIMEOUT");
+        var param = Timeout(Fallback, validators: [new RejectEmpty<TimeSpan>(failure)]);
+        _store.SetValue(param.Name, "1h");
+        var failures = new List<SnowflakeDriverException>();
+
+        Assert.False(_store.TryRead(param, out _, failures));
+
+        var unparsed = Assert.Single(failures);
+        Assert.NotSame(failure, unparsed);
+        Assert.Equal("Invalid value of parameter MYTIMEOUT.", Assert.Single(unparsed.Args));
+    }
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ReadOfParamWithoutValueOrDefaultIsInternalError()
     {
@@ -199,13 +274,13 @@ public sealed class DsnParamStoreReadTest
         Assert.Equal(seconds < 0 ? System.Threading.Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(seconds), read);
     }
 
-    private static DsnParam<string> NoDefaultText() =>
+    private static DsnParam<string> NoDefaultText(params IDsnParamValidator<string>[] validators) =>
         new(
             Name: "MYTEXT",
             Forwarding: DsnParamForwarding.Forwarded,
             WriteHandlers: [],
             ReadHandlers: [],
-            Validators: [],
+            Validators: validators,
             Default: null);
 
     private static DsnParam<TimeSpan> Timeout(
@@ -244,6 +319,27 @@ public sealed class DsnParamStoreReadTest
         public RejectWith(SnowflakeDriverException failure) => _failure = failure;
 
         public bool TryValidate(DsnParamContext context, IReadOnlyDsnParamStore store, TimeSpan read, [NotNullWhen(false)] out SnowflakeDriverException? error)
+        {
+            error = _failure;
+            return false;
+        }
+
+        public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
+    }
+
+    private sealed class RejectEmpty<T> : IDsnParamValidator<T>
+    {
+        private readonly SnowflakeDriverException _failure;
+
+        public RejectEmpty(SnowflakeDriverException failure) => _failure = failure;
+
+        public bool TryValidate(DsnParamContext context, IReadOnlyDsnParamStore store, T read, [NotNullWhen(false)] out SnowflakeDriverException? error)
+        {
+            error = null;
+            return true;
+        }
+
+        public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error)
         {
             error = _failure;
             return false;

@@ -13,6 +13,11 @@ public sealed class MinPoolSizeNotAboveMaxTest
 
     private readonly DsnParamStore _store = new(NullLogger.Instance);
 
+    public MinPoolSizeNotAboveMaxTest()
+    {
+        _store.SetValue("account", "myacc");
+    }
+
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("1", "5", true)]
     [InlineData("5", "5", true)]

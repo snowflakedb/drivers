@@ -67,6 +67,26 @@ internal static partial class ConnectionLog
         Message = "Connection timeout greater than retry timeout. Setting connection time same as retry timeout")]
     internal static partial void ConnectionTimeoutCappedByRetryTimeout(this ILogger logger);
 
+    /// <summary>The connection uses a scheme other than https.</summary>
+    [LoggerMessage(EventId = EventIdBase + 17, Level = LogLevel.Warning,
+        Message = "Insecure {Parameter} property value. Http protocol is not secure.")]
+    internal static partial void InsecureScheme(this ILogger logger, string parameter);
+
+    /// <summary>A boolean parameter whose value is not a boolean was dropped, so its default applies.</summary>
+    [LoggerMessage(EventId = EventIdBase + 18, Level = LogLevel.Warning,
+        Message = "Unable to parse property {Parameter}. The default value is used.")]
+    internal static partial void InvalidBooleanParameterIgnored(this ILogger logger, string parameter);
+
+    /// <summary>Both a private key and a private key file are set, so the key is dropped.</summary>
+    [LoggerMessage(EventId = EventIdBase + 19, Level = LogLevel.Warning,
+        Message = "Both {FileParameter} and {KeyParameter} are set. {KeyParameter} is ignored and the key is read from the file.")]
+    internal static partial void PrivateKeyIgnoredForFile(this ILogger logger, string fileParameter, string keyParameter);
+
+    /// <summary>The console login flow was requested; the driver always asks Snowflake for the identity provider's login URL.</summary>
+    [LoggerMessage(EventId = EventIdBase + 20, Level = LogLevel.Warning,
+        Message = "Parameter {Parameter} is false, but the console login flow is not supported. The identity provider's login URL is used.")]
+    internal static partial void ConsoleLoginNotSupported(this ILogger logger, string parameter);
+
     /// <summary>sf_core reported a warning while it applied the connection options.</summary>
     [LoggerMessage(EventId = EventIdBase + 2, Level = LogLevel.Warning,
         Message = "Connection option {Parameter}: {Warning}")]

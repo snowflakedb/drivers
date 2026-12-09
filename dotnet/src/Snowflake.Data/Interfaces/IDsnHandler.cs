@@ -29,10 +29,14 @@ internal interface IDsnHandler
 
     /// <summary>Adds the defaults <paramref name="store"/> lacks and runs every parameter's validators.</summary>
     /// <returns>
-    /// A copy of <paramref name="store"/> with the defaults of forwarded parameters it did not set. Each parameter read
-    /// from it runs its read handlers once, during validation or at the first read after it.
+    /// A copy of <paramref name="store"/> with the defaults of forwarded parameters it left absent or empty, each written
+    /// through the parameter's write handlers. Each parameter read from it runs its read handlers once, during
+    /// validation or at the first read after it.
     /// </returns>
-    /// <remarks><paramref name="store"/> itself does not change.</remarks>
+    /// <remarks>
+    /// <paramref name="store"/> itself does not change. When <see cref="HasConnectionDetails"/> is <see langword="false"/>,
+    /// no default is added, so the settings sf_core reads from <c>connections.toml</c> are not overridden.
+    /// </remarks>
     /// <exception cref="SnowflakeDriverException">The first failure of the wrapper's validators.</exception>
     IReadOnlyDsnParamStore Resolve(IReadOnlyDsnParamStore store);
 
@@ -40,4 +44,11 @@ internal interface IDsnHandler
     /// <remarks><paramref name="store"/> itself does not change.</remarks>
     /// <exception cref="SnowflakeDriverException">The first failure of the wrapper's validators.</exception>
     MapField<string, ConfigSetting> ToCoreOptions(IReadOnlyDsnParamStore store);
+
+    /// <summary>Whether <paramref name="store"/> sets a key that is sent to sf_core.</summary>
+    /// <remarks>
+    /// Keys the wrapper reads itself, such as the pool settings, or does not support do not count, so a connection
+    /// string that sets only those keys reads its connection from <c>connections.toml</c>.
+    /// </remarks>
+    bool HasConnectionDetails(IReadOnlyDsnParamStore store);
 }

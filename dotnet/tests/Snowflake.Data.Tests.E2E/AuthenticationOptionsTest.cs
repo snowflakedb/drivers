@@ -39,7 +39,7 @@ public sealed class AuthenticationOptionsTest
     }
 
     [SnowflakeFact]
-    public void ShouldRejectInlinePrivateKeyNextToPrivateKeyFile()
+    public void ShouldPreferPrivateKeyFileOverInlinePrivateKey()
     {
         ParametersReader.Init(_output);
         var user = ParametersReader.Get("SNOWFLAKE_TEST_USER");
@@ -54,15 +54,9 @@ public sealed class AuthenticationOptionsTest
             $"private_key_pwd={ParametersReader.Get("SNOWFLAKE_TEST_PRIVATE_KEY_PASSWORD")}",
             "private_key=not-a-key"));
 
-        if (BehaviorDifference.OldDriverOnly("BD#private-key-and-file-conflict"))
-        {
-            connection.Open();
-            AssertSimpleQuerySucceeds(connection);
-            return;
-        }
+        connection.Open();
 
-        var exception = ConnectionOpenAssert.Throws(connection.Open, ConnectionFailureKind.InvalidParameterValue);
-        AssertMessageContains(exception, "Both 'private_key' and 'private_key_file' are set");
+        AssertSimpleQuerySucceeds(connection);
     }
 
     [SnowflakeFact]

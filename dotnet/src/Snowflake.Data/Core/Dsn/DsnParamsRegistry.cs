@@ -1,5 +1,7 @@
 using System.Collections;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using Snowflake.Data.Core.Dsn.Handlers;
 using Snowflake.Data.Core.Dsn.Validators;
 using Snowflake.Data.Core.Session;
@@ -16,6 +18,88 @@ namespace Snowflake.Data.Core.Dsn;
 /// </remarks>
 internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 {
+    /// <summary>The account identifier.</summary>
+    /// <remarks>
+    /// An identifier that names a region, such as <c>myaccount.us-east-1</c>, is cut at its first <c>.</c>; see
+    /// <see cref="SplitAccountRegion"/>.
+    /// </remarks>
+    internal static readonly DsnParam<string> Account = new(
+        Name: "ACCOUNT",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [SplitAccountRegion.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null);
+
+    /// <summary>The host name of the Snowflake service.</summary>
+    /// <remarks>An empty value counts as not set, so sf_core builds the host from the account.</remarks>
+    internal static readonly DsnParam<string> Host = new(
+        Name: "HOST",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [DropEmptyValue.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null);
+
+    /// <summary>Whether underscores in a host built from the account are kept rather than replaced by <c>-</c>.</summary>
+    /// <remarks>
+    /// sf_core resolves the name to its <c>preserve_underscores_in_hostname</c>. A value other than <c>true</c> or
+    /// <c>false</c> is dropped with a warning, so underscores are replaced.
+    /// </remarks>
+    internal static readonly DsnParam<string> AllowUnderscoresInHost = new(
+        Name: "ALLOWUNDERSCORESINHOST",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [TrimValue.Instance, DropInvalidBoolean.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null);
+
+    /// <summary>The scheme of the Snowflake service URL.</summary>
+    /// <remarks>sf_core resolves the name to its <c>protocol</c>. A value other than <c>https</c> logs a warning.</remarks>
+    internal static readonly DsnParam<string> Scheme = new(
+        Name: "SCHEME",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [WarnInsecureScheme.Instance],
+        Validators: [],
+        Default: null);
+
+    /// <summary>The secondary roles activated at login.</summary>
+    /// <remarks>For backward compatibility, the value is upper-cased.</remarks>
+    internal static readonly DsnParam<string> SecondaryRoles = new(
+        Name: "SECONDARY_ROLES",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [UpperCaseValue.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null);
+
+    /// <summary>The application name reported to Snowflake.</summary>
+    /// <remarks>
+    /// For backward compatibility, the default is the name of the running process; sf_core would otherwise report the
+    /// driver name. An empty value also uses the default.
+    /// </remarks>
+    internal static readonly DsnParam<string> Application = new(
+        Name: "APPLICATION",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [],
+        Validators: [ApplicationName.Instance],
+        Default: ReadProcessName());
+
+    /// <summary>Whether the server checks at login that the database, schema and warehouse exist.</summary>
+    /// <remarks>
+    /// For backward compatibility, the default is <c>true</c>; sf_core sends nothing when it is not set. A value other
+    /// than <c>true</c> or <c>false</c> is dropped with a warning, so the default is sent.
+    /// </remarks>
+    internal static readonly DsnParam<string> ValidateDefaultParameters = new(
+        Name: "VALIDATE_DEFAULT_PARAMETERS",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [TrimValue.Instance, DropInvalidBoolean.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: "true");
+
     /// <summary>The database the session uses.</summary>
     internal static readonly DsnParam<string> Db = new(
         Name: "DB",
@@ -99,7 +183,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>The password of an encrypted private key.</summary>
     /// <remarks>
-    /// TODO(SNOW-4534213): the value is forwarded unchanged; it is declared so
+    /// sf_core resolves the name to its <c>private_key_password</c>. The parameter is declared so
     /// <see cref="DisablePoolingForRestrictedAuthentication"/> looks it up through the table.
     /// </remarks>
     internal static readonly DsnParam<string> PrivateKeyPassword = new(
@@ -196,7 +280,8 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>How the session authenticates.</summary>
     /// <remarks>
-    /// TODO(SNOW-4534213): the value is forwarded unchanged; it is declared for the pooling rules that depend on it.
+    /// Left unset, sf_core selects key-pair authentication when a private key is set and password authentication
+    /// otherwise. sf_core checks the value itself.
     /// </remarks>
     internal static readonly DsnParam<string> Authenticator = new(
         Name: "AUTHENTICATOR",
@@ -206,26 +291,89 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Validators: [new OAuthPoolingNeedsUser()],
         Default: null);
 
+    /// <summary>The private key for key-pair authentication.</summary>
+    /// <remarks>The key is dropped when <see cref="PrivateKeyFile"/> is also set.</remarks>
+    internal static readonly DsnParam<string> PrivateKey = new(
+        Name: "PRIVATE_KEY",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [PreferPrivateKeyFile.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null);
+
     /// <summary>The path of the private key file for key-pair authentication.</summary>
-    /// <remarks>
-    /// TODO(SNOW-4534213): the value is forwarded unchanged; it is declared so
-    /// <see cref="DisablePoolingForRestrictedAuthentication"/> looks it up through the table.
-    /// </remarks>
+    /// <remarks>When <see cref="PrivateKey"/> is also set, the key is read from the file.</remarks>
     internal static readonly DsnParam<string> PrivateKeyFile = new(
         Name: "PRIVATE_KEY_FILE",
         Forwarding: DsnParamForwarding.Forwarded,
-        WriteHandlers: [],
+        WriteHandlers: [PreferPrivateKeyFile.Instance],
         ReadHandlers: [],
         Validators: [],
         Default: null);
 
     /// <summary>The login name.</summary>
     /// <remarks>
-    /// TODO(SNOW-4534213): the value is forwarded unchanged; it is declared so <see cref="OAuthPoolingNeedsUser"/> looks
-    /// it up through the table.
+    /// The value is forwarded unchanged; it is declared so <see cref="OAuthPoolingNeedsUser"/> looks it up through the
+    /// table. sf_core requires it for the authenticators that need it.
     /// </remarks>
     internal static readonly DsnParam<string> User = new(
         Name: "USER",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null);
+
+    /// <summary>Whether ID, OAuth and MFA tokens are kept in the operating system's credential store.</summary>
+    /// <remarks>
+    /// For backward compatibility, the default is <c>true</c> on Windows and <c>false</c> elsewhere. A value other than
+    /// <c>true</c> or <c>false</c> is dropped with a warning, so the default is sent.
+    /// </remarks>
+    internal static readonly DsnParam<string> ClientStoreTemporaryCredential = new(
+        Name: "CLIENT_STORE_TEMPORARY_CREDENTIAL",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [TrimValue.Instance, DropInvalidBoolean.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "true" : "false");
+
+    /// <summary>
+    /// Whether external browser login asks Snowflake for the identity provider's login URL rather than opening the
+    /// Snowflake console login URL.
+    /// </summary>
+    /// <remarks>
+    /// sf_core always asks for the identity provider's URL, so the parameter is not sent; <c>false</c> logs a warning.
+    /// </remarks>
+    internal static readonly DsnParam<string> DisableConsoleLogin = new(
+        Name: "DISABLE_CONSOLE_LOGIN",
+        Forwarding: DsnParamForwarding.WrapperOnly,
+        WriteHandlers: [TrimValue.Instance],
+        ReadHandlers: [WarnConsoleLoginNotSupported.Instance],
+        Validators: [],
+        Default: null);
+
+    /// <summary>Whether OAuth authorization code login asks for single-use refresh tokens.</summary>
+    /// <remarks>A value other than <c>true</c> or <c>false</c> is dropped with a warning, so sf_core applies its default.</remarks>
+    internal static readonly DsnParam<string> OAuthEnableSingleUseRefreshTokens = new(
+        Name: "OAUTHENABLESINGLEUSEREFRESHTOKENS",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [TrimValue.Instance, DropInvalidBoolean.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null);
+
+    /// <summary>The platform that attests the workload identity.</summary>
+    internal static readonly DsnParam<string> WorkloadIdentityProvider = new(
+        Name: "WORKLOAD_IDENTITY_PROVIDER",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null);
+
+    /// <summary>The AWS STS host the workload identity attestation is sent to.</summary>
+    internal static readonly DsnParam<string> WorkloadIdentityHost = new(
+        Name: "WORKLOAD_IDENTITY_HOST",
         Forwarding: DsnParamForwarding.Forwarded,
         WriteHandlers: [],
         ReadHandlers: [],
@@ -330,6 +478,13 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     /// <summary>The parameters of the dotnet driver.</summary>
     internal static DsnParamsRegistry Instance { get; } = new(
     [
+        Account,
+        Host,
+        AllowUnderscoresInHost,
+        Scheme,
+        SecondaryRoles,
+        Application,
+        ValidateDefaultParameters,
         Db,
         Schema,
         Warehouse,
@@ -340,9 +495,15 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         DisableQueryContextCache,
         GcsUseDownscopedCredential,
         Authenticator,
+        PrivateKey,
         PrivateKeyFile,
         PrivateKeyPassword,
         User,
+        ClientStoreTemporaryCredential,
+        DisableConsoleLogin,
+        OAuthEnableSingleUseRefreshTokens,
+        WorkloadIdentityProvider,
+        WorkloadIdentityHost,
         UseProxy,
         ProxyHost,
         ProxyPort,
@@ -374,5 +535,11 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     {
         foreach (var param in _params)
             param.Accept(visitor);
+    }
+
+    private static string ReadProcessName()
+    {
+        using var process = Process.GetCurrentProcess();
+        return process.ProcessName;
     }
 }

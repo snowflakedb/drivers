@@ -30,4 +30,6 @@ internal sealed class MinPoolSizeNotAboveMax : IDsnParamValidator<int>
             : null;
         return error is null;
     }
+
+    public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
 }

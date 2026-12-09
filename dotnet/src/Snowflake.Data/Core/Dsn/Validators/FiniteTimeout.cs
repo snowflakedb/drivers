@@ -21,4 +21,6 @@ internal sealed class FiniteTimeout : IDsnParamValidator<TimeSpan>
             : new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, null, $"{context.ParamName} cannot be infinite.");
         return error is null;
     }
+
+    public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
 }

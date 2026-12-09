@@ -161,7 +161,7 @@ public sealed class PartitionRegistryTest
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
 
-        var partition = registry.GetOrCreate(PoolKeyFactory.From("maxPoolSize=5;expirationTimeout=90"));
+        var partition = registry.GetOrCreate(PoolKeyFactory.From("account=acct;maxPoolSize=5;expirationTimeout=90"));
 
         Assert.Equal(5, partition.MaxPoolSize);
         Assert.Equal(TimeSpan.FromSeconds(90), partition.ExpirationTimeout);
@@ -195,7 +195,7 @@ public sealed class PartitionRegistryTest
     public void AFailedParseIsNotCached()
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
-        var key = PoolKeyFactory.From("maxPoolSize=nope");
+        var key = PoolKeyFactory.From("account=acct;maxPoolSize=nope");
 
         var first = Assert.Throws<SnowflakeDriverException>(() => registry.GetOrCreate(key));
         var second = Assert.Throws<SnowflakeDriverException>(() => registry.GetOrCreate(key));

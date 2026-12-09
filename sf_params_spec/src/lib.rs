@@ -1069,6 +1069,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROTOCOL.as_str())
+        .aliases(&[Alias::scoped(Wrapper::DotNet, "SCHEME")])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -1116,8 +1117,12 @@ static PARAM_DEFS: &[ParamDef] = &[
     ParamDef::builder()
         .canonical_name(param_names::PRESERVE_UNDERSCORES_IN_HOSTNAME.as_str())
         .visible_to(all_except!(NodeJs))
-        // JDBC-only `allowUnderscoresInHost` property (case-insensitive).
-        .aliases(&[Alias::scoped(Wrapper::Jdbc, "allowUnderscoresInHost")])
+        // JDBC `allowUnderscoresInHost` property and the legacy dotnet
+        // `ALLOWUNDERSCORESINHOST` key (case-insensitive).
+        .aliases(&[
+            Alias::scoped(Wrapper::Jdbc, "allowUnderscoresInHost"),
+            Alias::scoped(Wrapper::DotNet, "ALLOWUNDERSCORESINHOST"),
+        ])
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(false))
         .sensitive(false)
@@ -1700,6 +1705,7 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Session ─────────────────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::DATABASE.as_str())
+        .aliases(&[Alias::scoped(Wrapper::DotNet, "DB")])
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -3643,7 +3649,7 @@ mod tests {
             // JDBC key-pair properties (`SFSessionProperty`); legacy ODBC used
             // the `PRIV_KEY_*` spellings above, never these.
             ("PRIVATE_KEY_BASE64", "private_key", &[Jdbc]),
-            // Also the legacy .NET `SFSessionProperty` key.
+            // Also the legacy dotnet `SFSessionProperty` key.
             ("PRIVATE_KEY_PWD", "private_key_password", &[Jdbc, DotNet]),
             // JDBC property that is also a legacy Python kwarg (the latter
             // required by the TOML loader).
@@ -3717,7 +3723,7 @@ mod tests {
             (
                 "allowUnderscoresInHost",
                 "preserve_underscores_in_hostname",
-                &[Jdbc],
+                &[Jdbc, DotNet],
             ),
             ("enablePutGet", "enable_put_get", &[Jdbc]),
             (
@@ -3788,6 +3794,8 @@ mod tests {
                 "workload_identity_impersonation_path",
                 &[DotNet],
             ),
+            ("DB", "database", &[DotNet]),
+            ("SCHEME", "protocol", &[DotNet]),
         ];
         for (alias, expected_canonical, owners) in scoped_cases {
             for wrapper in [Odbc, Jdbc, Python, NodeJs, DotNet] {

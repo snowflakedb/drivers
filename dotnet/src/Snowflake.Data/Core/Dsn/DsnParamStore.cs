@@ -45,9 +45,6 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
 
     public IEnumerable<string> Keys => _values.Keys;
 
-    /// <summary>Gets whether no key is set.</summary>
-    internal bool IsEmpty => _values.IsEmpty;
-
     public bool TryGetValue(string key, [NotNullWhen(true)] out string? value) => _values.TryGetValue(key, out value);
 
     /// <exception cref="SnowflakeDriverException"><see cref="SFError.INTERNAL_ERROR"/> when the store is read-only.</exception>
@@ -81,21 +78,27 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
 
     public bool TryRead<T>(DsnParam<T> param, [MaybeNullWhen(false)] out T read, List<SnowflakeDriverException> failures)
     {
-        if (!TryReadValue(param, out read, failures))
+        var context = new DsnParamContext(param.Name, null, Logger);
+        var failuresBefore = failures.Count;
+        var readValue = TryReadValue(param, out read, failures);
+        if (!readValue && failures.Count != failuresBefore)
             return false;
 
-        var context = new DsnParamContext(param.Name, null, Logger);
         var accepted = true;
+        SnowflakeDriverException? error = null;
         foreach (var validator in param.Validators)
         {
-            if (validator.TryValidate(context, this, read, out var error))
+            if (readValue && validator.TryValidate(context, this, read!, out error))
                 continue;
 
-            failures.Add(error);
+            if (!readValue && validator.TryValidateEmpty(context, this, ref error))
+                continue;
+
+            failures.Add(error!);
             accepted = false;
         }
 
-        return accepted;
+        return readValue && accepted;
     }
 
     /// <remarks>

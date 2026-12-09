@@ -1,0 +1,19 @@
+name: "Underscores in an explicit HOST that starts with the account are replaced by '-'"
+status: unknown
+type: bug
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  The shared core replaces underscores in the leading part of the host that
+  matches the account, for every wrapper, whether the host was built from the
+  account or set by the caller. The .NET wrapper forwards HOST unchanged.
+old_driver_behavior: |
+  An explicit HOST is used as written. Underscores are replaced by '-' only in a
+  host the driver builds from ACCOUNT, and only when ALLOWUNDERSCORESINHOST is not
+  true.
+new_driver_behavior: |
+  When ACCOUNT contains '_' and an explicit HOST starts with ACCOUNT, the
+  underscores in that leading part of HOST are replaced by '-', unless
+  ALLOWUNDERSCORESINHOST is true. For example ACCOUNT=my_acc with
+  HOST=my_acc.snowflakecomputing.com connects to my-acc.snowflakecomputing.com.

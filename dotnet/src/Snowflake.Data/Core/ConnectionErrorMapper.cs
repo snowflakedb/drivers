@@ -12,19 +12,29 @@ internal static class ConnectionErrorMapper
     /// <see cref="SnowflakeException.FromCore(ServiceException)"/>.
     /// </summary>
     /// <remarks>
-    /// The carrier keeps the query ID and the root cause the way <see cref="SnowflakeException.FromCore(ServiceException)"/>
-    /// does, and for the same reason does not keep <paramref name="exception"/> as its inner exception.
+    /// For backward compatibility, an invalid value of some parameters keeps the old driver's error code: an invalid
+    /// <c>authenticator</c> maps to <see cref="SFError.UNKNOWN_AUTHENTICATOR"/>, and an invalid <c>private_key</c> or
+    /// <c>private_key_file</c> to <see cref="SFError.JWT_ERROR_READING_PK"/>.
     /// </remarks>
-    internal static SnowflakeException FromCore(ServiceException exception) =>
-        exception.Error.Kind switch
+    internal static SnowflakeException FromCore(ServiceException exception)
+    {
+        var error = exception.Error;
+        return error.Kind switch
         {
-            ErrorKind.MissingParameter => SnowflakeException.FromCore(
-                exception,
-                (error, message, queryId) => new SnowflakeDriverException(
+            ErrorKind.MissingParameter => SnowflakeException.FromCore(exception,
+                (_, message, queryId) => new SnowflakeDriverException(
                     SFError.MISSING_CONNECTION_PROPERTY, queryId, error.HasParameter ? error.Parameter : message)),
-            ErrorKind.InvalidParameterValue or ErrorKind.InvalidArgument => SnowflakeException.FromCore(
-                exception,
+            ErrorKind.InvalidParameterValue when IsParameter(error, "authenticator") => new SnowflakeDriverException(
+                SFError.UNKNOWN_AUTHENTICATOR, null, (error.HasParameterValue ? error.ParameterValue : error.Message).ToLowerInvariant()),
+            ErrorKind.InvalidParameterValue when IsParameter(error, "private_key") || IsParameter(error, "private_key_file") =>
+                SnowflakeException.FromCore(exception,
+           (_, message, queryId) => new SnowflakeDriverException(SFError.JWT_ERROR_READING_PK, queryId, error.Parameter, message)),
+            ErrorKind.InvalidParameterValue or ErrorKind.InvalidArgument => SnowflakeException.FromCore(exception,
                 (_, message, queryId) => new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, queryId, message)),
             _ => SnowflakeException.FromCore(exception),
         };
+    }
+
+    private static bool IsParameter(DriverException error, string parameter) =>
+        error.HasParameter && string.Equals(error.Parameter, parameter, StringComparison.OrdinalIgnoreCase);
 }

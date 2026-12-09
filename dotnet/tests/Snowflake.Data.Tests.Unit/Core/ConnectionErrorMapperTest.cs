@@ -78,4 +78,46 @@ public sealed class ConnectionErrorMapperTest
         var carrier = Assert.IsType<SnowflakeDriverException>(exception);
         Assert.Equal(SFError.INTERNAL_ERROR, carrier.Error);
     }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void InvalidAuthenticatorIsUnknownAuthenticatorNamingTheLowerCasedValue()
+    {
+        var exception = ConnectionErrorMapper.FromCore(new ServiceException(new DriverException
+        {
+            Kind = ErrorKind.InvalidParameterValue,
+            Message = "not supported",
+            Parameter = "authenticator",
+            ParameterValue = "Unknown_Auth",
+        }));
+
+        var carrier = Assert.IsType<SnowflakeDriverException>(exception);
+        Assert.Equal(SFError.UNKNOWN_AUTHENTICATOR, carrier.Error);
+        Assert.Equal(["unknown_auth"], carrier.Args);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("private_key")]
+    [InlineData("private_key_file")]
+    public void InvalidPrivateKeyIsErrorReadingPrivateKey(string parameter)
+    {
+        var exception = ConnectionErrorMapper.FromCore(new ServiceException(new DriverException
+        {
+            Kind = ErrorKind.InvalidParameterValue,
+            Message = "could not decode",
+            Parameter = parameter,
+        }));
+
+        var carrier = Assert.IsType<SnowflakeDriverException>(exception);
+        Assert.Equal(SFError.JWT_ERROR_READING_PK, carrier.Error);
+        Assert.Equal([parameter, "could not decode"], carrier.Args);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void MissingPrivateKeyParameterKeepsMissingPropertyCode()
+    {
+        var exception = ConnectionErrorMapper.FromCore(
+            new ServiceException(new DriverException { Kind = ErrorKind.MissingParameter, Message = "missing", Parameter = "private_key" }));
+
+        Assert.Equal(SFError.MISSING_CONNECTION_PROPERTY, Assert.IsType<SnowflakeDriverException>(exception).Error);
+    }
 }
