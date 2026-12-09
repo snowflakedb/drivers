@@ -1176,6 +1176,12 @@ pub(crate) fn apply_http_pool_settings(builder: ClientBuilder) -> ClientBuilder 
         .pool_idle_timeout(Some(Duration::from_secs(30)))
         .pool_max_idle_per_host(32)
         .tcp_keepalive(Some(Duration::from_secs(60)))
+        // A request timeout only resets its HTTP/2 stream. Pings also probe idle
+        // connections so later retries can avoid a silently dead connection.
+        // The 30s interval and 20s timeout are mostly arbitrary defaults.
+        .http2_keep_alive_interval(Duration::from_secs(30))
+        .http2_keep_alive_timeout(Duration::from_secs(20))
+        .http2_keep_alive_while_idle(true)
 }
 
 /// Build a `{scheme}://[user:pass@]host[:port]` proxy URL.
@@ -1214,10 +1220,113 @@ mod tests {
     use crate::tls::cipher_policy::with_tls_ciphers_env;
     use crate::tls::client_spec;
     use reqwest::Proxy;
+    use std::cell::Cell;
     use std::io::Write;
 
     use rustls::NamedGroup;
     use rustls::pki_types::ServerName;
+
+    #[tokio::test]
+    async fn should_retry_on_new_connection_when_http2_proxy_stalls() {
+        use crate::config::retry::{BackoffConfig, Jitter, RetryPolicy};
+        use crate::http::retry::{HttpContext, execute_bytes_with_retry};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback proxy");
+        let url = format!("http://{}", listener.local_addr().expect("proxy address"));
+        let client = apply_http_pool_settings(Client::builder())
+            .http2_prior_knowledge()
+            .no_proxy()
+            .pool_idle_timeout(None)
+            .retry(reqwest::retry::never())
+            .build()
+            .expect("build HTTP/2 client");
+        let attempt_timeout = Duration::from_secs(5);
+        let retry_delay = Duration::from_secs(60);
+        let policy = RetryPolicy {
+            max_attempts: 2,
+            max_elapsed: None,
+            per_request_timeout: Some(attempt_timeout),
+            backoff: BackoffConfig {
+                base: retry_delay,
+                factor: 1.0,
+                cap: retry_delay,
+                jitter: Jitter::None,
+            },
+            ..RetryPolicy::default()
+        };
+
+        let attempts = Cell::new(0);
+        let http_ctx = HttpContext::new(reqwest::Method::GET, url.clone());
+        let request = execute_bytes_with_retry(
+            || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 2 {
+                    tokio::time::resume();
+                }
+                client.get(&url)
+            },
+            &http_ctx,
+            &policy,
+        );
+        let proxy = async {
+            let (stalled, first_peer) = tokio::time::timeout(attempt_timeout, async {
+                let (first, peer) = listener.accept().await.expect("accept first connection");
+                (forward_http2_request(first, None).await, peer)
+            })
+            .await
+            .expect("first HTTP/2 request should reach the origin before the proxy stalls");
+            tokio::time::pause();
+
+            let (second, second_peer) = listener.accept().await.expect("accept retry connection");
+            assert_ne!(first_peer, second_peer, "retry reused the stalled socket");
+            forward_http2_request(second, Some(bytes::Bytes::from_static(b"ok"))).await;
+            drop(stalled);
+        };
+
+        let body = tokio::select! {
+            result = request => result.expect("retry should succeed through a new connection"),
+            () = proxy => panic!("proxy exited before the retry completed"),
+        };
+        assert_eq!(body, b"ok");
+        assert_eq!(attempts.get(), 2);
+    }
+
+    async fn forward_http2_request(
+        mut downstream: tokio::net::TcpStream,
+        response: Option<bytes::Bytes>,
+    ) -> tokio::net::TcpStream {
+        let (mut upstream, origin) = tokio::io::duplex(4096);
+        let origin = async {
+            let mut connection = h2::server::handshake(origin)
+                .await
+                .expect("HTTP/2 handshake");
+            let (_, mut respond) = connection
+                .accept()
+                .await
+                .expect("HTTP/2 request")
+                .expect("valid HTTP/2 request");
+            if let Some(body) = response {
+                respond
+                    .send_response(http::Response::new(()), false)
+                    .expect("send response headers")
+                    .send_data(body, true)
+                    .expect("send response body");
+                assert!(
+                    connection.accept().await.is_none(),
+                    "unexpected extra request"
+                );
+            }
+        };
+        tokio::select! {
+            () = origin => {},
+            result = tokio::io::copy_bidirectional(&mut downstream, &mut upstream) => {
+                panic!("proxy stopped forwarding before the origin handled the request: {result:?}");
+            }
+        }
+        downstream
+    }
 
     fn tls_spec(tls_config: &TlsConfig) -> TlsSpec {
         TlsSpec::resolve(tls_config, CipherSetting::default()).expect("spec resolves")
