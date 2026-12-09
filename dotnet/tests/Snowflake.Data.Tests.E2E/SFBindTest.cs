@@ -506,7 +506,9 @@ public sealed class SFBindTest : LiveE2ETestBase
                 "colf TIMESTAMP_TZ");
 
             using var cmd = CreateCommand(conn, $"insert into {tableName} values (?, ?, ?, ?, ?, ?)");
-            const int total = 250000;
+            // 3 * total rows * 6 parameters must reach the stage binding threshold (65280).
+            // Keep it small enough for the CSV to fit in a 32-bit (x86) test host.
+            const int total = 4000;
 
             var arrint = new List<int>();
             for (var i = 0; i < total; i++)
