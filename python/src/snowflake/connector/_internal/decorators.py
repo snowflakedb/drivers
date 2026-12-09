@@ -317,8 +317,28 @@ def _schedule_async_telemetry(coro: Any) -> None:
         logger.debug("Skipped async telemetry with no running event loop", exc_info=True)
 
 
+_FIRST_PARTY_MODULE_PREFIX = "snowflake.connector."
+
+
+def _is_first_party(obj: Any) -> bool:
+    return getattr(obj, "__module__", "").startswith(_FIRST_PARTY_MODULE_PREFIX)
+
+
+def _first_party_class_name(self: Any) -> str:
+    """Return the name of the nearest connector-defined class in ``type(self).__mro__``.
+
+    Application subclasses of ``Connection`` or a cursor class resolve to the
+    connector class they extend, so telemetry never carries an application's
+    own class name.
+    """
+    for klass in type(self).__mro__:
+        if _is_first_party(klass):
+            return klass.__name__
+    raise TypeError(f"No connector class in the MRO of {type(self)!r}")
+
+
 def _api_method_name(self: Any, func: Callable[..., Any], *, async_path: bool) -> str:
-    name = f"{type(self).__name__}.{func.__name__}"
+    name = f"{_first_party_class_name(self)}.{func.__name__}"
     if async_path:
         return f"async {name}"
     return name
@@ -374,7 +394,9 @@ def api_telemetry(func: F) -> F:
     functions — the suppression always spans the actual execution of the
     wrapped callable (the awaited body or each iteration step). Sync methods
     record ``{ClassName}.{method_name}``; coroutine and async-generator
-    methods record ``async {ClassName}.{method_name}``.
+    methods record ``async {ClassName}.{method_name}``. ``{ClassName}`` is
+    the nearest connector-defined class of the instance (see
+    :func:`_first_party_class_name`).
 
     Alongside the method name, the names of the arguments the caller
     explicitly passed are recorded (see :func:`_passed_argument_names`) —

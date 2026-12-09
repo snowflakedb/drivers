@@ -29,7 +29,12 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 
 from ..errors import Error, ErrorDetails
-from .decorators import _schedule_async_telemetry, _telemetry_client_if_enabled
+from .decorators import (
+    _first_party_class_name,
+    _is_first_party,
+    _schedule_async_telemetry,
+    _telemetry_client_if_enabled,
+)
 from .logging import get_logger
 
 
@@ -153,13 +158,15 @@ _errorhandler_active: ContextVar[bool] = ContextVar("_errorhandler_active", defa
 
 
 def _report_wrapper_error(self: Any, method: Callable[..., Any], exc: BaseException) -> None:
-    """Send ``wrapper_error`` telemetry for *exc*."""
+    """Send ``wrapper_error`` telemetry for *exc* unless *method* is defined outside the connector."""
     try:
         # circular-import: telemetry.py imports errorhandler helpers; defer this import
         # to call time so the module-level import graph doesn't cycle.
         from .._common.telemetry import AsyncTelemetryClient
 
-        error_source = f"{type(self).__name__}.{method.__name__}"
+        if not _is_first_party(method):
+            return
+        error_source = f"{_first_party_class_name(self)}.{method.__name__}"
         client = _telemetry_client_if_enabled(self)
         if client is None:
             return
@@ -180,7 +187,9 @@ async def _report_wrapper_error_async(self: Any, method: Callable[..., Any], exc
         # to call time so the module-level import graph doesn't cycle.
         from .._common.telemetry import AsyncTelemetryClient
 
-        error_source = f"{type(self).__name__}.{method.__name__}"
+        if not _is_first_party(method):
+            return
+        error_source = f"{_first_party_class_name(self)}.{method.__name__}"
         client = _telemetry_client_if_enabled(self)
         if client is None:
             return
