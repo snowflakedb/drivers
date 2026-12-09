@@ -405,7 +405,12 @@ class _StubDisplay:
     """Offline stand-in for ``ReviewerDisplay``: deterministic mention,
     never OOO, no GitHub/Slack calls."""
 
-    def __init__(self, repo: str | None = None, slack_token: str | None = None) -> None:
+    def __init__(
+        self,
+        repo: str | None = None,
+        slack_token: str | None = None,
+        login_aliases: dict[str, str] | None = None,
+    ) -> None:
         pass
 
     def name(self, login: str) -> str:
@@ -551,6 +556,287 @@ class AssignReuseExistingReviewerTests(unittest.TestCase):
         self.assertEqual(len(assign_calls), 1)
         self.assertIn(assign_calls[0], {"alice_snow", "bob_snow"})
         self.assertNotIn(assign_calls[0], {"dave_snow", "copilot[bot]"})
+
+
+class DerivePublicLoginTests(unittest.TestCase):
+    def test_maps_emu_login_to_initial_plus_last_name(self) -> None:
+        self.assertEqual(
+            bot.derive_public_login("jakub-szczerbinski_snow"),
+            "sfc-gh-jszczerbinski",
+        )
+
+    def test_uses_last_segment_of_compound_names(self) -> None:
+        self.assertEqual(
+            bot.derive_public_login("michal-lorenc-cepiga_snow"),
+            "sfc-gh-mcepiga",
+        )
+
+    def test_rejects_logins_that_are_not_emu_names(self) -> None:
+        self.assertIsNone(bot.derive_public_login("octocat"))
+        self.assertIsNone(bot.derive_public_login("cher_snow"))
+
+    def test_aliases_are_keyed_by_lowercase_public_login(self) -> None:
+        aliases = bot.public_login_aliases(
+            [("all", ["Piotr-Fus_snow"]), ("python", ["piotr-fus_snow"])]
+        )
+        self.assertEqual(aliases, {"sfc-gh-pfus": "Piotr-Fus_snow"})
+
+
+def _mirror_pr(
+    *,
+    number: int = 1400,
+    author: str = "external",
+    assignees: tuple[str, ...] = ("sfc-gh-bob",),
+) -> dict:
+    return {
+        "number": number,
+        "title": "Fix a thing",
+        "html_url": f"https://github.com/org/public/pull/{number}",
+        "user": {"login": author},
+        "assignees": [{"login": login, "type": "User"} for login in assignees],
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
+
+
+class EarliestActionableEventTimeTests(unittest.TestCase):
+    @staticmethod
+    def _ev(event: str, created: str, assignee: str | None = None) -> dict:
+        ev: dict = {"event": event, "created_at": created}
+        if assignee:
+            ev["assignee"] = {"login": assignee}
+        return ev
+
+    def test_returns_earliest_accepted_event(self) -> None:
+        events = [
+            self._ev("assigned", "2026-01-02T10:00:00Z", "bob"),
+            self._ev("assigned", "2026-01-01T10:00:00Z", "bob"),
+            self._ev("assigned", "2026-01-01T09:00:00Z", "carol"),
+        ]
+        got = bot._earliest_actionable_event_time(
+            events,
+            "assigned",
+            accept=lambda ev: ev["assignee"]["login"] == "bob",
+        )
+        self.assertEqual(got, datetime(2026, 1, 1, 10, tzinfo=timezone.utc))
+
+    def test_draft_conversion_resets_the_clock(self) -> None:
+        events = [
+            self._ev("assigned", "2026-01-01T10:00:00Z", "bob"),
+            self._ev("convert_to_draft", "2026-01-02T10:00:00Z"),
+            self._ev("ready_for_review", "2026-01-03T10:00:00Z"),
+        ]
+        got = bot._earliest_actionable_event_time(events, "assigned")
+        self.assertEqual(got, datetime(2026, 1, 3, 10, tzinfo=timezone.utc))
+
+    def test_none_without_matching_events(self) -> None:
+        self.assertIsNone(
+            bot._earliest_actionable_event_time(
+                [self._ev("labeled", "2026-01-01T10:00:00Z")], "assigned"
+            )
+        )
+
+    def test_first_assignment_time_only_counts_current_assignees(self) -> None:
+        events = [
+            self._ev("assigned", "2026-01-01T09:00:00Z", "gone"),
+            self._ev("assigned", "2026-01-01T11:00:00Z", "Bob"),
+        ]
+        with mock.patch.object(bot, "_pr_timeline", lambda repo, n: events):
+            got = bot.first_assignment_time("org/public", 1, ["bob"])
+        self.assertEqual(got, datetime(2026, 1, 1, 11, tzinfo=timezone.utc))
+
+
+class ClassifyMirrorPrForReminderTests(unittest.TestCase):
+    _now = datetime(2026, 9, 9, 9, 0, tzinfo=timezone.utc)
+
+    def _classify(
+        self,
+        pr: dict,
+        reviews: list[dict],
+        *,
+        waiting_hours: float | None = 5.0,
+        roster: tuple[str, ...] = ("sfc-gh-carol",),
+    ) -> dict | None:
+        assigned = (
+            None
+            if waiting_hours is None
+            else self._now - timedelta(hours=waiting_hours)
+        )
+        return bot._classify_mirror_pr_for_reminder(
+            pr, reviews, lambda assignees: assigned, roster, now=self._now
+        )
+
+    def test_keeps_pr_waiting_on_assignee(self) -> None:
+        entry = self._classify(_mirror_pr(), [])
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry["requested"], ["sfc-gh-bob"])
+        self.assertEqual(entry["waiting_source"], "assigned")
+        self.assertAlmostEqual(entry["waiting_hours"], 5.0)
+
+    def test_skips_pr_without_assignee(self) -> None:
+        self.assertIsNone(self._classify(_mirror_pr(assignees=()), []))
+
+    def test_ignores_author_and_bot_assignees(self) -> None:
+        pr = _mirror_pr(author="external", assignees=("external",))
+        pr["assignees"].append({"login": "copilot[bot]", "type": "Bot"})
+        self.assertIsNone(self._classify(pr, []))
+
+    def test_drops_pr_when_assignee_reviewed(self) -> None:
+        self.assertIsNone(
+            self._classify(_mirror_pr(), [_review("sfc-gh-bob", "COMMENTED")])
+        )
+
+    def test_drops_pr_when_a_roster_member_reviewed(self) -> None:
+        self.assertIsNone(
+            self._classify(_mirror_pr(), [_review("sfc-gh-carol", "APPROVED")])
+        )
+
+    def test_keeps_pr_when_only_outsiders_bots_or_the_author_reviewed(
+        self,
+    ) -> None:
+        entry = self._classify(
+            _mirror_pr(),
+            [
+                _review("other-contributor", "APPROVED"),
+                _review("external", "COMMENTED"),
+                _review("copilot-pull-request-reviewer", "COMMENTED", bot=True),
+            ],
+        )
+        self.assertIsNotNone(entry)
+
+    def test_skips_fresh_assignments(self) -> None:
+        self.assertIsNone(self._classify(_mirror_pr(), [], waiting_hours=1.0))
+
+    def test_falls_back_to_pr_creation_time(self) -> None:
+        entry = self._classify(_mirror_pr(), [], waiting_hours=None)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry["waiting_source"], "pr_created")
+
+    def test_timeline_is_not_fetched_for_pr_that_was_actioned(self) -> None:
+        calls: list[list[str]] = []
+        entry = bot._classify_mirror_pr_for_reminder(
+            _mirror_pr(),
+            [_review("sfc-gh-bob", "APPROVED")],
+            lambda assignees: calls.append(assignees),
+            (),
+            now=self._now,
+        )
+        self.assertIsNone(entry)
+        self.assertEqual(calls, [])
+
+
+class HideOooAssigneesTests(unittest.TestCase):
+    class _Names(_FakeNames):
+        def __init__(self, ooo: set[str]) -> None:
+            self._ooo = ooo
+
+        def is_ooo(self, login: str) -> bool:
+            return login in self._ooo
+
+    def test_hides_ooo_when_someone_is_available(self) -> None:
+        entry = {"number": 1, "requested": ["a", "b"]}
+        bot._hide_ooo_assignees(entry, self._Names({"a"}))
+        self.assertEqual(entry["requested"], ["b"])
+
+    def test_keeps_everyone_when_all_are_ooo(self) -> None:
+        entry = {"number": 1, "requested": ["a", "b"]}
+        bot._hide_ooo_assignees(entry, self._Names({"a", "b"}))
+        self.assertEqual(entry["requested"], ["a", "b"])
+
+
+class ReminderLabelTests(unittest.TestCase):
+    def test_mirror_label_is_used_in_heading_and_fallback(self) -> None:
+        messages = bot._reminder_messages(
+            [_awaiting_pr(1, "tiny")],
+            _FakeNames(),
+            label=bot.MIRROR_REMINDER_LABEL,
+        )
+        fallback, blocks = messages[0]
+        self.assertEqual(fallback, "1 public mirror PR(s) waiting on an assignee")
+        self.assertEqual(
+            blocks[0]["text"]["text"],
+            ":alarm_clock: *1 public mirror PR(s) waiting on an assignee*",
+        )
+
+
+class RemindMirrorCommandTests(unittest.TestCase):
+    _reviewers_yaml = """\
+reviewers:
+  bob_snow:
+  dan-quiet_snow:
+    remind: false
+rules:
+  all:
+    - bob_snow
+    - dan-quiet_snow
+"""
+
+    def _run(
+        self, prs: list[dict], reviews: dict[int, list[dict]] | None = None
+    ) -> tuple[int, list[dict]]:
+        reviews = reviews or {}
+        old = datetime.now(timezone.utc) - timedelta(days=3)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            reviewers = root / "reviewers.yml"
+            reviewers.write_text(self._reviewers_yaml)
+            payload_dir = root / "payloads"
+            env = {
+                "GH_REPO": "org/internal",
+                "MIRROR_REPO": "org/public",
+                "REVIEWERS_PATH": str(reviewers),
+                "SLACK_CHANNEL": "drivers-review",
+                "SLACK_PAYLOAD_DIR": str(payload_dir),
+                "GH_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_OUTPUT": "",
+            }
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                bot, "list_open_prs", lambda repo: prs
+            ), mock.patch.object(
+                bot, "list_pr_reviews", lambda repo, n: reviews.get(n, [])
+            ), mock.patch.object(
+                bot, "first_assignment_time", lambda repo, n, assignees: old
+            ), mock.patch.object(
+                bot, "ReviewerDisplay", _StubDisplay
+            ):
+                rc = bot.cmd_remind_mirror(argparse.Namespace())
+            payloads = [
+                json.loads(f.read_text()) for f in sorted(payload_dir.glob("*.json"))
+            ] if payload_dir.exists() else []
+        return rc, payloads
+
+    def test_posts_digest_for_waiting_assignee(self) -> None:
+        rc, payloads = self._run([_mirror_pr(number=7, assignees=("sfc-gh-bob",))])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(payloads), 1)
+        blob = json.dumps(payloads[0])
+        self.assertIn("public mirror PR(s) waiting on an assignee", blob)
+        self.assertIn("org/public/pull/7", blob)
+        self.assertIn("sfc-gh-bob", blob)
+
+    def test_skips_drafts_and_actioned_prs(self) -> None:
+        draft = _mirror_pr(number=1)
+        draft["draft"] = True
+        rc, payloads = self._run(
+            [draft, _mirror_pr(number=2)],
+            {2: [_review("sfc-gh-bob", "APPROVED")]},
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(payloads, [])
+
+    def test_honours_remind_opt_out_through_login_mapping(self) -> None:
+        rc, payloads = self._run(
+            [_mirror_pr(number=3, assignees=("sfc-gh-dquiet",))]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(payloads, [])
+
+    def test_unmapped_assignee_stays_visible(self) -> None:
+        rc, payloads = self._run(
+            [_mirror_pr(number=4, assignees=("sfc-gh-stranger",))]
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("sfc-gh-stranger", json.dumps(payloads))
 
 
 @unittest.skipUnless(
