@@ -1,12 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Connection, SnowflakeDate } from '../../../types/sdk-types.js';
 import { createLiveConnection, createTemporaryTable } from '../../utils/fixtures.js';
-import {
-  destroyConnectionAsync,
-  executeAsync,
-  getStatementColumn,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
-} from '../../utils/index.js';
+import { destroyConnectionAsync, executeAsync, getStatementColumn } from '../../utils/index.js';
 import { setSessionParameter, setSessionParameterForTest } from '../../utils/query.js';
 import { createTestLtzDate, expectSnowflakeDate } from '../../utils/snowflake-date.js';
 import { createLiveNullPreservingConnection } from '../utils.js';
@@ -291,7 +286,7 @@ describe('TIMESTAMP_LTZ data type', () => {
       });
     });
 
-    describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+    describe('multiple chunks', () => {
       const rowCount = 50_000;
 
       it('should download large result set with multiple chunks for timestamp_ltz', async () => {

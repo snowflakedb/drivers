@@ -6,7 +6,6 @@ import {
   executeAsync,
   getStatementColumn,
   isRunningNewDriverWithBD,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
 } from '../../utils/index.js';
 import { setSessionParameterForTest } from '../../utils/query.js';
 import { createLiveNullPreservingConnection } from '../utils.js';
@@ -271,7 +270,7 @@ describe('TIME data type', () => {
       });
     });
 
-    describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+    describe('multiple chunks', () => {
       const rowCount = 100_000;
 
       it('should download large result set with multiple chunks for time', async () => {

@@ -1,12 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Connection } from '../../../types/sdk-types.js';
 import { createLiveConnection, createTemporaryTable } from '../../utils/fixtures.js';
-import {
-  destroyConnectionAsync,
-  executeAsync,
-  getStatementColumn,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
-} from '../../utils/index.js';
+import { destroyConnectionAsync, executeAsync, getStatementColumn } from '../../utils/index.js';
 import { createLiveNullPreservingConnection } from '../utils.js';
 
 describe('BOOLEAN data type', () => {
@@ -159,7 +154,7 @@ describe('BOOLEAN data type', () => {
     });
   });
 
-  describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+  describe('multiple chunks', () => {
     const HALF = 500_000;
 
     it('should download large result set with multiple chunks from GENERATOR for boolean', async () => {

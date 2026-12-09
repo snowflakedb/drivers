@@ -6,7 +6,6 @@ import {
   executeAsync,
   getStatementColumn,
   isRunningNewDriverWithBD,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
 } from '../../utils/index.js';
 import { createLiveNullPreservingConnection } from '../utils.js';
 
@@ -127,30 +126,27 @@ describe('FILE data type', () => {
       expect(rows.map((row) => row.FILE_COL)).toEqual([FILE_DOCUMENT, null, OTHER_FILE_DOCUMENT]);
     });
 
-    it.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)(
-      'should download FILE data in multiple chunks',
-      async () => {
-        const rowCount = 20_000;
-        // Given Snowflake client is logged in
-        void connection;
+    it('should download FILE data in multiple chunks', async () => {
+      const rowCount = 20_000;
+      // Given Snowflake client is logged in
+      void connection;
 
-        // When Query generating 20000 FILE values is executed
-        const { rows } = await executeAsync(
-          connection,
-          `SELECT ID, ${FILE_EXPRESSION} AS FILE_COL
+      // When Query generating 20000 FILE values is executed
+      const { rows } = await executeAsync(
+        connection,
+        `SELECT ID, ${FILE_EXPRESSION} AS FILE_COL
              FROM (SELECT (ROW_NUMBER() OVER (ORDER BY seq8()) - 1) AS ID
                    FROM TABLE(GENERATOR(ROWCOUNT => ${rowCount})))
              ORDER BY ID`,
-        );
+      );
 
-        // Then All 20000 rows should be fetched with the expected FILE JSON documents
-        expect(rows).toHaveLength(rowCount);
-        expect(rows.map((row) => row.ID)).toEqual(Array.from({ length: rowCount }, (_, id) => id));
-        expect(rows.map((row) => row.FILE_COL)).toEqual(
-          Array.from({ length: rowCount }, () => FILE_DOCUMENT),
-        );
-      },
-    );
+      // Then All 20000 rows should be fetched with the expected FILE JSON documents
+      expect(rows).toHaveLength(rowCount);
+      expect(rows.map((row) => row.ID)).toEqual(Array.from({ length: rowCount }, (_, id) => id));
+      expect(rows.map((row) => row.FILE_COL)).toEqual(
+        Array.from({ length: rowCount }, () => FILE_DOCUMENT),
+      );
+    });
   });
 
   describe('fetchAsString', () => {

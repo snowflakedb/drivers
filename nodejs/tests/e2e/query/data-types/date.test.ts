@@ -1,11 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Connection, SnowflakeDate } from '../../../types/sdk-types.js';
 import { createLiveConnection, createTemporaryTable } from '../../utils/fixtures.js';
-import {
-  destroyConnectionAsync,
-  executeAsync,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
-} from '../../utils/index.js';
+import { destroyConnectionAsync, executeAsync } from '../../utils/index.js';
 import { setSessionParameterForTest } from '../../utils/query.js';
 import { createTestDate } from '../../utils/snowflake-date.js';
 import { createLiveNullPreservingConnection } from '../utils.js';
@@ -191,7 +187,7 @@ describe('DATE data type', () => {
       });
     });
 
-    describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+    describe('multiple chunks', () => {
       const ONE_DAY_MS = 1000 * 60 * 60 * 24;
 
       it('should download large result set for date', async () => {
