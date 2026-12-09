@@ -4,6 +4,30 @@
 
 In-progress notes are files under `changelog/unreleased/`.
 
+## v4.5.0
+
+Changes:
+
+- Changed a new connection to reuse the driver's most recent REST HTTP client, and its idle sockets, when the TLS, proxy, and connect-timeout settings are unchanged, which makes reconnecting within 30 seconds faster; setting `SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE` to `true` or `1` builds a new client for every connection. A macOS or Windows system proxy change applies once a connection's settings differ from the cached client's or the process restarts. (snowflakedb/drivers#3644)
+- Improved download throughput for large results by starting the next chunk download as soon as any download finishes. (snowflakedb/drivers#3473)
+- Changed the Linux and macOS ODBC driver to keep its runtime and cached HTTP client alive after the last environment handle is freed so sequential connections reuse pooled sockets, root certificates, and the in-memory CRL cache. (snowflakedb/drivers#3827)
+- Added a note that the 4.0.0 release notes omitted: the driver replaces underscores (`_`) with hyphens (`-`) in the account part of the `SERVER` host name before connecting, while ODBC 3.x connects to `SERVER` as given, so when DNS resolves only the underscored name, for example in a private connectivity DNS zone, add the hyphenated record or set `preserve_underscores_in_hostname=true`. (snowflakedb/drivers#4071)
+
+Bug fixes:
+
+- Fixed `SQLColumns` and `SQLProcedureColumns` reporting `TIMESTAMP` instead of `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ`, or `TIMESTAMP_TZ` as the type name when `ODBC_USE_CUSTOM_SQL_DATA_TYPES` is on. (snowflakedb/drivers#3877)
+- Fixed `ODBC_USE_CUSTOM_SQL_DATA_TYPES` reporting WKT and EWKT GEOGRAPHY and GEOMETRY result-set columns as `SQL_SF_OBJECT` (2004) instead of `SQL_VARCHAR`. (snowflakedb/drivers#3870)
+- Fixed `ADVISORY` certificate revocation checking (`crl_check_mode=ADVISORY`) so that CRL download, verification, and missing-distribution-point errors log a warning and allow the connection instead of failing with `CRL validation failed: chain revoked`. (snowflakedb/drivers#3566)
+- Fixed `ADVISORY` certificate revocation checking so that when the server presents several candidate certificate chains, a revoked chain combined with a chain whose CRL check could not be completed allows the connection instead of failing. (snowflakedb/drivers#3566)
+- Fixed a possible crash when the application changes environment variables while the CRL background threads look up the default CRL cache directory; the directory is now chosen once, when the driver is initialized. (snowflakedb/drivers#3491)
+- Fixed the background refresh of cached certificate revocation lists (CRLs) stopping after its first scheduled refresh with an "invalid key" panic, which left cached CRLs to expire; background refresh now restarts when the driver next sets up a new HTTPS client with CRL checking enabled. (snowflakedb/drivers#3496)
+- Fixed GET from a stage without client-side encryption, such as an external S3 stage, failing with `data did not match any variant of untagged enum OneOrMany`. (snowflakedb/drivers#3226)
+- Fixed OAuth login to retry temporary identity provider token endpoint failures: client-credentials and authorization-code requests retry timeouts, dropped connections, and HTTP 408, 429, and 5xx, while refresh-token requests, whose tokens may rotate, retry only failed connection attempts and HTTP 429 and 503, all within the authentication timeout. (snowflakedb/drivers#2878)
+- Fixed OAuth authorization-code login to keep the cached refresh token when the refresh request fails for a temporary reason, and to leave half of the remaining authentication timeout for the browser login when the refresh stalls. (snowflakedb/drivers#2878)
+- Fixed a hang when opening a result whose chunks are too large for the prefetch memory limit to hold a full prefetch window. (snowflakedb/drivers#3473)
+- Fixed Windows Credential Manager rejecting ASCII OAuth tokens over about 1280 characters by storing them as UTF-8 bytes. (snowflakedb/drivers#3352)
+- Fixed `SQLSetConnectAttr` with `SQL_ATTR_CURRENT_CATALOG` dropping the schema selected at login when the catalog is set to the connection's own database, so the schema from the DSN or connection string is restored as in 3.x. (snowflakedb/drivers#3789)
+
 ## v4.4.0
 
 New features:
