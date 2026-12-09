@@ -3,24 +3,32 @@
 import asyncio
 import json
 
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from snowflake.connector._internal.arrow_context import ArrowConverterContext
+from snowflake.connector._internal.binding_converters import ParamStyle
 from snowflake.connector._internal.connection_config_mixin import ConnectionConfigMixin
 from snowflake.connector._internal.converting_iterator import wrap_async_row_iterator, wrap_row_iterator
 from snowflake.connector._internal.cursor.result_metadata import ResultMetadata
+from snowflake.connector.aio.cursor import SnowflakeCursor as AsyncSnowflakeCursor
 from snowflake.connector.connection_config import ConnectionConfig
 from snowflake.connector.constants import ARRAY, FIXED, OBJECT, VARIANT
+from snowflake.connector.cursor import SnowflakeCursor
 from snowflake.connector.errors import DataError, ProgrammingError
 
 
 class VariantToDictConverter(ArrowConverterContext):
     deserialized_types = frozenset({VARIANT, OBJECT, ARRAY})
+    serialized_types = (dict,)
 
     def deserialize(self, value, column):
         return json.loads(value) if isinstance(value, str) else value
+
+    def serialize(self, value):
+        return json.dumps(value)
 
 
 def _column(name, type_code):
@@ -188,3 +196,244 @@ class TestConverterClassOption:
             _session_parameters = None
 
         assert type(ArrowConverterContext._for_connection(Connection())) is VariantToDictConverter
+
+
+class TestSerializeParameters:
+    @pytest.mark.parametrize("params", [(1, {"a": 1}), [1, {"a": 1}], {"p": {"a": 1}}])
+    def test_base_context_returns_params_unchanged(self, params):
+        assert ArrowConverterContext()._serialize_parameters(params) is params
+
+    def test_serializes_values_of_serialized_types_in_a_sequence(self):
+        converted = VariantToDictConverter()._serialize_parameters([{"a": 1}, "text", 2, None])
+
+        assert converted == ['{"a": 1}', "text", 2, None]
+
+    def test_serializes_mapping_values_and_keeps_keys(self):
+        converted = VariantToDictConverter()._serialize_parameters({"v": {"a": 1}, "n": 2})
+
+        assert converted == {"v": '{"a": 1}', "n": 2}
+
+    def test_serializes_list_elements_not_the_list(self):
+        converted = VariantToDictConverter()._serialize_parameters([[{"a": 1}, None, {"b": 2}], [1, 2, 3]])
+
+        assert converted == [['{"a": 1}', None, '{"b": 2}'], [1, 2, 3]]
+
+    def test_keeps_the_type_of_the_parameters(self):
+        assert VariantToDictConverter()._serialize_parameters(({"a": 1},)) == ('{"a": 1}',)
+        assert isinstance(VariantToDictConverter()._serialize_parameters([{"a": 1}]), list)
+
+    def test_serializes_tuple_elements_of_an_in_clause(self):
+        converted = VariantToDictConverter()._serialize_parameters([({"a": 1}, {"b": 2})])
+
+        assert converted == [('{"a": 1}', '{"b": 2}')]
+
+    def test_a_str_pair_is_a_type_hint_not_a_tuple_of_values(self):
+        class Upper(ArrowConverterContext):
+            serialized_types = (str,)
+
+            def serialize(self, value):
+                return value.upper()
+
+        assert Upper()._serialize_parameters([("a", "b")]) == [("a", "B")]
+
+    def test_list_is_serialized_only_as_a_row_value_of_a_transposed_column(self):
+        class Seen(ArrowConverterContext):
+            serialized_types = (list,)
+            seen: list = []
+
+            def serialize(self, value):
+                self.seen.append(value)
+                return str(value)
+
+        converter = Seen()
+        # execute: a top-level list is an array binding, serialize sees its elements
+        assert converter._serialize_parameters([[1, 2]]) == [[1, 2]]
+        assert converter.seen == []
+        # executemany: rows are transposed to one list per column, so a list row value reaches serialize
+        assert converter._serialize_parameters([[[1, 2], [3]]]) == [["[1, 2]", "[3]"]]
+        assert converter.seen == [[1, 2], [3]]
+
+    def test_serializes_type_hint_value_and_keeps_type(self):
+        converted = VariantToDictConverter()._serialize_parameters([("TEXT", {"a": 1}), ("TEXT", None)])
+
+        assert converted == [("TEXT", '{"a": 1}'), ("TEXT", None)]
+
+    def test_none_bypasses_serialize(self):
+        class AnyToText(ArrowConverterContext):
+            serialized_types = (object,)
+
+            def serialize(self, value):
+                return str(value)
+
+        assert AnyToText()._serialize_parameters([None, 1]) == [None, "1"]
+
+    def test_serialize_exception_is_wrapped_as_programming_error(self):
+        class Boom(ArrowConverterContext):
+            serialized_types = (dict,)
+
+            def serialize(self, value):
+                raise ValueError("foreign text must not leak")
+
+        with pytest.raises(ProgrammingError, match=r"Boom\.serialize raised ValueError") as excinfo:
+            Boom()._serialize_parameters([{"a": 1}])
+
+        assert "foreign text must not leak" not in str(excinfo.value)
+        assert isinstance(excinfo.value.__cause__, ValueError)
+
+    def test_serialize_driver_error_is_not_rewrapped(self):
+        class Boom(ArrowConverterContext):
+            serialized_types = (dict,)
+
+            def serialize(self, value):
+                raise DataError("already a driver error")
+
+        with pytest.raises(DataError, match="already a driver error"):
+            Boom()._serialize_parameters([{"a": 1}])
+
+
+def _cursor(paramstyle, converter_class=VariantToDictConverter):
+    connection = MagicMock()
+    connection.config = ConnectionConfig.from_connection_args(user="u", converter_class=converter_class)
+    connection.paramstyle = paramstyle
+    connection.is_closed.return_value = False
+    connection._interpolate_empty_sequences = False
+    return SnowflakeCursor(connection)
+
+
+class TestBindingCallSites:
+    def test_prepare_query_serializes_qmark_parameters(self):
+        query, bindings = _cursor(ParamStyle.QMARK)._prepare_query("select parse_json(?)", [{"a": 1}])
+
+        assert (query, bindings) == ("select parse_json(?)", ['{"a": 1}'])
+
+    def test_prepare_query_serializes_pyformat_parameters(self):
+        query, bindings = _cursor(ParamStyle.PYFORMAT)._prepare_query("select parse_json(%(v)s)", {"v": {"a": "it's"}})
+
+        assert (query, bindings) == ("""select parse_json('{"a": "it\\'s"}')""", None)
+
+    def test_prepare_query_leaves_parameters_unchanged_without_converter_class(self):
+        params = [1]
+
+        _, bindings = _cursor(ParamStyle.QMARK, converter_class=None)._prepare_query("select ?", params)
+
+        assert bindings is params
+
+    def test_rewrite_multirow_insert_serializes_each_row(self):
+        rewritten = _cursor(ParamStyle.FORMAT)._rewrite_multirow_insert(
+            "insert into t values (%s, %s)", [(1, {"a": 1}), (2, None)]
+        )
+
+        assert rewritten == """insert into t values (1, '{"a": 1}'),(2, NULL)"""
+
+
+def _bound(cursor, operation, params):
+    """What ``cursor`` would send for ``params``: the SQL and the bindings after ``_prepare_query``."""
+    return cursor._prepare_query(operation, params)
+
+
+ROWS = [({"a": 1}, "x"), ({"b": 2}, "y")]
+
+
+class TestExecutemanyCallSites:
+    """``executemany`` serializes on all of its paths: multi-row rewrite, array binding and per-row."""
+
+    @staticmethod
+    def _sync_cursor(paramstyle, array_bind_supported=True):
+        cursor = _cursor(paramstyle)
+        executed = []
+        cursor.execute = lambda op, params=None, **kw: executed.append(_bound(cursor, op, params)) or cursor
+        cursor._execute = lambda op, params=None, **kw: executed.append(_bound(cursor, op, params))
+        cursor._prepare = lambda *a, **kw: SimpleNamespace(array_bind_supported=array_bind_supported)
+        cursor._query_result = SimpleNamespace(rowcount=1)
+        cursor.reset = lambda *a, **kw: None
+        return cursor, executed
+
+    def test_client_side_insert_is_rewritten_with_serialized_values(self):
+        cursor, executed = self._sync_cursor(ParamStyle.FORMAT)
+
+        cursor.executemany("insert into t values (%s, %s)", ROWS)
+
+        assert executed == [("""insert into t values ('{"a": 1}', 'x'),('{"b": 2}', 'y')""", None)]
+
+    def test_array_binding_serializes_the_transposed_columns(self):
+        cursor, executed = self._sync_cursor(ParamStyle.QMARK)
+
+        with patch("snowflake.connector.cursor._base.statement"):
+            cursor.executemany("insert into t values (?, ?)", ROWS)
+
+        assert executed == [("insert into t values (?, ?)", [['{"a": 1}', '{"b": 2}'], ["x", "y"]])]
+
+    def test_per_row_fallback_serializes_each_row(self):
+        cursor, executed = self._sync_cursor(ParamStyle.QMARK, array_bind_supported=False)
+
+        with patch("snowflake.connector.cursor._base.statement"):
+            cursor.executemany("update t set v = ? where k = ?", ROWS)
+
+        assert executed == [
+            ("update t set v = ? where k = ?", ('{"a": 1}', "x")),
+            ("update t set v = ? where k = ?", ('{"b": 2}', "y")),
+        ]
+
+    def test_without_converter_class_rows_are_untouched(self):
+        cursor = _cursor(ParamStyle.QMARK, converter_class=None)
+
+        assert _bound(cursor, "insert into t values (?)", [{"a": 1}])[1] == [{"a": 1}]
+
+
+class TestAsyncExecutemanyCallSites:
+    @staticmethod
+    def _async_cursor(paramstyle, array_bind_supported=True):
+        connection = MagicMock()
+        connection.config = ConnectionConfig.from_connection_args(user="u", converter_class=VariantToDictConverter)
+        connection.paramstyle = paramstyle
+        connection.is_closed.return_value = False
+        connection._interpolate_empty_sequences = False
+        cursor = AsyncSnowflakeCursor(connection)
+        executed = []
+
+        async def execute(op, params=None, **kw):
+            executed.append(_bound(cursor, op, params))
+            return cursor
+
+        async def execute_one(op, params=None, **kw):
+            executed.append(_bound(cursor, op, params))
+
+        async def prepare(*a, **kw):
+            return SimpleNamespace(array_bind_supported=array_bind_supported)
+
+        cursor.execute = execute
+        cursor._execute = execute_one
+        cursor._prepare = prepare
+        cursor._query_result = SimpleNamespace(rowcount=1)
+        cursor.reset = lambda *a, **kw: None
+        return cursor, executed
+
+    def test_client_side_insert_is_rewritten_with_serialized_values(self):
+        cursor, executed = self._async_cursor(ParamStyle.FORMAT)
+
+        asyncio.run(cursor.executemany("insert into t values (%s, %s)", ROWS))
+
+        assert executed == [("""insert into t values ('{"a": 1}', 'x'),('{"b": 2}', 'y')""", None)]
+
+    def test_array_binding_serializes_the_transposed_columns(self):
+        cursor, executed = self._async_cursor(ParamStyle.QMARK)
+
+        with patch("snowflake.connector.aio.cursor._base.async_statement", MagicMock()) as stmt:
+            stmt.return_value.__aenter__ = AsyncMock()
+            stmt.return_value.__aexit__ = AsyncMock(return_value=False)
+            asyncio.run(cursor.executemany("insert into t values (?, ?)", ROWS))
+
+        assert executed == [("insert into t values (?, ?)", [['{"a": 1}', '{"b": 2}'], ["x", "y"]])]
+
+    def test_per_row_fallback_serializes_each_row(self):
+        cursor, executed = self._async_cursor(ParamStyle.QMARK, array_bind_supported=False)
+
+        with patch("snowflake.connector.aio.cursor._base.async_statement", MagicMock()) as stmt:
+            stmt.return_value.__aenter__ = AsyncMock()
+            stmt.return_value.__aexit__ = AsyncMock(return_value=False)
+            asyncio.run(cursor.executemany("update t set v = ? where k = ?", ROWS))
+
+        assert executed == [
+            ("update t set v = ? where k = ?", ('{"a": 1}', "x")),
+            ("update t set v = ? where k = ?", ('{"b": 2}', "y")),
+        ]

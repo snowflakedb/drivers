@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import decimal
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta, tzinfo
 from functools import partial
 from sys import byteorder
@@ -18,7 +18,8 @@ import pytz
 
 from .._common.extras import MissingOptionalDependency, tzlocal
 from .._common.extras import numpy as np
-from ..errors import DataError, Error
+from ..errors import DataError, Error, ProgrammingError
+from .binding_converters import is_type_hint
 from .logging import get_logger
 
 
@@ -139,16 +140,21 @@ class ArrowConverterContext:
         """
         return value
 
-    def _deserialize_or_error(self, value: Any, column: ResultMetadata) -> Any:
+    def _call_or_wrap(
+        self, method: Callable[..., Any], error_cls: type[Error], suffix: str, *args: Any, **kwargs: Any
+    ) -> Any:
+        """Call a user-overridable converter method, wrapping non-driver exceptions in ``error_cls``."""
         try:
-            return self.deserialize(value, column)
+            return method(*args, **kwargs)
         except Error:
             raise
         except Exception as err:
-            raise DataError(
-                f"{type(self).__name__}.deserialize raised {type(err).__name__}. "
-                "Fix the converter or handle the error in deserialize."
-            ) from err
+            raise error_cls(f"{type(self).__name__}.{method.__name__} raised {type(err).__name__}{suffix}") from err
+
+    def _deserialize_or_error(self, value: Any, column: ResultMetadata) -> Any:
+        return self._call_or_wrap(
+            self.deserialize, DataError, ". Fix the converter or handle the error in deserialize.", value, column
+        )
 
     def _column_converters(self, description: Sequence[ResultMetadata]) -> list[Callable[[Any], Any] | None] | None:
         """Return one converter per column of ``description``, or ``None`` when no column is deserialized."""
@@ -157,6 +163,55 @@ class ArrowConverterContext:
             for c in description
         ]
         return converters if any(c is not None for c in converters) else None
+
+    serialized_types: ClassVar[tuple[type, ...]] = ()
+    """Python types of the bind parameters that pass through :meth:`serialize`, matched with ``isinstance``."""
+
+    def serialize(self, value: Any) -> Any:
+        """Convert a non-NULL bind ``value`` that is an instance of one of ``serialized_types``.
+
+        The result is bound as if the caller had passed it, so it must be a type the driver
+        binds natively (str, int, float, bool, bytes, Decimal, date/datetime/time/timedelta).
+        A ``list`` or ``tuple`` parameter is an array binding or an IN-clause expansion, so its
+        elements are passed here, not the container itself. With ``executemany`` array binding the
+        parameters are transposed into one list per column first, so a ``list`` row value is
+        passed here when ``list`` is in ``serialized_types``. A ``("TYPE", value)`` hint passes only ``value``
+        and keeps the explicit type.
+        """
+        return value
+
+    def _serialize_or_error(self, value: Any) -> Any:
+        return self._call_or_wrap(
+            self.serialize,
+            ProgrammingError,
+            " while converting a bind parameter. Fix the converter or handle the error in serialize.",
+            value,
+        )
+
+    def _serialize_scalar(self, value: Any) -> Any:
+        if is_type_hint(value):
+            snowflake_type, raw_value = value
+            return snowflake_type, self._serialize_scalar(raw_value)
+        if value is not None and isinstance(value, self.serialized_types):
+            return self._serialize_or_error(value)
+        return value
+
+    def _serialize_value(self, value: Any) -> Any:
+        # A list is an array binding and a tuple is an IN-clause expansion: walk their elements.
+        if isinstance(value, list):
+            return [self._serialize_scalar(v) for v in value]
+        if isinstance(value, tuple) and not is_type_hint(value):
+            return tuple(self._serialize_scalar(v) for v in value)
+        return self._serialize_scalar(value)
+
+    def _serialize_parameters(self, params: Any) -> Any:
+        """Return a serialized copy of ``params`` (mapping, list or tuple), or ``params`` when ``serialized_types`` is empty."""
+        if not self.serialized_types:
+            return params
+        if isinstance(params, Mapping):
+            return {key: self._serialize_value(value) for key, value in params.items()}
+        converted = [self._serialize_value(value) for value in params]
+        return converted if isinstance(params, list) else tuple(converted)
 
     def _get_session_tz(self) -> tzinfo:
         """Get the session timezone or use the local computer's timezone."""
@@ -280,3 +335,10 @@ class ArrowConverterContext:
         # Python timedelta only supports microsecond precision. We receive value in
         # nanoseconds.
         return timedelta(microseconds=nanos // 1000)
+
+
+def serialize_parameters(connection: Connection | AsyncConnection, params: Any) -> Any:
+    """Serialize bind ``params`` with the ``converter_class`` of ``connection``; ``params`` as is without one."""
+    if connection.config.converter_class is None:
+        return params
+    return ArrowConverterContext._for_connection(connection)._serialize_parameters(params)

@@ -27,6 +27,7 @@ from ...errors import (
     StructuredErrorHandler,
 )
 from ..api_client.client_api import core_driver
+from ..arrow_context import serialize_parameters
 from ..binding_converters import (
     BindingConverterBase,
     ClientSideBindingConverter,
@@ -407,6 +408,7 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
         if parameters is None:
             return operation, None
 
+        parameters = serialize_parameters(self._connection, parameters)
         paramstyle = ParamStyle.QMARK if _force_qmark_paramstyle else self._connection.paramstyle
 
         if paramstyle.is_client_side():
@@ -531,7 +533,10 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
                 errno=ER_FAILED_TO_REWRITE_MULTI_ROW_INSERT,
             )
 
-        values = [ClientSideBindingConverter.interpolate_query(fmt, params) for params in seq_of_parameters]
+        values = [
+            ClientSideBindingConverter.interpolate_query(fmt, serialize_parameters(self._connection, params))
+            for params in seq_of_parameters
+        ]
         return stripped.replace(fmt, ",".join(values), 1)
 
     def _collect_statement_params(
