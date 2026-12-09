@@ -1394,8 +1394,11 @@ pub const SQL_SF_TIMESTAMP_NTZ: sql::SqlDataType = sql::SqlDataType(2002);
 /// Vendor code 2003 (`SQL_SF_ARRAY` in `sf_odbc.h`).
 pub const SQL_SF_ARRAY: sql::SqlDataType = sql::SqlDataType(2003);
 
-/// Vendor code 2004 (`SQL_SF_OBJECT` in `sf_odbc.h`). GEOGRAPHY, GEOMETRY, and
-/// OBJECT share this code; `SQL_DESC_TYPE_NAME` distinguishes them.
+/// Vendor code 2004 (`SQL_SF_OBJECT` in `sf_odbc.h`). OBJECT, GEOGRAPHY /
+/// GEOMETRY result columns whose rowtype `type` is `object` (GeoJSON), and
+/// catalog GEOGRAPHY / GEOMETRY columns share this code; GEOGRAPHY / GEOMETRY
+/// result columns without a recognized rowtype `type` and with non-binary
+/// storage also report it. `SQL_DESC_TYPE_NAME` distinguishes them.
 pub const SQL_SF_OBJECT: sql::SqlDataType = sql::SqlDataType(2004);
 
 /// Vendor code 2005 (`SQL_SF_VARIANT` in `sf_odbc.h`).
