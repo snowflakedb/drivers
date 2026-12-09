@@ -3090,6 +3090,11 @@ impl DatabaseDriverV1 {
     /// this call is bounded only by the server. Cancelling drops the request;
     /// what the server does with an already-received one is its own business,
     /// which is why the caller chooses the path and the method.
+    ///
+    /// When the XP backend is active, nothing is sent over HTTP: the request is
+    /// served by [`crate::xp_backend::http_compat::send_http`], which handles only
+    /// the endpoints the host has an operation for, and the caller's headers are
+    /// not used.
     pub async fn connection_send_http_request(
         &self,
         operation_ctx: Option<&OperationCtx>,
@@ -3125,7 +3130,7 @@ impl DatabaseDriverV1 {
                 })?;
 
             // Extract needed fields under the lock, then release before network I/O
-            let (http_client, server_url, token, external_session_id, dpop_key) = {
+            let (http_client, server_url, token, external_session_id, dpop_key, xp_backend) = {
                 let conn = conn_ptr.lock().await;
 
                 let http_client = conn
@@ -3145,6 +3150,7 @@ impl DatabaseDriverV1 {
                 let token = tokens.session_token.reveal().to_string();
                 let external_session_id = conn.external_session_id.clone();
                 let dpop_key = conn.dpop_key.clone();
+                let xp_backend = conn.xp_backend_arc().context(QuerySnafu)?;
 
                 (
                     http_client,
@@ -3152,6 +3158,7 @@ impl DatabaseDriverV1 {
                     token,
                     external_session_id,
                     dpop_key,
+                    xp_backend,
                 )
             };
 
@@ -3174,6 +3181,26 @@ impl DatabaseDriverV1 {
             let full_url = joined.to_string();
 
             let method = method.to_uppercase();
+            if let Some(backend) = xp_backend {
+                let response_body = crate::xp_backend::http_compat::send_http(
+                    backend.as_ref(),
+                    &method,
+                    joined.path(),
+                    joined.query(),
+                    body.as_deref(),
+                )
+                .await
+                .map_err(RestError::from)
+                .context(QuerySnafu)?;
+                return Ok(HttpResponse {
+                    status_code: 200,
+                    headers: HashMap::from([(
+                        "content-type".to_owned(),
+                        "application/json".to_owned(),
+                    )]),
+                    body: response_body,
+                });
+            }
             let reqwest_method = match method.as_str() {
                 "GET" => reqwest::Method::GET,
                 "POST" => reqwest::Method::POST,
@@ -5720,6 +5747,37 @@ mod tests {
         cleanup_connection(&conn).await.unwrap();
 
         assert!(conn.lock().await.dpop_key.is_none());
+    }
+
+    #[tokio::test]
+    async fn send_http_skips_http_when_host_backend_active() {
+        let server = wiremock::MockServer::start().await;
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_http_tests(&ds).await;
+        {
+            let conn = ds.connections.get_obj(handle).unwrap();
+            conn.lock().await.server_url = Some(server.uri());
+        }
+        attach_host_backend(&ds, handle).await;
+
+        let err = ds
+            .connection_send_http_request(
+                None,
+                handle,
+                "post".into(),
+                "/session/heartbeat?requestId=1".into(),
+                HashMap::new(),
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "operation `POST /session/heartbeat` is not supported by the active backend"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+        ds.connection_release(handle).unwrap();
     }
 
     #[tokio::test]

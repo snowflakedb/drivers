@@ -22,6 +22,7 @@ mod connection_settings;
 /// so this module is compiled only for unix.
 #[cfg(unix)]
 pub mod ffi;
+pub(crate) mod http_compat;
 pub(crate) mod registry;
 mod response_compat;
 pub(crate) mod stage_listing;
@@ -165,6 +166,17 @@ pub trait SnowflakeBackend: Send + Sync {
         params: &QueryParameters,
         options: BackendQueryOptions,
     ) -> BackendResult<query_response::Response>;
+
+    /// The query-request response body verbatim, including a `success: false`
+    /// envelope for a statement the server rejected, for callers that hand the
+    /// server's JSON to their own caller unchanged.
+    async fn execute_query_json(
+        &self,
+        _input: &QueryInput<'_>,
+        _options: BackendQueryOptions,
+    ) -> BackendResult<String> {
+        Err(BackendError::unsupported("execute_query_json"))
+    }
 
     /// The monitoring endpoint's body verbatim, so the driver can run the same
     /// extraction it runs on an HTTP response rather than a second one that could

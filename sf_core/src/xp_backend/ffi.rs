@@ -668,6 +668,52 @@ impl HostContext {
 }
 
 impl CBackendAdapter {
+    async fn execute_query_payload(
+        &self,
+        input: &QueryInput<'_>,
+        options: BackendQueryOptions,
+    ) -> BackendResult<String> {
+        const OP: &str = "execute_query";
+        let (request, sql) = guard(OP, || {
+            Ok((
+                XpQueryRequest {
+                    is_describe_only: input.describe_only.unwrap_or(false),
+                    is_async: matches!(options.execution_mode, QueryExecutionMode::Async),
+                    statement_params: input.query_parameters.clone(),
+                    bindings: input
+                        .bindings
+                        .map(|raw| parse_json::<serde_json::Value>(raw.get(), OP))
+                        .transpose()?,
+                    bind_stage: input.bind_stage.clone(),
+                    request_id: Some(options.request_id.to_string()),
+                    query_context: query_context_json(&input.query_context)?,
+                },
+                input.sql.to_string(),
+            ))
+        })?;
+        let context = self.context;
+        let callback = self.execute_query;
+        let payload = run_callback(OP, move || {
+            let sql_c = to_c_string(&sql, "SQL text")?;
+            let params_c = to_c_string(&to_json(&request, OP)?, "query request")?;
+
+            let mut result = std::ptr::null_mut();
+            let mut error = SfCoreFfiError::empty();
+            let ret = unsafe {
+                callback(
+                    context.as_ptr(),
+                    sql_c.as_ptr(),
+                    params_c.as_ptr(),
+                    &mut result,
+                    &mut error,
+                )
+            };
+            unsafe { take_string_result(ret, result, error, OP) }
+        })
+        .await?;
+        guard(OP, || require_payload(payload, OP))
+    }
+
     /// Checking the required callbacks here makes a null pointer a rejected
     /// registration rather than a segfault on the first query.
     fn new(cb: &XpBackendCallbacks) -> BackendResult<Self> {
@@ -904,45 +950,16 @@ impl SnowflakeBackend for CBackendAdapter {
         _params: &QueryParameters,
         options: BackendQueryOptions,
     ) -> BackendResult<query_response::Response> {
-        const OP: &str = "execute_query";
-        let (request, sql) = guard(OP, || {
-            Ok((
-                XpQueryRequest {
-                    is_describe_only: input.describe_only.unwrap_or(false),
-                    is_async: matches!(options.execution_mode, QueryExecutionMode::Async),
-                    statement_params: input.query_parameters.clone(),
-                    bindings: input
-                        .bindings
-                        .map(|raw| parse_json::<serde_json::Value>(raw.get(), OP))
-                        .transpose()?,
-                    bind_stage: input.bind_stage.clone(),
-                    request_id: Some(options.request_id.to_string()),
-                    query_context: query_context_json(&input.query_context)?,
-                },
-                input.sql.to_string(),
-            ))
-        })?;
-        let context = self.context;
-        let callback = self.execute_query;
-        let payload = run_callback(OP, move || {
-            let sql_c = to_c_string(&sql, "SQL text")?;
-            let params_c = to_c_string(&to_json(&request, OP)?, "query request")?;
+        let payload = self.execute_query_payload(input, options).await?;
+        guard("execute_query", || parse_json(&payload, "execute_query"))
+    }
 
-            let mut result = std::ptr::null_mut();
-            let mut error = SfCoreFfiError::empty();
-            let ret = unsafe {
-                callback(
-                    context.as_ptr(),
-                    sql_c.as_ptr(),
-                    params_c.as_ptr(),
-                    &mut result,
-                    &mut error,
-                )
-            };
-            unsafe { take_string_result(ret, result, error, OP) }
-        })
-        .await?;
-        guard(OP, || parse_json(&require_payload(payload, OP)?, OP))
+    async fn execute_query_json(
+        &self,
+        input: &QueryInput<'_>,
+        options: BackendQueryOptions,
+    ) -> BackendResult<String> {
+        self.execute_query_payload(input, options).await
     }
 
     async fn get_query_status(&self, query_id: &str) -> BackendResult<String> {
@@ -1636,6 +1653,68 @@ mod tests {
             download_query_chunk: None,
             reserved: [None; RESERVED_CALLBACK_SLOTS],
         }
+    }
+
+    const REJECTED_QUERY_BODY: &CStr =
+        cr#"{"success":false,"code":"002003","message":"does not exist","data":null}"#;
+
+    unsafe extern "C" fn recording_execute(
+        ctx: *mut c_void,
+        sql: *const c_char,
+        params_json: *const c_char,
+        result_out: *mut *mut c_char,
+        _error_out: *mut SfCoreFfiError,
+    ) -> i32 {
+        // SAFETY: the test keeps the Mutex alive until the callback returns, and
+        // the adapter passes NUL-terminated strings that outlive this call.
+        let (seen, sql, params) = unsafe {
+            (
+                &*ctx.cast::<std::sync::Mutex<Vec<(String, String)>>>(),
+                CStr::from_ptr(sql),
+                CStr::from_ptr(params_json),
+            )
+        };
+        seen.lock().unwrap().push((
+            sql.to_str().unwrap().to_owned(),
+            params.to_str().unwrap().to_owned(),
+        ));
+        // SAFETY: strdup returns a host-compatible allocation and result_out is valid.
+        unsafe { *result_out = libc::strdup(REJECTED_QUERY_BODY.as_ptr()) };
+        0
+    }
+
+    #[tokio::test]
+    async fn execute_query_json_returns_the_host_payload_verbatim() {
+        let seen = std::sync::Mutex::new(Vec::<(String, String)>::new());
+        let mut callbacks = minimal_callbacks();
+        callbacks.context = std::ptr::from_ref(&seen).cast_mut().cast();
+        callbacks.execute_query = Some(recording_execute);
+        let adapter = CBackendAdapter::new(&callbacks).expect("callbacks should be valid");
+        let mut input = QueryInput::new("select 1");
+        input.describe_only = Some(true);
+        let request_id = uuid::Uuid::new_v4();
+
+        let body = adapter
+            .execute_query_json(
+                &input,
+                BackendQueryOptions {
+                    execution_mode: QueryExecutionMode::Async,
+                    request_id,
+                },
+            )
+            .await
+            .expect("callback should succeed");
+
+        assert_eq!(body, REJECTED_QUERY_BODY.to_str().unwrap());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(
+                "select 1".to_owned(),
+                format!(
+                    r#"{{"is_describe_only":true,"is_async":true,"request_id":"{request_id}"}}"#
+                ),
+            )]
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

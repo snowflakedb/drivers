@@ -6,6 +6,9 @@ These tests verify the contract that Snowflake CLI depends on.
 Runs against both the universal driver and the reference (old) driver.
 """
 
+import time
+import uuid
+
 from urllib.parse import urlparse
 
 import pytest
@@ -141,3 +144,81 @@ class TestSnowflakeRestfulRequests:
         assert "validityInSecondsST" in data
         assert isinstance(data["validityInSecondsST"], int)
         assert data["validityInSecondsST"] > 0
+
+
+class TestSnowflakeRestfulSfsqlQueryRequest:
+    """request() with the default client='sfsql' to /queries/v1/query-request.
+
+    Replicates the stored-procedure pattern
+        session._conn._conn.rest.request("/queries/v1/query-request", {"sqlText": ...})
+
+    Over HTTP the server answers a query-request without a ``requestId`` with
+    HTTP 400 today, and it returns the cached result for a repeated
+    ``requestId``, so each call sends a fresh one.
+    """
+
+    @staticmethod
+    def _query_request_url() -> str:
+        return f"/queries/v1/query-request?requestId={uuid.uuid4()}"
+
+    def test_query_request_runs_sql(self, connection, cursor):
+        table = f"test_rest_query_request_{uuid.uuid4().hex[:8]}".upper()
+        cursor.execute(f"CREATE OR REPLACE TEMPORARY TABLE {table} (x NUMBER)")
+
+        ret = connection.rest.request(self._query_request_url(), {"sqlText": f"INSERT INTO {table} SELECT 123"})
+
+        assert ret["success"] is True
+        assert isinstance(ret["data"]["queryId"], str)
+        assert len(ret["data"]["queryId"]) > 0
+        assert [column["name"] for column in ret["data"]["rowtype"]] == ["number of rows inserted"]
+        assert cursor.execute(f"SELECT x FROM {table}").fetchall() == [(123,)]
+
+    def test_query_request_returns_failure_body_for_rejected_sql(self, connection):
+        ret = connection.rest.request(
+            self._query_request_url(), {"sqlText": "SELECT * FROM test_rest_query_request_does_not_exist"}
+        )
+
+        assert ret["success"] is False
+        assert ret["code"] == "002003"
+        assert "does not exist or not authorized" in ret["message"]
+        assert ret["data"]["errorCode"] == "002003"
+        assert ret["data"]["sqlState"] == "42S02"
+        assert isinstance(ret["data"]["queryId"], str)
+        assert len(ret["data"]["queryId"]) > 0
+
+
+def _monitoring_status_with_queries(connection, query_id: str, timeout: float = 10.0) -> dict:
+    """The monitoring endpoint may list no queries right after submission."""
+    deadline = time.monotonic() + timeout
+    while True:
+        status = connection.rest.request(f"/monitoring/queries/{query_id}", method="get", client="rest")
+        if (status.get("data") or {}).get("queries") or time.monotonic() >= deadline:
+            return status
+        time.sleep(0.5)
+
+
+class TestSnowflakeRestfulAsyncQueryRequests:
+    """``cursor.execute_async(sql)`` followed by ``rest.request()``.
+
+    Replicates the Snowfort stored-procedure tests in
+    ``t_python_sp/test_python_sp_restful.py`` over HTTP.
+    """
+
+    def test_execute_async_then_monitoring_query_status(self, connection, cursor):
+        sql = "SELECT PI()"
+
+        result = cursor.execute_async(sql)
+        status = _monitoring_status_with_queries(connection, result["queryId"])
+
+        assert status["success"] is True
+        assert status["data"]["queries"][0]["id"] == result["queryId"]
+        assert status["data"]["queries"][0]["sqlText"].upper() == sql
+
+    def test_execute_async_then_sfsql_abort_request_returns_server_envelope(self, connection, cursor):
+        sql = "SELECT PI()"
+
+        result = cursor.execute_async(sql)
+        ret = connection.rest.request("/queries/v1/abort-request", {"sqlText": sql, "requestId": result["queryId"]})
+
+        assert {"success", "code", "message", "data"} <= set(ret)
+        assert isinstance(ret["success"], bool)
