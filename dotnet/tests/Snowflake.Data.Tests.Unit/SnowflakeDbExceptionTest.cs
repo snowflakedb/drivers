@@ -97,6 +97,7 @@ public sealed class SnowflakeDbExceptionTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void SqlStateReadThroughDbExceptionMatchesTheSnowflakeValue()
     {
+        Skip.OnOldDriver("BD#db-exception-sql-state-overrides-base", "pins the new driver's behavior");
         var baseSqlState = typeof(DbException).GetProperty(nameof(SnowflakeDbException.SqlState));
         Skip.When(baseSqlState is null, "DbException has no SqlState property before .NET 5");
 

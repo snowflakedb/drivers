@@ -125,7 +125,7 @@ public sealed class PrivateKeyAuthTest : IDisposable
 
         // Then There is error returned
         if (BehaviorDifference.NewDriverOnly("BD#auth-validation-error-messages"))
-            AssertMessageContains(exception, "Missing required parameter: 'private_key' or 'private_key_file'");
+            AssertMessageContains(exception, "Required property private_key is not provided");
         else
             AssertMessageContains(exception, "Missing required PRIVATE_KEY_FILE or PRIVATE_KEY");
     }

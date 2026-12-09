@@ -1,0 +1,16 @@
+name: "Proxy authentication supports Basic only"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  PROXYUSER and PROXYPASSWORD are given to the .NET HTTP stack as network
+  credentials, which answer Basic, NTLM and Negotiate (Kerberos) proxy
+  challenges.
+new_driver_behavior: |
+  PROXYUSER and PROXYPASSWORD are sent to the proxy with Basic authentication
+  only. A proxy that accepts only NTLM or Negotiate rejects the connection.
+rationale: |
+  The shared core's HTTP client implements Basic proxy authentication only, for
+  every wrapper.

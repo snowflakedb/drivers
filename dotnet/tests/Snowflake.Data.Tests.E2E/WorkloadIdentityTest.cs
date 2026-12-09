@@ -165,7 +165,7 @@ public class WorkloadIdentityTest
         // Then Connection fails with a missing-parameter error citing workload_identity_provider
         AssertMessageContains(exception, "workload_identity_provider");
         if (BehaviorDifference.NewDriverOnly("BD#wif-validation-error-messages"))
-            AssertMessageContains(exception, "Missing required parameter 'workload_identity_provider'");
+            AssertMessageContains(exception, "Required property workload_identity_provider is not provided");
         else
             AssertMessageContains(exception, "Required property WORKLOAD_IDENTITY_PROVIDER is not provided");
     }
@@ -200,7 +200,7 @@ public class WorkloadIdentityTest
 
         // Then Connection fails with a missing-parameter error citing token
         if (BehaviorDifference.NewDriverOnly("BD#wif-validation-error-messages"))
-            AssertMessageContains(exception, "Missing required parameter 'token'");
+            AssertMessageContains(exception, "Required property token is not provided");
         else
             AssertMessageContains(exception, "Required property TOKEN is not provided");
     }

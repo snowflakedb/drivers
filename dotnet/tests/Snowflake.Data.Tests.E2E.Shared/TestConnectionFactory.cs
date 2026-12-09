@@ -19,7 +19,9 @@ public sealed class TestConnectionFactory : ITestConnectionFactory
         if (Driver == TestDriver.Kind.Old)
             return new LegacySnowflakeConnection(connStr);
 
-        connStr = connStr.TrimEnd(';') + $";DOTNET_QUERY_RESULT_FORMAT={TestResultFormat.Current}";
+        if (connStr.Length > 0)
+            connStr = connStr.TrimEnd(';') + $";DOTNET_QUERY_RESULT_FORMAT={TestResultFormat.Current}";
+
         return new NewSnowflakeDbConnection(connStr);
     }
 

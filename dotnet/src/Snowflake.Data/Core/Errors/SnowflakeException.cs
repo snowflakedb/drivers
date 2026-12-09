@@ -61,15 +61,25 @@ internal abstract class SnowflakeException : Exception, ISnowflakeException
     /// or the logs. The root cause is the deepest error in the sf_core chain and is often the only one that says
     /// what failed, so the carrier's message ends with it unless the message already contains it.
     /// </remarks>
-    internal static SnowflakeException FromCore(ServiceException exception)
+    internal static SnowflakeException FromCore(ServiceException exception) =>
+        FromCore(exception, (error, message, queryId) => Build(error, message, queryId, ErrorClassification.TraitsOf(error)));
+
+    /// <summary>Maps an error sf_core reported onto the carrier <paramref name="build"/> creates.</summary>
+    /// <remarks>
+    /// <paramref name="build"/> receives the error, its message ending with the root cause as in
+    /// <see cref="FromCore(ServiceException)"/>, and its query ID. It is called a second time with the message
+    /// without the root cause, for <see cref="LogMessage"/>, when the two differ.
+    /// </remarks>
+    internal static SnowflakeException FromCore(
+        ServiceException exception,
+        Func<DriverException, string, string?, SnowflakeException> build)
     {
         var error = exception.Error;
         var queryId = error.HasQueryId ? error.QueryId : null;
         var message = MessageWithRootCause(error);
-        var traits = ErrorClassification.TraitsOf(error);
-        var carrier = Build(error, message, queryId, traits);
+        var carrier = build(error, message, queryId);
         if (message != error.Message)
-            carrier.LogMessage = Build(error, error.Message, queryId, traits).Message;
+            carrier.LogMessage = build(error, error.Message, queryId).Message;
 
         return carrier;
     }

@@ -11,6 +11,7 @@ using Snowflake.Data.Telemetry;
 using Snowflake.Data.Tests.ArchitectureInvariantTests.Metadata;
 using Snowflake.Data.Tests.ArchitectureInvariantTests.Utils;
 using Snowflake.Data.Tests.Assertions;
+using Snowflake.Data.Tests.Compatibility;
 
 // GetPool and SnowflakeDbSessionPool are obsolete. This file reflects over them.
 #pragma warning disable CS0618
@@ -57,6 +58,9 @@ public sealed class PublicApiTest
     private static readonly HashSet<string> SnowflakeDbConnectionStringBuilderPublicApi =
     [
         "C:()",
+        $"P:get_Item({nameof(String)})",
+        $"P:set_Item({nameof(String)}, {nameof(Object)})",
+        $"M:{nameof(SnowflakeDbConnectionStringBuilder.Remove)}({nameof(String)})",
     ];
 
     private static readonly HashSet<string> ISnowflakeDbConnectionPublicApi =
@@ -444,6 +448,7 @@ public sealed class PublicApiTest
     [SnowflakeFact]
     public void TestSnowflakeDbConnectionPool_SingleConnectionCacheSwitchIsNotPublic()
     {
+        Skip.OnOldDriver("BD#pool-cache-variant-not-ported", "pins the new driver's behavior");
         string[] cacheSwitchMethods =
         [
             "SetOldConnectionPoolVersion",
@@ -463,6 +468,7 @@ public sealed class PublicApiTest
     [SnowflakeFact]
     public void TestSnowflakeDbConnectionPool_IsNonStaticClassWithNoPublicConstructor()
     {
+        Skip.OnOldDriver("BD#pool-public-constructor-removed", "pins the new driver's behavior");
         var type = typeof(SnowflakeDbConnectionPool);
 
         Assert.True(type.IsClass);
@@ -479,6 +485,7 @@ public sealed class PublicApiTest
     [SnowflakeFact]
     public void TestGetPoolAndSnowflakeDbSessionPool_AreObsoleteWarnings()
     {
+        Skip.OnOldDriver("BD#pool-get-pool-obsolete", "pins the new driver's behavior");
         const string message =
             "Use GetPoolPartition and its properties. SnowflakeDbSessionPool will be removed in the next major version.";
 

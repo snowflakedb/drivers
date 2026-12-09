@@ -12,6 +12,7 @@ using Snowflake.Data.Interfaces;
 using Snowflake.Data.Interop;
 using Snowflake.Data.Interop.Extensions;
 using Snowflake.Data.Proto;
+using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.Utilities;
 
 namespace Snowflake.Data.Tests.Core;
@@ -672,6 +673,7 @@ public sealed class SnowflakeStatementTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void SyncCommandTimeoutIsReportedAsQueryCancelled()
     {
+        Skip.OnOldDriver("BD#cancel-missing-running-query-throws-query-cancelled", "pins the new driver's behavior");
         _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(call => HangAsync<ExecuteQueryResponse>(Signal(), call.ArgAt<CancellationToken>(1)));
 
         var exception = Assert.Throws<SnowflakeDriverException>(
@@ -996,6 +998,7 @@ public sealed class SnowflakeStatementTest
     [InlineData(null)]
     public void CoreCancellationThatDidNotReachARunningQueryIsReportedAsQueryCancelled(int? outcome)
     {
+        Skip.OnOldDriver("BD#cancel-missing-running-query-throws-query-cancelled", "pins the new driver's behavior");
         _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<ExecuteQueryResponse>(CoreCancellation(FailedQueryId, (CancellationAbortOutcome?)outcome)));
 

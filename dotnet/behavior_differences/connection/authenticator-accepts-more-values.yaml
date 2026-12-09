@@ -1,0 +1,20 @@
+name: "AUTHENTICATOR accepts any https URL as Okta and additional authenticator names"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  AUTHENTICATOR selects native Okta SSO only when the value starts with "https://"
+  and contains "okta", both compared case-sensitively. The values
+  snowflake_password and pat_with_external_session are unknown. An empty
+  AUTHENTICATOR is unknown. An unknown value fails Open with error 270011.
+new_driver_behavior: |
+  AUTHENTICATOR selects native Okta SSO for any value that starts with "https://",
+  compared case-insensitively, whether or not it contains "okta". The values
+  snowflake_password and pat_with_external_session are accepted. An empty
+  AUTHENTICATOR selects password authentication.
+rationale: |
+  The shared core decides which authenticator a value selects, using the same
+  rules for every wrapper. The .NET wrapper forwards AUTHENTICATOR without
+  checking it against the old driver's list.

@@ -1,0 +1,21 @@
+name: "Boolean connection parameters also accept 1, 0, on and off"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  A boolean connection parameter accepts true and false in any letter case, with
+  surrounding whitespace ignored. Any other value, such as 1 or on, is rejected
+  when the connection opens.
+new_driver_behavior: |
+  A boolean connection parameter accepts true, 1 and on as true, and false, 0 and
+  off as false, in any letter case, with surrounding whitespace ignored. Any other
+  value is rejected when the connection opens. This covers the parameters the
+  shared core parses and the ones the .NET wrapper reads itself, such as
+  POOLINGENABLED.
+rationale: |
+  The shared core parses boolean settings with one token set for every wrapper.
+  The .NET wrapper forwards the value without narrowing it to true and false, and
+  parses the booleans it reads itself with the same token set, so every boolean
+  parameter accepts the same values.

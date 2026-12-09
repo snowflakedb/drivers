@@ -3,8 +3,10 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Security;
+using Google.Protobuf.Collections;
 using Microsoft.Extensions.Logging;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Interfaces;
@@ -18,6 +20,7 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
 {
     private readonly IDatabaseDriverService _driver;
     private readonly ILogger<SnowflakeDbConnection> _logger;
+    private readonly IDsnHandler _dsnHandler;
     private string _connectionString = string.Empty;
     private ConnectionState _state = ConnectionState.Closed;
     private DatabaseHandle? _dbHandle;
@@ -39,9 +42,14 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
     {
     }
 
-    internal SnowflakeDbConnection(ICoreTransport transport, ILogger<SnowflakeDbConnection> logger)
+    internal SnowflakeDbConnection(ICoreTransport transport, ILogger<SnowflakeDbConnection> logger) : this(new DatabaseDriverServiceClient(transport), DsnHandler.Instance, logger)
     {
-        _driver = new DatabaseDriverServiceClient(transport);
+    }
+
+    internal SnowflakeDbConnection(IDatabaseDriverService driver, IDsnHandler dsnHandler, ILogger<SnowflakeDbConnection> logger)
+    {
+        _driver = driver;
+        _dsnHandler = dsnHandler;
         _logger = logger;
     }
 
@@ -49,6 +57,14 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
         : this(transport)
     {
         _connectionString = connectionString;
+    }
+
+    private SnowflakeDbConnection(IDatabaseDriverService driver)
+        : this(
+            driver,
+            DsnHandler.Instance,
+            LoggerProvider.GetLogger<SnowflakeDbConnection>())
+    {
     }
 
     [AllowNull]
@@ -68,7 +84,7 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
 
     public string SessionId => throw new NotImplementedException("TODO next milestone");
 
-    // TODO Open() and OpenAsync() do not read these properties; ConnectionStringParser is the only source of connection options.
+    // TODO Open() and OpenAsync() do not read these properties; the connection string is the only source of connection options.
     public SecureString Password { get; set => throw new NotImplementedException(SecretSetterNotSupported()); } = null!;
 
     public SecureString Passcode { get; set => throw new NotImplementedException(SecretSetterNotSupported()); } = null!;
@@ -78,10 +94,6 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
     public SecureString Token { get; set => throw new NotImplementedException(SecretSetterNotSupported()); } = null!;
 
     ConnectionHandle? IConnectionHandleWrapper.ConnHandle => _connHandle;
-
-    internal IDatabaseDriverService Driver => _driver;
-
-    internal DatabaseHandle? DbHandle => _dbHandle;
 
     protected override DbProviderFactory DbProviderFactory => new SnowflakeDbFactory();
 
@@ -99,37 +111,16 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
     {
         ThrowIfOpen();
         _state = ConnectionState.Connecting;
-
         try
         {
-            var parser = ParseConnectionString();
-
-            _dbHandle = _driver.DatabaseNew(new DatabaseNewRequest()).DbHandle;
-            _driver.DatabaseInit(new DatabaseInitRequest { DbHandle = _dbHandle });
-
-            _connHandle = _driver.ConnectionNew(new ConnectionNewRequest()).ConnHandle;
-
-            var setOptionsReq = new ConnectionSetOptionsRequest
-            {
-                ConnHandle = _connHandle,
-                NoConnectionDetails = parser.IsEmpty,
-            };
-            setOptionsReq.Options.Add(parser.ToProtoOptions());
-            _driver.ConnectionSetOptions(setOptionsReq);
-
-            _driver.ConnectionInit(new ConnectionInitRequest
-            {
-                ConnHandle = _connHandle,
-                DbHandle = _dbHandle,
-                WrapperIdentity = BuildWrapperIdentity(),
-            });
-
-            _state = ConnectionState.Open;
+            OpenSession();
         }
         catch (Exception exception)
         {
             throw FailOpen(exception);
         }
+
+        _state = ConnectionState.Open;
     }
 
     /// <summary>Opens the connection with the settings of <see cref="ConnectionString"/>; returns without doing anything when the connection is already open.</summary>
@@ -143,34 +134,9 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
             return;
 
         _state = ConnectionState.Connecting;
-
         try
         {
-            var parser = ParseConnectionString();
-
-            var dbNewResp = await _driver.DatabaseNewAsync(new DatabaseNewRequest(), cancellationToken).ConfigureAwait(false);
-            _dbHandle = dbNewResp.DbHandle;
-            await _driver.DatabaseInitAsync(new DatabaseInitRequest { DbHandle = _dbHandle }, cancellationToken).ConfigureAwait(false);
-
-            var connNewResp = await _driver.ConnectionNewAsync(new ConnectionNewRequest(), cancellationToken).ConfigureAwait(false);
-            _connHandle = connNewResp.ConnHandle;
-
-            var setOptionsReq = new ConnectionSetOptionsRequest
-            {
-                ConnHandle = _connHandle,
-                NoConnectionDetails = parser.IsEmpty,
-            };
-            setOptionsReq.Options.Add(parser.ToProtoOptions());
-            await _driver.ConnectionSetOptionsAsync(setOptionsReq, cancellationToken).ConfigureAwait(false);
-
-            await _driver.ConnectionInitAsync(new ConnectionInitRequest
-            {
-                ConnHandle = _connHandle,
-                DbHandle = _dbHandle,
-                WrapperIdentity = BuildWrapperIdentity(),
-            }, cancellationToken).ConfigureAwait(false);
-
-            _state = ConnectionState.Open;
+            await OpenSessionAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (IsCancellation(exception, cancellationToken))
         {
@@ -180,6 +146,8 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
         {
             throw FailOpen(exception);
         }
+
+        _state = ConnectionState.Open;
     }
 
     public override void Close()
@@ -258,18 +226,6 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
             throw PublicExceptionFactory.Create(SFError.CONNECTION_ALREADY_OPEN);
     }
 
-    private ConnectionStringParser ParseConnectionString()
-    {
-        try
-        {
-            return new ConnectionStringParser(_connectionString);
-        }
-        catch (ArgumentException exception)
-        {
-            throw new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, null, exception, exception.Message);
-        }
-    }
-
     // A failure that is not a driver error, such as a malformed sf_core response, is kept as the cause
     // of an INTERNAL_ERROR, as the old driver keeps it.
     private static SnowflakeException ToCarrier(Exception exception) => exception switch
@@ -285,7 +241,7 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
     private SnowflakeDbException FailOpen(Exception exception)
     {
         var carrier = ToCarrier(exception);
-        _logger.LogError(carrier, "Opening the connection failed.");
+        _logger.OpenFailed(carrier);
         ReleaseHandlesOfFailedOpen();
         return PublicExceptionFactory.CreateForFailedOpen(carrier);
     }
@@ -326,6 +282,84 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
         }
     }
 
+    private void OpenSession()
+    {
+        var options = ResolveOptions();
+
+        try
+        {
+            _dbHandle = _driver.DatabaseNew(new DatabaseNewRequest()).DbHandle;
+            _driver.DatabaseInit(new DatabaseInitRequest { DbHandle = _dbHandle });
+            _connHandle = _driver.ConnectionNew(new ConnectionNewRequest()).ConnHandle;
+            var setOptionsResponse = _driver.ConnectionSetOptions(BuildSetOptionsRequest(_connHandle, options));
+            LogWarnings(setOptionsResponse);
+            var initRequest = BuildInitRequest(_connHandle, _dbHandle);
+            _driver.ConnectionInit(initRequest);
+        }
+        catch (ServiceException exception) when (exception.Error.Kind != ErrorKind.Cancelled)
+        {
+            throw ConnectionErrorMapper.FromCore(exception);
+        }
+        catch (TransportException exception)
+        {
+            throw SnowflakeException.FromCore(exception);
+        }
+    }
+
+    private async Task OpenSessionAsync(CancellationToken cancellationToken)
+    {
+        var options = ResolveOptions();
+
+        try
+        {
+            _dbHandle = (await _driver.DatabaseNewAsync(new DatabaseNewRequest(), cancellationToken).ConfigureAwait(false)).DbHandle;
+            await _driver.DatabaseInitAsync(new DatabaseInitRequest { DbHandle = _dbHandle }, cancellationToken).ConfigureAwait(false);
+            _connHandle = (await _driver.ConnectionNewAsync(new ConnectionNewRequest(), cancellationToken).ConfigureAwait(false)).ConnHandle;
+            var setOptionsResponse = await _driver.ConnectionSetOptionsAsync(BuildSetOptionsRequest(_connHandle, options), cancellationToken)
+                .ConfigureAwait(false);
+            LogWarnings(setOptionsResponse);
+            var initRequest = BuildInitRequest(_connHandle, _dbHandle);
+            await _driver.ConnectionInitAsync(initRequest, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ServiceException exception) when (exception.Error.Kind != ErrorKind.Cancelled)
+        {
+            throw ConnectionErrorMapper.FromCore(exception);
+        }
+        catch (TransportException exception)
+        {
+            throw SnowflakeException.FromCore(exception);
+        }
+    }
+
+    /// <summary>Loads the connection string and resolves the options to send to sf_core, before any handle is created.</summary>
+    /// <exception cref="SnowflakeDriverException">The connection string is malformed or a parameter is invalid.</exception>
+    private ResolvedOptions ResolveOptions()
+    {
+        var store = new DsnParamStore(_logger);
+        _dsnHandler.Load(_connectionString, store);
+        return new ResolvedOptions(_dsnHandler.ToCoreOptions(store), store.IsEmpty);
+    }
+
+    private static ConnectionSetOptionsRequest BuildSetOptionsRequest(ConnectionHandle connHandle, ResolvedOptions options)
+    {
+        var request = new ConnectionSetOptionsRequest { ConnHandle = connHandle, NoConnectionDetails = options.NoConnectionDetails };
+        request.Options.Add(options.Options);
+        return request;
+    }
+
+    private void LogWarnings(ConnectionSetOptionsResponse response)
+    {
+        foreach (var warning in response.Warnings)
+            _logger.CoreOptionWarning(warning.Parameter, warning.Message);
+    }
+
+    private static ConnectionInitRequest BuildInitRequest(ConnectionHandle connHandle, DatabaseHandle dbHandle) => new()
+    {
+        ConnHandle = connHandle,
+        DbHandle = dbHandle,
+        WrapperIdentity = BuildWrapperIdentity(),
+    };
+
     private static string SecretSetterNotSupported([CallerMemberName] string? propertyName = null) =>
         $"Setting {propertyName} is not supported yet; supply it in the connection string.";
 
@@ -336,4 +370,6 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
         LanguageRuntime = ".NET",
         LanguageVersion = Environment.Version.ToString(),
     };
+
+    private sealed record ResolvedOptions(MapField<string, ConfigSetting> Options, bool NoConnectionDetails);
 }

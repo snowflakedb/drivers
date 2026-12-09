@@ -20,6 +20,5 @@
     <InternalsVisibleTo Include="Snowflake.Data.Tests.Interop" />
     <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
   </ItemGroup>
-
   <Import Project="targets/Snowflake.Data.Framework.targets" Condition="'$(TargetFramework)' == 'net472' OR '$(TargetFramework)' == 'net481'" />
 </Project>

@@ -78,7 +78,7 @@ public sealed class SnowflakeDbConnectionTest
         using var connection = NewConnection();
         var exception = Assert.Throws<SnowflakeConfigurationException>(connection.Open);
 
-        Assert.Equal(SFError.INTERNAL_ERROR.GetErrorCode(), exception.ErrorCode);
+        Assert.Equal(SFError.MISSING_CONNECTION_PROPERTY.GetErrorCode(), exception.ErrorCode);
         Assert.Null(exception.SqlState);
     }
 

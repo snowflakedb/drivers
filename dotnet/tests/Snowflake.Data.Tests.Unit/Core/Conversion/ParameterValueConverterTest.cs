@@ -4,6 +4,7 @@ using System.Security;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
 using Snowflake.Data.Core.Errors;
+using Snowflake.Data.Tests.Compatibility;
 
 namespace Snowflake.Data.Tests.Core.Conversion;
 
@@ -64,6 +65,7 @@ public sealed class ParameterValueConverterTest
     [InlineData(float.MaxValue, "3.4028235E+38")]
     public void FloatingPointIsTheShortestTextThatParsesBackToTheSameValue(object value, string expected)
     {
+        Skip.OnOldDriver("BD#floating-point-parameter-round-trip-text", "pins the new driver's behavior");
         Assert.Equal(expected, ParameterValueConverter.ToSnowflakeText(SFDataType.REAL, value));
     }
 

@@ -2,8 +2,10 @@ using System.Collections.Concurrent;
 using System.Security;
 using Snowflake.Data.Compatibility;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Session;
+using Snowflake.Data.Interfaces;
 
 namespace Snowflake.Data.Client;
 
@@ -27,7 +29,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     private const string GlobalSetterMessage =
         "You cannot change connection pool parameters for all the pools. Instead you can change it on a particular pool";
 
-    private static readonly PartitionRegistry s_default = new();
+    private static readonly PartitionRegistry s_default = new(ConnectionPoolConfigParser.Instance);
 
     private readonly PoolKey _key;
     private readonly ConnectionPoolConfig _config;
@@ -289,17 +291,15 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     /// <summary>Maps pool keys to partitions and answers the questions that span every partition.</summary>
     internal sealed class PartitionRegistry
     {
-        private const string InconsistentMaxPoolSizeMessage =
-            "Multiple pools have different Max Pool Size values";
-
-        private const string InconsistentTimeoutMessage =
-            "Multiple pools have different Timeout values";
-
+        private const string InconsistentMaxPoolSizeMessage = "Multiple pools have different Max Pool Size values";
+        private const string InconsistentTimeoutMessage = "Multiple pools have different Timeout values";
+        private readonly IConnectionPoolConfigParser _configParser;
         private readonly ConcurrentDictionary<PoolKey, SnowflakeDbConnectionPool> _partitions = new();
 
-        /// <summary>Creates an empty registry.</summary>
-        internal PartitionRegistry()
+        /// <summary>Creates an empty registry that reads the settings of a new partition with <paramref name="configParser"/>.</summary>
+        internal PartitionRegistry(IConnectionPoolConfigParser configParser)
         {
+            _configParser = configParser;
         }
 
         /// <summary>Returns the number of keys in this registry.</summary>
@@ -310,9 +310,11 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         /// The connection string is parsed only when the key is new, and a failed parse registers nothing.
         /// Concurrent first lookups of one key may each parse; one partition is kept.
         /// </summary>
-        /// <exception cref="SnowflakeDriverException">A pool setting in the connection string is invalid.</exception>
+        /// <exception cref="SnowflakeDriverException">
+        /// A pool setting in the connection string is invalid, or the connection string cannot be parsed.
+        /// </exception>
         internal SnowflakeDbConnectionPool GetOrCreate(PoolKey key) =>
-            GetOrCreate(key, () => ConnectionPoolConfigParser.Parse(key.ConnectionString));
+            GetOrCreate(key, () => _configParser.Parse(key.ConnectionString));
 
         /// <summary>
         /// Returns the partition for <paramref name="key"/>. A key that is already registered keeps
@@ -351,7 +353,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
             var sizes = _partitions.Values.Select(partition => partition.MaxPoolSize).Distinct().ToArray();
             return sizes.Length switch
             {
-                0 => ConnectionPoolConfig.Default.MaxPoolSize,
+                0 => _configParser.Config.MaxPoolSize,
                 1 => sizes[0],
                 _ => throw new SnowflakeDriverException(
                     SFError.INCONSISTENT_RESULT_ERROR,
@@ -372,7 +374,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
                 .ToArray();
             return timeouts.Length switch
             {
-                0 => PoolTimeout.ToWholeSeconds(ConnectionPoolConfig.Default.ExpirationTimeout, mapInfiniteToMinusOne: true),
+                0 => PoolTimeout.ToWholeSeconds(_configParser.Config.ExpirationTimeout, mapInfiniteToMinusOne: true),
                 1 => timeouts[0],
                 _ => throw new SnowflakeDriverException(
                     SFError.INCONSISTENT_RESULT_ERROR,

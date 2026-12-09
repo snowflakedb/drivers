@@ -1,0 +1,32 @@
+name: "A connections.toml profile accepts sf_core parameter names, not .NET connection string keys"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  When the connection string is empty, Open reads the default `connections.toml` profile,
+  turns it into a connection string, and parses that string the same way as one passed to
+  the connection. The profile accepts every .NET connection string key, plus `database` and
+  `protocol` in place of `DB` and `SCHEME`. That includes `DB`, `SCHEME`, `PRIVATE_KEY_PWD`,
+  `PROXYHOST`, `PROXYPORT`, `PROXYUSER`, `PROXYPASSWORD`, `USEPROXY`, `NONPROXYHOSTS`,
+  `workload_impersonation_path` and `workload_identity_host`. It also accepts the
+  settings the driver itself reads: `MAXPOOLSIZE`, `MINPOOLSIZE`, `CHANGEDSESSION`,
+  `WAITINGFORIDLESESSIONTIMEOUT`, `EXPIRATIONTIMEOUT`, `POOLINGENABLED`,
+  `CONNECTION_TIMEOUT` and `RETRY_TIMEOUT`. Profile values go through the same
+  defaults, quoting and validation as connection string values.
+new_driver_behavior: |
+  The profile accepts sf_core's canonical parameter names, for example `database`,
+  `protocol`, `private_key_password`, `proxy_host`, `proxy_port`, `proxy_user`,
+  `proxy_password`, `no_proxy`, `workload_identity_impersonation_path`, `wif_host` and
+  `include_retry_reason`, plus the spellings the Python connector accepts. A .NET-only key
+  such as `DB`, `SCHEME`, `PRIVATE_KEY_PWD` or `PROXYHOST` is not recognized; the connection
+  ignores it and does not send it to the server.
+  The settings the .NET driver reads itself (the pool keys, `CONNECTION_TIMEOUT` and
+  `RETRY_TIMEOUT`) cannot be set from a profile and keep their defaults. Profile values do
+  not go through the .NET driver's defaults, quoting or validation.
+rationale: |
+  The .NET driver no longer parses the profile. It passes an empty connection string to the
+  shared core, which reads `connections.toml` itself and resolves profile keys the way the
+  Python connector does, the format's origin. The .NET driver's connection string handling
+  and its own settings apply only to the connection string.

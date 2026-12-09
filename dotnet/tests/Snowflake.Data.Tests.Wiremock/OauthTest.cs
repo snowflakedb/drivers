@@ -36,7 +36,7 @@ public sealed class OauthTest
 
         // Then Connection fails with a missing-parameter error citing oauth_client_id
         if (BehaviorDifference.NewDriverOnly("BD#auth-validation-error-messages"))
-            AssertMessageContains(exception, "Configuration validation failed (1 issue(s)): oauth_client_id: Missing required parameter 'oauth_client_id'");
+            AssertMessageContains(exception, "Required property oauth_client_id is not provided");
         else
             AssertMessageContains(exception, "Required property OAUTHCLIENTID is not provided");
     }
@@ -58,7 +58,7 @@ public sealed class OauthTest
 
         // Then Connection fails with a missing-parameter error citing oauth_client_secret
         if (BehaviorDifference.NewDriverOnly("BD#auth-validation-error-messages"))
-            AssertMessageContains(exception, "Configuration validation failed (1 issue(s)): oauth_client_secret: Missing required parameter 'oauth_client_secret'");
+            AssertMessageContains(exception, "Required property oauth_client_secret is not provided");
         else
             AssertMessageContains(exception, "Required property OAUTHCLIENTSECRET is not provided");
     }
@@ -80,7 +80,7 @@ public sealed class OauthTest
 
         // Then Connection fails with a missing-parameter error citing oauth_token_request_url
         if (BehaviorDifference.NewDriverOnly("BD#auth-validation-error-messages"))
-            AssertMessageContains(exception, "Configuration validation failed (1 issue(s)): oauth_token_request_url: Missing required parameter 'oauth_token_request_url'");
+            AssertMessageContains(exception, "Required property oauth_token_request_url is not provided");
         else
             AssertMessageContains(exception, "Required property OAUTHTOKENREQUESTURL is not provided");
     }
@@ -120,7 +120,7 @@ public sealed class OauthTest
 
         // Then Connection fails with a missing-parameter error citing token
         if (BehaviorDifference.NewDriverOnly("BD#auth-validation-error-messages"))
-            AssertMessageContains(exception, "Missing required parameter 'token' (or 'token_file_path') for OAuth authentication");
+            AssertMessageContains(exception, "Required property token is not provided");
         else
             AssertMessageContains(exception, "Required property TOKEN is not provided");
     }

@@ -1,0 +1,17 @@
+name: "A connections.toml profile that does not exist fails with 270006 instead of 270001"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  When the connection string is empty and `SNOWFLAKE_DEFAULT_CONNECTION_NAME`
+  names a profile that `connections.toml` does not contain, Open fails with
+  error code 270001 (INTERNAL_ERROR) and SQLSTATE 08006.
+new_driver_behavior: |
+  Open fails with error code 270006 (MISSING_CONNECTION_PROPERTY) and no
+  SQLSTATE, the same error as when `connections.toml` does not exist.
+rationale: |
+  The shared core reads `connections.toml` and reports a missing profile as a
+  missing parameter for every wrapper; the .NET wrapper maps that error kind to
+  270006.

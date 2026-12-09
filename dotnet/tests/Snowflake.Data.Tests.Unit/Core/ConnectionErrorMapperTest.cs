@@ -1,0 +1,81 @@
+using Snowflake.Data.Core;
+using Snowflake.Data.Core.Errors;
+using Snowflake.Data.Proto;
+
+namespace Snowflake.Data.Tests.Unit.Core;
+
+[Trait("Category", "Unit")]
+public sealed class ConnectionErrorMapperTest
+{
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData((int)ErrorKind.MissingParameter, SFError.MISSING_CONNECTION_PROPERTY, "account")]
+    [InlineData((int)ErrorKind.InvalidParameterValue, SFError.INVALID_CONNECTION_STRING, "rejected")]
+    [InlineData((int)ErrorKind.InvalidArgument, SFError.INVALID_CONNECTION_STRING, "rejected")]
+    public void ConnectionErrorsAreMappedByKind(int kind, SFError expected, string argument)
+    {
+        var exception = ConnectionErrorMapper.FromCore(
+            new ServiceException(new DriverException { Kind = (ErrorKind)kind, Message = "rejected", Parameter = "account" }));
+
+        var carrier = Assert.IsType<SnowflakeDriverException>(exception);
+        Assert.Equal(expected, carrier.Error);
+        Assert.Equal([argument], carrier.Args);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData((int)ErrorKind.InvalidParameterValue)]
+    [InlineData((int)ErrorKind.InvalidArgument)]
+    public void InvalidValueKeepsQueryIdAndRootCause(int kind)
+    {
+        var exception = ConnectionErrorMapper.FromCore(new ServiceException(new DriverException
+        {
+            Kind = (ErrorKind)kind,
+            Message = "rejected",
+            RootCause = "bad port",
+            QueryId = "01b2c3d4-0000-0000-0000-000000000001",
+        }));
+
+        var carrier = Assert.IsType<SnowflakeDriverException>(exception);
+        Assert.Equal(SFError.INVALID_CONNECTION_STRING, carrier.Error);
+        Assert.Equal(["rejected. bad port"], carrier.Args);
+        Assert.Equal("01b2c3d4-0000-0000-0000-000000000001", carrier.QueryId);
+        Assert.Null(carrier.InnerException);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void MissingParameterKeepsQueryIdAndNamesParameter()
+    {
+        var exception = ConnectionErrorMapper.FromCore(new ServiceException(new DriverException
+        {
+            Kind = ErrorKind.MissingParameter,
+            Message = "Missing parameter",
+            RootCause = "user is empty",
+            Parameter = "user",
+            QueryId = "01b2c3d4-0000-0000-0000-000000000002",
+        }));
+
+        var carrier = Assert.IsType<SnowflakeDriverException>(exception);
+        Assert.Equal(["user"], carrier.Args);
+        Assert.Equal("01b2c3d4-0000-0000-0000-000000000002", carrier.QueryId);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void MissingParameterWithoutNameUsesMessage()
+    {
+        var exception = ConnectionErrorMapper.FromCore(
+            new ServiceException(new DriverException { Kind = ErrorKind.MissingParameter, Message = "Missing parameter" }));
+
+        var carrier = Assert.IsType<SnowflakeDriverException>(exception);
+        Assert.Equal(SFError.MISSING_CONNECTION_PROPERTY, carrier.Error);
+        Assert.Equal(["Missing parameter"], carrier.Args);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void OtherKindsAreMappedAsAnyCoreError()
+    {
+        var exception = ConnectionErrorMapper.FromCore(
+            new ServiceException(new DriverException { Kind = ErrorKind.InternalError, Message = "boom" }));
+
+        var carrier = Assert.IsType<SnowflakeDriverException>(exception);
+        Assert.Equal(SFError.INTERNAL_ERROR, carrier.Error);
+    }
+}

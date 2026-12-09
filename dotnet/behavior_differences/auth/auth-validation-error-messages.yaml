@@ -17,16 +17,16 @@ old_driver_behavior: |
   A `success: false` authenticator-request with GS code 390511 fails with vendor code 390511.
 new_driver_behavior: |
   The same failures throw an exception whose message names the snake_case parameter, for
-  example "Missing required parameter 'oauth_client_id' for OAuth
-  client credentials authentication", "Missing required parameter 'token' (or
-  'token_file_path') for OAuth authentication", "Missing required parameter: 'private_key'
-  or 'private_key_file'", "Invalid authenticator 'OAUTH_AUTHORIZATION_TYPO'. Allowed values
-  are ...", "The passphrase is wrong, or the key is damaged", "Malformed PEM: ...", and
+  example 270006 "Required property oauth_client_id is not provided.", 270006 "Required
+  property token is not provided.", 270006 "Required property private_key is not
+  provided." when neither private_key nor private_key_file is set, "Invalid authenticator
+  'OAUTH_AUTHORIZATION_TYPO'. Allowed values are ...", "The passphrase is wrong, or the key is damaged", "Malformed PEM: ...", and
   "Could not read private key file: ...". A missing or invalid setting throws
   SnowflakeConfigurationException; a key that cannot be decrypted or parsed, a rejected
   login, and an external-browser authenticator-request failure throw
-  SnowflakeAuthenticationException. A failure with no Snowflake server code has ErrorCode
-  270001 instead of the old 270006, 270008, 270011, or 270052. The external-browser HTTP 403
+  SnowflakeAuthenticationException. A missing setting keeps ErrorCode 270006 and an
+  invalid one has 270008; any other failure with no Snowflake server code has ErrorCode
+  270001 instead of the old 270011 or 270052. The external-browser HTTP 403
   fails with "HTTP 403 Forbidden from Snowflake during Snowflake authenticator-request: ...".
   GS code 390511 appears only in the message ("..., code: 390511"), not in ErrorCode.
   Native Okta credential rejection mentions "rejected credentials".

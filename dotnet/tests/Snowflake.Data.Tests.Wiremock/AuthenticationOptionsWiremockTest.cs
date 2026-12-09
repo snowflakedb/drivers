@@ -36,7 +36,7 @@ public sealed class AuthenticationOptionsWiremockTest
         }
 
         var exception = ConnectionOpenAssert.Throws(connection.Open, ConnectionFailureKind.MissingParameter);
-        Assert.Contains("Missing required parameter 'user'", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("Required property user is not provided", exception.Message, StringComparison.Ordinal);
         Assert.Empty(await E2EWiremock.GetRecordedRequestsAsync(wiremock, ct).ConfigureAwait(false));
     }
 

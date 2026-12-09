@@ -14,22 +14,18 @@ old_driver_behavior: |
   provider does not support fails with messages that name the old property, for example
   "Impersonation is not supported for OIDC workload identity provider".
 new_driver_behavior: |
-  The same failures throw an exception whose message comes from sf_core, for example
-  "Missing required parameter 'workload_identity_provider' for WORKLOAD_IDENTITY
-  authentication. Allowed values: AWS, AZURE, GCP, OIDC", "Invalid workload_identity_provider
-  'INVALID_CLOUD'. Allowed values: AWS, AZURE, GCP, OIDC", "Missing required parameter
-  'token' (or 'token_file_path') for OIDC workload identity authentication", "OIDC attestation
-  failed",
-  "workload_identity_impersonation_path is currently only supported for GCP, AWS, and AZURE", and
-  "wif_host is supported only for AWS".
-  Open() throws a ServiceException that carries an ErrorKind (InvalidParameterValue,
-  MissingParameter or AuthenticationError), not a SnowflakeDbException with error code 270006,
-  270008 or 270066. A caller that matches on the old exception type, the old error codes or the
-  old message text has to change.
+  The same failures throw SnowflakeDbException. A missing `workload_identity_provider` or
+  `token` keeps error code 270006 and the old message shape with the snake_case parameter
+  name, for example "Required property token is not provided.". An invalid parameter value
+  keeps error code 270008 with a message from sf_core, for example "Invalid
+  workload_identity_provider 'INVALID_CLOUD'. Allowed values: AWS, AZURE, GCP, OIDC",
+  "workload_identity_impersonation_path is currently only supported for GCP, AWS, and AZURE", or
+  "wif_host is supported only for AWS". An attestation failure, such as a token that is not a
+  JWT, throws error code 270001 instead of 270066, with the message "OIDC attestation failed".
+  A caller that matches on error code 270066 or on the old message text has to change.
 rationale: |
   Validation lives in sf_core and is shared by every wrapper, so the messages name the
   snake_case connection parameters and follow the core's wording instead of the old
   driver's property names.
-  TODO(SNOW-4382591): map the sf_core error kinds to SnowflakeDbException with the existing
-  error codes.
+  TODO(SNOW-4382591): map sf_core authentication errors to the existing error codes.
   TODO(SNOW-4232907): report parameter names in the dialect of the invoking wrapper.

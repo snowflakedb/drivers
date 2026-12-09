@@ -1,4 +1,5 @@
 using Snowflake.Data.Client;
+using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Core.Session;
 
 namespace Snowflake.Data.Tests.Session;
@@ -10,7 +11,7 @@ public sealed class SnowflakeDbConnectionPoolPartitionTest
     public void DefaultConfigIsReflectedByThePartition()
     {
         var key = PoolKeyFactory.From("account=defaults");
-        var partition = new SnowflakeDbConnectionPool(key, ConnectionPoolConfig.Default);
+        var partition = new SnowflakeDbConnectionPool(key, ConnectionPoolConfigParser.Default);
 
         Assert.Equal(key, partition.Key);
         Assert.Equal(10, partition.MaxPoolSize);
@@ -21,23 +22,20 @@ public sealed class SnowflakeDbConnectionPoolPartitionTest
         Assert.Equal(TimeSpan.FromSeconds(300), partition.ConnectionTimeout);
         Assert.Equal(TimeSpan.FromSeconds(30), partition.WaitingForIdleSessionTimeout);
         Assert.Equal(ChangedSessionBehavior.Destroy, partition.ChangedSession);
-        Assert.Equal(ConnectionPoolConfig.Default, new ConnectionPoolConfig());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void CustomConfigIsReflectedAndClearLeavesTheSizeAtZero()
     {
         var key = PoolKeyFactory.From("account=custom");
-        var config = new ConnectionPoolConfig
-        {
-            MaxPoolSize = 7,
-            MinPoolSize = 3,
-            ChangedSession = ChangedSessionBehavior.OriginalPool,
-            WaitingForIdleSessionTimeout = TimeSpan.FromSeconds(9),
-            ExpirationTimeout = TimeSpan.FromMinutes(2),
-            PoolingEnabled = false,
-            ConnectionTimeout = TimeSpan.FromSeconds(12),
-        };
+        var config = new ConnectionPoolConfig(
+            MaxPoolSize: 7,
+            MinPoolSize: 3,
+            ChangedSession: ChangedSessionBehavior.OriginalPool,
+            WaitingForIdleSessionTimeout: TimeSpan.FromSeconds(9),
+            ExpirationTimeout: TimeSpan.FromMinutes(2),
+            PoolingEnabled: false,
+            ConnectionTimeout: TimeSpan.FromSeconds(12));
         var partition = new SnowflakeDbConnectionPool(key, config);
 
         Assert.Equal(key, partition.Key);
