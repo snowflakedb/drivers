@@ -4,12 +4,12 @@
 
 #include <cstring>
 #include <optional>
-#include <random>
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "Connection.hpp"
+#include "ProcedureSchema.hpp"
 #include "ReadOnlyDbFixture.hpp"
 #include "Schema.hpp"
 #include "SchemaFixtures.hpp"
@@ -74,38 +74,6 @@ void require_wide_file_doc(const std::u32string& json, const char* relative_path
   REQUIRE(contains(relative_path));
   REQUIRE(contains(stage));
 }
-
-// Schema names must not contain '_' because SQLProcedureColumns matches
-// procedure_schema with LIKE, and '_' is a single-character wildcard. The
-// shared Schema helper always generates TEMP_TEST_SCHEMA_<n>, so this RAII
-// type owns a no-underscore name and drops it at the end of the test.
-class ProcedureSchema {
- public:
-  explicit ProcedureSchema(Connection& conn) : conn_(conn) {
-    std::random_device rd;
-    std::mt19937_64 gen(rd());
-    name_ = "FILEPROCSCHEMA" + std::to_string(gen());
-    conn_.execute("CREATE SCHEMA IF NOT EXISTS " + name_);
-    conn_.execute("USE SCHEMA " + name_);
-  }
-
-  ~ProcedureSchema() {
-    try {
-      conn_.execute("DROP SCHEMA IF EXISTS " + name_ + " CASCADE");
-    } catch (...) {
-      // A failed drop must not escape the destructor.
-    }
-  }
-
-  ProcedureSchema(const ProcedureSchema&) = delete;
-  ProcedureSchema& operator=(const ProcedureSchema&) = delete;
-
-  const std::string& name() const { return name_; }
-
- private:
-  Connection& conn_;
-  std::string name_;
-};
 
 struct CatalogSize {
   std::string type_name;
@@ -442,7 +410,7 @@ TEST_CASE("should report the session maximum for a FILE procedure argument when 
 
   // And DEFAULT_VARCHAR_SIZE is set
   Connection conn(connection + "DEFAULT_VARCHAR_SIZE=100;");
-  const ProcedureSchema proc_schema(conn);
+  const ProcedureSchema proc_schema(conn, "FILEPROCSCHEMA");
   conn.execute(
       "CREATE OR REPLACE PROCEDURE fileproc(filearg FILE, variantarg VARIANT) "
       "RETURNS VARCHAR LANGUAGE SQL AS 'BEGIN RETURN ''ok''; END'");

@@ -2132,7 +2132,10 @@ fn append_procedure_column_rows(
                 .map(|t| t.0.to_string())
                 .unwrap_or_else(|_| sql::SqlDataType::VARCHAR.0.to_string()),
         );
-        let type_name_val = Some(catalog_type_name_from_logical_type(logical_type));
+        let type_name_val = Some(catalog_type_name_from_logical_type(
+            logical_type,
+            numeric_settings.use_custom_sql_data_types,
+        ));
         let col_size_val = column_size_from_field(&field, numeric_settings)
             .ok()
             .map(|s| s.to_string());
@@ -3205,17 +3208,18 @@ fn rehydrate_field(
     Field::new("col", DataType::Utf8, nullable).with_metadata(meta)
 }
 
-/// Maps a Snowflake logical type to the external / friendly name that
-/// `SQLColumns` column 6 (`TYPE_NAME`) must report, mirroring the reference
-/// driver's `ColumnMetadata::deriveODBCTypeInfo` / `getExtTypeName` (default
-/// ODBC-v3 path, no custom SQL data types).
-///
-/// This is separate from `SnowflakeFieldType::type_name` (the
-/// `SQLColAttribute(SQL_DESC_TYPE_NAME)` path on query columns). Catalog rows
-/// collapse the three timestamp variants to `TIMESTAMP`. Query columns report
-/// `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ`, or `TIMESTAMP_TZ`.
-fn catalog_type_name_from_logical_type(logical_type: &str) -> String {
-    match logical_type {
+/// Maps a Snowflake logical type to the catalog `TYPE_NAME` of `SQLColumns` and
+/// `SQLProcedureColumns`. Timestamp variants stay `TIMESTAMP_NTZ`,
+/// `TIMESTAMP_LTZ` and `TIMESTAMP_TZ` when `ODBC_USE_CUSTOM_SQL_DATA_TYPES` is
+/// on and collapse to `TIMESTAMP` otherwise. `SnowflakeFieldType::type_name`
+/// (`SQL_DESC_TYPE_NAME` on query columns) is separate and always keeps the
+/// variants.
+fn catalog_type_name_from_logical_type(
+    logical_type: &str,
+    use_custom_sql_data_types: bool,
+) -> String {
+    let upper = logical_type.to_ascii_uppercase();
+    match upper.as_str() {
         "TEXT" => "VARCHAR",
         "FIXED" => "DECIMAL",
         "REAL" => "DOUBLE",
@@ -3223,15 +3227,15 @@ fn catalog_type_name_from_logical_type(logical_type: &str) -> String {
         "BOOLEAN" => "BOOLEAN",
         "DATE" => "DATE",
         "TIME" => "TIME",
+        "TIMESTAMP_NTZ" | "TIMESTAMP_LTZ" | "TIMESTAMP_TZ" if use_custom_sql_data_types => {
+            return upper;
+        }
         "TIMESTAMP_NTZ" | "TIMESTAMP_LTZ" | "TIMESTAMP_TZ" | "TIMESTAMP" => "TIMESTAMP",
         "VARIANT" => "VARIANT",
         "ARRAY" => "ARRAY",
         "OBJECT" => "STRUCT",
-        // Absent logical type → safe VARCHAR fallback; any other exotic /
-        // unsupported type → its uppercased logical name (matching OLD's else
-        // branch).
         "" => "VARCHAR",
-        other => return other.to_ascii_uppercase(),
+        _ => return upper,
     }
     .to_string()
 }
@@ -3370,13 +3374,13 @@ fn catalog_char_octet_length_applies(logical_type: &str) -> bool {
     }
 }
 
-/// Returns the datetime subcode for `SQL_DATETIME_SUB` (col 15), or `None`
-/// for types where `SQL_DATA_TYPE != SQL_DATETIME`.
+/// Returns the ODBC datetime subcode for `SQL_DATETIME_SUB`, or `None` for
+/// non-datetime types.
 fn sql_datetime_sub_from_logical_type(logical_type: &str) -> Option<i16> {
-    match logical_type {
-        "DATE" => Some(1),                                             // SQL_CODE_DATE
-        "TIME" => Some(2),                                             // SQL_CODE_TIME
-        "TIMESTAMP_NTZ" | "TIMESTAMP_LTZ" | "TIMESTAMP_TZ" => Some(3), // SQL_CODE_TIMESTAMP
+    match logical_type.to_ascii_uppercase().as_str() {
+        "DATE" => Some(1),
+        "TIME" => Some(2),
+        "TIMESTAMP_NTZ" | "TIMESTAMP_LTZ" | "TIMESTAMP_TZ" | "TIMESTAMP" => Some(3),
         _ => None,
     }
 }
@@ -3464,14 +3468,20 @@ fn flat_row_from_descriptor(
     desc: &ColumnDescriptor,
     numeric_settings: &NumericSettings,
 ) -> FlatColumnRow {
+    let upper_logical_type = desc.logical_type.to_ascii_uppercase();
+    let logical_type = if upper_logical_type == "TIMESTAMP" {
+        "TIMESTAMP_NTZ"
+    } else {
+        upper_logical_type.as_str()
+    };
     let (char_length, byte_length) = catalog_default_column_sizes(
-        &desc.logical_type,
-        catalog_char_length_for_sqlcolumns(&desc.logical_type, desc.char_length),
+        logical_type,
+        catalog_char_length_for_sqlcolumns(logical_type, desc.char_length),
         desc.byte_length,
         numeric_settings,
     );
     let field = rehydrate_field(
-        &desc.logical_type,
+        logical_type,
         desc.precision,
         desc.scale,
         char_length,
@@ -3485,26 +3495,29 @@ fn flat_row_from_descriptor(
             .unwrap_or(odbc_sys::SqlDataType::VARCHAR.0),
     );
     // TYPE_NAME (col 6) reports the Snowflake external / friendly name
-    let type_name_val = Some(catalog_type_name_from_logical_type(&desc.logical_type));
+    let type_name_val = Some(catalog_type_name_from_logical_type(
+        logical_type,
+        numeric_settings.use_custom_sql_data_types,
+    ));
     let col_size_val = column_size_from_field(&field, numeric_settings)
         .ok()
         .and_then(|s| i32::try_from(s).ok());
     // BUFFER_LENGTH (col 8): exact numerics use transfer octet length
     // (precision + 2).
-    let buf_len_val = catalog_buffer_length(&desc.logical_type, &field, numeric_settings);
+    let buf_len_val = catalog_buffer_length(logical_type, &field, numeric_settings);
     // DECIMAL_DIGITS: scale 0 is a valid, meaningful value for exact-numeric
     // columns.
     let dec_digits_val = decimal_digits_from_field(&field, numeric_settings).ok();
     // NUM_PREC_RADIX (col 10): catalog reports decimal radix 10 for approximate
     // numerics (REAL/FLOAT/DOUBLE) so COLUMN_SIZE is consistent.
-    let num_prec_radix_val = catalog_num_prec_radix(&desc.logical_type, &field, numeric_settings);
+    let num_prec_radix_val = catalog_num_prec_radix(logical_type, &field, numeric_settings);
     let sql_data_type_val = Some(
         verbose_sql_type_from_field(&field, numeric_settings)
             .map(|t| t.0)
             .unwrap_or(odbc_sys::SqlDataType::VARCHAR.0),
     );
-    let sql_dt_sub_val = sql_datetime_sub_from_logical_type(&desc.logical_type);
-    let char_octet_val = catalog_char_octet_length(&desc.logical_type, &field, numeric_settings);
+    let sql_dt_sub_val = sql_datetime_sub_from_logical_type(logical_type);
+    let char_octet_val = catalog_char_octet_length(logical_type, &field, numeric_settings);
 
     let nullable_val: i16 = if desc.nullable { 1 } else { 0 };
     let is_nullable_str = if desc.nullable { "YES" } else { "NO" };
@@ -5522,7 +5535,7 @@ mod procedure_columns_tests {
         ];
         for (logical, expected) in cases {
             assert_eq!(
-                catalog_type_name_from_logical_type(logical),
+                catalog_type_name_from_logical_type(logical, false),
                 expected,
                 "logical type {logical} should map to {expected}"
             );
@@ -5530,13 +5543,245 @@ mod procedure_columns_tests {
 
         // Semi-structured types must not collapse to VARCHAR. Unsupported
         // logical types keep their uppercased name (not NULL / VARCHAR).
-        assert_ne!(catalog_type_name_from_logical_type("OBJECT"), "VARCHAR");
-        assert_ne!(catalog_type_name_from_logical_type("VARIANT"), "VARCHAR");
+        assert_ne!(
+            catalog_type_name_from_logical_type("OBJECT", false),
+            "VARCHAR"
+        );
+        assert_ne!(
+            catalog_type_name_from_logical_type("VARIANT", false),
+            "VARCHAR"
+        );
 
         // Absent logical type → safe VARCHAR fallback; unknown exotic type →
         // its uppercased logical name (OLD's else branch).
-        assert_eq!(catalog_type_name_from_logical_type(""), "VARCHAR");
-        assert_eq!(catalog_type_name_from_logical_type("vector"), "VECTOR");
+        assert_eq!(catalog_type_name_from_logical_type("", false), "VARCHAR");
+        assert_eq!(
+            catalog_type_name_from_logical_type("vector", false),
+            "VECTOR"
+        );
+    }
+
+    #[test]
+    fn catalog_type_name_keeps_timestamp_variants_with_custom_sql_data_types() {
+        let cases = [
+            ("TIMESTAMP_NTZ", "TIMESTAMP_NTZ"),
+            ("TIMESTAMP_LTZ", "TIMESTAMP_LTZ"),
+            ("TIMESTAMP_TZ", "TIMESTAMP_TZ"),
+            ("timestamp_ntz", "TIMESTAMP_NTZ"),
+            ("timestamp_ltz", "TIMESTAMP_LTZ"),
+            ("timestamp_tz", "TIMESTAMP_TZ"),
+            ("DATE", "DATE"),
+            ("TIME", "TIME"),
+            ("FIXED", "DECIMAL"),
+            ("fixed", "DECIMAL"),
+            ("REAL", "DOUBLE"),
+            ("real", "DOUBLE"),
+            ("TEXT", "VARCHAR"),
+            ("text", "VARCHAR"),
+            ("OBJECT", "STRUCT"),
+            ("object", "STRUCT"),
+            ("GEOGRAPHY", "GEOGRAPHY"),
+        ];
+        for (logical, expected) in cases {
+            assert_eq!(
+                catalog_type_name_from_logical_type(logical, true),
+                expected,
+                "logical type {logical} should map to {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_type_name_folds_case_when_custom_sql_data_types_is_off() {
+        let cases = [
+            ("timestamp_ntz", "TIMESTAMP"),
+            ("timestamp_ltz", "TIMESTAMP"),
+            ("timestamp_tz", "TIMESTAMP"),
+            ("timestamp", "TIMESTAMP"),
+            ("text", "VARCHAR"),
+            ("fixed", "DECIMAL"),
+            ("real", "DOUBLE"),
+            ("object", "STRUCT"),
+        ];
+        for (logical, expected) in cases {
+            assert_eq!(
+                catalog_type_name_from_logical_type(logical, false),
+                expected,
+                "logical type {logical} should map to {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn sql_datetime_sub_handles_bare_timestamp_and_folds_case() {
+        assert_eq!(sql_datetime_sub_from_logical_type("date"), Some(1));
+        assert_eq!(sql_datetime_sub_from_logical_type("time"), Some(2));
+        assert_eq!(sql_datetime_sub_from_logical_type("TIMESTAMP"), Some(3));
+        assert_eq!(sql_datetime_sub_from_logical_type("timestamp"), Some(3));
+        assert_eq!(sql_datetime_sub_from_logical_type("timestamp_ntz"), Some(3));
+        assert_eq!(sql_datetime_sub_from_logical_type("TEXT"), None);
+    }
+
+    #[test]
+    fn flat_row_from_descriptor_reports_timestamp_types_with_and_without_custom_sql_data_types() {
+        let cases = [
+            ("TIMESTAMP_NTZ", 2002_i16, "TIMESTAMP_NTZ"),
+            ("TIMESTAMP_LTZ", 2000_i16, "TIMESTAMP_LTZ"),
+            ("TIMESTAMP_TZ", 2001_i16, "TIMESTAMP_TZ"),
+            ("TIMESTAMP", 2002_i16, "TIMESTAMP_NTZ"),
+            ("timestamp_ntz", 2002_i16, "TIMESTAMP_NTZ"),
+        ];
+        let flag_off = NumericSettings::default();
+        let flag_on = NumericSettings {
+            use_custom_sql_data_types: true,
+            ..NumericSettings::default()
+        };
+
+        for (logical, vendor_code, variant_name) in cases {
+            let desc = ColumnDescriptor {
+                column_name: "TS_COL".to_string(),
+                ordinal_position: 1,
+                logical_type: logical.to_string(),
+                precision: Some(0),
+                scale: Some(9),
+                char_length: None,
+                byte_length: None,
+                nullable: true,
+                column_def: None,
+                remarks: None,
+            };
+
+            let off_row = flat_row_from_descriptor(
+                "DB".to_string(),
+                "SCH".to_string(),
+                "TBL".to_string(),
+                &desc,
+                &flag_off,
+            );
+            assert_eq!(
+                off_row.data_type,
+                Some(sql::SqlDataType::TIMESTAMP.0),
+                "{logical}"
+            );
+            assert_eq!(off_row.type_name.as_deref(), Some("TIMESTAMP"), "{logical}");
+            assert_eq!(
+                off_row.sql_data_type,
+                Some(sql::SqlDataType::DATETIME.0),
+                "{logical}"
+            );
+            assert_eq!(off_row.sql_dt_sub, Some(3), "{logical}");
+            assert_eq!(off_row.dec_digits, Some(9), "{logical}");
+
+            let on_row = flat_row_from_descriptor(
+                "DB".to_string(),
+                "SCH".to_string(),
+                "TBL".to_string(),
+                &desc,
+                &flag_on,
+            );
+            assert_eq!(on_row.data_type, Some(vendor_code), "{logical}");
+            assert_eq!(on_row.type_name.as_deref(), Some(variant_name), "{logical}");
+            assert_eq!(on_row.sql_data_type, Some(vendor_code), "{logical}");
+            assert_eq!(on_row.sql_dt_sub, Some(3), "{logical}");
+            assert_eq!(on_row.dec_digits, Some(9), "{logical}");
+        }
+    }
+
+    #[test]
+    fn append_procedure_column_rows_reports_timestamp_params_and_returns_with_custom_sql_data_types()
+     {
+        let flag_off = NumericSettings::default();
+        let flag_on = NumericSettings {
+            use_custom_sql_data_types: true,
+            ..NumericSettings::default()
+        };
+
+        for (use_custom, ns) in [(false, &flag_off), (true, &flag_on)] {
+            let mut scalar_rows = Vec::new();
+            append_procedure_column_rows(
+                &mut scalar_rows,
+                &Some("DB".to_string()),
+                &Some("SCH".to_string()),
+                &Some("P_SCALAR".to_string()),
+                "(A TIMESTAMP_NTZ, B TIMESTAMP_LTZ, C TIMESTAMP_TZ, D TIMESTAMP)",
+                "TIMESTAMP_LTZ(9)",
+                None,
+                ns,
+            );
+
+            let expected_scalar = [
+                ("", SQL_RETURN_VALUE, 0, "2000", "TIMESTAMP_LTZ"),
+                ("A", SQL_PARAM_INPUT, 1, "2002", "TIMESTAMP_NTZ"),
+                ("B", SQL_PARAM_INPUT, 2, "2000", "TIMESTAMP_LTZ"),
+                ("C", SQL_PARAM_INPUT, 3, "2001", "TIMESTAMP_TZ"),
+                ("D", SQL_PARAM_INPUT, 4, "2002", "TIMESTAMP_NTZ"),
+            ];
+            assert_eq!(scalar_rows.len(), expected_scalar.len());
+            for (row, (name, col_type, ord, vendor_code, variant_name)) in
+                scalar_rows.iter().zip(expected_scalar)
+            {
+                assert_eq!(row.col_name.as_deref(), Some(name));
+                assert_eq!(
+                    row.column_type.as_deref(),
+                    Some(col_type.to_string().as_str())
+                );
+                assert_eq!(row.ordinal.as_deref(), Some(ord.to_string().as_str()));
+                if use_custom {
+                    assert_eq!(row.data_type.as_deref(), Some(vendor_code), "{name}");
+                    assert_eq!(row.type_name.as_deref(), Some(variant_name), "{name}");
+                    assert_eq!(row.sql_data_type.as_deref(), Some(vendor_code), "{name}");
+                } else {
+                    assert_eq!(
+                        row.data_type.as_deref(),
+                        Some(sql::SqlDataType::TIMESTAMP.0.to_string().as_str()),
+                        "{name}"
+                    );
+                    assert_eq!(row.type_name.as_deref(), Some("TIMESTAMP"), "{name}");
+                    assert_eq!(
+                        row.sql_data_type.as_deref(),
+                        Some(sql::SqlDataType::DATETIME.0.to_string().as_str()),
+                        "{name}"
+                    );
+                }
+                assert_eq!(row.sql_dt_sub.as_deref(), Some("3"), "{name}");
+            }
+
+            let mut table_rows = Vec::new();
+            append_procedure_column_rows(
+                &mut table_rows,
+                &Some("DB".to_string()),
+                &Some("SCH".to_string()),
+                &Some("P_TABLE".to_string()),
+                "(P TIMESTAMP_NTZ)",
+                "TABLE (C TIMESTAMP_TZ)",
+                None,
+                ns,
+            );
+            assert_eq!(table_rows.len(), 2);
+            let result_col = &table_rows[0];
+            assert_eq!(result_col.col_name.as_deref(), Some("C"));
+            assert_eq!(
+                result_col.column_type.as_deref(),
+                Some(SQL_RESULT_COL.to_string().as_str())
+            );
+            assert_eq!(result_col.ordinal.as_deref(), Some("1"));
+            if use_custom {
+                assert_eq!(result_col.data_type.as_deref(), Some("2001"));
+                assert_eq!(result_col.type_name.as_deref(), Some("TIMESTAMP_TZ"));
+                assert_eq!(result_col.sql_data_type.as_deref(), Some("2001"));
+            } else {
+                assert_eq!(
+                    result_col.data_type.as_deref(),
+                    Some(sql::SqlDataType::TIMESTAMP.0.to_string().as_str())
+                );
+                assert_eq!(result_col.type_name.as_deref(), Some("TIMESTAMP"));
+                assert_eq!(
+                    result_col.sql_data_type.as_deref(),
+                    Some(sql::SqlDataType::DATETIME.0.to_string().as_str())
+                );
+            }
+            assert_eq!(result_col.sql_dt_sub.as_deref(), Some("3"));
+        }
     }
 
     #[test]

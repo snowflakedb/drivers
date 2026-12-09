@@ -1,23 +1,30 @@
-name: "SQLColumns SQL_DATA_TYPE returns verbose SQL_DATETIME (9) for date/time types"
+name: "SQLColumns and SQLProcedureColumns SQL_DATA_TYPE return verbose SQL_DATETIME (9) for date/time types"
 status: allowed
 type: bugfix
 reviewed: true
 is_breaking_change: true
 impact: medium
 status_rationale: |
-  Col 14 must be the verbose SQL_DATETIME (9) for date/time types, with the
-  subtype in SQL_DATETIME_SUB. 3.x copied the concise DATA_TYPE into that
-  column; the new values match the ODBC catalog spec.
+  SQL_DATA_TYPE must be the verbose SQL_DATETIME (9) for date/time types,
+  with the subtype in SQL_DATETIME_SUB. The old driver copied the concise
+  DATA_TYPE into that column; the new values match the ODBC catalog spec.
 old_driver_behavior: |
-  For DATE/TIME/TIMESTAMP rows, SQLColumns col 14 (SQL_DATA_TYPE) equals
-  col 5 (DATA_TYPE): 91 / 92 / 93. Col 15 (SQL_DATETIME_SUB) is still filled
-  (1 / 2 / 3).
+  For DATE/TIME/TIMESTAMP rows, SQL_DATA_TYPE equals DATA_TYPE: 91 / 92 / 93
+  (or vendor codes 2000 / 2001 / 2002 for TIMESTAMP_LTZ / TZ / NTZ when
+  ODBC_USE_CUSTOM_SQL_DATA_TYPES is true). SQL_DATETIME_SUB is still filled
+  (1 / 2 / 3). This holds for SQLColumns (cols 14 and 15) and for
+  SQLProcedureColumns (cols 15 and 16).
 new_driver_behavior: |
-  For DATE/TIME/TIMESTAMP rows, SQLColumns col 14 returns SQL_DATETIME (9)
-  and col 15 returns the corresponding SQL_CODE_* (1 / 2 / 3). Col 5 still
-  returns the concise type (91 / 92 / 93). Non-datetime rows are unchanged
-  (verbose == concise).
+  For DATE and TIME rows, and for TIMESTAMP rows when
+  ODBC_USE_CUSTOM_SQL_DATA_TYPES is false, SQL_DATA_TYPE returns
+  SQL_DATETIME (9) and SQL_DATETIME_SUB returns the corresponding
+  SQL_CODE_* (1 / 2 / 3), in SQLColumns (cols 14 and 15) and
+  SQLProcedureColumns (cols 15 and 16). DATA_TYPE still returns the concise
+  type (91 / 92 / 93). Non-datetime rows are unchanged (verbose ==
+  concise). With the flag true, TIMESTAMP_LTZ / NTZ / TZ rows report the
+  vendor code in both DATA_TYPE and SQL_DATA_TYPE and 3 in
+  SQL_DATETIME_SUB, as the old driver does.
 description: |
-  ODBC requires SQLColumns col 14 (SQL_DATA_TYPE) to return the nonconcise
-  type SQL_DATETIME for date/time, with the subtype in SQL_DATETIME_SUB.
+  ODBC requires SQL_DATA_TYPE to return the nonconcise type SQL_DATETIME
+  for date/time, with the subtype in SQL_DATETIME_SUB.
 legacy_id: 125

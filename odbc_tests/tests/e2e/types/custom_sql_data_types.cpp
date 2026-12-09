@@ -12,6 +12,8 @@
 
 #include "Connection.hpp"
 #include "HandleWrapper.hpp"
+#include "ProcedureSchema.hpp"
+#include "ReadOnlyDbFixture.hpp"
 #include "Schema.hpp"
 #include "SchemaFixtures.hpp"
 #include "WideString.hpp"
@@ -44,7 +46,19 @@ struct CatalogTypeInfo {
   SQLSMALLINT data_type = -999;
   std::string type_name;
   SQLSMALLINT sql_data_type = -999;
+  SQLSMALLINT datetime_sub = -999;
+  SQLLEN datetime_sub_indicator = -999;
 };
+
+struct CatalogTypeColumns {
+  SQLUSMALLINT data_type;
+  SQLUSMALLINT type_name;
+  SQLUSMALLINT sql_data_type;
+  SQLUSMALLINT datetime_sub;
+};
+
+constexpr CatalogTypeColumns kSqlColumnsTypeColumns = {5, 6, 14, 15};
+constexpr CatalogTypeColumns kSqlProcedureColumnsTypeColumns = {6, 7, 15, 16};
 
 enum class MetadataPath { Execute, ExecuteEmpty, Prepare, PrepareThenExecute };
 
@@ -154,6 +168,35 @@ void check_same_sql_type(const SqlTypeInfo& flag_true, const SqlTypeInfo& flag_f
   CHECK_FALSE(is_vendor_code(flag_true.verbose));
 }
 
+CatalogTypeInfo read_catalog_type_columns(const StatementHandleWrapper& stmt, const CatalogTypeColumns& columns) {
+  CatalogTypeInfo info;
+  SQLLEN indicator = -999;
+  SQLRETURN ret = SQLGetData(stmt.getHandle(), columns.data_type, SQL_C_SSHORT, &info.data_type, 0, &indicator);
+  REQUIRE_ODBC(ret, stmt);
+  REQUIRE(indicator == sizeof(SQLSMALLINT));
+
+  char name[64];
+  std::memset(name, 0xFF, sizeof(name));
+  indicator = -999;
+  ret = SQLGetData(stmt.getHandle(), columns.type_name, SQL_C_CHAR, name, sizeof(name), &indicator);
+  REQUIRE_ODBC(ret, stmt);
+  REQUIRE(indicator > 0);
+  REQUIRE(static_cast<size_t>(indicator) < sizeof(name));
+  REQUIRE(name[indicator] == '\0');
+  info.type_name.assign(name, static_cast<size_t>(indicator));
+
+  indicator = -999;
+  ret = SQLGetData(stmt.getHandle(), columns.sql_data_type, SQL_C_SSHORT, &info.sql_data_type, 0, &indicator);
+  REQUIRE_ODBC(ret, stmt);
+  REQUIRE(indicator == sizeof(SQLSMALLINT));
+
+  ret = SQLGetData(stmt.getHandle(), columns.datetime_sub, SQL_C_SSHORT, &info.datetime_sub, 0,
+                   &info.datetime_sub_indicator);
+  REQUIRE_ODBC(ret, stmt);
+  REQUIRE((info.datetime_sub_indicator == sizeof(SQLSMALLINT) || info.datetime_sub_indicator == SQL_NULL_DATA));
+  return info;
+}
+
 CatalogTypeInfo read_catalog_type(Connection& conn, const std::string& table, const std::string& column) {
   INFO("SQLColumns " << table << "." << column);
   const auto stmt = conn.createStatement();
@@ -166,29 +209,67 @@ CatalogTypeInfo read_catalog_type(Connection& conn, const std::string& table, co
   ret = SQLFetch(stmt.getHandle());
   REQUIRE_ODBC(ret, stmt);
 
-  CatalogTypeInfo info;
-  SQLLEN indicator = -1;
-  ret = SQLGetData(stmt.getHandle(), 5, SQL_C_SSHORT, &info.data_type, 0, &indicator);
-  REQUIRE_ODBC(ret, stmt);
-  REQUIRE(indicator == sizeof(SQLSMALLINT));
-
-  char name[64];
-  std::memset(name, 0xFF, sizeof(name));
-  indicator = -1;
-  ret = SQLGetData(stmt.getHandle(), 6, SQL_C_CHAR, name, sizeof(name), &indicator);
-  REQUIRE_ODBC(ret, stmt);
-  REQUIRE(indicator > 0);
-  REQUIRE(static_cast<size_t>(indicator) < sizeof(name));
-  info.type_name.assign(name, static_cast<size_t>(indicator));
-
-  indicator = -1;
-  ret = SQLGetData(stmt.getHandle(), 14, SQL_C_SSHORT, &info.sql_data_type, 0, &indicator);
-  REQUIRE_ODBC(ret, stmt);
-  REQUIRE(indicator == sizeof(SQLSMALLINT));
+  const CatalogTypeInfo info = read_catalog_type_columns(stmt, kSqlColumnsTypeColumns);
 
   ret = SQLFetch(stmt.getHandle());
   REQUIRE_ODBC_NO_DATA(ret, stmt);
   return info;
+}
+
+CatalogTypeInfo read_procedure_column_type(Connection& conn, const std::string& schema, const std::string& procedure,
+                                           const std::string& argument) {
+  INFO("SQLProcedureColumns " << schema << "." << procedure << "." << argument);
+  const auto stmt = conn.createStatement();
+  SQLRETURN ret = SQLSetStmtAttr(stmt.getHandle(), SQL_ATTR_METADATA_ID, sqlptr_value(SQL_TRUE), 0);
+  REQUIRE_ODBC(ret, stmt);
+  const std::string catalog = get_current_database(conn.handleWrapper().getHandle());
+  ret = SQLProcedureColumns(stmt.getHandle(), sqlchar(catalog.c_str()), SQL_NTS, sqlchar(schema.c_str()), SQL_NTS,
+                            sqlchar(procedure.c_str()), SQL_NTS, sqlchar(argument.c_str()), SQL_NTS);
+  REQUIRE_ODBC(ret, stmt);
+  ret = SQLFetch(stmt.getHandle());
+  REQUIRE_ODBC(ret, stmt);
+
+  const CatalogTypeInfo info = read_catalog_type_columns(stmt, kSqlProcedureColumnsTypeColumns);
+
+  ret = SQLFetch(stmt.getHandle());
+  REQUIRE_ODBC_NO_DATA(ret, stmt);
+  return info;
+}
+
+CatalogTypeInfo read_procedure_return_type(Connection& conn, const std::string& schema, const std::string& procedure) {
+  INFO("SQLProcedureColumns return value " << schema << "." << procedure);
+  const auto stmt = conn.createStatement();
+  const std::string catalog = get_current_database(conn.handleWrapper().getHandle());
+  SQLRETURN ret = SQLProcedureColumns(stmt.getHandle(), sqlchar(catalog.c_str()), SQL_NTS, sqlchar(schema.c_str()),
+                                      SQL_NTS, sqlchar(procedure.c_str()), SQL_NTS, nullptr, 0);
+  REQUIRE_ODBC(ret, stmt);
+  ret = SQLFetch(stmt.getHandle());
+  REQUIRE_ODBC(ret, stmt);
+
+  SQLSMALLINT column_type = -999;
+  SQLLEN indicator = -999;
+  ret = SQLGetData(stmt.getHandle(), 5, SQL_C_SSHORT, &column_type, 0, &indicator);
+  REQUIRE_ODBC(ret, stmt);
+  REQUIRE(indicator == sizeof(SQLSMALLINT));
+  REQUIRE(column_type == SQL_RETURN_VALUE);
+
+  return read_catalog_type_columns(stmt, kSqlProcedureColumnsTypeColumns);
+}
+
+void check_timestamp_catalog_type(const CatalogTypeInfo& info, const char* flag_state, SQLSMALLINT vendor_code,
+                                  const char* type_name) {
+  if (flag_on(flag_state)) {
+    CHECK(info.data_type == vendor_code);
+    CHECK(info.sql_data_type == vendor_code);
+    CHECK(info.type_name == type_name);
+  } else {
+    CHECK(info.data_type == SQL_TYPE_TIMESTAMP);
+    CHECK(info.type_name == "TIMESTAMP");
+    NEW_DRIVER_ONLY("BD#125") { CHECK(info.sql_data_type == SQL_DATETIME); }
+    OLD_DRIVER_ONLY("BD#125") { CHECK(info.sql_data_type == SQL_TYPE_TIMESTAMP); }
+  }
+  CHECK(info.datetime_sub_indicator == sizeof(SQLSMALLINT));
+  CHECK(info.datetime_sub == SQL_CODE_TIMESTAMP);
 }
 
 void create_timestamp_table(Connection& conn) {
@@ -322,6 +403,87 @@ TEST_CASE_METHOD(ConnSchemaFixture,
         check_sql_type(infos[2], {SQL_TYPE_TIMESTAMP, SQL_DATETIME, flag_off_timestamp_type_name("TIMESTAMP_TZ")});
       }
     }
+  }
+}
+
+TEST_CASE_METHOD(
+    ConnSchemaFixture,
+    "should report timestamp catalog types in SQLColumns when ODBC_USE_CUSTOM_SQL_DATA_TYPES is TRUE or FALSE",
+    "[e2e][types][custom_sql_data_types][timestamp][catalog]") {
+  // Given A table with TIMESTAMP_NTZ, TIMESTAMP_LTZ, TIMESTAMP_TZ, and TIMESTAMP columns
+  conn.execute("ALTER SESSION SET TIMESTAMP_TYPE_MAPPING = TIMESTAMP_NTZ");
+  conn.execute(
+      "CREATE TEMPORARY TABLE CST_TS_CATALOG "
+      "(NTZ TIMESTAMP_NTZ(9), LTZ TIMESTAMP_LTZ(9), TZ TIMESTAMP_TZ(9), TS TIMESTAMP)");
+
+  struct Case {
+    const char* column;
+    SQLSMALLINT vendor_code;
+    const char* type_name;
+  };
+  const Case cases[] = {{"NTZ", SQL_SF_TIMESTAMP_NTZ, "TIMESTAMP_NTZ"},
+                        {"LTZ", SQL_SF_TIMESTAMP_LTZ, "TIMESTAMP_LTZ"},
+                        {"TZ", SQL_SF_TIMESTAMP_TZ, "TIMESTAMP_TZ"},
+                        {"TS", SQL_SF_TIMESTAMP_NTZ, "TIMESTAMP_NTZ"}};
+
+  for (const char* flag_state : kFlagStates) {
+    // And Session parameter ODBC_USE_CUSTOM_SQL_DATA_TYPES is <flag_state>
+    set_flag(conn, flag_state);
+
+    for (const Case& test_case : cases) {
+      INFO(test_case.column << " ODBC_USE_CUSTOM_SQL_DATA_TYPES=" << flag_state);
+
+      // When SQLColumns is called for the column
+      const CatalogTypeInfo info = read_catalog_type(conn, "CST_TS_CATALOG", test_case.column);
+
+      // Then DATA_TYPE, SQL_DATA_TYPE, TYPE_NAME, and SQL_DATETIME_SUB match the flag state
+      check_timestamp_catalog_type(info, flag_state, test_case.vendor_code, test_case.type_name);
+    }
+  }
+}
+
+TEST_CASE(
+    "should report timestamp argument and return types in SQLProcedureColumns when ODBC_USE_CUSTOM_SQL_DATA_TYPES is "
+    "TRUE or FALSE",
+    "[e2e][types][custom_sql_data_types][timestamp][catalog]") {
+  // Given A procedure with TIMESTAMP_NTZ, TIMESTAMP_LTZ, TIMESTAMP_TZ, and TIMESTAMP arguments returning TIMESTAMP_TZ
+  Connection conn(get_scratch_db_connection_string());
+  const ProcedureSchema proc_schema(conn, "CSTPROCSCHEMA");
+  conn.execute("ALTER SESSION SET TIMESTAMP_TYPE_MAPPING = TIMESTAMP_NTZ");
+  conn.execute(
+      "CREATE OR REPLACE PROCEDURE cstproc(ntzarg TIMESTAMP_NTZ, ltzarg TIMESTAMP_LTZ, tzarg TIMESTAMP_TZ, "
+      "tsarg TIMESTAMP) RETURNS TIMESTAMP_TZ LANGUAGE SQL AS 'BEGIN RETURN NULL; END'");
+
+  struct Case {
+    const char* argument;
+    SQLSMALLINT vendor_code;
+    const char* type_name;
+  };
+  const Case cases[] = {{"NTZARG", SQL_SF_TIMESTAMP_NTZ, "TIMESTAMP_NTZ"},
+                        {"LTZARG", SQL_SF_TIMESTAMP_LTZ, "TIMESTAMP_LTZ"},
+                        {"TZARG", SQL_SF_TIMESTAMP_TZ, "TIMESTAMP_TZ"},
+                        {"TSARG", SQL_SF_TIMESTAMP_NTZ, "TIMESTAMP_NTZ"}};
+
+  for (const char* flag_state : kFlagStates) {
+    // And Session parameter ODBC_USE_CUSTOM_SQL_DATA_TYPES is <flag_state>
+    set_flag(conn, flag_state);
+
+    for (const Case& test_case : cases) {
+      INFO(test_case.argument << " ODBC_USE_CUSTOM_SQL_DATA_TYPES=" << flag_state);
+
+      // When SQLProcedureColumns is called for the argument
+      const CatalogTypeInfo info = read_procedure_column_type(conn, proc_schema.name(), "CSTPROC", test_case.argument);
+
+      // Then DATA_TYPE, SQL_DATA_TYPE, TYPE_NAME, and SQL_DATETIME_SUB match the flag state
+      check_timestamp_catalog_type(info, flag_state, test_case.vendor_code, test_case.type_name);
+    }
+
+    INFO("RETURN_VALUE ODBC_USE_CUSTOM_SQL_DATA_TYPES=" << flag_state);
+    // When SQLProcedureColumns is called for the procedure return value
+    const CatalogTypeInfo ret_info = read_procedure_return_type(conn, proc_schema.name(), "CSTPROC");
+
+    // Then the scalar return value reports the timestamp catalog type metadata for the flag state
+    check_timestamp_catalog_type(ret_info, flag_state, SQL_SF_TIMESTAMP_TZ, "TIMESTAMP_TZ");
   }
 }
 
