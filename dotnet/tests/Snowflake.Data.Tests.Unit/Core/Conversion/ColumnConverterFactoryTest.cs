@@ -1,3 +1,4 @@
+using System.Globalization;
 using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Proto;
 
@@ -32,6 +33,25 @@ public sealed class ColumnConverterFactoryTest
         var converter = ColumnConverterFactory.Instance.Create(UnitBatches.FixedColumn(scale: 2), ConversionOptions.Default);
 
         Assert.IsType<NotImplementedColumnConverter>(converter);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("time")]
+    [InlineData("TIME")]
+    public void TimeColumnsGetTheTimeConverter(string type)
+    {
+        var converter = ColumnConverterFactory.Instance.Create(new ColumnMetadata { Name = "C1", Type = type, Scale = 3 }, ConversionOptions.Default);
+
+        Assert.IsType<TimeColumnConverter>(converter);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TimeColumnsWithoutAScaleReadNanoseconds()
+    {
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", "time"), ConversionOptions.Default);
+        converter.Bind(UnitBatches.Int64(45_296_123_456_789));
+
+        Assert.Equal(TimeSpan.Parse("12:34:56.1234567", CultureInfo.InvariantCulture), converter.Get<TimeSpan>(0));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]

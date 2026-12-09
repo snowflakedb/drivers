@@ -9,6 +9,8 @@ namespace Snowflake.Data.Core.DataConversion.ResultSetConversion;
 /// </summary>
 internal sealed class ColumnConverterFactory : IColumnConverterFactory
 {
+    private const long TimeDefaultScale = 9;
+
     /// <summary>The shared stateless instance.</summary>
     internal static IColumnConverterFactory Instance { get; } = new ColumnConverterFactory();
 
@@ -21,6 +23,7 @@ internal sealed class ColumnConverterFactory : IColumnConverterFactory
         {
             SFDataType.TEXT => new TextColumnConverter(options),
             SFDataType.FIXED when column.Scale == 0 => new FixedColumnConverter(options),
+            SFDataType.TIME => new TimeColumnConverter(column.HasScale ? column.Scale : TimeDefaultScale, options),
             _ => new NotImplementedColumnConverter(column.Type.ToUpperInvariant(), options)
         };
     }

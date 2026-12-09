@@ -16,6 +16,9 @@ internal static class UnitBatches
     internal static ColumnMetadata TextColumn(string name = "C1") =>
         new() { Name = name, Type = "text", Nullable = true };
 
+    internal static ColumnMetadata TimeColumn(string name = "C1", long scale = 9) =>
+        new() { Name = name, Type = "time", Scale = scale, Nullable = true };
+
     internal static ColumnMetadata Column(string name, string type) =>
         new() { Name = name, Type = type, Nullable = true };
 
@@ -29,6 +32,20 @@ internal static class UnitBatches
     internal static Int64Array Int64(params long?[] values)
     {
         var builder = new Int64Array.Builder();
+        foreach (var value in values)
+        {
+            if (value is { } present)
+                builder.Append(present);
+            else
+                builder.AppendNull();
+        }
+
+        return builder.Build();
+    }
+
+    internal static Int32Array Int32(params int?[] values)
+    {
+        var builder = new Int32Array.Builder();
         foreach (var value in values)
         {
             if (value is { } present)

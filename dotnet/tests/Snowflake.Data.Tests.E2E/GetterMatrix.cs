@@ -44,8 +44,9 @@ internal static class GetterMatrix
 
     /// <summary>
     /// The new driver throws <see cref="SnowflakeDataConversionException"/> 270003, with the old-conversions flag on
-    /// or off. The old driver throws <paramref name="oldJson"/> or <paramref name="oldArrow"/> for the lane in
-    /// <see cref="ResultFormatLane.IsJson"/>, and is skipped when that is not a Snowflake 270003 error.
+    /// or off. The old driver throws exactly <paramref name="oldJson"/> or <paramref name="oldArrow"/> for the lane in
+    /// <see cref="ResultFormatLane.IsJson"/>. A Snowflake error from the old driver carries
+    /// <paramref name="oldErrorCode"/>, 270003 when that is not given.
     /// </summary>
     internal static void AssertFails(Action read, Type oldJson, Type oldArrow, int? oldErrorCode = null)
     {
@@ -55,15 +56,9 @@ internal static class GetterMatrix
             return;
         }
 
-        var expected = ResultFormatLane.IsJson ? oldJson : oldArrow;
-        var expectedCode = oldErrorCode ?? InvalidDataConversion;
-        if (expected != typeof(OldSnowflakeDbException) || expectedCode != InvalidDataConversion)
-            Skip.OnOldDriver(
-                "BD#reader-conversion-failures-throw-invalid-data-conversion",
-                $"the old driver throws {expected.Name} for this result format");
-
-        var error = Assert.Throws<OldSnowflakeDbException>(read);
-        Assert.Equal(expectedCode, error.ErrorCode);
+        var error = Assert.Throws(ResultFormatLane.IsJson ? oldJson : oldArrow, read);
+        if (error is OldSnowflakeDbException snowflakeError)
+            Assert.Equal(oldErrorCode ?? InvalidDataConversion, snowflakeError.ErrorCode);
     }
 
     /// <summary>

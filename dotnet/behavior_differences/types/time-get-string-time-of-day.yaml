@@ -1,0 +1,26 @@
+name: "GetString on TIME is the time of day with the column scale's fractional digits"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetString` on a TIME value is the seconds since midnight with the column scale's decimal
+  places for a JSON result, for example `"45296.123"` for `12:34:56.123` in a TIME(3) column.
+  For an Arrow result it is the `DateTime` on 1 January 1970 formatted in the current culture,
+  for example `"1/1/1970 12:34:56 PM"` in en-US, with no fractional seconds. `GetChars`,
+  `GetBytes`, `GetTextReader`, and `GetStream` follow that text. `GetChar` is the first character
+  of the JSON text and throws for an Arrow result.
+new_driver_behavior: |
+  `GetString` on a TIME value is the time of day with exactly the column scale's fractional
+  digits, for example `"12:34:56.123"` in a TIME(3) column and `"12:34:56.123456789"` in a
+  TIME(9) column, for both result formats and in every culture. `GetChars`, `GetBytes`,
+  `GetTextReader`, and `GetStream` follow that text. `GetChar` throws, because the text is
+  longer than one character.
+rationale: |
+  The two legacy result formats disagree on the text of a TIME value, the Arrow text depends on
+  the machine's culture, and it drops the fractional seconds. The new driver reads every result
+  through one path and writes the time of day from the column value, so the text keeps every
+  digit the column stores. `GetBoolean` and the numeric getters still read the JSON seconds text.
+  Setting `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` restores the previous driver's text for
+  each result format.

@@ -366,9 +366,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [MemberData(nameof(TimeCases))]
     public async Task ShouldReadTimeValuesAsync(string? inputTimeStr, int? precision)
     {
-        // TODO(SNOW-4483010): TIME conversion
-        Skip.FutureMilestone();
-
         await AssertGetDateAndOrTimeAsync(ResultFormat, inputTimeStr, precision, "TIME", TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
@@ -377,9 +374,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [MemberData(nameof(TimeSpanCases))]
     public async Task ShouldReadTimeAsTimeSpanAsync(string inputTimeStr)
     {
-        // TODO(SNOW-4382582): SnowflakeDbDataReader.GetTimeSpan
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
         using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -424,7 +418,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldThrowWhenReadingNonTimeColumnAsTimeSpanAsync()
     {
-        // TODO(SNOW-4382582): SnowflakeDbDataReader.GetTimeSpan
+        // TODO(SNOW-4483010): FLOAT, BINARY, timestamp and semi-structured columns have no converter yet
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
@@ -1837,7 +1831,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     private static TimeSpan GetTimeSpan(DbDataReader reader, int ordinal) =>
         reader is OldSnowflakeDbDataReader oldReader
             ? oldReader.GetTimeSpan(ordinal)
-            : throw new NotImplementedException("SnowflakeDbDataReader.GetTimeSpan");
+            : ((Snowflake.Data.Client.SnowflakeDbDataReader)reader).GetTimeSpan(ordinal);
 
     private static void AssertSnowflakeDbError(int expectedVendorCode, Action action)
     {
