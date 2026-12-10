@@ -454,6 +454,35 @@ mod tests {
         )
     }
 
+    fn logged_warnings(body: impl FnOnce()) -> Vec<String> {
+        use std::sync::{Arc, Mutex};
+        use tracing::Subscriber;
+        use tracing_subscriber::Layer;
+        use tracing_subscriber::layer::{Context, SubscriberExt};
+
+        struct Capture(Arc<Mutex<Vec<String>>>);
+
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+                let normalized = crate::logging::normalize_event(event);
+                if normalized.level == 1 {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(normalized.message);
+                }
+            }
+        }
+
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&warnings)));
+        tracing::subscriber::with_default(subscriber, body);
+        warnings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     #[test]
     fn nodejs_profile_accepts_old_driver_spellings() {
         let temp_dir = TempDir::new().unwrap();
@@ -655,6 +684,47 @@ Private_Key_Pass = "mixed-case"
 
         assert_eq!(settings.len(), 1);
         assert!(settings.contains_key("account"));
+    }
+
+    #[test]
+    fn nodejs_profile_logs_unknown_parameter_warnings_for_both_toml_files() {
+        let temp_dir = TempDir::new().unwrap();
+        write_config(
+            &temp_dir,
+            "config.toml",
+            r#"
+[connections.test]
+account = "from-config"
+not_a_real_option = "from-config"
+"#,
+        );
+        write_config(
+            &temp_dir,
+            "connections.toml",
+            r#"
+[test]
+account = "from-connections"
+private_key_file_pwd = "python-spelling"
+"#,
+        );
+
+        let warnings = logged_warnings(|| {
+            let settings = load_nodejs_profile(&temp_dir).unwrap();
+            assert!(matches!(
+                settings.get("account"),
+                Some(Setting::String(value)) if value == "from-connections"
+            ));
+            assert!(!settings.contains_key("not_a_real_option"));
+            assert!(!settings.contains_key("private_key_file_pwd"));
+        });
+
+        assert_eq!(
+            warnings,
+            vec![
+                "Unknown parameter 'not_a_real_option'".to_string(),
+                "Unknown parameter 'private_key_file_pwd'".to_string(),
+            ]
+        );
     }
 
     #[test]

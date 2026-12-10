@@ -249,6 +249,22 @@ describe('Connection profile keys', () => {
       await verifySimpleQuery(connection);
     });
 
+    it('should warn about an unknown option in config.toml', async () => {
+      const stdout = createConsoleCapture();
+      createConfigToml('default', {
+        ...createValidProfile(),
+        not_a_real_option: 'value',
+      });
+      const connection = await createBareConnection();
+      await verifySimpleQuery(connection);
+      await vi.waitFor(
+        () => {
+          expect(stdout.join('')).toContain("Unknown parameter 'not_a_real_option'");
+        },
+        { timeout: 2000 },
+      );
+    });
+
     it('should fail naming the profile key when config.toml has a value of the wrong type', async () => {
       createConfigToml('default', {
         ...createValidProfile(),
