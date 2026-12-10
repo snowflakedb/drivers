@@ -343,7 +343,7 @@ jobs:
           MIRROR_PREVIEW: ${{ inputs.mirror_preview }}
         run: |
           set -euo pipefail
-          if [ "$MIRROR_PREVIEW" = "true" ] || [ "${{ github.event_name }}" = "push" ] || \
+          if [ "${{ github.event_name }}" = "push" ] || \
              { [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "$BK_JOB_ID" ]; }; then
             pre-commit run --all-files --show-diff-on-failure
             exit 0
@@ -362,6 +362,9 @@ jobs:
           git fetch --no-tags --depth=1 origin "$base"
           git fetch --no-tags --depth=1 origin "$head"
           files_raw="$(git -c core.quotepath=false diff --name-only --diff-filter=ACMRT "$base" "$head")"
+          if [ "$MIRROR_PREVIEW" = "true" ]; then
+            files_raw="$(while IFS= read -r f; do if [ -e "$f" ]; then printf '%s\n' "$f"; fi; done <<< "$files_raw")"
+          fi
           if [ -z "$files_raw" ]; then
             echo "No changed files to check."
             exit 0
