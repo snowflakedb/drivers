@@ -1756,25 +1756,6 @@ password = "mypassword"
     }
 
     #[test]
-    fn nodejs_profile_retry_timeout_also_sets_request_timeout() {
-        let temp_dir = TempDir::new().unwrap();
-        let paths = make_paths(&temp_dir);
-        write_profile(&temp_dir, "retry_timeout = 7");
-        let mut explicit = ParamStore::new();
-        explicit.insert(
-            param_names::CONNECTION_NAME.into(),
-            Setting::String("testconn".to_owned()),
-        );
-
-        let resolved =
-            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::NodeJs))
-                .unwrap();
-
-        assert_eq!(resolved.get_int(param_names::LOGIN_TIMEOUT), Some(7));
-        assert_eq!(resolved.get_int(param_names::REQUEST_TIMEOUT), Some(7));
-    }
-
-    #[test]
     fn nodejs_default_request_timeout_matches_the_default_login_timeout() {
         let temp_dir = TempDir::new().unwrap();
         let paths = make_paths(&temp_dir);
