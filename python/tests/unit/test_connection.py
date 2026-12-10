@@ -442,17 +442,27 @@ class TestTimeoutPropertiesUnit:
         assert request.options["query_timeout"] == ConfigSetting(int_value=45)
         assert request.options["request_timeout"] == ConfigSetting(int_value=45)
 
-    def test_socket_timeout_fans_out_to_connect_and_retry_timeout(self, mock_db_api):
+    def test_socket_timeout_sets_only_connect_timeout(self, mock_db_api):
         from snowflake.connector.connection import Connection
 
         with pytest.warns(DeprecationWarning, match="socket_timeout"):
-            conn = Connection(user="u", account="a", socket_timeout=30)
+            conn = Connection(user="u", account="a", socket_timeout=120)
 
-        assert conn.socket_timeout == 30
+        assert conn.socket_timeout == 120
 
         request = mock_db_api.connection_set_options.call_args_list[0][0][0]
-        assert request.options["connect_timeout"] == ConfigSetting(int_value=30)
-        assert request.options["retry_timeout"] == ConfigSetting(int_value=30)
+        assert request.options["connect_timeout"] == ConfigSetting(int_value=120)
+        assert "retry_timeout" not in request.options
+
+    def test_socket_timeout_getter_reads_connect_timeout_with_explicit_retry_timeout(self, mock_db_api):
+        from snowflake.connector.connection import Connection
+
+        conn = Connection(user="u", account="a", connect_timeout=10, Retry_Timeout=15)
+
+        assert conn.socket_timeout == 10
+
+        request = mock_db_api.connection_set_options.call_args_list[0][0][0]
+        assert request.options["retry_timeout"] == ConfigSetting(int_value=15)
 
     def test_network_and_socket_timeout_defaults(self, mock_db_api):
         from snowflake.connector.connection import Connection

@@ -125,13 +125,13 @@ with that query only. The server cancels a query that runs longer, and `execute(
 raises `ProgrammingError` with errno 630 and SQLSTATE `57014`. The 4.x connector
 cancelled from the client instead and raised errno 604 with the same SQLSTATE.
 
-Legacy kwargs fan out onto these (each emits a `DeprecationWarning`, and an
+Legacy kwargs map to these settings (each emits a `DeprecationWarning`, and an
 explicitly set target wins):
 
 | Legacy kwarg | Sets |
 |---|---|
 | `network_timeout` | `query_timeout` **and** `request_timeout` |
-| `socket_timeout` | `connect_timeout` **and** `retry_timeout` |
+| `socket_timeout` | `connect_timeout` |
 | `external_browser_timeout` | `authentication_timeout` |
 
 A `network_timeout` carried over from older code therefore also caps query

@@ -332,8 +332,8 @@ class ConnectionMixin(ErrorHandlerMixin):
     @property
     @api_telemetry
     def socket_timeout(self) -> int | None:
-        """The socket timeout in seconds."""
-        return self.config.retry_timeout
+        """The configured connection timeout in seconds, or ``None`` when unset."""
+        return self.config.connect_timeout
 
     @property
     @api_telemetry
