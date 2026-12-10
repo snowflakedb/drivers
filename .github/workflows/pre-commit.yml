@@ -250,6 +250,10 @@ jobs:
         # points it at the queue entry's parent commit: the tip of main would
         # count the entries queued ahead of this one as part of this change,
         # and the changelog override labels are read from this entry's PR only.
+        # A push to main keeps the ref at the pushed commit, which the checkout
+        # already set: fetching the branch tip would compare the pushed commit
+        # with commits that landed after it, and a line they removed would read
+        # as added.
         env:
           BK_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
@@ -259,6 +263,8 @@ jobs:
           elif [ "${{ github.event_name }}" = "merge_group" ]; then
             git fetch --no-tags --depth=1 origin "${MERGE_GROUP_BASE_SHA:?merge group base_sha missing}"
             git update-ref refs/remotes/origin/main "$MERGE_GROUP_BASE_SHA"
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            git update-ref refs/remotes/origin/main "$GITHUB_SHA"
           else
             git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
           fi
