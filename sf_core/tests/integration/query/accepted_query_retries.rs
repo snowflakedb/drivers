@@ -139,13 +139,15 @@ async fn mount_accepted(server: &MockServer) {
 #[test_case::test_case("POST", SUBMIT, false, None, 60; "sync_submit")]
 #[test_case::test_case("POST", SUBMIT, true, None, 60; "async_submit")]
 #[test_case::test_case("GET", RESULT, false, None, 60; "result_poll")]
-#[test_case::test_case("GET", RESULT, false, Some("90"), 90; "explicit_retry_timeout")]
+#[test_case::test_case("GET", RESULT, false, Some(("query_read_timeout", "90")), 90; "explicit_read_timeout")]
+#[test_case::test_case("GET", RESULT, false, Some(("retry_timeout", "90")), 60; "read_timeout_with_attempt_timeout")]
+#[test_case::test_case("GET", RESULT, false, Some(("retry_timeout", "30")), 30; "shorter_attempt_timeout")]
 #[tokio::test]
 async fn should_retry_query_attempts_that_receive_no_response_headers(
     verb: &str,
     endpoint: &str,
     async_execution: bool,
-    retry_timeout: Option<&str>,
+    override_option: Option<(&str, &str)>,
     expected_seconds: u64,
 ) {
     let server = MockServer::start().await;
@@ -166,10 +168,7 @@ async fn should_retry_query_attempts_that_receive_no_response_headers(
         .expect(1)
         .mount(&server)
         .await;
-    let options: Vec<_> = retry_timeout
-        .map(|value| ("retry_timeout", value))
-        .into_iter()
-        .collect();
+    let options: Vec<_> = override_option.into_iter().collect();
     let (client, request) = statement_request(&server, &options, None, async_execution).await;
 
     let elapsed = run_with_virtual_time(

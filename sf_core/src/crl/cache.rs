@@ -1413,8 +1413,10 @@ impl CrlCache {
                     }),
                     HttpError::DeadlineExceeded { .. }
                     | HttpError::TransportDeadlineExceeded { .. }
+                    | HttpError::BodyReadDeadlineExceeded { .. }
                     | HttpError::RetryAfterExceeded { .. }
                     | HttpError::ResponseTimeout { .. }
+                    | HttpError::BodyReadTimeout { .. }
                     | HttpError::MaxAttempts { .. } => {
                         crate::crl::error::HttpTimeoutSnafu {}.fail()
                     }

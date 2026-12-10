@@ -55,8 +55,13 @@ impl RetryRules {
             }
     }
 
-    fn retries_body_error(&self, err: &reqwest::Error) -> bool {
-        self.retry_body_errors && is_retryable_transport(err)
+    fn retries_body_error(&self, err: &HttpError) -> bool {
+        self.retry_body_errors
+            && match err {
+                HttpError::Transport { source, .. } => is_retryable_transport(source),
+                HttpError::BodyReadTimeout { .. } => true,
+                _ => false,
+            }
     }
 }
 
@@ -164,6 +169,18 @@ pub enum HttpError {
         #[snafu(implicit)]
         location: Location,
     },
+    #[snafu(display(
+        "deadline exceeded after {elapsed:?} (budget {configured:?}); {attempts} attempt{}; last status transport error",
+        if *attempts == 1 { "" } else { "s" }
+    ))]
+    BodyReadDeadlineExceeded {
+        configured: Duration,
+        elapsed: Duration,
+        attempts: u32,
+        source: Box<HttpError>,
+        #[snafu(implicit)]
+        location: Location,
+    },
     #[snafu(display("max attempts ({attempts}) reached; last status {last_status}"))]
     MaxAttempts {
         attempts: u32,
@@ -186,6 +203,13 @@ pub enum HttpError {
         #[snafu(implicit)]
         location: Location,
     },
+    #[snafu(display("no response body data within {timeout:?}"))]
+    #[snafu(visibility(pub(crate)))]
+    BodyReadTimeout {
+        timeout: Duration,
+        #[snafu(implicit)]
+        location: Location,
+    },
     #[snafu(display("no response within {timeout:?} after {attempts} attempts"))]
     ResponseTimeout {
         timeout: Duration,
@@ -196,7 +220,7 @@ pub enum HttpError {
 }
 
 impl HttpError {
-    fn with_transport_source(self, source: Option<reqwest::Error>) -> Self {
+    fn with_transport_source(self, source: Option<Self>) -> Self {
         match (self, source) {
             (
                 Self::DeadlineExceeded {
@@ -206,12 +230,28 @@ impl HttpError {
                     last_status: LastStatus::Transport,
                     location,
                 },
-                Some(source),
+                Some(Self::Transport { source, .. }),
             ) => Self::TransportDeadlineExceeded {
                 configured,
                 elapsed,
                 attempts,
                 source,
+                location,
+            },
+            (
+                Self::DeadlineExceeded {
+                    configured,
+                    elapsed,
+                    attempts,
+                    last_status: LastStatus::Transport,
+                    location,
+                },
+                Some(source @ Self::BodyReadTimeout { .. }),
+            ) => Self::BodyReadDeadlineExceeded {
+                configured,
+                elapsed,
+                attempts,
+                source: Box::new(source),
                 location,
             },
             (error, _) => error,
@@ -581,45 +621,33 @@ where
                 {
                     match on_response(resp).await {
                         Ok(value) => return Ok(value),
-                        Err(HttpError::Transport { source, .. })
-                            if may_retry && rules.retries_body_error(&source) =>
-                        {
-                            retry_state.last_status = LastStatus::Transport;
+                        Err(error) if may_retry && rules.retries_body_error(&error) => {
                             if attempt_limit_reached {
-                                return Err(TransportSnafu.into_error(source).into());
+                                return Err(error.into());
                             }
-                            if final_attempt || budget.is_exhausted() {
-                                if budget.operation_deadline_wins {
-                                    return Err(TransportSnafu.into_error(source).into());
-                                }
-                                return Err(budget
-                                    .exceeded(&retry_state)
-                                    .with_transport_source(Some(source))
-                                    .into());
-                            }
-                            let delay = match transport_retry_delay(
-                                &mut sleep_ms,
-                                policy,
-                                &budget,
-                                &retry_state,
-                            ) {
-                                Err(HttpError::DeadlineExceeded { .. })
-                                    if budget.operation_deadline_wins =>
-                                {
-                                    return Err(TransportSnafu.into_error(source).into());
-                                }
-                                Err(error) => {
-                                    return Err(error.with_transport_source(Some(source)).into());
-                                }
-                                Ok(delay) => delay,
+                            retry_state.last_status = LastStatus::Transport;
+                            let delay = if final_attempt || budget.is_exhausted() {
+                                Err(budget.exceeded(&retry_state))
+                            } else {
+                                transport_retry_delay(&mut sleep_ms, policy, &budget, &retry_state)
                             };
-                            log_retry(
-                                http_ctx,
-                                retry_state.attempt,
-                                transport_kind(&source),
-                                delay.duration(),
-                            );
-                            last_transport_error = Some(source);
+                            if budget.operation_deadline_wins
+                                && matches!(delay, Err(HttpError::DeadlineExceeded { .. }))
+                            {
+                                return Err(error.into());
+                            }
+                            let delay = match delay {
+                                Ok(delay) => delay,
+                                Err(deadline) => {
+                                    return Err(deadline.with_transport_source(Some(error)).into());
+                                }
+                            };
+                            let cause = match &error {
+                                HttpError::Transport { source, .. } => transport_kind(source),
+                                _ => "response body inactivity timeout",
+                            };
+                            log_retry(http_ctx, retry_state.attempt, cause, delay.duration());
+                            last_transport_error = Some(error);
                             next_delay = Some(delay);
                             continue;
                         }
@@ -687,7 +715,7 @@ where
                     }
                     return Err(budget
                         .exceeded(&retry_state)
-                        .with_transport_source(Some(err))
+                        .with_transport_source(Some(TransportSnafu.into_error(err)))
                         .into());
                 }
                 let delay =
@@ -697,7 +725,11 @@ where
                         {
                             return Err(TransportSnafu.into_error(err).into());
                         }
-                        Err(error) => return Err(error.with_transport_source(Some(err)).into()),
+                        Err(error) => {
+                            return Err(error
+                                .with_transport_source(Some(TransportSnafu.into_error(err)))
+                                .into());
+                        }
                         Ok(delay) => delay,
                     };
                 log_retry(
@@ -706,7 +738,7 @@ where
                     transport_kind(&err),
                     delay.duration(),
                 );
-                last_transport_error = Some(err);
+                last_transport_error = Some(TransportSnafu.into_error(err));
                 next_delay = Some(delay);
                 continue;
             }

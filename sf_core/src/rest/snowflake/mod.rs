@@ -66,7 +66,7 @@ use reqwest::{self, Method, StatusCode, header};
 use serde::de::Deserialize as _;
 use serde_json;
 use serde_json::value::RawValue;
-use snafu::{Location, OptionExt, ResultExt, Snafu};
+use snafu::{IntoError, Location, OptionExt, ResultExt, Snafu};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing;
 use url::Url;
@@ -2598,12 +2598,9 @@ async fn execute_sync_query<'a>(
         .allow_post_retry()
         .with_dpop(query_parameters.dpop_binding(session_token));
 
-    let response = execute_with_retry_state(
-        build_request,
-        &http_ctx,
-        retry_policy,
-        |r| async move { Ok(r) },
-    )
+    let response = execute_with_retry_state(build_request, &http_ctx, retry_policy, |response| {
+        async_exec::read_query_http_response(response, retry_policy.query_read_timeout)
+    })
     .await
     .context(HttpRetrySnafu {
         context: "query request",
@@ -2613,7 +2610,7 @@ async fn execute_sync_query<'a>(
         },
     })?;
 
-    let query_response = read_response_json::<query_response::Data>(response).await?;
+    let query_response = response.parse()?;
 
     let elapsed_ms = send_start.elapsed().as_secs_f64() * 1000.0;
     tracing::debug!(
@@ -3212,31 +3209,37 @@ pub(crate) async fn read_response_json<T>(
 where
     T: serde::de::DeserializeOwned + Default,
 {
-    let response_status = response.status();
-    let response_text = response.text().await;
-
-    if !response_status.is_success() {
-        // Return SessionExpired so caller can refresh and retry
-        if response_status == reqwest::StatusCode::UNAUTHORIZED {
-            return SessionExpiredSnafu.fail();
-        }
-        // Do not embed the raw body in the error message, as this JSON may contain sensitive data.
-        let body = response_text.unwrap_or("Unknown error".to_string());
-        let message = format!("Unexpected response, body length {}.", body.len());
-        return ResponseStatusSnafu {
-            status: response_status,
-            message,
-        }
-        .fail()
-        .context(InvalidSnowflakeResponseSnafu);
+    let status = response.status();
+    let text = response.text().await;
+    if !status.is_success() {
+        let body_len = text.as_ref().map_or("Unknown error".len(), String::len) as u64;
+        return Err(response_status_error(status, Some(body_len)));
     }
 
-    let response_text = response_text
+    let text = text
         .context(ResponseTextSnafu)
         .context(InvalidSnowflakeResponseSnafu)?;
+    parse_response_json(text.as_bytes())
+}
 
-    tracing::debug!(response_len = response_text.len(), "Received HTTP response");
-    let parsed: SnowflakeResponse<T> = serde_json::from_str(&response_text)
+fn response_status_error(status: StatusCode, body_len: Option<u64>) -> RestError {
+    if status == StatusCode::UNAUTHORIZED {
+        return SessionExpiredSnafu.build();
+    }
+
+    let message = match body_len {
+        Some(body_len) => format!("Unexpected response, body length {body_len}."),
+        None => "Unexpected response.".to_owned(),
+    };
+    InvalidSnowflakeResponseSnafu.into_error(ResponseStatusSnafu { status, message }.build())
+}
+
+fn parse_response_json<T>(body: &[u8]) -> Result<SnowflakeResponse<T>, RestError>
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    tracing::debug!(response_len = body.len(), "Received HTTP response");
+    let parsed: SnowflakeResponse<T> = serde_json::from_slice(body)
         .context(ResponseFormatSnafu)
         .context(InvalidSnowflakeResponseSnafu)?;
 

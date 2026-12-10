@@ -1,0 +1,18 @@
+name: "Query submission and result polling retry after 60 seconds of inactivity"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  Query submission and result polling have no per-request inactivity timeout.
+  A positive `CommandTimeout` can stop the statement. The HTTP retry loop ends
+  when headers arrive, and a JSON deserialization error can trigger one retry.
+new_driver_behavior: |
+  Query submission and result polling retry after 60 seconds without response
+  headers or body data. A transient transport error while reading the response
+  body can also trigger a retry. Active responses can continue past 300 seconds.
+  A positive `CommandTimeout` still applies to the statement.
+rationale: |
+  The shared HTTP retry loop reads each query response body within its attempt,
+  so an interrupted body consumes the same retry budget as a connection failure.

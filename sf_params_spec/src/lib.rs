@@ -242,6 +242,7 @@ pub mod param_names {
     pub const PLATFORM_DETECTION_TIMEOUT_MS: ParamKey = ParamKey("platform_detection_timeout_ms");
     /// JDBC `disablePlatformDetection`.
     pub const DISABLE_PLATFORM_DETECTION: ParamKey = ParamKey("disable_platform_detection");
+    pub const QUERY_READ_TIMEOUT: ParamKey = ParamKey("query_read_timeout");
     pub const QUERY_TIMEOUT: ParamKey = ParamKey("query_timeout");
     pub const REQUEST_TIMEOUT: ParamKey = ParamKey("request_timeout");
     pub const RETRY_TIMEOUT: ParamKey = ParamKey("retry_timeout");
@@ -403,7 +404,7 @@ pub const DEFAULT_QUERY_TIMEOUT_SECS: u64 = 0;
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 120;
 
 pub const DEFAULT_RETRY_TIMEOUT_SECS: u64 = 300;
-pub const DEFAULT_QUERY_RESPONSE_TIMEOUT_SECS: u64 = 60;
+pub const DEFAULT_QUERY_READ_TIMEOUT_SECS: u64 = 60;
 
 /// Default `cleanup_wait` in seconds.
 pub const DEFAULT_CLEANUP_WAIT_SECS: u64 = 5;
@@ -2333,6 +2334,18 @@ static PARAM_DEFS: &[ParamDef] = &[
         .mutable_after_connect(false)
         .build(),
     ParamDef::builder()
+        .canonical_name(param_names::QUERY_READ_TIMEOUT.as_str())
+        .aliases(&[Alias::scoped(Wrapper::Jdbc, "HTTP_CLIENT_SOCKET_TIMEOUT")])
+        .visible_to(VisibleTo::Only(&[]))
+        .value_type(ValueType::Int)
+        .default(DefaultValue::Int(DEFAULT_QUERY_READ_TIMEOUT_SECS as i64))
+        .sensitive(false)
+        .auth(false)
+        .description("Internal inactivity timeout in seconds for query submission and result polling, covering the wait for response headers and the gaps between body reads. Zero disables it")
+        .scopes(&[ParamScope::Connection])
+        .mutable_after_connect(false)
+        .build(),
+    ParamDef::builder()
         .canonical_name(param_names::QUERY_TIMEOUT.as_str())
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::Int)
@@ -2357,15 +2370,12 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::RETRY_TIMEOUT.as_str())
-        .aliases(&[
-            Alias::scoped_millis(Wrapper::NodeJs, "timeout"),
-            Alias::scoped(Wrapper::Jdbc, "HTTP_CLIENT_SOCKET_TIMEOUT"),
-        ])
+        .aliases(&[Alias::scoped_millis(Wrapper::NodeJs, "timeout")])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .sensitive(false)
         .auth(false)
-        .description("Per-attempt HTTP timeout in seconds. Set to 0 to disable the per-attempt timeout. When unset, query submission and result polls have 60 seconds to receive response headers and a 300-second total timeout for the attempt, including the response body. Other HTTP attempts default to 300 seconds. An explicit value replaces the query header deadline and the total per-attempt timeout. Snowflake can hold a query or result request for about 45 seconds before it responds, so a value below about 45 ends each attempt before the first byte arrives; use 60 or more")
+        .description("Per-attempt HTTP wall-clock timeout in seconds. Set to 0 to disable it. Query requests use this limit only when explicitly set, alongside the inactivity timeout. Other ordinary HTTP attempts default to 300 seconds")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),
@@ -3785,7 +3795,7 @@ mod tests {
             ),
             ("timeout", "retry_timeout", &[NodeJs]),
             ("HTTP_CLIENT_CONNECTION_TIMEOUT", "connect_timeout", &[Jdbc]),
-            ("HTTP_CLIENT_SOCKET_TIMEOUT", "retry_timeout", &[Jdbc]),
+            ("HTTP_CLIENT_SOCKET_TIMEOUT", "query_read_timeout", &[Jdbc]),
             (
                 "chunkDownloadReadTimeout",
                 "chunk_download_read_timeout",
@@ -4308,14 +4318,20 @@ mod tests {
     }
 
     #[test]
-    fn aliases_are_subset_of_visible_to() {
+    fn aliases_are_subset_of_visible_to_with_legacy_exceptions() {
         for param in registry().all_params() {
             for alias in param.aliases {
                 let Some(wrapper) = alias.wrapper else {
                     continue;
                 };
+                let legacy_jdbc_alias = (param.canonical_name, wrapper, alias.name)
+                    == (
+                        param_names::QUERY_READ_TIMEOUT.as_str(),
+                        Wrapper::Jdbc,
+                        "HTTP_CLIENT_SOCKET_TIMEOUT",
+                    );
                 assert!(
-                    param.is_visible_to(wrapper),
+                    param.is_visible_to(wrapper) || legacy_jdbc_alias,
                     "alias {:?} of {:?} is scoped to {wrapper:?} but the \
                      parameter is not visible to that wrapper",
                     alias.name,

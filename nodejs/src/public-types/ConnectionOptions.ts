@@ -465,7 +465,12 @@ export type ConnectionOptions = {
    * chunk downloads, in milliseconds. The value is rounded down to whole seconds; a positive
    * value under 1000 becomes 1 second. 0 and negative values disable the timeout.
    *
-   * @default 300000 for HTTP requests; 30000 (inactivity) for result chunk downloads
+   * Query submission and polling also retry after 60 seconds without response
+   * headers or body data. A positive timeout adds a wall-clock limit to each
+   * query attempt.
+   *
+   * @default 300000 for login and other HTTP requests, and 30000 for result chunk
+   * inactivity.
    */
   timeout?: number;
 

@@ -643,12 +643,14 @@ where
                     HttpError::Transport { source, .. } => {
                         CommunicationSnafu.into_error(source.without_url())
                     }
-                    HttpError::ResponseTimeout { timeout, .. } => ChunkReadTimeoutSnafu {
+                    HttpError::ResponseTimeout { timeout, .. }
+                    | HttpError::BodyReadTimeout { timeout, .. } => ChunkReadTimeoutSnafu {
                         read_timeout: timeout,
                     }
                     .build(),
                     HttpError::DeadlineExceeded { .. }
                     | HttpError::TransportDeadlineExceeded { .. }
+                    | HttpError::BodyReadDeadlineExceeded { .. }
                     | HttpError::RetryAfterExceeded { .. } => UnsuccessfulHttpStatusCodeSnafu {
                         status: reqwest::StatusCode::REQUEST_TIMEOUT,
                     }

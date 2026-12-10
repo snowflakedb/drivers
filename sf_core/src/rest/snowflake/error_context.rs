@@ -64,8 +64,10 @@ fn retry_http_status(error: &HttpError) -> Option<StatusCode> {
             LastStatus::None | LastStatus::Transport => None,
         },
         HttpError::TransportDeadlineExceeded { .. }
+        | HttpError::BodyReadDeadlineExceeded { .. }
         | HttpError::Transport { .. }
         | HttpError::ResponseTooLarge { .. }
+        | HttpError::BodyReadTimeout { .. }
         | HttpError::ResponseTimeout { .. } => None,
     }
 }

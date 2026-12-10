@@ -1067,6 +1067,11 @@ fn map_http_error(e: HttpError) -> GcsRequestError {
             configured,
             elapsed,
             ..
+        }
+        | HttpError::BodyReadDeadlineExceeded {
+            configured,
+            elapsed,
+            ..
         } => GcsRequestError::DeadlineExceeded {
             elapsed,
             budget: configured,
@@ -1074,6 +1079,7 @@ fn map_http_error(e: HttpError) -> GcsRequestError {
         other @ HttpError::MaxAttempts { .. }
         | other @ HttpError::RetryAfterExceeded { .. }
         | other @ HttpError::ResponseTooLarge { .. }
+        | other @ HttpError::BodyReadTimeout { .. }
         | other @ HttpError::ResponseTimeout { .. } => GcsRequestError::RetryExhausted {
             detail: other.to_string(),
         },

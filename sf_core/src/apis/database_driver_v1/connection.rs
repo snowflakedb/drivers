@@ -502,6 +502,10 @@ impl DatabaseDriverV1 {
                     chunk_read_timeout = ?timeout_config.chunk_read_timeout,
                     "resolved result chunk download idle timeout"
                 );
+                tracing::debug!(
+                    query_read_timeout = ?RetryPolicy::query_read_timeout(&resolved_snapshot),
+                    "resolved query response inactivity timeout"
+                );
 
                 let login_parameters = LoginParameters::from_connection_config(
                     &config,
@@ -988,8 +992,14 @@ impl DatabaseDriverV1 {
                     }
                     .fail();
                 }
+                let registry = crate::config::param_registry::registry();
                 for key in resolved.keys() {
-                    let def = crate::config::param_registry::registry().resolve(key.as_str());
+                    let def = registry.resolve(key).or_else(|| {
+                        registry
+                            .all_params()
+                            .iter()
+                            .find(|def| def.canonical_name == key.as_str())
+                    });
                     validate_connection_seed_write(post, def)?;
                 }
                 for (key, value) in resolved {
@@ -5089,6 +5099,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn jdbc_socket_timeout_cannot_be_changed_in_bulk_after_connect() {
+        let driver = DatabaseDriverV1::with_providers(DriverProviders {
+            wrapper_presets: WrapperPresets::jdbc(),
+            ..Default::default()
+        });
+        let handle = driver.connection_new();
+        let socket_timeout = "HTTP_CLIENT_SOCKET_TIMEOUT";
+        let warnings = driver
+            .connection_set_options(
+                handle,
+                HashMap::from([(socket_timeout.to_owned(), Setting::Int(90))]),
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(warnings.is_empty());
+
+        let connection = driver.connections.get_obj(handle).unwrap();
+        connection.lock().await.http_client = Some(reqwest::Client::new());
+        let error = driver
+            .connection_set_options(
+                handle,
+                HashMap::from([(socket_timeout.to_owned(), Setting::Int(120))]),
+                false,
+                None,
+            )
+            .await
+            .unwrap_err();
+        let ApiError::InvalidArgument { argument, .. } = error else {
+            panic!("unexpected error: {error}");
+        };
+        assert_eq!(
+            argument,
+            "Parameter 'query_read_timeout' cannot be changed after connect"
+        );
+        assert_eq!(
+            connection
+                .lock()
+                .await
+                .connection_seed
+                .get_int(param_names::QUERY_READ_TIMEOUT),
+            Some(90)
+        );
+        driver.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
     async fn connection_set_session_option_rejects_before_post_connect() {
         let ds = DatabaseDriverV1::new();
         let handle = ds.connection_new();
@@ -7388,7 +7446,7 @@ mod tests {
     }
 
     #[test]
-    fn jdbc_chunk_read_timeout_follows_connect_resolution() {
+    fn jdbc_socket_timeout_changes_only_query_reads() {
         let ds = DatabaseDriverV1::with_providers(DriverProviders {
             wrapper_presets: WrapperPresets::jdbc(),
             ..Default::default()
@@ -7428,7 +7486,16 @@ mod tests {
         .unwrap();
         assert_eq!(
             crate::config::retry::TimeoutConfig::from_params(&resolved, preset).chunk_read_timeout,
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            RetryPolicy::query(&resolved).query_read_timeout,
             Some(Duration::from_secs(600))
+        );
+        assert_eq!(RetryPolicy::query(&resolved).per_request_timeout, None);
+        assert_eq!(
+            RetryPolicy::http(&resolved).per_request_timeout,
+            Some(Duration::from_secs(300))
         );
     }
 

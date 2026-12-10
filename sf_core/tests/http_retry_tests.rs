@@ -16,14 +16,15 @@ fn defaults_are_sane() {
 }
 
 #[test]
-fn default_query_options_keep_the_full_attempt_timeout() {
+fn default_query_options_use_an_inactivity_timeout() {
     let options = sf_core::rest::snowflake::QueryOptions::default();
     assert_eq!(
         options.retry_policy.deadline_policy,
         sf_core::config::retry::RetryDeadlinePolicy::StartAttemptsWithinWindow
     );
+    assert_eq!(options.retry_policy.per_request_timeout, None);
     assert_eq!(
-        options.retry_policy.per_request_timeout,
-        Some(Duration::from_secs(300))
+        options.retry_policy.query_read_timeout,
+        Some(Duration::from_secs(60))
     );
 }

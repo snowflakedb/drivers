@@ -2,7 +2,7 @@ use super::logout::LogoutConfig;
 use super::param_registry::{
     DEFAULT_ABORT_REQUEST_TIMEOUT_SECS, DEFAULT_CHUNK_DOWNLOAD_MAX_ATTEMPTS,
     DEFAULT_CLEANUP_WAIT_SECS, DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_LOGIN_TIMEOUT_SECS,
-    DEFAULT_PUT_GET_MAX_ATTEMPTS, DEFAULT_QUERY_RESPONSE_TIMEOUT_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
+    DEFAULT_PUT_GET_MAX_ATTEMPTS, DEFAULT_QUERY_READ_TIMEOUT_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
     DEFAULT_RETRY_BACKOFF_BASE_MS, DEFAULT_RETRY_BACKOFF_CAP_MS, DEFAULT_RETRY_BACKOFF_FACTOR,
     DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_TIMEOUT_SECS, DEFAULT_RETRY_WINDOW_SECS, param_names,
 };
@@ -61,13 +61,11 @@ pub struct RetryPolicy {
     pub operation_deadline: Option<tokio::time::Instant>,
     /// Optional timeout for each HTTP attempt. Retry-start windows do not
     /// shorten it; completion budgets and winning hard operation deadlines do.
-    /// If None and no completion budget applies, the outer operation timeout
-    /// is the only guard.
     /// Note: `cloud_http` enforces a `REQUEST_TIMEOUT_SECS` fallback in the
     /// `(None, None)` case regardless.
     pub per_request_timeout: Option<Duration>,
-    /// Deadline for response headers on query submission and result polls.
-    pub query_response_timeout: Option<Duration>,
+    /// Inactivity timeout for query response headers and body reads.
+    pub query_read_timeout: Option<Duration>,
     /// Additional HTTP status codes to treat as retryable beyond the built-in set
     /// (408, 429, 307, 308, and 5xx). Cloud-specific policies extend this set
     /// rather than replacing it.
@@ -135,7 +133,7 @@ impl Default for RetryPolicy {
             deadline_policy: RetryDeadlinePolicy::CompleteWithinBudget,
             operation_deadline: None,
             per_request_timeout: None,
-            query_response_timeout: None,
+            query_read_timeout: None,
             extra_retryable_statuses: BTreeSet::new(),
         }
     }
@@ -281,9 +279,6 @@ impl RetryPolicy {
                 None => Some(Duration::from_secs(DEFAULT_RETRY_TIMEOUT_SECS)),
                 Some(_) => read_optional_duration_secs(params, param_names::RETRY_TIMEOUT),
             },
-            query_response_timeout: retry_timeout
-                .is_none()
-                .then_some(Duration::from_secs(DEFAULT_QUERY_RESPONSE_TIMEOUT_SECS)),
             extra_retryable_statuses: parse_extra_statuses(params),
             ..defaults
         }
@@ -366,9 +361,22 @@ impl RetryPolicy {
     /// fetched by query ID and metadata query polls use
     /// [`Self::query_result_fetch`].
     pub fn query(params: &ParamStore) -> Self {
+        Self::query_with_window(params, retry_window(params))
+    }
+
+    fn query_with_window(params: &ParamStore, window: Option<Duration>) -> Self {
         Self {
             deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
-            ..Self::operation(params, retry_window(params), default_backoff())
+            per_request_timeout: read_optional_duration_secs(params, param_names::RETRY_TIMEOUT),
+            query_read_timeout: Self::query_read_timeout(params),
+            ..Self::operation(params, window, default_backoff())
+        }
+    }
+
+    pub(crate) fn query_read_timeout(params: &ParamStore) -> Option<Duration> {
+        match params.get_int(param_names::QUERY_READ_TIMEOUT) {
+            None => Some(Duration::from_secs(DEFAULT_QUERY_READ_TIMEOUT_SECS)),
+            Some(_) => read_optional_duration_secs(params, param_names::QUERY_READ_TIMEOUT),
         }
     }
 
@@ -382,10 +390,7 @@ impl RetryPolicy {
     /// starts within the budget keeps its full per-request timeout. Without a
     /// budget, the default attempt limit of 16 still applies.
     pub fn query_result_fetch(params: &ParamStore) -> Self {
-        Self {
-            deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
-            ..Self::operation(params, request_budget(params), default_backoff())
-        }
+        Self::query_with_window(params, request_budget(params))
     }
 
     /// Retry policy for submitting a user statement and polling its result.
@@ -402,11 +407,7 @@ impl RetryPolicy {
             None if client_deadline => None,
             _ => retry_window(params),
         };
-        Self {
-            deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
-            ..Self::operation(params, window, default_backoff())
-        }
-        .unlimited_without_window(params)
+        Self::query_with_window(params, window).unlimited_without_window(params)
     }
 
     fn unlimited_without_window(self, params: &ParamStore) -> Self {
@@ -691,6 +692,8 @@ mod tests {
         let policy = RetryPolicy::query(&store);
         assert_eq!(policy.max_attempts, 16);
         assert_eq!(policy.max_elapsed, Some(Duration::from_secs(300)));
+        assert_eq!(policy.query_read_timeout, Some(Duration::from_secs(60)));
+        assert_eq!(policy.per_request_timeout, None);
         assert_eq!(policy.backoff.base, Duration::from_secs(1));
         assert!(matches!(policy.backoff.jitter, Jitter::Symmetric));
         assert_eq!(RetryPolicy::chunk_download(&store).max_attempts, 6);

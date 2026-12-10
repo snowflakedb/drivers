@@ -69,8 +69,9 @@ or until the query ends.
 
 | Setting | Default | What it limits |
 |---|---|---|
-| `retry_timeout` | 300 s | One HTTP attempt, including the response body. Query and result requests also retry after 60 s without response headers, unless `retry_timeout` is set. `0` = no per-attempt limit. |
-| Retry window (internal `retry_window`, not a documented option) | 300 s; Python: none | For query submission, statement polls, and login it limits when attempts may **start**; an attempt that started keeps its full `retry_timeout`. Results fetched by query ID and metadata query polls use `request_timeout` (120 s) as that start window instead; an explicit shorter `retry_window` still applies. For other HTTP calls it is a hard limit on the whole request, capped by `request_timeout` (120 s). A `request_timeout` above 300 s extends the default window. A statement deadline replaces the default submission window; see the window rules below. |
+| Query response inactivity | 60 s | The wait for response headers and each gap between body reads during query submission and result polling. JDBC sets this through `HTTP_CLIENT_SOCKET_TIMEOUT`. |
+| `retry_timeout` | 300 s for other HTTP requests | Total time of one HTTP attempt, including the response body. An explicit value also limits query submission and result polling attempts. `0` disables this limit. |
+| Retry window (internal `retry_window`, not a documented option) | 300 s; Python: none | For query submission, statement polls, and login it limits when attempts may **start**; an attempt that starts keeps its full per-attempt limits. Results fetched by query ID and metadata query polls use `request_timeout` (120 s) as that start window instead; an explicit shorter `retry_window` still applies. For other HTTP calls it is a hard limit on the whole request, capped by `request_timeout` (120 s). A `request_timeout` above 300 s extends the default window. A statement deadline replaces the default submission window; see the window rules below. |
 | `retry_max_attempts` | 16 per 300 s of window; without a window, unlimited for statement submission and login, 16 otherwise | Attempts, including the first. An explicit positive value always wins; `0` or less keeps the default. |
 | `query_timeout` | `0` (no limit) | The whole statement execution: submission, every poll, and session refresh. On expiry the driver aborts the query. It does not cover results fetched by query ID or metadata queries. |
 | `login_timeout` | 120 s; ODBC 300 s | The whole login, including all of its retries. `0` = no limit. ODBC sets it through `LOGIN_TIMEOUT` or `SQL_ATTR_LOGIN_TIMEOUT`, and Node.js through `retryTimeout`. |
@@ -104,7 +105,8 @@ chunks, PUT/GET, and logout keep their own retry settings.
   child results) and metadata queries remain limited by `request_timeout`, which
   `network_timeout` also sets.
 
-**Why `retry_timeout` below 45 s breaks long queries.** Each attempt ends before
+**Why timeouts below 45 s break long queries.** A short `retry_timeout` or
+JDBC `HTTP_CLIENT_SOCKET_TIMEOUT` can end every attempt before
 Snowflake's first answer, so the driver never receives a byte. It keeps retrying
 until the 300-second window closes and then fails with
 `deadline exceeded after … last status transport error`, while the query keeps
@@ -121,7 +123,7 @@ seconds. Node.js accepts only its own option names. Legacy options map as follow
 | Node.js | `timeout` (ms) | `retry_timeout` |
 | Node.js | `retryTimeout` (s) | `login_timeout` |
 | Node.js | `retryMaxAttempts`, `queryTimeout` | Not available until [snowflakedb/drivers#3974](https://github.com/snowflakedb/drivers/pull/3974) |
-| JDBC | `HTTP_CLIENT_SOCKET_TIMEOUT` (ms) | `retry_timeout` |
+| JDBC | `HTTP_CLIENT_SOCKET_TIMEOUT` (ms) | Query response inactivity timeout (0 disables) |
 | JDBC | `HTTP_CLIENT_CONNECTION_TIMEOUT` (ms) | `connect_timeout` |
 | JDBC | `networkTimeout` (ms) | `request_timeout` |
 | ODBC | `MaxHttpRetries` | `retry_max_attempts` |
@@ -132,8 +134,7 @@ seconds. Node.js accepts only its own option names. Legacy options map as follow
   Use `query_timeout` for a hard client-side limit, or
   `STATEMENT_TIMEOUT_IN_SECONDS` to limit the query in Snowflake.
 - **Fail fast on a dead host:** lower `connect_timeout` (for example `10`) so each
-  attempt fails quickly; lower `login_timeout` to shorten the whole login. Do not
-  lower `retry_timeout` for this, since it also cuts short a running query.
+  attempt fails quickly; lower `login_timeout` to shorten the whole login. Leave `retry_timeout` unset to let active query responses continue.
 
 ---
 
@@ -168,14 +169,15 @@ connection:
 | Backoff cap | 60 000 ms | `retry_backoff_cap_ms` |
 | Jitter | symmetric (±50%) | `retry_backoff_jitter` |
 | Extra retried status codes | *none* | `retry_extra_status_codes` |
-| Per-attempt HTTP timeout | 300 s (`0` = no timeout) | `retry_timeout` |
+| Query submission and poll inactivity | 60 s | JDBC `HTTP_CLIENT_SOCKET_TIMEOUT` |
+| Per-attempt HTTP timeout | 300 s for other HTTP requests (`0` disables) | `retry_timeout` |
 | Include retry reason | true | `include_retry_reason` |
 
-Result chunks and PUT/GET keep a 250 ms base, 16 000 ms cap, decorrelated
-jitter, and 6 attempts. `retry_timeout` bounds a **single HTTP attempt**, not the
-whole retry loop; see
-[How query retries and timeouts work](#how-query-retries-and-timeouts-work) for
-the window and the outer limits:
+The query inactivity timeout restarts after each body read. An explicit
+`retry_timeout` also caps the total time of the attempt. Result chunks and
+PUT/GET keep a 250 ms base, 16 000 ms cap, decorrelated jitter, and 6 attempts.
+See [How query retries and timeouts work](#how-query-retries-and-timeouts-work)
+for the retry window and operation deadlines.
 
 | Operation | Overall budget |
 |---|---|
@@ -253,14 +255,14 @@ from the hang above.
   [Execution paths](#execution-paths)) returns a `queryId` up front and polls, so
   no single request is held open for the duration. Whether that path is automatic
   or an explicit call depends on the wrapper's API.
-- **Do not use `retry_timeout` to bound query runtime.** It bounds one HTTP
-  attempt. A value below about 45 s makes every attempt end before Snowflake
-  answers, so the driver gives up with `deadline exceeded` when the retry window
-  closes while the query keeps running and is not cancelled (see
-  [How query retries and timeouts work](#how-query-retries-and-timeouts-work)).
-  `query_timeout` bounds the client-side wait and aborts the query. To cap server-side runtime use
-  `STATEMENT_TIMEOUT_IN_SECONDS` (see the keep-alive-vs-query-timeout note in
-  [authentication.md](authentication.md)); to stop one in flight, cancel it (above).
+- **`retry_timeout` limits one attempt.** An explicit limit below about 45 s
+  can end each attempt before Snowflake answers. The driver can exhaust its
+  retries while the query keeps running in Snowflake.
+  [How query retries and timeouts work](#how-query-retries-and-timeouts-work)
+- **`query_timeout` bounds the client-side wait and aborts the query.** Use
+  `STATEMENT_TIMEOUT_IN_SECONDS` to cap server-side runtime. To stop a query
+  in flight, [cancel it](#symptom-query-hangs-no-response).
+  [Authentication](authentication.md)
 
 ### Symptom: error 612 (`AsyncPollResultNotFound`)
 

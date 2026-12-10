@@ -114,7 +114,7 @@ include retry time (`0` = no timeout):
 | `request_timeout` | 120 s | All other operations (session close, heartbeat, …), including retries |
 | `authentication_timeout` | 120 s | The interactive auth step (e.g. external-browser wait) |
 | `connect_timeout` | 60 s | Connect phase only: name lookup, TCP, and TLS (per HTTP connection) |
-| `retry_timeout` | 300 s | A **single** HTTP attempt inside the retry loop, wall-clock from start to body finish (0 = no timeout) — not the overall budget (see [query-execution.md](../core/query-execution.md#retries--503s)) |
+| `retry_timeout` | 300 s for other HTTP requests | Total time of one HTTP attempt (0 disables). Set it explicitly to apply a wall-clock limit to query submission and polling. [Query execution](../core/query-execution.md#retries--503s) |
 
 So a query that "ignores" a short `login_timeout` is working as designed — set
 `query_timeout` for query duration. A hang during external-browser login is bounded

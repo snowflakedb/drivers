@@ -399,7 +399,7 @@ behavior_differences:
       waits up to its request timeout.
 
   137:
-    name: 'HTTP attempts time out after 300 seconds by default'
+    name: 'Query responses retry after 60 seconds of inactivity'
     status: unknown
     type: enhancement
     reviewed: false
@@ -409,14 +409,14 @@ behavior_differences:
       Each HTTP request uses axios timeout (default 360000 ms, or the timeout option)
       as an idle socket timer covering the whole request.
     new_driver_behavior: |
-      retry_timeout defaults to 300 seconds and bounds each HTTP attempt from start
-      until the response body finishes. 0 removes the per-attempt limit. Result chunk
-      downloads do not use this policy.
-    description: |
-      The new driver applies a 300-second wall-clock cap per HTTP attempt, matching
-      the old JDBC socket default. A request that stays active longer than 300 seconds
-      fails here; the old driver waited up to its 360-second request timeout. The Node
-      timeout option still maps to retry_timeout.
+      Query submission and result polling retry interrupted response bodies and
+      retry after 60 seconds without headers or body data. A positive `timeout`
+      adds a limit on the total time of each attempt. Login and other ordinary
+      HTTP attempts default to a 300-second total limit. With no explicit
+      `timeout`, active query responses can continue past 300 seconds. Result chunk
+      downloads retry for up to six total attempts and use a separate inactivity
+      timer, which defaults to 30 seconds. An explicit `timeout` sets that timer,
+      and `0` disables it and the per-attempt limit.
 
   139:
     name: 'AWS WIF defaults to us-east-1 when region discovery fails'

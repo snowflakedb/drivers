@@ -1087,6 +1087,9 @@ behavior_differences:
       `cause` is an Error that describes the failed request, including the status, for
       example "HTTP request failed after retries: query status: deadline exceeded after
       1.02s (budget 1s); 2 attempts; last status 500".
+      For a non-retryable HTTP error on query submission or result polling, the cause
+      ends in "Unexpected response." when the response has no known length. When the
+      length is known, it ends in "Unexpected response, body length N.".
       NetworkError 401001 and OperationFailedError are the same as in the old driver.
     status_rationale: |
       The new driver doesn't use axios, so it can't return an AxiosResponse. The status is
@@ -3076,7 +3079,7 @@ behavior_differences:
       message are the same in both drivers.
 
   137:
-    name: 'HTTP attempts time out after 300 seconds by default'
+    name: 'Query responses retry after 60 seconds of inactivity'
     status: unknown
     type: enhancement
     reviewed: false
@@ -3088,17 +3091,14 @@ behavior_differences:
       the whole request, including result chunk downloads. Result chunk downloads retry up
       to 10 times.
     new_driver_behavior: |
-      retry_timeout defaults to 300 seconds and bounds each ordinary HTTP attempt from
-      start until the response body finishes. 0 removes the per-attempt limit. Result chunk
-      downloads use an inactivity timeout instead: when timeout is set, that duration applies
-      (0 or negative disables the timer); when omitted, chunk downloads time out after 30
-      seconds without data and retry up to 6 total attempts (retry_max_attempts).
-    description: |
-      The new driver applies a 300-second wall-clock cap per ordinary HTTP attempt, matching
-      the old JDBC socket default. A request that stays active longer than 300 seconds
-      fails here; the old driver waited up to its request timeout. The Node timeout option
-      still maps to retry_timeout and also steers the result chunk download inactivity
-      timeout (defaulting to 30 seconds when omitted, versus 90 seconds in the old driver).
+      Query submission and result polling retry interrupted response bodies and
+      retry after 60 seconds without headers or body data. A positive `timeout`
+      adds a limit on the total time of each attempt. Login and other ordinary
+      HTTP attempts default to a 300-second total limit. With no explicit
+      `timeout`, active query responses can continue past 300 seconds. Result chunk
+      downloads retry for up to six total attempts and use a separate inactivity
+      timer, which defaults to 30 seconds. An explicit `timeout` sets that timer,
+      and `0` disables it and the per-attempt limit.
 
   138:
     name: 'Client-credentials token endpoint failures expose different errors'

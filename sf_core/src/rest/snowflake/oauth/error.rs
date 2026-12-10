@@ -231,11 +231,14 @@ impl From<HttpError> for OAuthError {
         match err {
             HttpError::Transport { source, .. } => TransportSnafu.into_error(source),
             HttpError::DeadlineExceeded { elapsed, .. }
-            | HttpError::TransportDeadlineExceeded { elapsed, .. } => AuthenticationTimeoutSnafu {
+            | HttpError::TransportDeadlineExceeded { elapsed, .. }
+            | HttpError::BodyReadDeadlineExceeded { elapsed, .. } => AuthenticationTimeoutSnafu {
                 elapsed_secs: elapsed.as_secs(),
             }
             .build(),
-            HttpError::RetryAfterExceeded { .. } | HttpError::ResponseTimeout { .. } => {
+            HttpError::RetryAfterExceeded { .. }
+            | HttpError::ResponseTimeout { .. }
+            | HttpError::BodyReadTimeout { .. } => {
                 AuthenticationTimeoutSnafu { elapsed_secs: 0u64 }.build()
             }
             HttpError::ResponseTooLarge { max_size, .. } => ResponseBodyTooLargeSnafu {

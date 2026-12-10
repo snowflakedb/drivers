@@ -302,7 +302,7 @@ fn resolve_options_with(
             }
             None => {
                 issues.push(unknown_parameter_warning(&key));
-                if keep_unknown {
+                if keep_unknown && !canonical_sources.contains_key(&key) {
                     resolved.insert(key, value);
                 }
             }
@@ -1275,11 +1275,12 @@ mod tests {
         assert!(!unknown.contains_key("PUT_FASTFAIL"));
     }
 
-    #[test]
-    fn nodejs_unknown_connection_options_are_dropped() {
+    #[test_case("some_string_key"; "unregistered")]
+    #[test_case(param_names::QUERY_READ_TIMEOUT.as_str(); "internal_canonical")]
+    fn nodejs_unknown_connection_options_are_dropped(unknown_key: &str) {
         let options = HashMap::from([
             (
-                "some_string_key".to_string(),
+                unknown_key.to_string(),
                 Setting::String("my_val".to_string()),
             ),
             (
@@ -1290,9 +1291,9 @@ mod tests {
 
         let (resolved, issues) = resolve_connection_options(Wrapper::NodeJs, options);
 
-        assert!(!resolved.contains_key("some_string_key"));
+        assert!(!resolved.contains_key(unknown_key));
         assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].parameter, "some_string_key");
+        assert_eq!(issues[0].parameter, unknown_key);
         assert_eq!(issues[0].code, ValidationCode::UnknownParameter);
     }
 
@@ -1312,13 +1313,39 @@ mod tests {
         assert_eq!(issues[0].code, ValidationCode::UnknownParameter);
     }
 
-    #[test_case(Wrapper::Jdbc, "HTTP_CLIENT_SOCKET_TIMEOUT", 90; "jdbc_socket_timeout")]
-    #[test_case(Wrapper::NodeJs, "timeout", 90_000; "node_timeout")]
-    #[test_case(Wrapper::Python, "retry_timeout", 90; "python_socket_timeout_canonical_key")]
-    fn explicit_query_attempt_timeout_replaces_the_default_header_deadline(
+    #[test_case(false; "legacy_alias_first")]
+    #[test_case(true; "hidden_name_first")]
+    fn jdbc_socket_timeout_takes_precedence_over_the_hidden_name(hidden_first: bool) {
+        let hidden = param_names::QUERY_READ_TIMEOUT.as_str();
+        let mut options = [
+            ("HTTP_CLIENT_SOCKET_TIMEOUT".to_owned(), Setting::Int(90)),
+            (hidden.to_owned(), Setting::Int(30)),
+        ];
+        if hidden_first {
+            options.reverse();
+        }
+
+        let registry = param_registry::registry();
+        let (resolved, issues) = resolve_options_with(Wrapper::Jdbc, options, true, false, |key| {
+            registry.resolve_connection_option_for(Wrapper::Jdbc, key)
+        });
+
+        assert_eq!(resolved.get(hidden), Some(&Setting::Int(90)));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].parameter, hidden);
+        assert_eq!(issues[0].code, ValidationCode::UnknownParameter);
+    }
+
+    #[test_case(Wrapper::Jdbc, "HTTP_CLIENT_SOCKET_TIMEOUT", 90, Some(90), None; "jdbc_socket_timeout")]
+    #[test_case(Wrapper::Jdbc, "HTTP_CLIENT_SOCKET_TIMEOUT", 0, None, None; "jdbc_disabled_read_timeout")]
+    #[test_case(Wrapper::NodeJs, "timeout", 90_000, Some(60), Some(90); "node_attempt_timeout")]
+    #[test_case(Wrapper::Python, "retry_timeout", 90, Some(60), Some(90); "python_attempt_timeout")]
+    fn query_read_and_attempt_timeouts_are_independent(
         wrapper: Wrapper,
         key: &str,
         value: i64,
+        read_secs: Option<u64>,
+        attempt_secs: Option<u64>,
     ) {
         let options = HashMap::from([(key.to_owned(), Setting::Int(value))]);
         let (resolved, issues) = resolve_connection_options(wrapper, options);
@@ -1330,9 +1357,12 @@ mod tests {
         let policy = crate::config::retry::RetryPolicy::query(&params);
         assert_eq!(
             policy.per_request_timeout,
-            Some(std::time::Duration::from_secs(90))
+            attempt_secs.map(std::time::Duration::from_secs)
         );
-        assert_eq!(policy.query_response_timeout, None);
+        assert_eq!(
+            policy.query_read_timeout,
+            read_secs.map(std::time::Duration::from_secs)
+        );
     }
 
     #[test_case(Setting::String("120000".into()), Setting::Int(120) ; "string")]

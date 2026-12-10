@@ -64,7 +64,7 @@ describe('Execution Errors with Wiremock', () => {
               cause: {
                 message:
                   'Invalid Snowflake response: Snowflake responded with error status: ' +
-                  '400 Bad Request, message: Unexpected response, body length 17.',
+                  '400 Bad Request, message: Unexpected response.',
               },
             }
           : {}),

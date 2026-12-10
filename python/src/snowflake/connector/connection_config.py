@@ -361,11 +361,8 @@ class ConnectionConfig(ConnectionConfigMixin):
     """
 
     retry_timeout: int | None = None
-    """Per-attempt HTTP timeout in seconds. Set to 0 to disable the per-attempt timeout. When unset, query submission
-    and result polls have 60 seconds to receive response headers and a 300-second total timeout for the attempt,
-    including the response body. Other HTTP attempts default to 300 seconds. An explicit value replaces the query header
-    deadline and the total per-attempt timeout. Snowflake can hold a query or result request for about 45 seconds before
-    it responds, so a value below about 45 ends each attempt before the first byte arrives; use 60 or more
+    """Per-attempt HTTP wall-clock timeout in seconds. Set to 0 to disable it. Query requests use this limit only when
+    explicitly set, alongside the inactivity timeout. Other ordinary HTTP attempts default to 300 seconds
     """
 
     secondary_roles: str | None = None

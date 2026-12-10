@@ -1,15 +1,19 @@
 use crate::config::rest_parameters::QueryParameters;
 use crate::config::retry::{BackoffConfig, RetryPolicy};
-use crate::http::retry::{HttpContext, RetryState, execute_with_retry, execute_with_retry_state};
+use crate::http::retry::{
+    BodyReadTimeoutSnafu, HttpContext, HttpError, RetryRules, RetryState, TransportSnafu,
+    execute_with_retry, execute_with_retry_state,
+};
 use crate::rest::snowflake::{
     AsyncPollResultNotFoundSnafu, DetachedContext, HttpRetrySnafu, InvalidUrlSnafu,
     MissingQueryIdSnafu, MissingResultUrlSnafu, QUERY_REQUEST_PATH, QueryIds, QueryInput,
     RestError, UrlJoinSnafu, apply_json_content_type, apply_query_headers, get_retry_params,
-    into_query_result, parse_external_session_header, parse_service_name_header,
-    query_failed_from_response, query_log_fields, query_request, query_response,
-    read_response_json, try_parse_gs_code,
+    into_query_result, parse_external_session_header, parse_response_json,
+    parse_service_name_header, query_failed_from_response, query_log_fields, query_request,
+    query_response, response_status_error, try_parse_gs_code,
 };
-use reqwest::Method;
+use bytes::Bytes;
+use reqwest::{Method, StatusCode};
 use snafu::{OptionExt, ResultExt};
 use std::time::{Duration, Instant};
 use tracing::{debug, info};
@@ -120,11 +124,11 @@ fn build_async_query_request<'a>(query_input: &QueryInput<'a>) -> query_request:
     }
 }
 
-async fn parse_submit_response(
+fn parse_submit_response(
     server_url: &str,
-    response: reqwest::Response,
+    response: QueryHttpResponse,
 ) -> Result<SubmitOk, RestError> {
-    let parsed = read_response_json::<query_response::Data>(response).await?;
+    let parsed = response.parse()?;
     let query_id = parsed.data.query_id.clone();
     let get_result_url = extract_result_url_from_response(server_url, &parsed)?;
     debug!(
@@ -153,11 +157,62 @@ pub(super) fn query_http_context(
     path: impl Into<String>,
     policy: &RetryPolicy,
 ) -> HttpContext {
-    let context = HttpContext::new(method, path);
-    match policy.query_response_timeout {
+    let context = HttpContext::new(method, path).with_retry_rules(RetryRules {
+        retry_body_errors: true,
+        ..RetryRules::default()
+    });
+    match policy.query_read_timeout {
         Some(timeout) => context.with_response_timeout(timeout),
         None => context,
     }
+}
+
+pub(super) enum QueryHttpResponse {
+    Body(Bytes),
+    ErrorStatus {
+        status: StatusCode,
+        content_length: Option<u64>,
+    },
+}
+
+impl QueryHttpResponse {
+    pub(super) fn parse(self) -> Result<query_response::Response, RestError> {
+        match self {
+            Self::Body(body) => parse_response_json(&body),
+            Self::ErrorStatus {
+                status,
+                content_length,
+            } => Err(response_status_error(status, content_length)),
+        }
+    }
+}
+
+pub(super) async fn read_query_http_response(
+    mut response: reqwest::Response,
+    read_timeout: Option<Duration>,
+) -> Result<QueryHttpResponse, HttpError> {
+    let status = response.status();
+    if !status.is_success() {
+        return Ok(QueryHttpResponse::ErrorStatus {
+            status,
+            content_length: response.content_length(),
+        });
+    }
+
+    let Some(timeout) = read_timeout else {
+        let bytes = response.bytes().await.context(TransportSnafu)?;
+        return Ok(QueryHttpResponse::Body(bytes));
+    };
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(timeout, response.chunk())
+        .await
+        .map_err(|_| BodyReadTimeoutSnafu { timeout }.build())?
+        .context(TransportSnafu)?
+    {
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(QueryHttpResponse::Body(bytes.into()))
 }
 
 pub async fn submit_statement_async<'a>(
@@ -217,18 +272,19 @@ pub async fn submit_statement_async<'a>(
     let http_ctx = query_http_context(Method::POST, QUERY_REQUEST_PATH, policy)
         .allow_post_retry()
         .with_dpop(params.dpop_binding(session_token));
-    let response =
-        execute_with_retry_state(submit_request, &http_ctx, policy, |r| async move { Ok(r) })
-            .await
-            .context(HttpRetrySnafu {
-                context: "async submit",
-                ids: QueryIds {
-                    request_id: Some(request_id),
-                    query_id: None,
-                },
-            })?;
+    let response = execute_with_retry_state(submit_request, &http_ctx, policy, |response| {
+        read_query_http_response(response, policy.query_read_timeout)
+    })
+    .await
+    .context(HttpRetrySnafu {
+        context: "async submit",
+        ids: QueryIds {
+            request_id: Some(request_id),
+            query_id: None,
+        },
+    })?;
 
-    parse_submit_response(server_url, response).await
+    parse_submit_response(server_url, response)
 }
 
 pub(super) async fn poll_query_status(
@@ -254,13 +310,15 @@ pub(super) async fn poll_query_status(
     };
     let http_ctx = query_http_context(Method::GET, get_result_url, policy)
         .with_dpop(query_parameters.dpop_binding(session_token));
-    let response = execute_with_retry(poll_request, &http_ctx, policy, |r| async move { Ok(r) })
-        .await
-        .with_context(|_| HttpRetrySnafu {
-            context: "async poll",
-            ids: ids.clone(),
-        })?;
-    let parsed = read_response_json::<query_response::Data>(response).await?;
+    let response = execute_with_retry(poll_request, &http_ctx, policy, |response| {
+        read_query_http_response(response, policy.query_read_timeout)
+    })
+    .await
+    .with_context(|_| HttpRetrySnafu {
+        context: "async poll",
+        ids: ids.clone(),
+    })?;
+    let parsed = response.parse()?;
     debug!(
         success = parsed.success,
         rowset_present = parsed.data.rowset.is_some(),
