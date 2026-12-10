@@ -1,0 +1,18 @@
+name: "GetString on DATE ignores the current culture's calendar"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetString` on a DATE value formats the date as `yyyy-MM-dd` in the current culture, for both
+  result formats. A culture whose calendar is not Gregorian writes another year, for example
+  `"2567-01-02"` for 2024-01-02 in th-TH, which uses the Thai Buddhist calendar. For a JSON result
+  `GetChar` is the first character of that text, and for an Arrow result it throws.
+new_driver_behavior: |
+  `GetString` on a DATE value is `yyyy-MM-dd` in the invariant culture, for example
+  `"2024-01-02"`, in every culture and for both result formats. Setting
+  `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` restores the current-culture text.
+rationale: |
+  The text matches the server's default `DATE_OUTPUT_FORMAT` and reads the same on every machine.
+  The two drivers agree in every culture that uses the Gregorian calendar.

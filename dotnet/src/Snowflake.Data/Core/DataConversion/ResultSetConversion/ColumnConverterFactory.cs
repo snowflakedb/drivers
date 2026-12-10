@@ -23,6 +23,7 @@ internal sealed class ColumnConverterFactory : IColumnConverterFactory
         {
             SFDataType.TEXT => new TextColumnConverter(options),
             SFDataType.FIXED when column.Scale == 0 => new FixedColumnConverter(options),
+            SFDataType.DATE => new DateColumnConverter(options),
             SFDataType.TIME => new TimeColumnConverter(column.HasScale ? column.Scale : TimeDefaultScale, options),
             _ => new NotImplementedColumnConverter(column.Type.ToUpperInvariant(), options)
         };

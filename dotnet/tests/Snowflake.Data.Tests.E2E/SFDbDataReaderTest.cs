@@ -324,16 +324,13 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [MemberData(nameof(DateCases))]
     public async Task ShouldReadDateValuesAsync(string? inputTimeStr)
     {
-        // TODO(SNOW-4483010): DATE conversion
-        Skip.FutureMilestone();
-
         await AssertGetDateAndOrTimeAsync(ResultFormat, inputTimeStr, null, "DATE", TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldApplyDateOutputFormatAsync()
     {
-        // TODO(SNOW-4483010): DATE_OUTPUT_FORMAT applied to DATE values read as string
+        // TODO(SNOW-4636723): DATE_OUTPUT_FORMAT applied to DATE values read as string
         Skip.FutureMilestone();
 
         using var conn = Fixture.Factory.Create(Output);

@@ -542,8 +542,8 @@ public sealed class SnowflakeResultSetTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void AColumnOfAnUnsupportedTypeDoesNotBlockTheOthers()
     {
-        var descriptor = UnitBatches.Descriptor(UnitBatches.FixedColumn("ID"), UnitBatches.Column("D", "date"));
-        var batch = UnitBatches.Batch(UnitBatches.Int64(5), new Date32Array.Builder().AppendNull().Build());
+        var descriptor = UnitBatches.Descriptor(UnitBatches.FixedColumn("ID"), UnitBatches.Column("G", "geography"));
+        var batch = UnitBatches.Batch(UnitBatches.Int64(5), UnitBatches.Strings((string?)null));
         using var resultSet = ResultSet(new FakeRecordBatchSource(batch), descriptor);
         resultSet.Read();
 

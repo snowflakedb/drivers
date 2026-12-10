@@ -36,6 +36,16 @@ public sealed class ColumnConverterFactoryTest
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("date")]
+    [InlineData("DATE")]
+    public void DateColumnsGetTheDateConverter(string type)
+    {
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), ConversionOptions.Default);
+
+        Assert.IsType<DateColumnConverter>(converter);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("time")]
     [InlineData("TIME")]
     public void TimeColumnsGetTheTimeConverter(string type)
@@ -57,7 +67,6 @@ public sealed class ColumnConverterFactoryTest
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("real")]
     [InlineData("boolean")]
-    [InlineData("date")]
     [InlineData("timestamp_ltz")]
     [InlineData("variant")]
     [InlineData("geography")]

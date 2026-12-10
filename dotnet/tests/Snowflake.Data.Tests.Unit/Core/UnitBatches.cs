@@ -43,6 +43,22 @@ internal static class UnitBatches
         return builder.Build();
     }
 
+    /// <summary>A DATE array holding <paramref name="days"/> since 1 January 1970.</summary>
+    internal static Date32Array Dates(params int?[] days)
+    {
+        var epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        var builder = new Date32Array.Builder();
+        foreach (var day in days)
+        {
+            if (day is { } present)
+                builder.Append(epoch.AddDays(present));
+            else
+                builder.AppendNull();
+        }
+
+        return builder.Build();
+    }
+
     internal static Int32Array Int32(params int?[] values)
     {
         var builder = new Int32Array.Builder();
