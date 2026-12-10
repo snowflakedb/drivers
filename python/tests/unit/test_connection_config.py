@@ -914,12 +914,14 @@ class TestLegacyNetworkAndSocketTimeout:
         assert config.query_timeout == 45
         assert config.request_timeout == 45
 
-    def test_socket_timeout_fans_out_with_warning(self):
-        with pytest.warns(DeprecationWarning, match="socket_timeout"):
-            config = ConnectionConfig.from_kwargs(socket_timeout=30)
-        assert config.connect_timeout == 30
-        assert config.retry_timeout == 30
-        assert config.to_proto_options()["retry_timeout"].int_value == 30
+    def test_socket_timeout_maps_only_to_connect_timeout_with_warning(self):
+        with pytest.warns(
+            DeprecationWarning, match=r"^'socket_timeout' is deprecated; use 'connect_timeout' instead\.$"
+        ):
+            config = ConnectionConfig.from_kwargs(socket_timeout=120)
+        assert config.connect_timeout == 120
+        assert config.retry_timeout is None
+        assert "retry_timeout" not in config.to_proto_options()
 
     def test_explicit_new_param_wins_over_network_timeout(self):
         with pytest.warns(DeprecationWarning, match="network_timeout"):
@@ -941,7 +943,7 @@ class TestLegacyNetworkAndSocketTimeout:
         with pytest.warns(DeprecationWarning, match="socket_timeout"):
             config = ConnectionConfig.from_kwargs(socket_timeout=30, connect_timeout=10)
         assert config.connect_timeout == 10
-        assert config.retry_timeout == 30
+        assert config.retry_timeout is None
 
     def test_network_timeout_not_forwarded_to_extra(self):
         with pytest.warns(DeprecationWarning, match="network_timeout"):
@@ -962,7 +964,7 @@ class TestLegacyNetworkAndSocketTimeout:
         assert config.query_timeout == 45
         assert config.request_timeout == 45
         assert config.connect_timeout == 30
-        assert config.retry_timeout == 30
+        assert config.retry_timeout is None
 
     def test_network_timeout_explicit_query_timeout_wins(self):
         with pytest.warns(DeprecationWarning, match="network_timeout"):
@@ -981,7 +983,6 @@ class TestLegacyNetworkAndSocketTimeout:
         ({"network_timeout": 600}, "Query_Timeout", 30),
         ({"network_timeout": 600}, "REQUEST_TIMEOUT", 60),
         ({"socket_timeout": 30}, "CONNECT_TIMEOUT", 10),
-        ({"socket_timeout": 30}, "Retry_Timeout", 15),
     ],
 )
 def test_legacy_rewrites_preserve_explicit_mixed_case_kwargs(legacy_kwargs, target, explicit_value):

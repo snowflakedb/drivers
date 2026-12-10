@@ -256,6 +256,7 @@ class ConnectionConfigMixin:
         "private_key_passphrase": "private_key_password",
         "oauth_socket_uri": "oauth_redirect_uri",
         "external_browser_timeout": "authentication_timeout",
+        "socket_timeout": "connect_timeout",
         # Old LinuxLocalFileCache internal toggle that leaked out as a
         # connection kwarg; renames to the ``unsafe_`` form so the fan-out
         # block below can handle both names uniformly.
@@ -393,7 +394,7 @@ class ConnectionConfigMixin:
         legacy_names = (
             cls._LEGACY_REWRITES.keys()
             | cls._DEPRECATED_REWRITES.keys()
-            | {"unsafe_skip_file_permissions_check", "network_timeout", "socket_timeout"}
+            | {"unsafe_skip_file_permissions_check", "network_timeout"}
         )
         kwargs = {(lower if (lower := key.lower()) in legacy_names else key): value for key, value in kwargs.items()}
 
@@ -446,12 +447,6 @@ class ConnectionConfigMixin:
             ):
                 set_rewrite_default(target, legacy_skip)
 
-        # The old snowflake-connector-python exposes network_timeout (wall-clock,
-        # all non-login/query operations) and socket_timeout (per-attempt socket
-        # timeout) as single knobs. The universal core driver splits each concept
-        # further, so fan the legacy value out onto the underlying params
-        # unless the caller set a specific one explicitly. Using the legacy
-        # names emits a DeprecationWarning pointing callers at the split params.
         if "network_timeout" in kwargs:
             legacy_network_timeout = kwargs.pop("network_timeout")
             if isinstance(legacy_network_timeout, str):
@@ -467,16 +462,6 @@ class ConnectionConfigMixin:
             )
             for target in ("query_timeout", "request_timeout"):
                 set_rewrite_default(target, legacy_network_timeout)
-
-        if "socket_timeout" in kwargs:
-            legacy_socket_timeout = kwargs.pop("socket_timeout")
-            warnings.warn(
-                "'socket_timeout' is deprecated; use 'connect_timeout' and 'retry_timeout' instead.",
-                DeprecationWarning,
-                stacklevel=4,
-            )
-            for target in ("connect_timeout", "retry_timeout"):
-                set_rewrite_default(target, legacy_socket_timeout)
 
         for key in list(kwargs):
             lower_key = key.lower()
