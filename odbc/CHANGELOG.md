@@ -9,6 +9,23 @@ In-progress notes are files under `changelog/unreleased/`.
 Changes:
 
 - Changed a new connection to reuse the driver's most recent REST HTTP client, and its idle sockets, when the TLS, proxy, and connect-timeout settings are unchanged, which makes reconnecting within 30 seconds faster; setting `SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE` to `true` or `1` builds a new client for every connection. A macOS or Windows system proxy change applies once a connection's settings differ from the cached client's or the process restarts. (snowflakedb/drivers#3644)
+- Changed query submission to stop starting retries after 300 seconds by
+  default or after a longer request_timeout when neither query_timeout nor
+  SQL_ATTR_QUERY_TIMEOUT is set; with either set, the client deadline ends the
+  retries and aborts the query. The last retry starts at a
+  random point in the last half of the remaining window, up to 30 seconds before it
+  closes with default backoff. The default window covers about 270 seconds
+  of retryable failures.
+  (snowflakedb/drivers#3964)
+- Changed query submission and result polling to retry after 60 seconds
+  without response headers by default, with a 300-second total per attempt.
+  An explicit retry_timeout supplies the per-attempt timeout instead.
+  (snowflakedb/drivers#3964)
+- Changed the client to abort at query_timeout or a shorter positive
+  SQL_ATTR_QUERY_TIMEOUT plus 60 seconds. MaxHttpRetries no longer limits
+  polls of an accepted query. Polls of an accepted query keep retrying
+  through outages until query_timeout, a statement timeout, or cancellation.
+  (snowflakedb/drivers#3964)
 - Improved download throughput for large results by starting the next chunk download as soon as any download finishes. (snowflakedb/drivers#3473)
 - Changed the Linux and macOS ODBC driver to keep its runtime and cached HTTP client alive after the last environment handle is freed so sequential connections reuse pooled sockets, root certificates, and the in-memory CRL cache. (snowflakedb/drivers#3827)
 - Added a note that the 4.0.0 release notes omitted: the driver replaces underscores (`_`) with hyphens (`-`) in the account part of the `SERVER` host name before connecting, while ODBC 3.x connects to `SERVER` as given, so when DNS resolves only the underscored name, for example in a private connectivity DNS zone, add the hyphenated record or set `preserve_underscores_in_hostname=true`. (snowflakedb/drivers#4071)
@@ -26,7 +43,9 @@ Bug fixes:
 - Fixed OAuth authorization-code login to keep the cached refresh token when the refresh request fails for a temporary reason, and to leave half of the remaining authentication timeout for the browser login when the refresh stalls. (snowflakedb/drivers#2878)
 - Fixed a hang when opening a result whose chunks are too large for the prefetch memory limit to hold a full prefetch window. (snowflakedb/drivers#3473)
 - Fixed Windows Credential Manager rejecting ASCII OAuth tokens over about 1280 characters by storing them as UTF-8 bytes. (snowflakedb/drivers#3352)
+- Improved retry recovery when an HTTP/2 connection silently stops responding. (snowflakedb/drivers#4094)
 - Fixed `SQLSetConnectAttr` with `SQL_ATTR_CURRENT_CATALOG` dropping the schema selected at login when the catalog is set to the connection's own database, so the schema from the DSN or connection string is restored as in 3.x. (snowflakedb/drivers#3789)
+- Fixed multi-statement child results failing when Snowflake held a result request after about two minutes of retries. (snowflakedb/drivers#4108)
 
 ## v4.4.0
 
