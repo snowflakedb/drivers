@@ -5,6 +5,7 @@ namespace Snowflake.Data.Tests.Utilities;
 public static class ParametersReader
 {
     private const int MaxDirLevels = 10;
+    private const string DotNetSection = "testconnection-dotnet";
     private static readonly Lazy<Dictionary<string, string>> Parameters = new(LoadParameters);
     private static ITestOutputHelper? _testOutputHelper;
 
@@ -53,13 +54,20 @@ public static class ParametersReader
             throw new JsonException("no testconnection found!");
 
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var prop in testConn.EnumerateObject())
+        AddSection(result, testConn);
+        if (doc.RootElement.TryGetProperty(DotNetSection, out var dotNetOverrides))
+            AddSection(result, dotNetOverrides);
+        return result;
+    }
+
+    private static void AddSection(Dictionary<string, string> result, JsonElement section)
+    {
+        foreach (var prop in section.EnumerateObject())
         {
             if (prop.Value.ValueKind == JsonValueKind.String)
                 result[prop.Name] = prop.Value.GetString()!;
             else if (prop.Value.ValueKind == JsonValueKind.Array)
                 result[prop.Name] = string.Join("\n", prop.Value.EnumerateArray().Select(line => line.GetString()));
         }
-        return result;
     }
 }

@@ -1483,6 +1483,92 @@ public class SkipAnnotationsJdbcTest {
     Ok(())
 }
 
+// ===== .NET test project Tests =====
+
+#[test]
+fn should_find_dotnet_scenarios_split_across_e2e_and_wiremock_projects() -> Result<()> {
+    let workspace = TestWorkspace::new()?;
+
+    workspace.create_feature_file(
+        "auth",
+        "split_auth",
+        r#"@dotnet
+Feature: Split auth
+
+  @dotnet_e2e
+  Scenario: should log in against a live account
+    Given a live account
+    When Trying to Connect
+    Then Login is successful
+
+  @dotnet_e2e
+  Scenario: should fail when the mock rejects the login
+    Given a mock that rejects the login
+    When Trying to Connect
+    Then There is error returned
+"#,
+    )?;
+
+    workspace.create_dotnet_test(
+        "Snowflake.Data.Tests.E2E",
+        "SplitAuth",
+        r#"
+public class SplitAuthTest
+{
+    [SnowflakeFact]
+    public void ShouldLogInAgainstALiveAccount()
+    {
+        // Given a live account
+        var connection = Create();
+        // When Trying to Connect
+        connection.Open();
+        // Then Login is successful
+        Assert.True(connection.IsOpen());
+    }
+}
+"#,
+    )?;
+
+    workspace.create_dotnet_test(
+        "Snowflake.Data.Tests.Wiremock",
+        "SplitAuth",
+        r#"
+public class SplitAuthTest
+{
+    [SnowflakeFact]
+    public void ShouldFailWhenTheMockRejectsTheLogin()
+    {
+        // Given a mock that rejects the login
+        var connection = CreateAgainstMock();
+        // When Trying to Connect
+        var exception = Assert.ThrowsAny<Exception>(connection.Open);
+        // Then There is error returned
+        Assert.NotNull(exception);
+    }
+}
+"#,
+    )?;
+
+    let validator = workspace.get_validator()?;
+    let results = validator.validate_all_features()?;
+
+    assert_eq!(results.len(), 1);
+    let validation = &results[0].validations[0];
+    assert!(validation.test_file_found);
+    assert!(
+        validation.warnings.is_empty(),
+        "Both scenarios should resolve, but got warnings: {:?}",
+        validation.warnings
+    );
+    assert!(
+        validation.missing_steps.is_empty(),
+        "Should have no missing steps, but has: {:?}",
+        validation.missing_steps
+    );
+
+    Ok(())
+}
+
 // ===== .NET BD marker Tests =====
 
 #[test]

@@ -203,6 +203,32 @@ impl TestDiscovery {
         language: &Language,
         test_level: TestLevel,
     ) -> Option<PathBuf> {
+        self.test_file_candidates_with_path_and_level(feature_path, language, test_level)
+            .into_iter()
+            .find(|candidate| candidate.exists())
+    }
+
+    /// Every existing test file for a feature, language, and test level, in candidate order.
+    /// A language with several test projects (.NET E2E and Wiremock) can split one feature's
+    /// scenarios across them.
+    pub fn find_all_test_files_with_path_and_level(
+        &self,
+        feature_path: &Path,
+        language: &Language,
+        test_level: TestLevel,
+    ) -> Vec<PathBuf> {
+        self.test_file_candidates_with_path_and_level(feature_path, language, test_level)
+            .into_iter()
+            .filter(|candidate| candidate.exists())
+            .collect()
+    }
+
+    fn test_file_candidates_with_path_and_level(
+        &self,
+        feature_path: &Path,
+        language: &Language,
+        test_level: TestLevel,
+    ) -> Vec<PathBuf> {
         let feature_name = feature_path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -211,14 +237,12 @@ impl TestDiscovery {
         // Extract subdirectory from feature path (e.g., "auth", "query")
         let subdir = self.extract_feature_subdir(feature_path);
 
-        let candidates = self.generate_test_file_candidates_with_level(
+        self.generate_test_file_candidates_with_level(
             feature_name,
             subdir.as_deref(),
             language,
             test_level,
-        );
-
-        candidates.into_iter().find(|candidate| candidate.exists())
+        )
     }
 
     /// Extract subdirectory from feature path relative to definitions root

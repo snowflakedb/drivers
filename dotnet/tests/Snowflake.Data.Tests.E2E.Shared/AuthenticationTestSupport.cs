@@ -17,6 +17,7 @@ public static class AuthenticationTestSupport
         var session = new (string Key, string Parameter)[]
         {
             ("account", "SNOWFLAKE_TEST_ACCOUNT"),
+            ("host", "SNOWFLAKE_TEST_HOST"),
             ("warehouse", "SNOWFLAKE_TEST_WAREHOUSE"),
             ("db", "SNOWFLAKE_TEST_DATABASE"),
             ("schema", "SNOWFLAKE_TEST_SCHEMA"),
@@ -25,7 +26,7 @@ public static class AuthenticationTestSupport
         var parts = session
             .Select(entry => (entry.Key, Value: ParametersReader.Get(entry.Parameter)))
             .Where(entry => !string.IsNullOrEmpty(entry.Value))
-            .Select(entry => $"{entry.Key}={entry.Value}");
+            .Select(entry => $"{entry.Key}={(entry.Key == "host" ? TlsHostName(entry.Value!) : entry.Value)}");
         return string.Join(";", parts.Concat(settings));
     }
 
@@ -42,4 +43,9 @@ public static class AuthenticationTestSupport
 
     public static void AssertMessageContains(Exception exception, string expected) =>
         Assert.Contains(expected, exception.Message, StringComparison.OrdinalIgnoreCase);
+
+    // Snowflake certificates name the account host with hyphens; the old driver connects to an
+    // explicit host as given, so an account-style host with underscores fails TLS there.
+    private static string TlsHostName(string host) =>
+        TestDriver.Current == TestDriver.Kind.Old ? host.Replace('_', '-') : host;
 }

@@ -1299,8 +1299,15 @@ impl GherkinValidator {
                     };
 
                     // First, check if test method exists for this scenario
-                    let test_methods_with_lines = step_finder
-                        .find_test_methods_with_lines(actual_test_file_path, &scenario.name)?;
+                    let (method_file, test_methods_with_lines) = self
+                        .find_test_methods_in_any_candidate(
+                            &step_finder,
+                            feature_path,
+                            &language,
+                            test_level.clone(),
+                            actual_test_file_path,
+                            &scenario.name,
+                        )?;
 
                     if test_methods_with_lines.is_empty() {
                         warnings.push(format!(
@@ -1313,17 +1320,15 @@ impl GherkinValidator {
 
                     // For each test method found, check if it implements all scenario steps
                     for (method_name, line_number) in test_methods_with_lines {
-                        if step_finder
-                            .is_pending_test_method(actual_test_file_path, &method_name)?
-                        {
+                        if step_finder.is_pending_test_method(&method_file, &method_name)? {
                             warnings.push(format!(
                                 "Pending test method found for scenario: {}",
                                 scenario.name
                             ));
                             continue;
                         }
-                        let method_steps = step_finder
-                            .find_steps_in_method(actual_test_file_path, &method_name)?;
+                        let method_steps =
+                            step_finder.find_steps_in_method(&method_file, &method_name)?;
                         let scenario_steps: Vec<String> = scenario
                             .steps
                             .iter()
@@ -1353,8 +1358,8 @@ impl GherkinValidator {
                         }
 
                         // Check for empty steps (step comments with no implementation code)
-                        let method_empty_steps = step_finder
-                            .find_empty_steps_in_method(actual_test_file_path, &method_name)?;
+                        let method_empty_steps =
+                            step_finder.find_empty_steps_in_method(&method_file, &method_name)?;
                         for empty_step in &method_empty_steps {
                             if !all_empty_steps.contains(empty_step) {
                                 all_empty_steps.push(empty_step.clone());
@@ -1435,6 +1440,37 @@ impl GherkinValidator {
         } else {
             None
         }
+    }
+
+    fn find_test_methods_in_any_candidate(
+        &self,
+        step_finder: &StepFinder,
+        feature_path: &Path,
+        language: &Language,
+        test_level: TestLevel,
+        preferred_file: &Path,
+        scenario_name: &str,
+    ) -> Result<(PathBuf, Vec<(String, usize)>)> {
+        let preferred_methods =
+            step_finder.find_test_methods_with_lines(preferred_file, scenario_name)?;
+        if !preferred_methods.is_empty() {
+            return Ok((preferred_file.to_path_buf(), preferred_methods));
+        }
+
+        for candidate in self.discovery.find_all_test_files_with_path_and_level(
+            feature_path,
+            language,
+            test_level,
+        ) {
+            if candidate == preferred_file {
+                continue;
+            }
+            let methods = step_finder.find_test_methods_with_lines(&candidate, scenario_name)?;
+            if !methods.is_empty() {
+                return Ok((candidate, methods));
+            }
+        }
+        Ok((preferred_file.to_path_buf(), preferred_methods))
     }
 
     fn steps_match(&self, implemented_step: &str, feature_step: &str) -> bool {

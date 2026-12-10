@@ -95,20 +95,21 @@ Feature: OAuth Authentication
   #   * python/tests/e2e/authentication/test_oauth.py               (@python_e2e)
   #   * jdbc/src/test/java/net/snowflake/jdbc/e2e/authentication/OauthTests.java (@jdbc_e2e)
   #   * nodejs/tests/e2e/authentication/oauth.test.ts               (@nodejs_e2e)
+  #   * dotnet/tests/Snowflake.Data.Tests.E2E/OauthTest.cs          (@dotnet_e2e)
   #
   # Scenario step text matches the existing sf_core comments verbatim so a
-  # single Gherkin definition validates the Rust, ODBC, Python, JDBC, and
-  # Node.js test methods. The Authorization Code happy path additionally requires a
+  # single Gherkin definition validates the Rust, ODBC, Python, JDBC, Node.js,
+  # and .NET test methods. The Authorization Code happy path additionally requires a
   # real OS browser; in ODBC, Python, and JDBC we gate it behind
-  # SNOWFLAKE_OAUTH_E2E_BROWSER=1. Node.js runs the live OAuth describe in the
+  # SNOWFLAKE_OAUTH_E2E_BROWSER=1. Node.js and .NET run the live OAuth tests in the
   # auth test container. The @core_e2e-only cached-access-token
   # short-circuit scenario pre-seeds the OS keyring directly (no browser leg)
   # and therefore cannot run in the wrappers. The two-connection token caching
   # scenario below uses the normal browser flow for the first connection and
-  # is tagged @core_e2e @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e.
+  # is tagged @core_e2e @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e.
   # ===========================================================================
 
-  @core_e2e @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e
+  @core_e2e @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e
   Scenario: oauth should authenticate with pre acquired access token
     Given Authentication is set to legacy OAUTH and a pre-acquired OAuth access token is supplied via `token=`
     When Trying to Connect
@@ -120,7 +121,7 @@ Feature: OAuth Authentication
     When Trying to Connect
     Then Connection fails with an authentication / login error
 
-  @core_e2e @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e
+  @core_e2e @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e
   Scenario: oauth should authenticate using authorization code flow
     Given Authentication is set to OAUTH_AUTHORIZATION_CODE with a valid client id / secret
     When Trying to Connect (this will spawn the local-loopback HTTP listener and `xdg-open`/`open`/`ShellExecute` the IdP login URL unless a previously cached access token short-circuits the leg)
@@ -150,13 +151,13 @@ Feature: OAuth Authentication
     When Trying to Connect — should NOT spawn a browser; the pre-seeded access token must satisfy the AC short-circuit.
     Then Login is successful and a simple query can be executed
 
-  @core_e2e @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e
+  @core_e2e @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e
   Scenario: oauth should reuse cached access token without browser interaction
     Given Authentication is set to OAUTH_AUTHORIZATION_CODE with client_store_temporary_credential=true and a token has been cached from a previous browser authentication
     When Trying to Connect without browser interaction
     Then Login is successful and a simple query can be executed
 
-  @core_e2e @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e
+  @core_e2e @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e
   Scenario: oauth should authenticate using client credentials flow
     Given Authentication is set to OAUTH_CLIENT_CREDENTIALS with a valid client id / secret and an external IdP token URL. Snowflake's GS does not mint CC tokens, so `oauth_token_request_url` is required up-front.
     When Trying to Connect
@@ -173,7 +174,7 @@ Feature: OAuth Authentication
   # the case-insensitive matching of OAUTH is exercised by sf_core unit
   # tests instead.
 
-  @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e
+  @odbc_e2e @python_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e
   Scenario: oauth should authenticate using lowercase oauth authenticator
     Given Authentication is set to lowercase oauth and a valid pre-acquired OAuth access token is supplied via TOKEN
     When Trying to Connect
