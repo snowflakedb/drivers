@@ -87,6 +87,11 @@ internal static partial class ConnectionLog
         Message = "Parameter {Parameter} is false, but the console login flow is not supported. The identity provider's login URL is used.")]
     internal static partial void ConsoleLoginNotSupported(this ILogger logger, string parameter);
 
+    /// <summary>A parameter is deprecated in favor of another.</summary>
+    [LoggerMessage(EventId = EventIdBase + 21, Level = LogLevel.Warning,
+        Message = "Parameter {Parameter} is deprecated. Use {Replacement}.")]
+    internal static partial void DeprecatedParameter(this ILogger logger, string parameter, string replacement);
+
     /// <summary>sf_core reported a warning while it applied the connection options.</summary>
     [LoggerMessage(EventId = EventIdBase + 2, Level = LogLevel.Warning,
         Message = "Connection option {Parameter}: {Warning}")]

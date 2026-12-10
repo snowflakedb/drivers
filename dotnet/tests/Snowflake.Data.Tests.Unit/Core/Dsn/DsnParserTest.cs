@@ -155,6 +155,27 @@ public sealed class DsnParserTest
         Assert.Equal("MYKEY cannot be infinite.", Assert.Single(error.Args));
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(-1, "0")]
+    [InlineData(0, "0")]
+    [InlineData(1, "1")]
+    [InlineData(1500, "2")]
+    [InlineData(300_000, "300")]
+    public void FormatForCoreWritesTimeoutInWholeSecondsRoundedUpAndInfiniteAsZero(int milliseconds, string expected)
+    {
+        var timeout = milliseconds < 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(milliseconds);
+
+        Assert.Equal(expected, DsnParser.Instance.FormatForCore(timeout));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void FormatForCoreWritesNonTimeoutLikeFormat()
+    {
+        Assert.Equal("true", DsnParser.Instance.FormatForCore(true));
+        Assert.Equal("-7", DsnParser.Instance.FormatForCore(-7));
+        Assert.Equal(" as written ", DsnParser.Instance.FormatForCore(" as written "));
+    }
+
     private static void AssertRoundTrip<T>(T value)
     {
         Assert.True(DsnParser.Instance.TryParse<T>(DsnParser.Instance.Format(value), out var parsed));

@@ -72,6 +72,7 @@ public sealed class SFConnectionWithTomlTest : LiveE2ETestBase, IDisposable
     public async Task ShouldOpenProfileNamedByDefaultConnectionNameAsync()
     {
         var ct = TestContext.Current.CancellationToken;
+        Assert.NotEqual(OtherSchema, (await SessionContextAsync(_baseConnectionString, ct).ConfigureAwait(false)).Schema);
         WriteToml(
             ("default", _baseConnectionString, null),
             ("other", _baseConnectionString, ("schema", OtherSchema)));
@@ -104,13 +105,14 @@ public sealed class SFConnectionWithTomlTest : LiveE2ETestBase, IDisposable
         var ct = TestContext.Current.CancellationToken;
         var withoutSchema = new DbConnectionStringBuilder { ConnectionString = _baseConnectionString };
         Assert.True(withoutSchema.Remove("schema"));
+        var expected = await SessionContextAsync(withoutSchema.ConnectionString, ct).ConfigureAwait(false);
         WriteToml(("default", _baseConnectionString, ("schema", OtherSchema)));
         using var home = ProcessEnvironmentVariable.Set(SnowflakeHome, _workingDirectory);
         using var defaultName = ProcessEnvironmentVariable.Set(DefaultConnectionName, null);
 
         var actual = await SessionContextAsync(withoutSchema.ConnectionString, ct).ConfigureAwait(false);
 
-        Assert.NotEqual(OtherSchema, actual.Schema);
+        Assert.Equal(expected, actual);
     }
 
     [SnowflakeFact]

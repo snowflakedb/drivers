@@ -159,7 +159,7 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
         var timeoutSec = 0;
         using var conn = CreateConnection(
             E2EWiremock.BuildHttpConnectionString(
-                wiremock, $"user={DelayedLoginUser}", $"{LoginTimeoutKey()}={timeoutSec}", MaxHttpRetriesSetting(0)));
+                wiremock, $"user={DelayedLoginUser}", $"connection_timeout={timeoutSec}", MaxHttpRetriesSetting(0)));
 
         Assert.Equal(ConnectionState.Closed, conn.State);
 
@@ -185,7 +185,7 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(
             ct, "auth/login_delayed.json", "auth/login_success_any.json").ConfigureAwait(false);
         var timeoutSec = 5;
-        var timeoutSetting = $"{LoginTimeoutKey()}={timeoutSec}";
+        var timeoutSetting = $"connection_timeout={timeoutSec}";
         using var conn = CreateConnection(
             E2EWiremock.BuildHttpConnectionString(wiremock, $"user={DelayedLoginUser}", timeoutSetting, MaxHttpRetriesSetting(0)));
 
@@ -281,7 +281,7 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
         Skip.When(TestDriver.Current == TestDriver.Kind.Old && RuntimeInformation.IsOSPlatform(OSPlatform.Linux), OldDriverRejectsHostWithPathOnLinux);
 
         using var conn = CreateConnection(
-            $"host=docs.snowflake.com/404;{LoginTimeoutKey()}=0;account=testFailFast;user=testFailFast;password=testFailFast;certRevocationCheckMode=enabled;");
+            $"host=docs.snowflake.com/404;connection_timeout=0;account=testFailFast;user=testFailFast;password=testFailFast;certRevocationCheckMode=enabled;");
         Assert.Equal(ConnectionState.Closed, conn.State);
 
         var exception = await Assert.ThrowsAnyAsync<DbException>(
@@ -515,11 +515,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
             : ((NewSnowflakeDbException)snowflakeException).SqlState;
         Assert.Equal(ConnectionFailureSqlState, sqlState);
     }
-
-    private static string LoginTimeoutKey() =>
-        BehaviorDifference.OldDriverOnly("BD#connection-timeout-key-not-recognized")
-            ? "connection_timeout"
-            : "login_timeout";
 
     private static string MaxHttpRetriesSetting(int retries) =>
         BehaviorDifference.OldDriverOnly("BD#max-http-retries-key-not-recognized")

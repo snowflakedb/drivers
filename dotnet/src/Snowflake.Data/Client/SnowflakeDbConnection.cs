@@ -337,7 +337,7 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
     {
         var store = new DsnParamStore(_logger);
         _dsnHandler.Load(_connectionString, store);
-        return new ResolvedOptions(_dsnHandler.ToCoreOptions(store), !_dsnHandler.HasConnectionDetails(store));
+        return new ResolvedOptions(_dsnHandler.ToCoreOptions(store), !store.HasConnectionDetails());
     }
 
     private static ConnectionSetOptionsRequest BuildSetOptionsRequest(ConnectionHandle connHandle, ResolvedOptions options)

@@ -38,7 +38,7 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(
             ct, "auth/login_delayed.json", "auth/login_success_any.json").ConfigureAwait(false);
         var timeoutSec = 5;
-        var timeoutSetting = $"{LoginTimeoutKey()}={timeoutSec}";
+        var timeoutSetting = $"connection_timeout={timeoutSec}";
         using var conn = Fixture.Factory.Create(
             Output,
             E2EWiremock.BuildHttpConnectionString(wiremock, $"user={DelayedLoginUser}", timeoutSetting, MaxHttpRetriesSetting(0)));
@@ -81,7 +81,7 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
             .ConfigureAwait(false);
         using var conn = Fixture.Factory.Create(
             Output,
-            E2EWiremock.BuildHttpConnectionString(wiremock, $"{LoginTimeoutKey()}=0"));
+            E2EWiremock.BuildHttpConnectionString(wiremock, "connection_timeout=0"));
 
         Assert.Equal(ConnectionState.Closed, conn.State);
         var exception = AssertThrowsSnowflakeDbException(conn.Open);
@@ -102,7 +102,7 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
         using var conn = Fixture.Factory.Create(
             Output,
             E2EWiremock.BuildHttpConnectionString(
-                wiremock, $"{LoginTimeoutKey()}=0", "disableretry=true", "forceretryon404=true"));
+                wiremock, "connection_timeout=0", "disableretry=true", "forceretryon404=true"));
 
         Assert.Equal(ConnectionState.Closed, conn.State);
         var exception = AssertThrowsSnowflakeDbException(conn.Open);
@@ -157,7 +157,7 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
     {
         using var connection = Fixture.Factory.Create(
             Output,
-            $"ACCOUNT=testaccount;user=testuser;password=fake;{LoginTimeoutKey()}=5;{MaxHttpRetriesSetting(0)};");
+            $"ACCOUNT=testaccount;user=testuser;password=fake;connection_timeout=5;{MaxHttpRetriesSetting(0)};");
         if (isAsync)
             await AssertThrowsSnowflakeDbExceptionAsync(
                 () => connection.OpenAsync(TestContext.Current.CancellationToken),
@@ -198,11 +198,6 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
                 HttpRequestException he => he.Message.Contains(((int)expected).ToString(CultureInfo.InvariantCulture)),
                 _ => false,
             });
-
-    private static string LoginTimeoutKey() =>
-        BehaviorDifference.OldDriverOnly("BD#connection-timeout-key-not-recognized")
-            ? "connection_timeout"
-            : "login_timeout";
 
     private static string MaxHttpRetriesSetting(int retries) =>
         BehaviorDifference.OldDriverOnly("BD#max-http-retries-key-not-recognized")

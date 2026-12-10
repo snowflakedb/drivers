@@ -241,7 +241,7 @@ public sealed class DsnHandlerTest
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.False(handler.HasConnectionDetails(_store));
+        Assert.False(_store.HasConnectionDetails());
         Assert.Empty(options);
     }
 
@@ -253,7 +253,22 @@ public sealed class DsnHandlerTest
         var handler = Handler(DsnParamsRegistry.Instance);
         handler.Load(connectionString, _store);
 
-        Assert.True(handler.HasConnectionDetails(_store));
+        Assert.True(_store.HasConnectionDetails());
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("poolingEnabled=true")]
+    [InlineData("maxPoolSize=5;minPoolSize=1")]
+    public void ConnectionStringWithOnlyWrapperOnlyKeysResolvesWithoutForwardedDefaults(string connectionString)
+    {
+        var handler = Handler(DsnParamsRegistry.Instance);
+        handler.Load(connectionString, _store);
+
+        var resolved = handler.Resolve(_store);
+
+        Assert.Equal(_store.Keys.OrderBy(key => key), resolved.Keys.OrderBy(key => key));
+        Assert.False(resolved.TryGetValue(DsnParamsRegistry.Application.Name, out _));
+        Assert.False(resolved.TryGetValue(DsnParamsRegistry.LoginTimeout.Name, out _));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -295,7 +310,62 @@ public sealed class DsnHandlerTest
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc", ["MYTIMEOUT"] = "42000ms" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc", ["MYTIMEOUT"] = "42" }, StringValues(options));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(null, "MYTIMEOUT")]
+    [InlineData("5", "mytimeout")]
+    public void ForwardedParamWithReadHandlersIsSentAsRead(string? raw, string key)
+    {
+        var read = Substitute.For<IDsnParamReadHandler<TimeSpan>>();
+        read.OnRead(default!, default!, default).ReturnsForAnyArgs(TimeSpan.FromSeconds(90));
+        var handler = Handler(new DsnParamsRegistry(
+        [
+            new DsnParam<TimeSpan>(
+                Name: "MYTIMEOUT",
+                Forwarding: DsnParamForwarding.Forwarded,
+                WriteHandlers: [],
+                ReadHandlers: [read],
+                Validators: [],
+                Default: TimeSpan.FromSeconds(42)),
+        ]));
+        _store.SetValue("account", "myacc");
+        if (raw is not null)
+            _store.SetValue(key, raw);
+
+        var options = handler.ToCoreOptions(_store);
+
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc", [key] = "90" }, StringValues(options));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ReadHandlerOfForwardedParamSeesDefaultOfAnotherForwardedParam()
+    {
+        var reader = new DsnParam<string>(
+            Name: "READER",
+            Forwarding: DsnParamForwarding.Forwarded,
+            WriteHandlers: [],
+            ReadHandlers: [new CopyRawValue("DEFAULTED")],
+            Validators: [],
+            Default: "absent");
+        var defaulted = new DsnParam<string>(
+            Name: "DEFAULTED",
+            Forwarding: DsnParamForwarding.Forwarded,
+            WriteHandlers: [],
+            ReadHandlers: [],
+            Validators: [],
+            Default: "fallback");
+        var handler = Handler(new DsnParamsRegistry([reader, defaulted]));
+        _store.SetValue("account", "myacc");
+
+        var resolved = handler.Resolve(_store);
+        var options = handler.ToCoreOptions(_store);
+
+        Assert.Equal("fallback", resolved.Read(reader));
+        Assert.Equal(
+            new Dictionary<string, string> { ["account"] = "myacc", ["READER"] = "fallback", ["DEFAULTED"] = "fallback" },
+            StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -491,6 +561,16 @@ public sealed class DsnHandlerTest
         }
 
         public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
+    }
+
+    private sealed class CopyRawValue : IDsnParamReadHandler<string>
+    {
+        private readonly string _source;
+
+        public CopyRawValue(string source) => _source = source;
+
+        public string OnRead(DsnParamContext context, IReadOnlyDsnParamStore store, string read) =>
+            store.TryGetValue(_source, out var value) ? value : read;
     }
 
     private sealed class DeriveKey : IDsnParamWriteHandler

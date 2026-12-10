@@ -6,6 +6,9 @@ internal enum DsnParamForwarding
     /// <summary>
     /// Sent to sf_core under the key the builder holds, with the value its handlers left in the builder. A key parsed
     /// from a connection string is lower-cased; a key set through the builder's indexer keeps its casing.
+    /// A parameter with read handlers is sent as the value they read, formatted by <see cref="DsnParser"/>, under the
+    /// key the builder holds or, when it holds none, the parameter's name; it is not sent when the connection string
+    /// sets no key.
     /// </summary>
     Forwarded,
 

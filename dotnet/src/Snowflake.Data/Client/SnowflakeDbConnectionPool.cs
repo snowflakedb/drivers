@@ -170,7 +170,11 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when a secret is longer than <c>int.MaxValue / 2</c> characters.
     /// </exception>
-    /// <remarks>An invalid pool setting in <paramref name="connectionString"/> throws an exception whose type is not yet defined.</remarks>
+    /// <remarks>
+    /// The connection string is resolved and validated as it is for a connection, so a missing or invalid connection
+    /// setting throws too, not only an invalid pool setting. The exception is a <see cref="SnowflakeDbException"/>, or
+    /// the subclass for the failure's category.
+    /// </remarks>
     public static SnowflakeDbConnectionPool GetPoolPartition(
         string connectionString,
         SecureString? password,

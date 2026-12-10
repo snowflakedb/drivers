@@ -69,6 +69,21 @@ internal sealed class DsnParser
             _ => throw new NotSupportedException($"Connection string parameters of type {typeof(T).Name} are not supported."),
         };
 
+    /// <summary>Formats <paramref name="value"/> as sf_core reads it.</summary>
+    /// <remarks>
+    /// Same as <see cref="Format{T}"/>, except for a <see cref="TimeSpan"/>: sf_core reads a timeout as a whole number of
+    /// seconds today, where zero means no limit, so <see cref="Timeout.InfiniteTimeSpan"/> is written as <c>0</c> and a
+    /// finite timeout is rounded up to whole seconds.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">Thrown when <typeparamref name="T"/> is not one of the supported types.</exception>
+    internal string FormatForCore<T>(T value) =>
+        value switch
+        {
+            TimeSpan timeout when timeout == Timeout.InfiniteTimeSpan => "0",
+            TimeSpan timeout => ((long)Math.Ceiling(timeout.TotalSeconds)).ToString(CultureInfo.InvariantCulture),
+            _ => Format(value),
+        };
+
     private static bool TryParse(string raw, out string value)
     {
         value = raw;
@@ -130,11 +145,19 @@ internal sealed class DsnParser
         return parsed.HasValue;
     }
 
-    /// <remarks>A finite timeout is written in whole milliseconds, and <see cref="Timeout.InfiniteTimeSpan"/> as <c>-1</c>.</remarks>
-    private static string Format(TimeSpan value) =>
-        value == Timeout.InfiniteTimeSpan
-            ? "-1"
+    /// <remarks>
+    /// A finite timeout is written in whole seconds when it is one, otherwise in whole milliseconds, and
+    /// <see cref="Timeout.InfiniteTimeSpan"/> as <c>-1</c>.
+    /// </remarks>
+    private static string Format(TimeSpan value)
+    {
+        if (value == Timeout.InfiniteTimeSpan)
+            return "-1";
+
+        return value.Ticks % TimeSpan.TicksPerSecond == 0
+            ? ((long)value.TotalSeconds).ToString(CultureInfo.InvariantCulture)
             : ((long)value.TotalMilliseconds).ToString(CultureInfo.InvariantCulture) + "ms";
+    }
 
     private static bool Box<T, TParsed>(bool parsed, TParsed result, [MaybeNullWhen(false)] out T value)
     {

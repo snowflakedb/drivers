@@ -433,6 +433,20 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Validators: [],
         Default: true);
 
+    /// <summary>The bound on logging in, sent to sf_core as <c>login_timeout</c>.</summary>
+    /// <remarks>
+    /// The value read is the smallest that CONNECTION_TIMEOUT, RETRY_TIMEOUT and this parameter give when set; see
+    /// <see cref="MinOfLoginTimeouts"/>. When none is set it is 300 seconds, the old driver's connection timeout, not
+    /// sf_core's default.
+    /// </remarks>
+    internal static readonly DsnParam<TimeSpan> LoginTimeout = new(
+        Name: "LOGIN_TIMEOUT",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [InfiniteUnlessPositive.Instance, MinOfLoginTimeouts.Instance],
+        Validators: [],
+        Default: TimeSpan.FromSeconds(300));
+
     /// <summary>How long opening a session may take.</summary>
     /// <remarks>
     /// The value read is at most <see cref="RetryTimeout"/>. sf_core has no parameter of this name today, so forwarding
@@ -459,7 +473,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Name: "RETRY_TIMEOUT",
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
-        ReadHandlers: [new AtLeast(TimeSpan.FromSeconds(300)), InfiniteUnlessPositive.Instance],
+        ReadHandlers: [new WarnDeprecated<TimeSpan>(LoginTimeout.Name), new AtLeast(TimeSpan.FromSeconds(300)), InfiniteUnlessPositive.Instance],
         Validators: [],
         Default: TimeSpan.FromSeconds(300));
 
@@ -515,6 +529,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         WaitingForIdleSessionTimeout,
         ExpirationTimeout,
         PoolingEnabled,
+        LoginTimeout,
         ConnectionTimeout,
         RetryTimeout,
     ]);

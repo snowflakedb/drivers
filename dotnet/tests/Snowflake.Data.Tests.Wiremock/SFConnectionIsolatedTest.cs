@@ -38,7 +38,7 @@ public sealed class SFConnectionIsolatedTest : E2ETestBase
             ct, "auth/login_delayed.json", "auth/login_success_any.json").ConfigureAwait(false);
         var connectionTimeout = 5;
         var retryTimeout = 1;
-        string[] timeoutSettings = [$"{LoginTimeoutKey()}={connectionTimeout}", $"retry_timeout={retryTimeout}", MaxHttpRetriesSetting(0), "poolingEnabled=false"];
+        string[] timeoutSettings = [$"connection_timeout={connectionTimeout}", $"retry_timeout={retryTimeout}", MaxHttpRetriesSetting(0), "poolingEnabled=false"];
         using var conn = Fixture.Factory.Create(
             Output,
             E2EWiremock.BuildHttpConnectionString(wiremock, [$"user={DelayedLoginUser}", .. timeoutSettings]));
@@ -58,11 +58,6 @@ public sealed class SFConnectionIsolatedTest : E2ETestBase
         openedConn.Open();
         Assert.Equal(retryTimeout, openedConn.ConnectionTimeout);
     }
-
-    private static string LoginTimeoutKey() =>
-        BehaviorDifference.OldDriverOnly("BD#connection-timeout-key-not-recognized")
-            ? "connection_timeout"
-            : "login_timeout";
 
     private static string MaxHttpRetriesSetting(int retries) =>
         BehaviorDifference.OldDriverOnly("BD#max-http-retries-key-not-recognized")
