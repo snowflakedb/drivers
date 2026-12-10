@@ -22,6 +22,12 @@ internal static class TelemetryActivities
     internal const string DataReaderFetchBatch = "DataReaderFetchBatch";
     internal const string DataReaderFetchBatchAsync = "DataReaderFetchBatchAsync";
     internal const string DataReaderClose = "DataReaderClose";
+    internal const string TransactionBegin = "TransactionBegin";
+    internal const string TransactionBeginAsync = "TransactionBeginAsync";
+    internal const string TransactionCommit = "TransactionCommit";
+    internal const string TransactionCommitAsync = "TransactionCommitAsync";
+    internal const string TransactionRollback = "TransactionRollback";
+    internal const string TransactionRollbackAsync = "TransactionRollbackAsync";
 }
 
 // TODO SNOW-4382577

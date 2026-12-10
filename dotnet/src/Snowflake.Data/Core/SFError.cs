@@ -48,6 +48,7 @@ public enum SFError
     [SFError(ErrorCode = 270074, Message = "Another call is already fetching rows from this data reader. Wait for it to complete before reading from the reader again.")] DATA_READER_FETCH_IN_PROGRESS,
     [SFError(ErrorCode = 270075, Message = "Failed to fetch the query result (status {1}): {0}")] QUERY_RESULT_FETCH_FAILED,
     [SFError(ErrorCode = 270076, Message = "The connection is already open. Close it before opening it again.")] CONNECTION_ALREADY_OPEN,
+    [SFError(ErrorCode = 270077, Message = "A transaction is already active on this connection. Commit or roll it back before beginning another.")] TRANSACTION_ALREADY_ACTIVE,
     [SFError(ErrorCode = 390111, Message = "Session no longer exists.")] SESSION_GONE,
     [SFError(ErrorCode = 390120)] EXT_AUTHN_DENIED,
     [SFError(ErrorCode = 390123)] EXT_AUTHN_LOCKED,

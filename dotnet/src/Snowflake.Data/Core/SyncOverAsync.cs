@@ -20,4 +20,23 @@ internal static class SyncOverAsync
     internal static T Wait<T>(Task<T> task) =>
         // Sync-over-async: ADO.NET sync contract requires this
         task.GetAwaiter().GetResult();
+
+    /// <summary>Blocks until <paramref name="task"/> completes; a failure is rethrown as the original exception.</summary>
+    internal static void Wait(Task task) =>
+        // Sync-over-async: ADO.NET sync contract requires this
+        task.GetAwaiter().GetResult();
+
+    /// <summary>Blocks until the operation completes. The operation receives a token that is never canceled.</summary>
+    internal static void Wait(Func<CancellationToken, Task> operation)
+    {
+        using var never = new CancellationTokenSource();
+        Wait(operation(never.Token));
+    }
+
+    /// <summary>Blocks until the operation completes and returns its result. The operation receives a token that is never canceled.</summary>
+    internal static T Wait<T>(Func<CancellationToken, Task<T>> operation)
+    {
+        using var never = new CancellationTokenSource();
+        return Wait(operation(never.Token));
+    }
 }

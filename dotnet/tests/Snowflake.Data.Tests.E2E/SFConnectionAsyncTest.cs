@@ -409,9 +409,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldRollbackUncommittedTransactionOnConnectionDisposeAsync()
     {
-        // TODO(SNOW-4382589): BeginTransaction throws NotImplementedException
-        Skip.FutureMilestone();
-
         var tableName = $"CONNECTION_ASYNC_TEST_{Guid.NewGuid():N}";
         try
         {
@@ -605,9 +602,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldTrackExplicitTransactionOperationsAsync()
     {
-        // TODO(SNOW-4382589): BeginTransaction throws NotImplementedException
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var conn = CreateDbConnection(BaseConnectionString());
         await conn.OpenAsync(ct).ConfigureAwait(false);

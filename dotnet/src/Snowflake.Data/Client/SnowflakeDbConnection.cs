@@ -16,7 +16,7 @@ using Snowflake.Data.Proto;
 
 namespace Snowflake.Data.Client;
 
-public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConnectionHandleWrapper
+public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConnectionHandleWrapper
 {
     private readonly IDatabaseDriverService _driver;
     private readonly ILogger<SnowflakeDbConnection> _logger;
@@ -25,6 +25,9 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
     private ConnectionState _state = ConnectionState.Closed;
     private DatabaseHandle? _dbHandle;
     private ConnectionHandle? _connHandle;
+    private readonly TransactionFactory _transactionFactory;
+    private readonly LockObject _transactionLock = new();
+    private SnowflakeDbTransaction? _activeTransaction;
 
     public SnowflakeDbConnection()
         : this(SfCoreTransport.Instance)
@@ -38,19 +41,23 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
     }
 
     internal SnowflakeDbConnection(ICoreTransport transport)
-        : this(transport, LoggerProvider.GetLogger<SnowflakeDbConnection>())
+        : this(transport, LoggerProvider.GetLogger<SnowflakeDbConnection>(), null)
     {
     }
 
-    internal SnowflakeDbConnection(ICoreTransport transport, ILogger<SnowflakeDbConnection> logger) : this(new DatabaseDriverServiceClient(transport), DsnHandler.Instance, logger)
+    internal SnowflakeDbConnection(
+        ICoreTransport transport,
+        ILogger<SnowflakeDbConnection> logger,
+        TransactionFactory? transactionFactory) : this(new DatabaseDriverServiceClient(transport), DsnHandler.Instance, logger, transactionFactory)
     {
     }
 
-    internal SnowflakeDbConnection(IDatabaseDriverService driver, IDsnHandler dsnHandler, ILogger<SnowflakeDbConnection> logger)
+    internal SnowflakeDbConnection(IDatabaseDriverService driver, IDsnHandler dsnHandler, ILogger<SnowflakeDbConnection> logger, TransactionFactory? transactionFactory)
     {
         _driver = driver;
         _dsnHandler = dsnHandler;
         _logger = logger;
+        _transactionFactory = transactionFactory ?? ((connection, isolationLevel) => new SnowflakeTransaction(connection, () => new SnowflakeStatement(connection), _driver, LoggerProvider.GetLogger<SnowflakeTransaction>(), isolationLevel));
     }
 
     internal SnowflakeDbConnection(ICoreTransport transport, string connectionString)
@@ -59,13 +66,7 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
         _connectionString = connectionString;
     }
 
-    private SnowflakeDbConnection(IDatabaseDriverService driver)
-        : this(
-            driver,
-            DsnHandler.Instance,
-            LoggerProvider.GetLogger<SnowflakeDbConnection>())
-    {
-    }
+    internal delegate ISnowflakeTransaction TransactionFactory(SnowflakeDbConnection connection, IsolationLevel isolationLevel);
 
     [AllowNull]
     public override string ConnectionString
@@ -157,20 +158,8 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
             return;
         }
 
-        if (_connHandle is not null)
-        {
-            _driver.ConnectionClose(new ConnectionCloseRequest { ConnHandle = _connHandle });
-            _driver.ConnectionRelease(new ConnectionReleaseRequest { ConnHandle = _connHandle });
-            _connHandle = null;
-        }
-
-        if (_dbHandle is not null)
-        {
-            _driver.DatabaseRelease(new DatabaseReleaseRequest { DbHandle = _dbHandle });
-            _dbHandle = null;
-        }
-
-        _state = ConnectionState.Closed;
+        TakeActiveTransaction()?.EndOnConnectionClose();
+        ReleaseHandles();
     }
 
     public bool IsOpen() => _state == ConnectionState.Open;
@@ -186,31 +175,77 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
         }
     }
 
-    public Task CloseAsync(CancellationToken cancellationToken)
+    public async Task CloseAsync(CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled(cancellationToken);
+            await Task.FromCanceled(cancellationToken).ConfigureAwait(false);
 
-        try
-        {
-            Close();
-            return Task.CompletedTask;
-        }
-        catch (Exception e)
-        {
-            return Task.FromException(e);
-        }
+        if (_state == ConnectionState.Closed)
+            return;
+
+        var transaction = TakeActiveTransaction();
+        if (transaction is not null)
+            await transaction.EndOnConnectionCloseAsync(cancellationToken).ConfigureAwait(false);
+
+        ReleaseHandles();
     }
 
     public bool IsStillRunning(QueryStatus status) => status.IsStillRunning();
 
     public bool IsAnError(QueryStatus status) => status.IsAnError();
 
-    protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) =>
-        throw new NotImplementedException();
+    internal bool HasActiveExplicitTransaction()
+    {
+        lock (_transactionLock)
+            return _activeTransaction?.IsOpen == true;
+    }
+
+    protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => SyncOverAsync.Wait(token => BeginDbTransactionAsync(isolationLevel, false, token).AsTask());
+
+#if NETFRAMEWORK
+    protected ValueTask<DbTransaction> BeginDbTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken) =>
+        BeginDbTransactionAsync(isolationLevel, true, cancellationToken);
+#else
+    protected override ValueTask<DbTransaction> BeginDbTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken) =>
+        BeginDbTransactionAsync(isolationLevel, true, cancellationToken);
+#endif
 
     protected override DbCommand CreateDbCommand() =>
         new SnowflakeDbCommand { Connection = this };
+
+    private async ValueTask<DbTransaction> BeginDbTransactionAsync(IsolationLevel isolationLevel, bool isAsync, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        SnowflakeDbTransaction transaction;
+        lock (_transactionLock)
+        {
+            if (_activeTransaction?.IsOpen == true)
+                throw PublicExceptionFactory.Create(SFError.TRANSACTION_ALREADY_ACTIVE);
+
+            transaction = new SnowflakeDbTransaction(this, _transactionFactory(this, isolationLevel));
+            _activeTransaction = transaction;
+        }
+
+        try
+        {
+            if (isAsync)
+                await transaction.BeginAsync(cancellationToken).ConfigureAwait(false);
+            else
+                transaction.Begin();
+        }
+        catch
+        {
+            lock (_transactionLock)
+            {
+                if (ReferenceEquals(_activeTransaction, transaction))
+                    _activeTransaction = null;
+            }
+
+            throw;
+        }
+
+        return transaction;
+    }
 
     private static bool IsCancellation(Exception exception, CancellationToken cancellationToken) => exception switch
     {
@@ -255,6 +290,12 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
 
     private void ReleaseHandlesOfFailedOpen()
     {
+        lock (_transactionLock)
+        {
+            _activeTransaction?.Abandon();
+            _activeTransaction = null;
+        }
+
         if (_connHandle is not null)
         {
             TryRelease(() => _driver.ConnectionRelease(new ConnectionReleaseRequest { ConnHandle = _connHandle }), "connection");
@@ -278,7 +319,7 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ToCarrier(ex), "Failed to release the {HandleKind} handle of a connection that did not open", handleKind);
+            _logger.LogWarning(SnowflakeException.ToCarrier(ex), "Failed to release the {HandleKind} handle of a connection that did not open", handleKind);
         }
     }
 
@@ -362,6 +403,35 @@ public sealed class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection
 
     private static string SecretSetterNotSupported([CallerMemberName] string? propertyName = null) =>
         $"Setting {propertyName} is not supported yet; supply it in the connection string.";
+
+
+    private SnowflakeDbTransaction? TakeActiveTransaction()
+    {
+        lock (_transactionLock)
+        {
+            var transaction = _activeTransaction;
+            _activeTransaction = null;
+            return transaction;
+        }
+    }
+
+    private void ReleaseHandles()
+    {
+        if (_connHandle is not null)
+        {
+            _driver.ConnectionClose(new ConnectionCloseRequest { ConnHandle = _connHandle });
+            _driver.ConnectionRelease(new ConnectionReleaseRequest { ConnHandle = _connHandle });
+            _connHandle = null;
+        }
+
+        if (_dbHandle is not null)
+        {
+            _driver.DatabaseRelease(new DatabaseReleaseRequest { DbHandle = _dbHandle });
+            _dbHandle = null;
+        }
+
+        _state = ConnectionState.Closed;
+    }
 
     private sealed record ResolvedOptions(MapField<string, ConfigSetting> Options, bool NoConnectionDetails);
 }

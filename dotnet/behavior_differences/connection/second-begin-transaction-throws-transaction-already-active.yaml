@@ -1,0 +1,19 @@
+name: "BeginTransaction while a transaction is active throws TRANSACTION_ALREADY_ACTIVE"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  sf_core keeps no transaction state, so the wrapper tracks the explicit transaction of a
+  connection and rejects a second one instead of sending another BEGIN whose outcome the
+  server decides.
+old_driver_behavior: |
+  `BeginTransaction` on a connection that already has an active transaction sends another
+  BEGIN and returns a second transaction object.
+new_driver_behavior: |
+  `BeginTransaction` and `BeginTransactionAsync` on a connection whose transaction has not
+  been committed, rolled back or disposed throw `SnowflakeDbException` with error code 270077
+  (`TRANSACTION_ALREADY_ACTIVE`) and send nothing. The transaction counts as active until
+  `Commit`, `Rollback` or `Dispose` runs, also when the server has already ended it, for
+  example after a DDL statement commits it implicitly.

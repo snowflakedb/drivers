@@ -87,6 +87,18 @@ internal abstract class SnowflakeException : Exception, ISnowflakeException
     internal static SnowflakeException FromCore(TransportException exception) =>
         new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, exception, exception.Message);
 
+    /// <summary>
+    /// Maps any failure onto a carrier; a failure that is not a driver error is kept as the cause of an <see cref="SFError.INTERNAL_ERROR"/>
+    /// whose message is <paramref name="internalMessage"/>, or the failure's own message when that is <see langword="null"/>.
+    /// </summary>
+    internal static SnowflakeException ToCarrier(Exception exception, string? internalMessage = null) => exception switch
+    {
+        SnowflakeException carrier => carrier,
+        ServiceException service => FromCore(service),
+        TransportException transport => FromCore(transport),
+        _ => new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, exception, internalMessage ?? exception.Message),
+    };
+
     private static SnowflakeException Build(DriverException error, string message, string? queryId, ErrorTraits traits) =>
         error.HasVendorCode
             ? new SnowflakeServerException(error.HasSqlState ? error.SqlState : null, error.VendorCode, message, queryId, traits)

@@ -69,6 +69,12 @@ public static class FrameworkShims
         return Task.CompletedTask;
     }
 
+    public static Task DisposeAsync(this DbTransaction transaction)
+    {
+        transaction.Dispose();
+        return Task.CompletedTask;
+    }
+
     public static Task CommitAsync(this DbTransaction transaction, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

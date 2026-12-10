@@ -22,9 +22,6 @@ public sealed class SFConnectionTest : LiveE2ETestBase
     [SnowflakeFact]
     public void ShouldTrackExplicitTransactionOperations()
     {
-        // TODO(SNOW-4382589): explicit transactions
-        Skip.FutureMilestone();
-
         using var conn = CreateDriverConnection();
         conn.Open();
         Assert.False(HasActiveExplicitTransaction(conn));

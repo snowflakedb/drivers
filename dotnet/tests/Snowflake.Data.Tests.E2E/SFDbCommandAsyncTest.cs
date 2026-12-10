@@ -600,10 +600,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldCommitAndRollbackTransactionsAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        // TODO(SNOW-4382589): transactions
-        Skip.FutureMilestone();
-
         var tableName = $"SFDBCOMMANDASYNCTEST_{Guid.NewGuid():N}";
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);

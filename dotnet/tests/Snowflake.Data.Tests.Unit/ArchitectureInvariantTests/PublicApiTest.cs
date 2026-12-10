@@ -213,6 +213,7 @@ public sealed class PublicApiTest
         $"P:get_{nameof(DbTransaction.IsolationLevel)}()",
         $"M:{nameof(DbTransaction.Commit)}()",
         $"M:{nameof(DbTransaction.Rollback)}()",
+        .. TransactionAsyncPublicApi.Members,
     ];
 
     private static readonly HashSet<string> SnowflakeActivityStarterPublicApi =

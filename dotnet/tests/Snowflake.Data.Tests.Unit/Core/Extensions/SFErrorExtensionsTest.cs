@@ -25,6 +25,7 @@ public sealed class SFErrorExtensionsTest
     [InlineData(SFError.DATA_READER_NO_CURRENT_ROW, 270073)]
     [InlineData(SFError.DATA_READER_FETCH_IN_PROGRESS, 270074)]
     [InlineData(SFError.QUERY_RESULT_FETCH_FAILED, 270075)]
+    [InlineData(SFError.TRANSACTION_ALREADY_ACTIVE, 270077)]
     [InlineData(SFError.SESSION_GONE, 390111)]
     [InlineData(SFError.EXT_OAUTH_ACCESS_TOKEN_EXPIRED, 390318)]
     [InlineData(SFError.EXT_OAUTH_ACCESS_TOKEN_INVALID, 390303)]
