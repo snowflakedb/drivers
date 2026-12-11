@@ -1389,13 +1389,9 @@ mod tests {
         let json_body = br#"["1"],["2"]"#;
         let mut cut_gzip = gzip_compress(json_body);
         cut_gzip.truncate(cut_gzip.len() - 9);
-        let json =
-            |body: Vec<u8>| ResponseTemplate::new(200).set_body_raw(body, "application/json");
-        for bad_response in [
-            json(br#"["1"],["2"#.to_vec()),
-            json(cut_gzip.clone()),
-            json(cut_gzip).insert_header("Content-Encoding", "gzip"),
-        ] {
+        for bad_body in [br#"["1"],["2"#.to_vec(), cut_gzip] {
+            let bad_response =
+                ResponseTemplate::new(200).set_body_raw(bad_body, "application/json");
             json_chunk_is_downloaded_again_after(bad_response, json_body).await;
         }
     }

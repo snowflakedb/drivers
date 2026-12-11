@@ -104,17 +104,18 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
     }
 }
 
-/// Whether a download failed on a body that arrived and would not inflate,
-/// either raw gzip or a `Content-Encoding` the HTTP client decodes.
+/// Whether a download failed on a raw gzip body that arrived whole and would
+/// not inflate. A `Content-Encoding` the HTTP client decodes fails as a body
+/// read instead, which the downloader's retry policy owns.
 fn is_corrupt_body(error: &ArrowError) -> bool {
-    let ArrowError::ExternalError(source) = error else {
-        return false;
-    };
-    match source.downcast_ref::<ChunkError>() {
-        Some(ChunkError::ChunkDecompression { .. }) => true,
-        Some(ChunkError::Communication { source, .. }) => source.is_decode(),
-        _ => false,
-    }
+    matches!(
+        error,
+        ArrowError::ExternalError(source)
+            if matches!(
+                source.downcast_ref::<ChunkError>(),
+                Some(ChunkError::ChunkDecompression { .. })
+            )
+    )
 }
 
 /// Channel message carrying all record batches from a single chunk.
