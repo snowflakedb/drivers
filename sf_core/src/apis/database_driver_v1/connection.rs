@@ -1,15 +1,15 @@
-use snafu::{OptionExt, ResultExt};
+use snafu::{IntoError, OptionExt, ResultExt};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
 
 use super::async_query_registry::AsyncQueryRegistry;
 use super::error::*;
-use super::global_state::DatabaseDriverV1;
+use super::global_state::{DatabaseDriverV1, login_token_cache};
 use super::heartbeat::{HeartbeatHandle, compute_heartbeat_interval, spawn_heartbeat_task};
 use super::query_submit::{
-    AbortReport, query_context, run_reporting_abort, submit_query, update_caches,
+    AbortReport, SubmitDeadline, query_context, run_reporting_abort, submit_query, update_caches,
 };
 use super::spcs_token::read_spcs_token;
 use super::validation::{
@@ -46,10 +46,11 @@ use crate::rest::snowflake::{
 use crate::sensitive::SensitiveString;
 use crate::stage_binding::{AtomicStageState, StageState};
 use crate::tls::config::ProxyConfig;
+use crate::tls::tcp_stats;
 use crate::xp_backend::{SnowflakeBackend, XpSlot};
 use std::time::Duration;
 use std::{collections::HashMap, sync::Arc};
-use tokio::sync::{Mutex, Notify, OwnedMutexGuard, RwLock as AsyncRwLock};
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard, RwLock as AsyncRwLock, RwLockWriteGuard};
 use tracing::Instrument;
 
 /// Server session-parameter key for the JDBC PUT/GET disable switch. Read by
@@ -272,7 +273,8 @@ impl DatabaseDriverV1 {
         }
     }
 
-    /// Execute `USE SCHEMA "<name>"` or `USE SCHEMA "<db>"."<name>"` when a session database is set.
+    /// Execute `USE SCHEMA "<name>"` or `USE SCHEMA "<db>"."<name>"`, where `<db>` is `database`
+    /// when given and non-empty, otherwise the session database when one is set.
     /// Schema and database names are escaped (internal `"` doubled).
     /// Cancelling aborts the submitted statement and leaves the session cache
     /// unchanged. The server may already have applied the change.
@@ -281,6 +283,7 @@ impl DatabaseDriverV1 {
         &self,
         operation_ctx: Option<&OperationCtx>,
         conn_handle: Handle,
+        database: Option<&str>,
         schema: &str,
     ) -> Result<(), ApiError> {
         let report = AbortReport::default();
@@ -288,7 +291,7 @@ impl DatabaseDriverV1 {
             operation_ctx,
             "connection_use_schema",
             &report,
-            Box::pin(self.use_schema(operation_ctx, &report, conn_handle, schema)),
+            Box::pin(self.use_schema(operation_ctx, &report, conn_handle, database, schema)),
         )
         .await
     }
@@ -298,6 +301,7 @@ impl DatabaseDriverV1 {
         operation_ctx: Option<&OperationCtx>,
         report: &AbortReport,
         conn_handle: Handle,
+        database: Option<&str>,
         schema: &str,
     ) -> Result<(), ApiError> {
         let schema = schema.trim();
@@ -320,7 +324,10 @@ impl DatabaseDriverV1 {
                         }
                         .fail();
                     }
-                    let database = resolve_session_database(&conn)?;
+                    let database = match explicit_database(database) {
+                        Some(db) => Some(db.to_string()),
+                        None => resolve_session_database(&conn)?,
+                    };
                     build_use_schema_sql(database.as_deref(), schema)
                 };
                 self.execute_session_sql(
@@ -361,7 +368,7 @@ impl DatabaseDriverV1 {
             QueryInput::new(sql),
             QueryExecutionMode::Blocking,
             uuid::Uuid::new_v4(),
-            query_timeout,
+            SubmitDeadline::Request(query_timeout),
         )
         .await?;
 
@@ -495,6 +502,10 @@ impl DatabaseDriverV1 {
                     chunk_read_timeout = ?timeout_config.chunk_read_timeout,
                     "resolved result chunk download idle timeout"
                 );
+                tracing::debug!(
+                    query_read_timeout = ?RetryPolicy::query_read_timeout(&resolved_snapshot),
+                    "resolved query response inactivity timeout"
+                );
 
                 let login_parameters = LoginParameters::from_connection_config(
                     &config,
@@ -526,17 +537,60 @@ impl DatabaseDriverV1 {
                 };
 
                 let connection_crl = self.crl_manager.connection_crl();
-                let (http_client, diag_rustls) =
-                    crate::tls::client::build_tls_client_and_rustls_config(
-                        &config.tls,
-                        Some(&config.proxy),
-                        connection_crl.clone(),
-                        self.root_store_provider.clone(),
-                        timeout_config.connect_timeout,
-                        effective_diag.is_some(),
+                let tcp_watch =
+                    tcp_stats::watch(config.tls.prefer_post_quantum, &connection_crl).await;
+                let spec = crate::tls::client_spec::ClientSpec::resolve(
+                    &config.tls,
+                    Some(&config.proxy),
+                    timeout_config.connect_timeout,
+                )
+                .context(TlsClientCreationSnafu)?;
+                let post_quantum_retry =
+                    tcp_watch.as_ref().map(tcp_stats::Watch::post_quantum_retry);
+                let (http_client, diag_rustls, rest_crl) = if effective_diag.is_some() {
+                    let (mut builder, diag_rustls) = crate::tls::client::build_rest_client_builder(
+                        &spec,
+                        &connection_crl,
+                        &self.root_store_provider,
+                        true,
+                        post_quantum_retry,
                     )
                     .await
                     .context(TlsClientCreationSnafu)?;
+                    if let Some(watch) = &tcp_watch {
+                        builder = builder.dns_resolver(watch.resolver());
+                    }
+                    let client = builder
+                        .build()
+                        .context(crate::tls::error::ClientBuildSnafu)
+                        .context(TlsClientCreationSnafu)?;
+                    (client, diag_rustls, connection_crl.clone())
+                } else {
+                    let (crl, roots, resolver) = (
+                        &connection_crl,
+                        &self.root_store_provider,
+                        tcp_watch.as_ref().map(tcp_stats::Watch::resolver),
+                    );
+                    let (client, rest_crl) = self
+                        .rest_client_slot
+                        .get_or_init(spec, crl, |spec| async move {
+                            let (mut builder, _) = crate::tls::client::build_rest_client_builder(
+                                &spec,
+                                crl,
+                                roots,
+                                false,
+                                post_quantum_retry,
+                            )
+                            .await?;
+                            if let Some(resolver) = resolver {
+                                builder = builder.dns_resolver(resolver);
+                            }
+                            builder.build().context(crate::tls::error::ClientBuildSnafu)
+                        })
+                        .await
+                        .context(TlsClientCreationSnafu)?;
+                    (client, None, rest_crl)
+                };
 
                 let mut diag_runner = match (effective_diag, diag_rustls) {
                     (Some(diag_cfg), Some(diag_rustls)) => {
@@ -590,7 +644,11 @@ impl DatabaseDriverV1 {
                 );
 
                 let token_cache = if token_caching_requested || oauth_caching_requested {
-                    Some(self.token_cache().context(TokenCacheInitializationSnafu)?)
+                    login_token_cache(
+                        self.token_cache(),
+                        self.wrapper_presets.log_in_without_unavailable_token_cache,
+                    )
+                    .context(TokenCacheInitializationSnafu)?
                 } else {
                     None
                 };
@@ -601,6 +659,9 @@ impl DatabaseDriverV1 {
                     conn.xp_backend_arc().context(LoginSnafu)?
                 };
 
+                let login_deadline = timeout_config
+                    .login_timeout
+                    .map(|budget| tokio::time::Instant::now() + budget);
                 let login_fut = async {
                     let aws_sdk_http = crate::rest::snowflake::aws_wif_sdk_http_client(
                         &login_parameters,
@@ -619,15 +680,15 @@ impl DatabaseDriverV1 {
                         Some(&self.prompt_locks),
                         &retry_policy,
                         xp_backend.as_deref(),
-                        timeout_config
-                            .login_timeout
-                            .map(|budget| std::time::Instant::now() + budget),
+                        login_deadline.map(tokio::time::Instant::into_std),
                     )
                     .await
                 };
 
-                let login_result = if let Some(budget) = timeout_config.login_timeout {
-                    match tokio::time::timeout(budget, login_fut).await {
+                let login_result = if let (Some(budget), Some(deadline)) =
+                    (timeout_config.login_timeout, login_deadline)
+                {
+                    match tokio::time::timeout_at(deadline, login_fut).await {
                         Ok(inner) => inner,
                         Err(_) => Err(crate::rest::snowflake::OperationTimeoutSnafu {
                             operation: "login".to_string(),
@@ -639,6 +700,9 @@ impl DatabaseDriverV1 {
                 } else {
                     login_fut.await
                 };
+                if let Some(watch) = tcp_watch {
+                    watch.finish().await;
+                }
 
                 // ---- Diagnostics: post-connect ----------------------------------
                 if let Some(mut runner) = diag_runner.take() {
@@ -757,7 +821,7 @@ impl DatabaseDriverV1 {
                             tracing::warn!(
                                 "Skipping telemetry: http_client not set after connection init"
                             );
-                            connection_crl.discard_crl_stats();
+                            connection_crl.discard_stats();
                             drop(conn);
                             return Ok(());
                         };
@@ -786,7 +850,8 @@ impl DatabaseDriverV1 {
                         }
 
                         if let Some(telemetry) = self.session_telemetry() {
-                            connection_crl.flush_crl_stats(telemetry, telemetry_id);
+                            connection_crl.flush_stats(telemetry, telemetry_id);
+                            rest_crl.flush_stats(telemetry, telemetry_id);
                         }
 
                         let env_info = conn
@@ -808,7 +873,7 @@ impl DatabaseDriverV1 {
                         let _guard = init_span.enter();
                         crate::telemetry::record_session_init(&env_info);
                     } else {
-                        connection_crl.discard_crl_stats();
+                        connection_crl.discard_stats();
                     }
 
                     if keep_alive {
@@ -927,8 +992,14 @@ impl DatabaseDriverV1 {
                     }
                     .fail();
                 }
+                let registry = crate::config::param_registry::registry();
                 for key in resolved.keys() {
-                    let def = crate::config::param_registry::registry().resolve(key.as_str());
+                    let def = registry.resolve(key).or_else(|| {
+                        registry
+                            .all_params()
+                            .iter()
+                            .find(|def| def.canonical_name == key.as_str())
+                    });
                     validate_connection_seed_write(post, def)?;
                 }
                 for (key, value) in resolved {
@@ -1305,6 +1376,7 @@ pub struct SessionRenewal {
     pub(crate) session_terminated: AtomicBool,
     /// `0` when no refusal is recorded.
     terminal_renewal_code: AtomicI32,
+    completed_renewals: AtomicU64,
 }
 
 impl SessionRenewal {
@@ -1726,9 +1798,9 @@ impl Connection {
     /// Wall-clock budget for one REST operation on this connection, or `None` when
     /// `request_timeout` is unset or configured as `0`.
     ///
-    /// This is [`RetryPolicy::http`]'s `max_elapsed`. A path that retries under a
-    /// policy carrying no `max_elapsed` of its own — [`RetryPolicy::query`] — has
-    /// to apply the budget as an outer deadline to be bounded at all.
+    /// Query submissions use a retry-start window and retain their full attempt
+    /// timeout. Callers with a hard request budget enforce it around the whole
+    /// operation and abort an accepted query when that budget expires.
     pub(crate) fn request_timeout_budget(&self) -> Option<Duration> {
         read_optional_duration_secs(&self.effective_settings(), param_names::REQUEST_TIMEOUT)
     }
@@ -2010,6 +2082,16 @@ pub struct RefreshContext {
     dpop_key: Option<DPoPSessionKey>,
 }
 
+fn renewal_failure(err: RestError) -> ApiError {
+    match err {
+        RestError::MasterTokenTerminal { code, .. } => MasterTokenTerminalSnafu {
+            master_token_gs_code: Some(code),
+        }
+        .build(),
+        other => SessionRefreshSnafu.into_error(other),
+    }
+}
+
 impl RefreshContext {
     /// Create a `RefreshContext` for a query operation.
     ///
@@ -2093,12 +2175,15 @@ impl RefreshContext {
     async fn renew_session_tokens(
         &self,
         tokens: &SessionTokens,
-    ) -> Result<SessionTokens, RestError> {
+    ) -> Result<snowflake::RenewedSession, RestError> {
         if self.xp_backend.is_some() {
             tracing::info!("Skipping session refresh HTTP; host owns the session");
-            return Ok(tokens.clone());
+            return Ok(snowflake::RenewedSession {
+                tokens: tokens.clone(),
+                session_validity: None,
+            });
         }
-        snowflake::refresh_session(
+        snowflake::renew_session(
             &self.http_client,
             &self.server_url,
             &self.client_info,
@@ -2106,6 +2191,79 @@ impl RefreshContext {
             self.dpop_key.as_ref(),
         )
         .await
+    }
+
+    /// Renews the session held under `tokens_guard` and stores the renewed
+    /// tokens there. A failure that ends renewal for good is recorded on the
+    /// connection, so later renewals are refused.
+    async fn renew_locked(
+        &self,
+        tokens_guard: &mut RwLockWriteGuard<'_, Option<SessionTokens>>,
+    ) -> Result<snowflake::RenewedSession, ApiError> {
+        let tokens = tokens_guard
+            .as_ref()
+            .cloned()
+            .context(ConnectionNotInitializedSnafu)?;
+
+        self.refused_renewal()?;
+
+        let renewed = match self.renew_session_tokens(&tokens).await {
+            Ok(renewed) => renewed,
+            Err(err) => {
+                self.record_failed_renewal(&err);
+                return Err(renewal_failure(err));
+            }
+        };
+        **tokens_guard = Some(renewed.tokens.clone());
+        self.renewal
+            .completed_renewals
+            .fetch_add(1, Ordering::SeqCst);
+        Ok(renewed)
+    }
+
+    /// Fails without a server round-trip when the locally tracked master-token
+    /// deadline has passed, so there is no GS code to carry.
+    fn refuse_predicted_master_expiry(
+        &self,
+        tokens: Option<&SessionTokens>,
+    ) -> Result<(), ApiError> {
+        if tokens.is_some_and(SessionTokens::is_master_expired) {
+            tracing::error!("Master token expired, full re-authentication required");
+            self.renewal
+                .is_master_token_expired
+                .store(true, Ordering::SeqCst);
+            return MasterTokenTerminalSnafu {
+                master_token_gs_code: None,
+            }
+            .fail();
+        }
+        Ok(())
+    }
+
+    /// Renews the session whether or not the current session token has expired,
+    /// and stores the renewed tokens on the connection. When another renewal
+    /// completes while this call waits for the tokens lock, this returns those
+    /// tokens instead of renewing again, with no session validity.
+    pub(crate) async fn renew_session(&self) -> Result<snowflake::RenewedSession, ApiError> {
+        if self.skip_session_refresh {
+            return Err(RestError::MissingMasterToken {
+                operation: "session refresh",
+                location: snafu::Location::default(),
+            })
+            .context(SessionRefreshSnafu);
+        }
+        let renewals_before = self.renewal.completed_renewals.load(Ordering::SeqCst);
+        let mut tokens_guard = self.tokens_lock.write().await;
+        if self.renewal.completed_renewals.load(Ordering::SeqCst) != renewals_before
+            && let Some(current) = tokens_guard.as_ref()
+        {
+            tracing::debug!("Session already renewed by another request");
+            return Ok(snowflake::RenewedSession {
+                tokens: current.clone(),
+                session_validity: None,
+            });
+        }
+        self.renew_locked(&mut tokens_guard).await
     }
 
     pub(crate) fn host_backend_active(&self) -> bool {
@@ -2268,55 +2426,31 @@ impl RefreshContext {
                     // Acquire write lock - blocks other readers/writers during refresh
                     let mut tokens_guard = self.tokens_lock.write().await;
 
-                    let tokens = tokens_guard
-                        .as_ref()
-                        .cloned()
-                        .context(ConnectionNotInitializedSnafu)?;
-
                     // If another request already refreshed while we waited, use the new token.
-                    if tokens.session_token.reveal() != failed_token.reveal() {
+                    if let Some(current) = tokens_guard
+                        .as_ref()
+                        .filter(|t| t.session_token.reveal() != failed_token.reveal())
+                    {
                         tracing::debug!("Session already refreshed by another request");
+                        let token = current.session_token.clone();
                         self.state = RefreshState::CurrentToken {
-                            token: tokens.session_token.clone(),
+                            token: token.clone(),
                             can_refresh: false,
                         };
-                        return Ok(tokens.session_token.clone());
+                        return Ok(token);
                     }
 
-                    // Check if master token is expired. This is a client-side,
-                    // time-based prediction — no server round-trip happened, so
-                    // there is no real GS code to carry; never fabricate one.
-                    if tokens.is_master_expired() {
-                        tracing::error!("Master token expired, full re-authentication required");
-                        self.renewal
-                            .is_master_token_expired
-                            .store(true, Ordering::SeqCst);
-                        return MasterTokenTerminalSnafu {
-                            master_token_gs_code: None,
-                        }
-                        .fail();
-                    }
-
-                    self.refused_renewal()?;
-
-                    // Refresh session (still holding write lock to prevent concurrent refreshes)
-                    let new_tokens = match self.renew_session_tokens(&tokens).await {
-                        Ok(new_tokens) => new_tokens,
-                        Err(refresh_err) => {
-                            self.record_failed_renewal(&refresh_err);
-                            return Err(refresh_err).context(SessionRefreshSnafu);
-                        }
-                    };
-
-                    let new_session_token = new_tokens.session_token.clone();
+                    self.refuse_predicted_master_expiry(tokens_guard.as_ref())?;
+                    let new_session_token = self
+                        .renew_locked(&mut tokens_guard)
+                        .await?
+                        .tokens
+                        .session_token;
+                    drop(tokens_guard);
                     self.state = RefreshState::CurrentToken {
                         token: new_session_token.clone(),
                         can_refresh: false,
                     };
-
-                    // Update tokens
-                    *tokens_guard = Some(new_tokens);
-                    drop(tokens_guard);
 
                     tracing::info!("Session refreshed, retrying operation");
 
@@ -2463,54 +2597,34 @@ impl crate::refresh::Refresher<SensitiveString, ApiError> for RefreshContext {
             // Acquire the write lock — blocks other readers/writers during
             // refresh.
             let mut tokens_guard = self.tokens_lock.write().await;
-            let tokens = tokens_guard
-                .as_ref()
-                .cloned()
-                .context(ConnectionNotInitializedSnafu)?;
 
             // If another request already refreshed while we waited, the
             // current token is fresh — treat as a successful rotation
             // without hitting GS.
-            if tokens.session_token.reveal() != failed_token.reveal() {
+            if let Some(current) = tokens_guard
+                .as_ref()
+                .filter(|t| t.session_token.reveal() != failed_token.reveal())
+            {
                 tracing::debug!("Session already refreshed by another request");
                 self.state = RefreshState::CurrentToken {
-                    token: tokens.session_token.clone(),
+                    token: current.session_token.clone(),
                     can_refresh: false,
                 };
                 return Ok(true);
             }
 
-            if tokens.is_master_expired() {
-                // Client-side, time-based prediction — no server round-trip
-                // happened, so there is no real GS code to carry; never
-                // fabricate one (see the matching comment in refresh_token above).
-                tracing::error!("Master token expired, full re-authentication required");
-                self.renewal
-                    .is_master_token_expired
-                    .store(true, Ordering::SeqCst);
-                return MasterTokenTerminalSnafu {
-                    master_token_gs_code: None,
-                }
-                .fail();
-            }
-
-            self.refused_renewal()?;
-
+            self.refuse_predicted_master_expiry(tokens_guard.as_ref())?;
             tracing::info!("Session expired, attempting refresh");
-            let new_tokens = match self.renew_session_tokens(&tokens).await {
-                Ok(new_tokens) => new_tokens,
-                Err(refresh_err) => {
-                    self.record_failed_renewal(&refresh_err);
-                    return Err(refresh_err).context(SessionRefreshSnafu);
-                }
-            };
-
+            let new_session_token = self
+                .renew_locked(&mut tokens_guard)
+                .await?
+                .tokens
+                .session_token;
+            drop(tokens_guard);
             self.state = RefreshState::CurrentToken {
-                token: new_tokens.session_token.clone(),
+                token: new_session_token,
                 can_refresh: false,
             };
-            *tokens_guard = Some(new_tokens);
-            drop(tokens_guard);
 
             tracing::info!("Session refreshed, retrying operation");
             Ok(true)
@@ -2575,6 +2689,7 @@ pub struct ConnectionInfo {
     pub session_token_expires_at_ms: Option<i64>,
     /// The master token expiry in epoch milliseconds
     pub master_token_expires_at_ms: Option<i64>,
+    pub server_schema: Option<String>,
 }
 
 fn setting_as_display_string(setting: &Setting) -> Option<String> {
@@ -2638,6 +2753,10 @@ fn build_use_schema_sql(database: Option<&str>, schema: &str) -> String {
         }
         None => format!("USE SCHEMA \"{escaped_schema}\""),
     }
+}
+
+fn explicit_database(database: Option<&str>) -> Option<&str> {
+    database.map(str::trim).filter(|db| !db.is_empty())
 }
 
 fn resolve_session_database(conn: &Connection) -> Result<Option<String>, ApiError> {
@@ -2716,8 +2835,8 @@ impl DatabaseDriverV1 {
                     .database
                     .clone()
                     .or_else(|| get_session_or_setting(&conn, "DATABASE", param_names::DATABASE));
-                let schema = final_names
-                    .schema
+                let server_schema = final_names.schema.clone();
+                let schema = server_schema
                     .clone()
                     .or_else(|| get_session_or_setting(&conn, "SCHEMA", param_names::SCHEMA));
                 let warehouse = final_names
@@ -2764,6 +2883,7 @@ impl DatabaseDriverV1 {
                     no_proxy: proxy.no_proxy,
                     session_token_expires_at_ms,
                     master_token_expires_at_ms,
+                    server_schema,
                 })
             }
             None => InvalidArgumentSnafu {
@@ -2983,6 +3103,11 @@ impl DatabaseDriverV1 {
     /// this call is bounded only by the server. Cancelling drops the request;
     /// what the server does with an already-received one is its own business,
     /// which is why the caller chooses the path and the method.
+    ///
+    /// When the XP backend is active, nothing is sent over HTTP: the request is
+    /// served by [`crate::xp_backend::http_compat::send_http`], which handles only
+    /// the endpoints the host has an operation for, and the caller's headers are
+    /// not used.
     pub async fn connection_send_http_request(
         &self,
         operation_ctx: Option<&OperationCtx>,
@@ -3018,7 +3143,7 @@ impl DatabaseDriverV1 {
                 })?;
 
             // Extract needed fields under the lock, then release before network I/O
-            let (http_client, server_url, token, external_session_id, dpop_key) = {
+            let (http_client, server_url, token, external_session_id, dpop_key, xp_backend) = {
                 let conn = conn_ptr.lock().await;
 
                 let http_client = conn
@@ -3038,6 +3163,7 @@ impl DatabaseDriverV1 {
                 let token = tokens.session_token.reveal().to_string();
                 let external_session_id = conn.external_session_id.clone();
                 let dpop_key = conn.dpop_key.clone();
+                let xp_backend = conn.xp_backend_arc().context(QuerySnafu)?;
 
                 (
                     http_client,
@@ -3045,6 +3171,7 @@ impl DatabaseDriverV1 {
                     token,
                     external_session_id,
                     dpop_key,
+                    xp_backend,
                 )
             };
 
@@ -3067,6 +3194,26 @@ impl DatabaseDriverV1 {
             let full_url = joined.to_string();
 
             let method = method.to_uppercase();
+            if let Some(backend) = xp_backend {
+                let response_body = crate::xp_backend::http_compat::send_http(
+                    backend.as_ref(),
+                    &method,
+                    joined.path(),
+                    joined.query(),
+                    body.as_deref(),
+                )
+                .await
+                .map_err(RestError::from)
+                .context(QuerySnafu)?;
+                return Ok(HttpResponse {
+                    status_code: 200,
+                    headers: HashMap::from([(
+                        "content-type".to_owned(),
+                        "application/json".to_owned(),
+                    )]),
+                    body: response_body,
+                });
+            }
             let reqwest_method = match method.as_str() {
                 "GET" => reqwest::Method::GET,
                 "POST" => reqwest::Method::POST,
@@ -3255,9 +3402,16 @@ impl DatabaseDriverV1 {
 
     /// Execute a token request (ISSUE/RENEW) using the connection's master token.
     ///
+    /// ISSUE returns a new session token and leaves the connection's tokens as
+    /// they are. RENEW renews the connection's own session: the renewed tokens
+    /// replace the stored ones, so later requests and `connection_get_info`
+    /// use them.
+    ///
     /// Cancelling drops the request without invalidating anything: the master
-    /// token this authenticates with is unaffected, and a session token the
-    /// server may have minted for a dropped ISSUE is simply never used.
+    /// token this authenticates with is unaffected, a session token the server
+    /// may have minted for a dropped ISSUE is simply never used, and a dropped
+    /// RENEW leaves the stored tokens unchanged. If the server already processed
+    /// that RENEW, the next request sees `SessionExpired` and refreshes.
     pub async fn connection_token_request(
         &self,
         operation_ctx: Option<&OperationCtx>,
@@ -3280,6 +3434,17 @@ impl DatabaseDriverV1 {
                 .context(InvalidArgumentSnafu {
                     argument: "Connection handle not found".to_string(),
                 })?;
+
+            if request_type == "RENEW" {
+                let renewed = RefreshContext::from_arc(&conn_ptr)
+                    .await?
+                    .renew_session()
+                    .await?;
+                return Ok(snowflake::TokenRequestResult::new(
+                    renewed.tokens.session_token,
+                    renewed.session_validity,
+                ));
+            }
 
             // Extract needed fields under the lock, then release before network I/O
             let (http_client, server_url, client_info, tokens, xp_backend, dpop_key) = {
@@ -3325,12 +3490,11 @@ impl DatabaseDriverV1 {
                 });
             }
 
-            snowflake::token_request(
+            snowflake::issue_token(
                 &http_client,
                 &server_url,
                 &client_info,
                 &tokens,
-                &request_type,
                 dpop_key.as_ref(),
             )
             .await
@@ -4354,6 +4518,14 @@ mod tests {
     }
 
     #[test]
+    fn explicit_database_ignores_unset_and_blank_values() {
+        assert_eq!(explicit_database(None), None);
+        assert_eq!(explicit_database(Some("")), None);
+        assert_eq!(explicit_database(Some("  ")), None);
+        assert_eq!(explicit_database(Some(" MY_DB ")), Some("MY_DB"));
+    }
+
+    #[test]
     fn build_use_schema_sql_escapes_quotes() {
         assert_eq!(
             build_use_schema_sql(Some("DB\"1"), "SC\"2"),
@@ -4927,6 +5099,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn jdbc_socket_timeout_cannot_be_changed_in_bulk_after_connect() {
+        let driver = DatabaseDriverV1::with_providers(DriverProviders {
+            wrapper_presets: WrapperPresets::jdbc(),
+            ..Default::default()
+        });
+        let handle = driver.connection_new();
+        let socket_timeout = "HTTP_CLIENT_SOCKET_TIMEOUT";
+        let warnings = driver
+            .connection_set_options(
+                handle,
+                HashMap::from([(socket_timeout.to_owned(), Setting::Int(90))]),
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(warnings.is_empty());
+
+        let connection = driver.connections.get_obj(handle).unwrap();
+        connection.lock().await.http_client = Some(reqwest::Client::new());
+        let error = driver
+            .connection_set_options(
+                handle,
+                HashMap::from([(socket_timeout.to_owned(), Setting::Int(120))]),
+                false,
+                None,
+            )
+            .await
+            .unwrap_err();
+        let ApiError::InvalidArgument { argument, .. } = error else {
+            panic!("unexpected error: {error}");
+        };
+        assert_eq!(
+            argument,
+            "Parameter 'query_read_timeout' cannot be changed after connect"
+        );
+        assert_eq!(
+            connection
+                .lock()
+                .await
+                .connection_seed
+                .get_int(param_names::QUERY_READ_TIMEOUT),
+            Some(90)
+        );
+        driver.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
     async fn connection_set_session_option_rejects_before_post_connect() {
         let ds = DatabaseDriverV1::new();
         let handle = ds.connection_new();
@@ -5210,6 +5430,34 @@ mod tests {
 
         let info = ds.connection_get_info(handle).await.unwrap();
         assert_eq!(info.database, Some("final_db".into()));
+
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn connection_get_info_server_schema_ignores_configured_schema() {
+        let ds = DatabaseDriverV1::new();
+        let handle = ds.connection_new();
+        ds.connection_set_option(
+            handle,
+            "schema".into(),
+            Setting::String("configured_schema".into()),
+        )
+        .await
+        .unwrap();
+
+        let info = ds.connection_get_info(handle).await.unwrap();
+        assert_eq!(info.schema, Some("configured_schema".into()));
+        assert_eq!(info.server_schema, None);
+
+        if let Some(conn_ptr) = ds.connections.get_obj(handle) {
+            let conn = conn_ptr.lock().await;
+            conn.final_session_names.write().unwrap().schema = Some("FINAL_SCHEMA".into());
+        }
+
+        let info = ds.connection_get_info(handle).await.unwrap();
+        assert_eq!(info.schema, Some("FINAL_SCHEMA".into()));
+        assert_eq!(info.server_schema, Some("FINAL_SCHEMA".into()));
 
         ds.connection_release(handle).unwrap();
     }
@@ -5563,6 +5811,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn send_http_skips_http_when_host_backend_active() {
+        let server = wiremock::MockServer::start().await;
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_http_tests(&ds).await;
+        {
+            let conn = ds.connections.get_obj(handle).unwrap();
+            conn.lock().await.server_url = Some(server.uri());
+        }
+        attach_host_backend(&ds, handle).await;
+
+        let err = ds
+            .connection_send_http_request(
+                None,
+                handle,
+                "post".into(),
+                "/session/heartbeat?requestId=1".into(),
+                HashMap::new(),
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "operation `POST /session/heartbeat` is not supported by the active backend"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
     async fn send_http_rejects_invalid_header_name() {
         let ds = DatabaseDriverV1::new();
         let handle = setup_connection_for_http_tests(&ds).await;
@@ -5715,14 +5994,14 @@ mod tests {
             err.kind(),
             crate::apis::database_driver_v1::ErrorKind::AuthenticationError
         );
-        let ApiError::TokenRequest { source, .. } = &err else {
-            panic!("expected TokenRequest, got {err:?}");
+        let ApiError::SessionRefresh { source, .. } = &err else {
+            panic!("expected SessionRefresh, got {err:?}");
         };
         assert!(
             matches!(
                 source.as_ref(),
                 RestError::MissingMasterToken {
-                    operation: "token request",
+                    operation: "session refresh",
                     ..
                 }
             ),
@@ -5730,8 +6009,327 @@ mod tests {
         );
         assert_eq!(
             err.to_string(),
-            "Token request failed: This session has no master token, so token request cannot be performed"
+            "Failed to refresh session: This session has no master token, so session refresh cannot be performed"
         );
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn token_request_renew_stores_renewed_tokens_on_connection() {
+        use wiremock::matchers::{body_partial_json, header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/session/token-request"))
+            .and(header(
+                "Authorization",
+                "Snowflake Token=\"test-master-token\"",
+            ))
+            .and(body_partial_json(serde_json::json!({
+                "oldSessionToken": "test-session-token",
+                "requestType": "RENEW",
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": true,
+                "data": {
+                    "sessionToken": "renewed-session-token",
+                    "masterToken": "renewed-master-token",
+                    "sessionId": 1,
+                    "validityInSecondsST": 3600,
+                    "validityInSecondsMT": 14400,
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+
+        let result = ds
+            .connection_token_request(None, handle, "RENEW".into())
+            .await
+            .expect("RENEW must succeed");
+
+        assert_eq!(result.session_token.reveal(), "renewed-session-token");
+        assert_eq!(result.validity_in_seconds, Some(3600));
+        let conn_ptr = ds.connections.get_obj(handle).unwrap();
+        let conn = conn_ptr.lock().await;
+        let tokens_guard = conn.tokens.read().await;
+        let stored = tokens_guard.as_ref().expect("tokens stay set after RENEW");
+        assert_eq!(stored.session_token.reveal(), "renewed-session-token");
+        assert_eq!(stored.master_token.reveal(), "renewed-master-token");
+        drop(tokens_guard);
+        drop(conn);
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn token_request_issue_leaves_stored_tokens_unchanged() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/session/token-request"))
+            .and(body_partial_json(
+                serde_json::json!({ "requestType": "ISSUE" }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": true,
+                "data": {
+                    "sessionToken": "issued-session-token",
+                    "validityInSecondsST": 3600,
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+
+        let result = ds
+            .connection_token_request(None, handle, "ISSUE".into())
+            .await
+            .expect("ISSUE must succeed");
+
+        assert_eq!(result.session_token.reveal(), "issued-session-token");
+        let conn_ptr = ds.connections.get_obj(handle).unwrap();
+        let conn = conn_ptr.lock().await;
+        let tokens_guard = conn.tokens.read().await;
+        let stored = tokens_guard.as_ref().expect("tokens stay set after ISSUE");
+        assert_eq!(stored.session_token.reveal(), "test-session-token");
+        assert_eq!(stored.master_token.reveal(), "test-master-token");
+        drop(tokens_guard);
+        drop(conn);
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn token_request_renew_marks_connection_expired_on_390114() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/session/token-request"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": false,
+                "code": "390114",
+                "message": "Master token has expired.",
+            })))
+            .mount(&server)
+            .await;
+
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+
+        let err = ds
+            .connection_token_request(None, handle, "RENEW".into())
+            .await
+            .expect_err("RENEW with an expired master token must fail");
+
+        assert!(
+            matches!(
+                err,
+                ApiError::MasterTokenTerminal {
+                    master_token_gs_code: Some(390114),
+                    ..
+                }
+            ),
+            "expected MasterTokenTerminal(390114), got {err:?}"
+        );
+        assert!(err.reauthentication_required());
+        assert!(err.terminates_session());
+        assert!(ds.connection_is_expired(handle).await.unwrap());
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn token_request_renew_asks_the_server_when_the_master_token_looks_expired_locally() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/session/token-request"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": true,
+                "data": {
+                    "sessionToken": "renewed-session-token",
+                    "masterToken": "renewed-master-token",
+                    "sessionId": 1,
+                    "validityInSecondsST": 3600,
+                    "validityInSecondsMT": 14400,
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+        {
+            let conn_ptr = ds.connections.get_obj(handle).unwrap();
+            let conn = conn_ptr.lock().await;
+            let mut tokens_guard = conn.tokens.write().await;
+            let tokens = tokens_guard.as_mut().expect("tokens are set");
+            tokens.master_expires_at = Some(TokenExpiry {
+                monotonic: std::time::Instant::now() - std::time::Duration::from_secs(1),
+                epoch_ms: 0,
+            });
+        }
+
+        let result = ds
+            .connection_token_request(None, handle, "RENEW".into())
+            .await
+            .expect("the server, not the local deadline, decides an explicit RENEW");
+
+        assert_eq!(result.session_token.reveal(), "renewed-session-token");
+        assert!(!ds.connection_is_expired(handle).await.unwrap());
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_token_request_renews_share_one_renewal() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/session/token-request"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(std::time::Duration::from_millis(300))
+                    .set_body_json(serde_json::json!({
+                        "success": true,
+                        "data": {
+                            "sessionToken": "renewed-session-token",
+                            "masterToken": "renewed-master-token",
+                            "sessionId": 1,
+                            "validityInSecondsST": 3600,
+                            "validityInSecondsMT": 14400,
+                        }
+                    })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+
+        let (first, second) = tokio::join!(
+            ds.connection_token_request(None, handle, "RENEW".into()),
+            ds.connection_token_request(None, handle, "RENEW".into()),
+        );
+
+        let first = first.expect("first RENEW must succeed");
+        let second = second.expect("second RENEW must succeed");
+        assert_eq!(first.session_token.reveal(), "renewed-session-token");
+        assert_eq!(
+            second.session_token.reveal(),
+            "renewed-session-token",
+            "a RENEW that waited on an in-flight renewal must return its token"
+        );
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn token_request_renew_rejects_closed_connection_without_http() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &format!("http://{addr}")).await;
+        let conn_ptr = ds.connections.get_obj(handle).unwrap();
+        conn_ptr
+            .lock()
+            .await
+            .close_state
+            .store(CloseState::Closed, Ordering::SeqCst);
+
+        let err = ds
+            .connection_token_request(None, handle, "RENEW".into())
+            .await
+            .expect_err("RENEW on a closed connection must fail");
+
+        assert!(
+            matches!(err, ApiError::ConnectionClosed { .. }),
+            "expected ConnectionClosed, got {err:?}"
+        );
+        let conn = conn_ptr.lock().await;
+        let tokens_guard = conn.tokens.read().await;
+        let stored = tokens_guard.as_ref().expect("tokens stay set");
+        assert_eq!(stored.session_token.reveal(), "test-session-token");
+        drop(tokens_guard);
+        drop(conn);
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn token_request_renew_is_refused_without_http_after_session_terminated() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/session/token-request"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+        ds.connections
+            .get_obj(handle)
+            .unwrap()
+            .lock()
+            .await
+            .renewal
+            .session_terminated
+            .store(true, Ordering::SeqCst);
+
+        let err = ds
+            .connection_token_request(None, handle, "RENEW".into())
+            .await
+            .expect_err("RENEW after the session was terminated must be refused");
+
+        assert!(
+            matches!(
+                &err,
+                ApiError::SessionRefresh { source, .. }
+                    if matches!(
+                        source.as_ref(),
+                        RestError::SessionRefreshFailed { code, .. } if *code == snowflake::SESSION_GONE
+                    )
+            ),
+            "expected SessionRefresh(SessionRefreshFailed SESSION_GONE), got {err:?}"
+        );
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn token_request_renew_skips_http_when_host_backend_active() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &format!("http://{addr}")).await;
+        attach_host_backend(&ds, handle).await;
+
+        let result = ds
+            .connection_token_request(None, handle, "RENEW".into())
+            .await
+            .expect("XP RENEW must not send HTTP");
+
+        assert_eq!(result.session_token.reveal(), "test-session-token");
+        assert!(result.validity_in_seconds.is_none());
         ds.connection_release(handle).unwrap();
     }
 
@@ -5947,9 +6545,10 @@ mod tests {
             .renew_session_tokens(&tokens)
             .await
             .expect("XP refresh must not send HTTP");
-        assert_eq!(renewed.session_token.reveal(), "keep-session");
-        assert_eq!(renewed.master_token.reveal(), "keep-master");
-        assert_eq!(renewed.session_id, Some(7));
+        assert_eq!(renewed.tokens.session_token.reveal(), "keep-session");
+        assert_eq!(renewed.tokens.master_token.reveal(), "keep-master");
+        assert_eq!(renewed.tokens.session_id, Some(7));
+        assert!(renewed.session_validity.is_none());
     }
 
     fn session_gone_context(server_url: &str) -> RefreshContext {
@@ -6137,10 +6736,7 @@ mod tests {
 
         for source in refusals {
             let terminated = terminated_after(|ctx| ctx.record_failed_renewal(&source));
-            let err = ApiError::SessionRefresh {
-                source: Box::new(source),
-                location: snafu::Location::default(),
-            };
+            let err = renewal_failure(source);
 
             assert_eq!(terminated, err.terminates_session(), "{err:?}");
         }
@@ -6206,6 +6802,65 @@ mod tests {
             ctx.renewal.session_terminated.load(Ordering::SeqCst),
             "the retrying path must record the refusal the same way"
         );
+    }
+
+    async fn expire_master_token_locally(ctx: &RefreshContext) {
+        let mut tokens_guard = ctx.tokens_lock.write().await;
+        tokens_guard
+            .as_mut()
+            .expect("tokens are set")
+            .master_expires_at = Some(TokenExpiry {
+            monotonic: std::time::Instant::now() - std::time::Duration::from_secs(1),
+            epoch_ms: 0,
+        });
+    }
+
+    fn assert_predicted_master_expiry(err: &ApiError, ctx: &RefreshContext) {
+        assert!(
+            matches!(
+                err,
+                ApiError::MasterTokenTerminal {
+                    master_token_gs_code: None,
+                    ..
+                }
+            ),
+            "expected MasterTokenTerminal without a GS code, got {err:?}"
+        );
+        assert!(ctx.renewal.is_master_token_expired.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn should_refuse_automatic_refresh_without_http_when_the_master_token_looks_expired() {
+        use crate::refresh::Refresher;
+
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/session/token-request"))
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let mut ctx = session_gone_context(&server.uri());
+        expire_master_token_locally(&ctx).await;
+        ctx.refresh_token(None).await.unwrap();
+        let err = ctx
+            .refresh_token(Some(RestError::SessionExpired {
+                location: snafu::Location::default(),
+            }))
+            .await
+            .expect_err("a locally expired master token must not be renewed");
+        assert_predicted_master_expiry(&err, &ctx);
+
+        let mut ctx = session_gone_context(&server.uri());
+        expire_master_token_locally(&ctx).await;
+        Refresher::<SensitiveString, ApiError>::current(&mut ctx)
+            .await
+            .unwrap();
+        let err = Refresher::<SensitiveString, ApiError>::refresh(&mut ctx)
+            .await
+            .expect_err("the retrying path must refuse the same way");
+        assert_predicted_master_expiry(&err, &ctx);
     }
 
     fn two_contexts(server_url: &str) -> (RefreshContext, RefreshContext) {
@@ -6791,7 +7446,7 @@ mod tests {
     }
 
     #[test]
-    fn jdbc_chunk_read_timeout_follows_connect_resolution() {
+    fn jdbc_socket_timeout_changes_only_query_reads() {
         let ds = DatabaseDriverV1::with_providers(DriverProviders {
             wrapper_presets: WrapperPresets::jdbc(),
             ..Default::default()
@@ -6831,7 +7486,16 @@ mod tests {
         .unwrap();
         assert_eq!(
             crate::config::retry::TimeoutConfig::from_params(&resolved, preset).chunk_read_timeout,
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            RetryPolicy::query(&resolved).query_read_timeout,
             Some(Duration::from_secs(600))
+        );
+        assert_eq!(RetryPolicy::query(&resolved).per_request_timeout, None);
+        assert_eq!(
+            RetryPolicy::http(&resolved).per_request_timeout,
+            Some(Duration::from_secs(300))
         );
     }
 

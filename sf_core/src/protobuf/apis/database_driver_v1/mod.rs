@@ -6,7 +6,7 @@ use crate::apis::database_driver_v1::BindingType;
 use crate::apis::database_driver_v1::DatabaseDriverV1;
 use crate::apis::database_driver_v1::FetchChunkInput;
 use crate::apis::database_driver_v1::Setting;
-use crate::apis::database_driver_v1::StageUploadOptions;
+use crate::apis::database_driver_v1::StageTransferOptions;
 use crate::apis::database_driver_v1::error::{
     ConfigurationSnafu, InvalidWifProviderSnafu, WorkloadIdentityAttestationSnafu,
 };
@@ -22,7 +22,7 @@ use crate::rest::snowflake::workload_identity;
 use crate::sensitive::SensitiveString;
 use converter::{
     ToProtobuf, column_metadata_to_row_type, core_validation_issue_to_proto,
-    proto_options_to_hashmap, reader_to_arrow_stream_ptr, toml_value_to_json,
+    proto_options_to_hashmap, reader_to_arrow_stream_ptr,
 };
 use error_trace::ErrorTrace;
 use snafu::{OptionExt, ResultExt};
@@ -550,7 +550,12 @@ impl DatabaseDriver for DatabaseDriverImpl {
         tracing::Span::current().record("conn_handle", tracing::field::debug(&conn_handle));
         tracing::Span::current().record("schema", input.schema.trim());
         self.driver
-            .connection_use_schema(operation_ctx, conn_handle.into(), &input.schema)
+            .connection_use_schema(
+                operation_ctx,
+                conn_handle.into(),
+                input.database.as_deref(),
+                &input.schema,
+            )
             .await
             .to_protobuf()?;
         Ok(ConnectionUseSchemaResponse {})
@@ -726,7 +731,7 @@ impl DatabaseDriver for DatabaseDriverImpl {
                     .connection_stage_upload_stream_begin(
                         conn_handle.into(),
                         stage.stage_location,
-                        StageUploadOptions::new(stage.options),
+                        StageTransferOptions::new(stage.options),
                     )
                     .await
             }
@@ -754,11 +759,38 @@ impl DatabaseDriver for DatabaseDriverImpl {
                 conn_handle.into(),
                 input.local_file_name,
                 input.stage_location,
-                StageUploadOptions::new(input.options),
+                StageTransferOptions::new(input.options),
             )
             .await
             .to_protobuf()?;
         Ok(ConnectionStageUploadResponse {
+            result_set_handle: Some(info.handle.into()),
+            result_descriptor: Some(info.descriptor.into()),
+        })
+    }
+
+    #[instrument(
+        name = "DatabaseDriverV1::connection_stage_download",
+        skip(self, operation_ctx, input)
+    )]
+    async fn connection_stage_download(
+        &self,
+        operation_ctx: Option<&OperationCtx>,
+        input: ConnectionStageDownloadRequest,
+    ) -> Result<ConnectionStageDownloadResponse, DriverException> {
+        let conn_handle = required(input.conn_handle, "Connection handle is required")?;
+        let info = self
+            .driver
+            .connection_stage_download(
+                operation_ctx,
+                conn_handle.into(),
+                input.stage_location,
+                input.target_directory,
+                StageTransferOptions::new(input.options),
+            )
+            .await
+            .to_protobuf()?;
+        Ok(ConnectionStageDownloadResponse {
             result_set_handle: Some(info.handle.into()),
             result_descriptor: Some(info.descriptor.into()),
         })
@@ -1311,29 +1343,19 @@ impl DatabaseDriver for DatabaseDriverImpl {
         &self,
         input: ConfigLoadAllSectionsRequest,
     ) -> Result<ConfigLoadAllSectionsResponse, DriverException> {
-        let paths = if input.config_file.is_some() || input.connections_file.is_some() {
-            path_resolver::ConfigPaths {
-                config_file: input.config_file.map(std::path::PathBuf::from),
-                connections_file: input.connections_file.map(std::path::PathBuf::from),
-            }
-        } else {
-            path_resolver::get_config_paths()
-                .context(ConfigurationSnafu)
-                .to_protobuf()?
-        };
         let permission_check = if input.skip_permissions {
             FilePermissionCheck::UnsafeDisabled
         } else {
             FilePermissionCheck::Enabled
         };
-        let merged_toml =
-            config_manager::load_all_config_merged_toml_with_paths(&paths, permission_check)
-                .context(ConfigurationSnafu)
-                .to_protobuf()?;
-
-        let nested_json = toml_value_to_json(&merged_toml);
-        let config_json = serde_json::to_string(&nested_json)
-            .map_err(|e| internal_error(format!("Failed to serialize config to JSON: {e}")))?;
+        let config_json = config_manager::load_all_config_json(
+            input.config_file.map(std::path::PathBuf::from),
+            input.connections_file.map(std::path::PathBuf::from),
+            permission_check,
+        )
+        .context(ConfigurationSnafu)
+        .to_protobuf()?
+        .to_string();
 
         Ok(ConfigLoadAllSectionsResponse { config_json })
     }
@@ -1412,11 +1434,11 @@ impl DatabaseDriver for DatabaseDriverImpl {
         // — which each await a cloud metadata or IdP endpoint — `operation_ctx` is the only
         // thing that can end the call short of the endpoint answering. The OIDC
         // provider makes no request and so has nothing to observe.
-        let create = async {
+        let create = Box::pin(async {
             workload_identity::create_attestation(&client, None, &config, Some(roots))
                 .await
                 .context(WorkloadIdentityAttestationSnafu)
-        };
+        });
         let attestation = run_opt(operation_ctx, "wif_create_attestation", create)
             .await
             .to_protobuf()?;

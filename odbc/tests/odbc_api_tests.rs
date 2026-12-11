@@ -186,9 +186,9 @@ fn c_api_lifecycle_with_telemetry_shim_is_non_fatal() {
     let rc = unsafe { SQLFreeHandle(sql::HandleType::Env, env) };
     assert_eq!(rc, sql::SqlReturn::SUCCESS.0, "SQLFreeHandle(Env) failed");
 
-    // After the last env is freed the runtime is torn down (`env_freed`
-    // sets globals back to None). Subsequent SQL* calls must still be
-    // non-fatal — the telemetry shim's `global()?` short-circuits cleanly.
+    // After the last env is freed (on Windows, `env_freed` tears down globals;
+    // on Unix, globals remain alive), subsequent SQL* calls on invalid handles
+    // must still be non-fatal.
     let rc = unsafe { SQLFreeStmt(std::ptr::null_mut(), 0) };
     assert_eq!(
         rc,

@@ -13,6 +13,8 @@ internal interface IColumnConverterFactory
     /// result descriptor rather than from the Arrow data. Never throws: a type the driver does not read yet
     /// gets a converter whose reads throw <see cref="NotImplementedException"/>.
     /// </summary>
+    /// <param name="column">The column metadata from the result descriptor.</param>
+    /// <param name="options">The result's conversions. Every column of a result gets the same value.</param>
     // TODO future milestone: accept the session settings (timezone, output formats) the temporal and binary converters need.
-    ColumnConverter Create(ColumnMetadata column);
+    ColumnConverter Create(ColumnMetadata column, ConversionOptions options);
 }

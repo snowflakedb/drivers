@@ -1,0 +1,16 @@
+name: "Query text and bind values are not masked when query logging is enabled"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  When query text or query parameter logging is enabled, the SQL text and bind values
+  are run through SecretDetector before they are written to the log sinks.
+new_driver_behavior: |
+  When log_query_text or log_query_parameters is enabled, the shared core logs the SQL
+  text and bind values as given. The core warns that these settings can expose secrets.
+rationale: |
+  Query logging is an explicit opt-in on the shared core. The core does not apply
+  SecretDetector-style pattern matching to that text, and no wrapper of the new driver
+  adds it.

@@ -356,6 +356,29 @@ class TestCallTimeWarning:
         # The slot must still be free for a future external call.
         assert ("snowflake.connector.compat", "IS_UNICODE") not in _BACKWARD_COMPAT_WARNED
 
+    @pytest.mark.parametrize(
+        ("caller_module", "expected_warning_count"),
+        [
+            ("snowflake.snowpark._internal.analyzer.schema_utils", 0),
+            ("snowflake.cli._app.telemetry", 0),
+            ("snowflake_utils.app", 1),
+            ("customer.snowflake.app", 1),
+        ],
+    )
+    def test_first_party_snowflake_callers_do_not_warn(self, caller_module, expected_warning_count):
+        from snowflake.connector.compat import IS_UNICODE
+
+        ns: dict = {"IS_UNICODE": IS_UNICODE, "__name__": caller_module}
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            exec("result = IS_UNICODE('x')", ns)
+
+        assert ns["result"] is True
+        bc_warnings = [
+            w for w in caught if issubclass(w.category, DeprecationWarning) and "IS_UNICODE" in str(w.message)
+        ]
+        assert len(bc_warnings) == expected_warning_count, [str(w.message) for w in caught]
+
     def test_method_on_class_warns_for_external_callers_only(self):
         """Methods decorated with @backward_compatibility should warn only
         when called from outside the connector package."""

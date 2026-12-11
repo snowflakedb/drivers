@@ -20,7 +20,7 @@ in [logging-architecture.md](logging-architecture.md).
 
 ## Log levels
 
-The driver supports **ERROR**, **WARN**, **INFO**, and **DEBUG**. Rust also emits **TRACE** for wrapper public-API entry/exit; Python/JDBC/Node map that to **DEBUG** (see [logging-architecture.md](logging-architecture.md)).
+The driver supports **ERROR**, **WARN**, **INFO**, and **DEBUG**. Rust also emits **TRACE** for wrapper public-API entry/exit; Python/JDBC/Node/.NET map that to **DEBUG** (see [logging-architecture.md](logging-architecture.md)).
 
 The default customer-visible level is **INFO**, so ERROR, WARN, and INFO reach customers and DEBUG does not. A new line uses the event class in this table, not a nearby call's level. A leaf API happy path at INFO (GetCursorName, [drivers#759](https://github.com/snowflakedb/drivers/pull/759)) appears in that stream and belongs at DEBUG. A dangerous opt-out such as the WIF host-suffix environment hatch belongs at WARN, not INFO ([drivers#938](https://github.com/snowflakedb/drivers/pull/938)).
 

@@ -9,6 +9,7 @@ use super::query::{
 };
 use crate::apis::operation_ctx::{OperationCtx, run_opt};
 use crate::chunks::{ChunkDownloadData, ChunkFormatKind, PrefetchConfig, override_reader_schema};
+use crate::config::retry::RetryPolicy;
 use crate::handle_manager::Handle;
 use crate::query_types::statement_type::{
     DML_AFFECTED_ROWS_COLUMN_PREFIXES, DML_AFFECTED_ROWS_COLUMNS, QueryType, ResultKind,
@@ -126,6 +127,7 @@ pub enum InlineData {
     ArrowIpc(String),
     /// JSON rowset (rows of nullable string cells).
     Json(Vec<Vec<Option<String>>>),
+    SchemaOnly(Vec<crate::rest::snowflake::query_response::RowType>),
     None,
 }
 
@@ -169,9 +171,13 @@ impl From<&RowsetData> for ChunkData {
                 inline: InlineData::Json(rowset.clone()),
                 remote_chunks: chunk_download_data.clone(),
             },
+            RowsetData::SchemaOnly { rowtype } => ChunkData {
+                format: ChunkFormatKind::ArrowIpc,
+                inline: InlineData::SchemaOnly(rowtype.clone()),
+                remote_chunks: Vec::new(),
+            },
             RowsetData::Upload(_)
             | RowsetData::Download(_)
-            | RowsetData::SchemaOnly { .. }
             | RowsetData::MissingRowtype
             | RowsetData::NoData => ChunkData {
                 format: ChunkFormatKind::ArrowIpc,
@@ -470,7 +476,7 @@ pub(super) async fn fetch_query_response_data(
             conn.http_client
                 .clone()
                 .context(ConnectionNotInitializedSnafu)?,
-            conn.retry_policy.clone(),
+            RetryPolicy::query_result_fetch(&conn.effective_settings()),
             conn.xp_backend_arc().context(QuerySnafu)?,
         )
     };
@@ -543,28 +549,57 @@ fn external_type_name(column: &ColumnMetadata) -> Option<&'static str> {
     }
 }
 
-fn inject_external_type_names(schema: SchemaRef, columns: &[ColumnMetadata]) -> SchemaRef {
+fn geo_underlying_type(column: &ColumnMetadata) -> Option<&'static str> {
+    ["object", "text", "binary"]
+        .into_iter()
+        .find(|candidate| column.r#type.eq_ignore_ascii_case(candidate))
+}
+
+/// The Arrow storage type alone does not separate GeoJSON from WKT, so GEO
+/// fields also carry the rowtype `type` (`object`, `text` or `binary`) as
+/// `extTypeUnderlyingType`. The entry is omitted for any other rowtype `type`.
+fn external_type_metadata(column: &ColumnMetadata) -> Vec<(&'static str, &'static str)> {
+    let Some(type_name) = external_type_name(column) else {
+        return Vec::new();
+    };
+    let mut entries = vec![("extTypeName", type_name)];
+    if matches!(type_name, "GEOGRAPHY" | "GEOMETRY")
+        && let Some(underlying) = geo_underlying_type(column)
+    {
+        entries.push(("extTypeUnderlyingType", underlying));
+    }
+    entries
+}
+
+fn inject_external_type_metadata(schema: SchemaRef, columns: &[ColumnMetadata]) -> SchemaRef {
     if columns.len() != schema.fields().len() {
         return schema;
     }
-    let needs_injection = schema.fields().iter().zip(columns).any(|(field, column)| {
-        external_type_name(column).is_some_and(|type_name| {
-            field.metadata().get("extTypeName").map(String::as_str) != Some(type_name)
-        })
-    });
+    let column_entries: Vec<_> = columns.iter().map(external_type_metadata).collect();
+    let needs_injection = schema
+        .fields()
+        .iter()
+        .zip(&column_entries)
+        .any(|(field, entries)| {
+            entries
+                .iter()
+                .any(|(key, value)| field.metadata().get(*key).map(String::as_str) != Some(*value))
+        });
     if !needs_injection {
         return schema;
     }
     let fields: Vec<Field> = schema
         .fields()
         .iter()
-        .zip(columns)
-        .map(|(field, column)| {
-            let Some(type_name) = external_type_name(column) else {
+        .zip(column_entries)
+        .map(|(field, entries)| {
+            if entries.is_empty() {
                 return field.as_ref().clone();
-            };
+            }
             let mut metadata = field.metadata().clone();
-            metadata.insert("extTypeName".to_string(), type_name.to_string());
+            for (key, value) in entries {
+                metadata.insert(key.to_string(), value.to_string());
+            }
             field.as_ref().clone().with_metadata(metadata)
         })
         .collect();
@@ -656,7 +691,7 @@ impl DatabaseDriverV1 {
         .await
         .context(QueryResponseProcessSnafu)?;
         let original_schema = reader.schema();
-        let schema = inject_external_type_names(original_schema.clone(), &inputs.columns);
+        let schema = inject_external_type_metadata(original_schema.clone(), &inputs.columns);
         if Arc::ptr_eq(&schema, &original_schema) {
             return Ok(reader);
         }
@@ -679,7 +714,7 @@ impl DatabaseDriverV1 {
             inputs.xp_backend,
         )
         .await?;
-        let schema = inject_external_type_names(fetcher.schema(), &inputs.columns);
+        let schema = inject_external_type_metadata(fetcher.schema(), &inputs.columns);
         fetcher.override_schema(schema);
         Ok(fetcher)
     }
@@ -879,8 +914,8 @@ mod tests {
     const GEO_ARROW_DATA: &str = r#"{
         "queryResultFormat": "arrow",
         "rowtype": [
-            {"name": "GEOGRAPHY_COL", "type": "TEXT", "extTypeName": "GEOGRAPHY", "nullable": true},
-            {"name": "GEOMETRY_COL", "type": "TEXT", "extTypeName": "GEOMETRY", "nullable": true}
+            {"name": "GEOGRAPHY_COL", "type": "text", "extTypeName": "GEOGRAPHY", "nullable": true},
+            {"name": "GEOMETRY_COL", "type": "object", "extTypeName": "GEOMETRY", "nullable": true}
         ]
     }"#;
 
@@ -920,7 +955,9 @@ mod tests {
         ]));
         let columns: Vec<Arc<dyn Array>> = vec![
             Arc::new(StringArray::from(vec!["POINT(-122.35 37.55)"])),
-            Arc::new(StringArray::from(vec!["POINT(1820.12 890.56)"])),
+            Arc::new(StringArray::from(vec![
+                r#"{"coordinates":[1820.12,890.56],"type":"Point"}"#,
+            ])),
         ];
         let batch = RecordBatch::try_new(Arc::clone(&schema), columns)
             .expect("failed to build Arrow record batch fixture");
@@ -1027,6 +1064,58 @@ mod tests {
     }
 
     #[test]
+    fn result_set_get_chunks_returns_schema_only_inline_chunk_for_empty_arrow_result() {
+        use crate::protobuf::generated::database_driver_v1::{
+            ChunkFormat, ResultSetGetChunksResponse, result_chunk,
+        };
+        use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+
+        let driver = DatabaseDriverV1::new();
+        let data: Data = serde_json::from_str(ARROW_DATA)
+            .expect("fixture must deserialize into query_response::Data");
+        let descriptor = response_to_descriptor(&data, &WrapperPresets::default());
+        let rowset_data = data.into_rowset_data();
+        assert!(matches!(rowset_data, RowsetData::SchemaOnly { .. }));
+        let reader_ctx = ReaderContext {
+            http_client: reqwest::Client::new(),
+            prefetch_config: PrefetchConfig::default(),
+            xp_backend: None,
+        };
+        let handle = driver.create_result_set(descriptor, rowset_data, reader_ctx);
+
+        let runtime = tokio::runtime::Runtime::new().expect("failed to build tokio runtime");
+        let chunks = runtime
+            .block_on(driver.result_set_get_chunks(handle))
+            .expect("result_set_get_chunks should succeed for a schema-only result");
+        let response = ResultSetGetChunksResponse::try_from(chunks)
+            .expect("a schema-only result should convert to a chunks response");
+
+        assert_eq!(response.chunks.len(), 1);
+        let chunk = &response.chunks[0];
+        assert_eq!(chunk.format, ChunkFormat::ArrowIpc as i32);
+        assert_eq!(chunk.row_count, Some(0));
+        let Some(result_chunk::Data::Inline(inline)) = &chunk.data else {
+            panic!("the chunk should be inline, got {:?}", chunk.data);
+        };
+        let ipc = BASE64
+            .decode(inline)
+            .expect("the inline chunk should be valid base64");
+        let reader = arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(ipc), None)
+            .expect("the inline chunk should be an Arrow IPC stream");
+        let schema = reader.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, vec!["ID", "NAME"]);
+        let rows: usize = reader
+            .map(|batch| {
+                batch
+                    .expect("reading the inline chunk should not error")
+                    .num_rows()
+            })
+            .sum();
+        assert_eq!(rows, 0);
+    }
+
+    #[test]
     fn result_set_get_stream_without_nullable_metadata_omits_nullable_metadata() {
         let driver = DatabaseDriverV1::new();
         let data: Data = serde_json::from_str(ARROW_DATA)
@@ -1068,7 +1157,7 @@ mod tests {
     }
 
     #[test]
-    fn result_set_streams_preserve_geo_type_names() {
+    fn result_set_streams_preserve_geo_type_metadata() {
         let driver = DatabaseDriverV1::new();
         let data: Data = serde_json::from_str(GEO_ARROW_DATA)
             .expect("fixture must deserialize into query_response::Data");
@@ -1087,44 +1176,48 @@ mod tests {
         let reader = runtime
             .block_on(driver.result_set_get_stream(handle))
             .expect("result_set_get_stream should preserve geography metadata");
-        assert_eq!(
-            reader
-                .schema()
-                .field(0)
-                .metadata()
-                .get("extTypeName")
-                .map(String::as_str),
-            Some("GEOGRAPHY")
-        );
-        assert_eq!(
-            reader
-                .schema()
-                .field(1)
-                .metadata()
-                .get("extTypeName")
-                .map(String::as_str),
-            Some("GEOMETRY")
-        );
+        assert_geo_metadata(&reader.schema());
         let fetcher = runtime
             .block_on(driver.result_set_get_async_stream(handle))
             .expect("result_set_get_async_stream should preserve geography metadata");
+        assert_geo_metadata(&fetcher.schema());
+    }
+
+    fn assert_geo_metadata(schema: &Schema) {
+        let metadata = |index: usize, key: &str| schema.field(index).metadata().get(key).cloned();
+        assert_eq!(metadata(0, "extTypeName").as_deref(), Some("GEOGRAPHY"));
         assert_eq!(
-            fetcher
-                .schema()
-                .field(0)
-                .metadata()
-                .get("extTypeName")
-                .map(String::as_str),
-            Some("GEOGRAPHY")
+            metadata(0, "extTypeUnderlyingType").as_deref(),
+            Some("text")
+        );
+        assert_eq!(metadata(1, "extTypeName").as_deref(), Some("GEOMETRY"));
+        assert_eq!(
+            metadata(1, "extTypeUnderlyingType").as_deref(),
+            Some("object")
+        );
+    }
+
+    #[test]
+    fn external_type_metadata_stamps_underlying_type_for_geo_but_not_file() {
+        let data: Data = serde_json::from_str(
+            r#"{
+                "queryResultFormat": "arrow",
+                "rowtype": [
+                    {"name": "FILE_COL", "type": "variant", "extTypeName": "FILE", "nullable": true},
+                    {"name": "GEO_COL", "type": "GEOGRAPHY", "nullable": true}
+                ]
+            }"#,
+        )
+        .expect("fixture must deserialize into query_response::Data");
+        let descriptor = response_to_descriptor(&data, &WrapperPresets::default());
+
+        assert_eq!(
+            external_type_metadata(&descriptor.columns[0]),
+            vec![("extTypeName", "FILE")]
         );
         assert_eq!(
-            fetcher
-                .schema()
-                .field(1)
-                .metadata()
-                .get("extTypeName")
-                .map(String::as_str),
-            Some("GEOMETRY")
+            external_type_metadata(&descriptor.columns[1]),
+            vec![("extTypeName", "GEOGRAPHY")]
         );
     }
 

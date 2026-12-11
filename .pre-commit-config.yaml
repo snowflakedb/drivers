@@ -171,12 +171,20 @@ repos:
         additional_dependencies: ['pyyaml']
         files: ^scripts/(validate_behavior_differences\.py|test_validate_behavior_differences\.py)$
         language: python
+    -   id: jdbc-coverage-refresh-test
+        name: JDBC coverage refresh tests
+        description: Unit tests for scripts/jdbc_coverage_refresh.py
+        entry: python3 -m unittest scripts/test_jdbc_coverage_refresh.py
+        pass_filenames: false
+        additional_dependencies: ['pyyaml']
+        files: ^scripts/(jdbc_coverage_refresh|test_jdbc_coverage_refresh)\.py$
+        language: python
     -   id: changelog-fragments
         name: Changelog fragment check
-        description: Validate changelog fragments and reject edits to shipped CHANGELOG sections
+        description: Validate changelog fragments and reject edits to shipped CHANGELOG sections unless an override allows them
         entry: python3 scripts/check_changelog.py --base origin/main
         pass_filenames: false
-        files: (^[^/]+/CHANGELOG\.md$|^[^/]+/changelog/|^dotnet/behavior_differences/|^scripts/check_changelog\.py$)
+        files: (^[^/]+/CHANGELOG\.md$|^[^/]+/changelog/|^dotnet/behavior_differences/|^scripts/(check_changelog\.py|changelog_freeze_ignore\.txt)$)
         language: system
     -   id: changelog-fragments-test
         name: Changelog fragment check tests
@@ -198,6 +206,19 @@ repos:
         entry: python3 -m unittest scripts/test_check_python_versions.py
         pass_filenames: false
         files: ^scripts/(check_python_versions\.py|test_check_python_versions\.py)$
+        language: system
+    -   id: added-lines-review-rules
+        name: Review rules on added lines (Jira tickets, mock hosts, excluded paths, action refs, weak TSFN)
+        description: Checks the lines a change adds against origin/main; see scripts/check_added_lines.py
+        entry: python3 scripts/check_added_lines.py
+        types: [text]
+        language: system
+    -   id: added-lines-review-rules-test
+        name: Review rules on added lines tests
+        description: Unit tests for scripts/check_added_lines.py
+        entry: python3 -m unittest scripts/test_check_added_lines.py
+        pass_filenames: false
+        files: ^scripts/(check_added_lines\.py|test_check_added_lines\.py)$
         language: system
     -   id: mirror-config-consistency
         name: Mirror config generation consistency

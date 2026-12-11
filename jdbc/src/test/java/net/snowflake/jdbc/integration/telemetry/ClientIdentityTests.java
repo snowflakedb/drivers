@@ -52,7 +52,7 @@ class ClientIdentityTests extends BaseWiremockTest {
     assertFalse(env.get("OS_VERSION").asText().isEmpty(), "OS_VERSION must not be empty");
     assertEquals(System.getProperty("java.vm.name").trim(), env.get("RUNTIME_NAME").asText());
     assertEquals(System.getProperty("java.version").trim(), env.get("RUNTIME_VERSION").asText());
-    assertEquals("RC2", env.get("RELEASE_TYPE").asText());
+    assertFalse(env.has("RELEASE_TYPE"), "GA build must not send RELEASE_TYPE");
   }
 
   private Properties connectionProps() {

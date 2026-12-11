@@ -12,7 +12,7 @@ internal unsafe partial class SfCoreNativeMethods : ISfCoreInterop
 
     public static ISfCoreInterop Instance { get; } = new SfCoreNativeMethods();
 
-    public void Initialize() => Initialize(SfCoreLibraryLoader.Instance);
+    public bool Initialize() => Initialize(SfCoreLibraryLoader.Instance);
 
     public nuint CallProto(string api, string method, byte* request, nuint requestLen, byte** response, nuint* responseLen) => sf_core_api_call_proto(api, method, request, requestLen, response, responseLen);
 
@@ -21,6 +21,9 @@ internal unsafe partial class SfCoreNativeMethods : ISfCoreInterop
     public void CallProtoCancel(ulong asyncHandle) => sf_core_api_cancel(asyncHandle);
 
     public void CallFreeBuffer(byte* buffer, nuint responseLen) => sf_core_free_buffer(buffer, responseLen);
+
+    public uint LogEvent(uint level, string message, string loggerName) =>
+        sf_core_log_event(level, message, "", 0, "", loggerName);
 
     [LibraryImport(LibName, EntryPoint = "sf_core_init_dotnet")]
     private static partial SfCoreInitResult sf_core_init_dotnet(delegate* unmanaged[Cdecl]<uint, byte*, byte*, uint, byte*, byte*, uint> callback);
@@ -37,13 +40,18 @@ internal unsafe partial class SfCoreNativeMethods : ISfCoreInterop
     [LibraryImport(LibName, EntryPoint = "sf_core_api_cancel")]
     private static partial void sf_core_api_cancel(ulong asyncHandle);
 
-    private static void Initialize(ISfCoreLibraryLoader loader)
+    [LibraryImport(LibName, EntryPoint = "sf_core_log_event", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial uint sf_core_log_event(uint level, string message, string file, uint line, string function, string loggerName);
+
+    private static bool Initialize(ISfCoreLibraryLoader loader)
     {
         loader.Register();
         var result = sf_core_init_dotnet(&LogCallback);
 
         if (result.Status != 0)
             throw new InvalidOperationException($"sf_core_init_dotnet failed with code {result.Status}. Check stderr for details.");
+
+        return result.TroubleshootingEnabled != 0;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

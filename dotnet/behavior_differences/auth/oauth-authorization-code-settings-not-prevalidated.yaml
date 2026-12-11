@@ -1,0 +1,23 @@
+name: "OAuth authorization code settings are not cross-checked before the browser opens"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  With `authenticator=oauth_authorization_code`, Open() fails before any network call when
+  only one of `oauthauthorizationurl` and `oauthtokenrequesturl` is set ("You should provide
+  either both of parameters: OAUTHAUTHORIZATIONURL, OAUTHTOKENREQUESTURL or none of them"),
+  and when the URLs point at a non-Snowflake host but `oauthclientid` or
+  `oauthclientsecret` is missing (270006 "Required property OAUTHCLIENTID is not
+  provided."). `LOCAL_APPLICATION` is used as the client id and secret only when both URLs
+  are absent or both point at a Snowflake host.
+new_driver_behavior: |
+  Either URL can be set alone; the missing one defaults to the Snowflake endpoint.
+  `LOCAL_APPLICATION` is used whenever `oauth_token_request_url` is not set and
+  `oauth_client_id` is empty. With an external token URL, a missing client id or secret is
+  sent to the identity provider as is, so the flow fails at the identity provider after the
+  browser step instead of during validation.
+rationale: |
+  sf_core validates only the shape of the OAuth URLs up front and resolves client defaults
+  when the flow runs, for every wrapper.

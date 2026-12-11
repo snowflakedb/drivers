@@ -10,15 +10,30 @@ listed in ``BD_REGISTRIES`` may also carry ``behavior_differences:``, the
 registry entries the note describes; each ``allowed`` entry needs one.
 
 Notes that already shipped stay in ``<component>/CHANGELOG.md`` under their
-``## <version>`` heading until a release is cut. A pull request must not
-edit those sections. Cutting a release moves fragments from ``unreleased/``
-into a new ``<component>/changelog/<version>/`` directory. A version
-directory that already exists on the comparison base is frozen.
+``## <version>`` heading until a release is cut. Without an override, a pull
+request must not edit those sections. Cutting a release moves fragments from
+``unreleased/`` into a new ``<component>/changelog/<version>/`` directory. A
+version directory that already exists on the comparison base is frozen, unless
+``scripts/changelog_freeze_ignore.txt`` lists it. Each line of that file is
+``<component>/<version>``; a listed folder accepts added and moved-unchanged
+fragments and a changed ``## <version>`` section until the line is removed.
+Edited, renamed, and deleted fragments stay errors. The file is absent by default.
+
+``--allow-released-edits`` lifts the freeze on version folders and shipped
+sections, so files may be added to them, edited, or deleted. CI sets
+``CHANGELOG_ALLOW_RELEASED_EDITS`` to ``1``, which turns the flag on, when
+the pull request carries the ``changelog:edit-released-versions`` label. The
+problems the flag lifts are printed as warnings.
 
 With ``--base``, every bullet in an unreleased fragment the change adds or
 modifies ends with ``(snowflakedb/drivers#N)``. A missing link or ``#TBD``
 is only a warning unless ``--strict-links`` or ``--pr-number`` is given; with
-``--pr-number``, added fragments also cite that number.
+``--pr-number``, added fragments also cite that number. ``--pr-base`` replaces
+``--base`` for these link checks only, so a pull request stacked on another
+branch is not held to the fragments that branch adds. With
+``--allow-released-edits``, fragments the change adds to or edits in released
+version folders are checked the same way, except that they cite the pull
+request that made each change rather than ``--pr-number``.
 """
 
 from __future__ import annotations
@@ -796,6 +811,24 @@ def _show_file(root: Path, base: str, rel: str) -> str | None:
     return result.stdout
 
 
+FREEZE_IGNORE_FILE = Path("scripts") / "changelog_freeze_ignore.txt"
+
+
+def freeze_ignored_versions(root: Path) -> dict[str, set[str]]:
+    path = root / FREEZE_IGNORE_FILE
+    if not path.is_file():
+        return {}
+    ignored: dict[str, set[str]] = defaultdict(set)
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        component, _, version = line.partition("/")
+        if _VERSION_RE.match(version):
+            ignored[component].add(version)
+    return ignored
+
+
 def _base_versions(root: Path, base: str, component: str) -> set[str]:
     result = _git(root, "ls-tree", "--name-only", f"{base}:{component}/changelog")
     if result.returncode != 0:
@@ -854,18 +887,51 @@ def _worktree_bullets(folder: Path) -> dict[str, list[str]]:
     return bullets
 
 
-def validate_against_base(root: Path, base: str) -> list[str]:
+@dataclass(frozen=True)
+class Findings:
+    errors: list[str]
+    warnings: list[str]
+
+
+EDIT_RELEASED_LABEL = "changelog:edit-released-versions"
+
+
+@dataclass(frozen=True)
+class _ReleasedEdit:
+    """A change to a released version, reported as an ``error`` or, when allowed, a ``warning``."""
+
+    error: str
+    warning: str
+
+
+def _released_edit(subject: str, component: str) -> _ReleasedEdit:
+    return _ReleasedEdit(
+        f"{subject} is already released and cannot change. "
+        f"Add notes under {component}/changelog/unreleased/.",
+        f"{subject} is already released; {EDIT_RELEASED_LABEL} allows changing it.",
+    )
+
+
+def validate_against_base(root: Path, base: str, *, allow_released_edits: bool = False) -> Findings:
+    """Check the change from ``base`` to the worktree.
+
+    ``allow_released_edits`` lets the change add, edit, or delete version
+    folders and ``CHANGELOG.md`` sections that already exist on ``base``. Each
+    such change is then returned once as a warning instead of an error.
+    """
     resolved = _git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
     if resolved.returncode != 0:
-        return [f"unknown git revision {base!r}"]
+        return Findings([f"unknown git revision {base!r}"], [])
     base_commit = resolved.stdout.strip()
 
     errors: list[str] = []
+    ignored = freeze_ignored_versions(root)
+    released_edits: list[_ReleasedEdit] = []
     frozen: dict[str, set[str]] = {}
     base_releases: dict[str, list[LegacySection]] = {}
     for component in discover_components(root):
         name = component.name
-        frozen[name] = _base_versions(root, base_commit, name)
+        frozen[name] = _base_versions(root, base_commit, name) - ignored.get(name, set())
         legacy_text = _show_file(root, base_commit, f"{name}/CHANGELOG.md")
         if legacy_text is None:
             base_releases[name] = []
@@ -875,6 +941,11 @@ def validate_against_base(root: Path, base: str) -> list[str]:
         )
         errors.extend(parse_errors)
         base_releases[name] = releases
+
+    def is_released(component: str, version: str | None) -> bool:
+        if component not in frozen:
+            frozen[component] = _base_versions(root, base_commit, component)
+        return version in frozen[component]
 
     new_version_entries: dict[tuple[str, str], list[DiffEntry]] = defaultdict(list)
     for entry in _diff_entries(root, base_commit):
@@ -886,17 +957,14 @@ def validate_against_base(root: Path, base: str) -> list[str]:
             if classified is None:
                 continue
             component, kind, version, _filename = classified
-            if kind == "version" and version in frozen.get(component, set()):
-                errors.append(
-                    f"{component}/changelog/{version} is already released and cannot change. "
-                    f"Add notes under {component}/changelog/unreleased/."
-                )
+            if kind == "version" and is_released(component, version):
+                released_edits.append(_released_edit(f"{component}/changelog/{version}", component))
                 break
         classified = _classify(entry.path)
         if classified is None:
             continue
         component, kind, version, _filename = classified
-        if kind == "version" and version not in frozen.get(component, set()):
+        if kind == "version" and not is_released(component, version):
             new_version_entries[(component, version)].append(entry)
         elif kind == "other" and path_is_changelog(entry.path):
             errors.append(
@@ -905,13 +973,24 @@ def validate_against_base(root: Path, base: str) -> list[str]:
 
     for (component, version), entries in sorted(new_version_entries.items()):
         errors.extend(_validate_new_version(component, version, entries))
-    errors.extend(_freeze_shipped_sections(root, base_commit))
+    section_edits, section_errors = _freeze_shipped_sections(root, base_commit, ignored)
+    released_edits.extend(section_edits)
+    errors.extend(section_errors)
     errors.extend(_upcoming_notes_preserved(root, base_releases, frozen))
-    return errors
+
+    unique = list(dict.fromkeys(released_edits))
+    if allow_released_edits:
+        return Findings(errors, [item.warning for item in unique])
+    errors.extend(item.error for item in unique)
+    return Findings(errors, [])
 
 
-_PR_LINK_END_RE = re.compile(r"\(snowflakedb/drivers#(?P<number>\d+)\)\s*$")
-_PR_LINK_RE = re.compile(r"\(snowflakedb/drivers#\d+\)")
+# The org is joined at runtime: the public mirror rewrites the literal
+# `snowflakedb/drivers` to `snowflakedb/drivers`, which would make the internal
+# and public link patterns identical.
+_INTERNAL_REPO = "snowflake-eng" + "/drivers"
+_PR_LINK_END_RE = re.compile(rf"\({re.escape(_INTERNAL_REPO)}#(?P<number>\d+)\)\s*$")
+_PR_LINK_RE = re.compile(rf"\({re.escape(_INTERNAL_REPO)}#\d+\)")
 _PUBLIC_LINK_RE = re.compile(r"snowflakedb/drivers#\d+")
 _TBD_LINK_RE = re.compile(r"#TBD\b", re.I)
 _IRREGULAR_PAST_TENSE: frozenset[str] = frozenset(
@@ -923,12 +1002,6 @@ _IRREGULAR_PAST_TENSE: frozenset[str] = frozenset(
         "spent", "struck", "took", "told", "undid", "upheld", "won", "wrote",
     }
 )
-
-
-@dataclass(frozen=True)
-class LinkFindings:
-    errors: list[str]
-    warnings: list[str]
 
 
 def _fragment_bullets(text: str) -> list[tuple[int, str]]:
@@ -962,7 +1035,7 @@ def _fragment_bullets(text: str) -> list[tuple[int, str]]:
 
 def check_bullet_links(
     rel: str, text: str, *, added: bool, pr_number: int | None, strict: bool
-) -> LinkFindings:
+) -> Findings:
     errors: list[str] = []
     warnings: list[str] = []
     strict = strict or pr_number is not None
@@ -980,19 +1053,19 @@ def check_bullet_links(
         public = _PUBLIC_LINK_RE.search(bullet)
         if public is not None:
             errors.append(
-                f"{where}: cites {public.group()}; cite snowflakedb/drivers#N, "
+                f"{where}: cites {public.group()}; cite {_INTERNAL_REPO}#N, "
                 "the pull request number in this repository"
             )
             continue
         match = _PR_LINK_END_RE.search(bullet)
         if match is None:
             if _PR_LINK_RE.search(bullet):
-                errors.append(f"{where}: bullet must end with its (snowflakedb/drivers#N) link")
+                errors.append(f"{where}: bullet must end with its ({_INTERNAL_REPO}#N) link")
                 continue
             reason = (
                 "cites #TBD instead of a pull request number"
                 if _TBD_LINK_RE.search(bullet)
-                else "has no (snowflakedb/drivers#N) link at the end"
+                else f"has no ({_INTERNAL_REPO}#N) link at the end"
             )
             if strict:
                 errors.append(f"{where}: bullet {reason}")
@@ -1002,26 +1075,51 @@ def check_bullet_links(
         cited = int(match.group("number"))
         if added and pr_number is not None and cited != pr_number:
             errors.append(
-                f"{where}: cites snowflakedb/drivers#{cited}, "
+                f"{where}: cites {_INTERNAL_REPO}#{cited}, "
                 f"but this pull request is #{pr_number}"
             )
-    return LinkFindings(errors, warnings)
+    return Findings(errors, warnings)
 
 
 def validate_pr_links(
-    root: Path, base: str, *, pr_number: int | None, strict: bool
-) -> LinkFindings:
-    """Check bullets of unreleased fragments added or modified since ``base``."""
+    root: Path,
+    base: str,
+    *,
+    pr_number: int | None,
+    strict: bool,
+    allow_released_edits: bool = False,
+) -> Findings:
+    """Check bullets of fragments added or modified since ``base``.
+
+    Unreleased fragments are always checked. With ``allow_released_edits``, a
+    fragment the change adds to or edits in a version folder that exists on
+    ``base`` is checked too, unless it was moved unchanged. Its bullets cite
+    the pull request that made each change, so they need a link but not
+    ``pr_number``.
+    """
     resolved = _git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
     if resolved.returncode != 0:
-        return LinkFindings([], [])
+        return Findings([], [])
+    base_commit = resolved.stdout.strip()
     errors: list[str] = []
     warnings: list[str] = []
-    for entry in _diff_entries(root, resolved.stdout.strip()):
+    base_versions: dict[str, set[str]] = {}
+    for entry in _diff_entries(root, base_commit):
         if entry.status.startswith("D"):
             continue
         classified = _classify(entry.path)
-        if classified is None or classified[1] != "unreleased":
+        if classified is None:
+            continue
+        component, kind, version, _filename = classified
+        if kind == "unreleased":
+            cited_pr = pr_number
+        elif kind == "version" and entry.status != "R100":
+            if component not in base_versions:
+                base_versions[component] = _base_versions(root, base_commit, component)
+            if not allow_released_edits or version not in base_versions[component]:
+                continue
+            cited_pr = None
+        else:
             continue
         path = root / entry.path
         if path.suffix != ".md" or not path.is_file():
@@ -1030,16 +1128,24 @@ def validate_pr_links(
             entry.path,
             path.read_text(encoding="utf-8"),
             added=entry.status.startswith("A"),
-            pr_number=pr_number,
-            strict=strict,
+            pr_number=cited_pr,
+            strict=strict or pr_number is not None,
         )
         errors.extend(findings.errors)
         warnings.extend(findings.warnings)
-    return LinkFindings(errors, warnings)
+    return Findings(errors, warnings)
 
 
-def _freeze_shipped_sections(root: Path, base_commit: str) -> list[str]:
-    """Shipped ``## <version>`` prose stays byte-for-byte until a later migration."""
+def _freeze_shipped_sections(
+    root: Path, base_commit: str, ignored: dict[str, set[str]]
+) -> tuple[list[_ReleasedEdit], list[str]]:
+    """Compare shipped ``## <version>`` sections with ``base_commit``, byte for byte.
+
+    Returns the edits to shipped sections, which ``allow_released_edits``
+    lifts, then the errors no override lifts: a missing changelog, or a new
+    section without its version folder.
+    """
+    released_edits: list[_ReleasedEdit] = []
     errors: list[str] = []
     for component in discover_components(root):
         name = component.name
@@ -1054,11 +1160,10 @@ def _freeze_shipped_sections(root: Path, base_commit: str) -> list[str]:
         base_sections = version_sections(base_text)
         work_sections = version_sections(work_text)
         for version, base_section in base_sections.items():
+            if version in ignored.get(name, set()):
+                continue
             if work_sections.get(version) != base_section:
-                errors.append(
-                    f"{name}/CHANGELOG.md: ## {version} is already released and cannot change. "
-                    f"Add notes under {name}/changelog/unreleased/."
-                )
+                released_edits.append(_released_edit(f"{name}/CHANGELOG.md: ## {version}", name))
         for version in work_sections:
             if version in base_sections:
                 continue
@@ -1068,7 +1173,7 @@ def _freeze_shipped_sections(root: Path, base_commit: str) -> list[str]:
                     f"{name}/CHANGELOG.md: ## {version} is new and needs a "
                     f"{name}/changelog/{version}/ folder moved from unreleased/."
                 )
-    return errors
+    return released_edits, errors
 
 
 def path_is_changelog(path: str) -> bool:
@@ -1085,13 +1190,13 @@ def _validate_new_version(
     for entry in entries:
         filename = entry.path.split("/")[-1]
         unreleased = f"{component}/changelog/unreleased/{filename}"
-        if filename == ".release" and entry.status == "A" and entry.old_path is None:
+        if entry.status == "A" and entry.old_path is None:
             continue
         if entry.status == "R100" and entry.old_path == unreleased:
             continue
         errors.append(
-            f"{entry.path}: a new release folder is created by moving fragment files "
-            f"unchanged from {component}/changelog/unreleased/."
+            f"{entry.path}: a new release folder holds fragment files that are added "
+            f"or moved unchanged from {component}/changelog/unreleased/."
         )
     return errors
 
@@ -1137,12 +1242,19 @@ def _upcoming_notes_preserved(
     return errors
 
 
-def validate(root: Path, base: str | None = None) -> list[str]:
+def validate(root: Path, base: str | None = None, *, allow_released_edits: bool = False) -> list[str]:
+    return validate_with_warnings(root, base, allow_released_edits=allow_released_edits).errors
+
+
+def validate_with_warnings(
+    root: Path, base: str | None = None, *, allow_released_edits: bool = False
+) -> Findings:
     errors = validate_tree(root)
     errors.extend(validate_bd_citations(root))
-    if base is not None:
-        errors.extend(validate_against_base(root, base))
-    return errors
+    if base is None:
+        return Findings(errors, [])
+    against_base = validate_against_base(root, base, allow_released_edits=allow_released_edits)
+    return Findings(errors + against_base.errors, against_base.warnings)
 
 
 def changelog_keeping_released(original: str) -> str:
@@ -1263,7 +1375,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--base",
-        help="git revision whose released changelog folders must not change",
+        help="git revision to compare with; its released changelog folders and sections "
+        "must not change unless an override allows it",
     )
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument(
@@ -1289,6 +1402,20 @@ def main(argv: list[str] | None = None) -> int:
         help="a missing PR link or #TBD is an error, not a warning "
         "(default: on when $CHANGELOG_STRICT_LINKS is 1)",
     )
+    parser.add_argument(
+        "--pr-base",
+        default=os.environ.get("CHANGELOG_PR_BASE") or None,
+        help="git revision the PR link checks diff against, the pull request's own base "
+        "(default: $CHANGELOG_PR_BASE, else --base)",
+    )
+    parser.add_argument(
+        "--allow-released-edits",
+        action="store_true",
+        default=os.environ.get("CHANGELOG_ALLOW_RELEASED_EDITS") == "1",
+        help="with --base, allow adding files to, editing, or deleting version folders and "
+        "CHANGELOG.md sections that already exist on the base (default: on when "
+        "$CHANGELOG_ALLOW_RELEASED_EDITS is 1)",
+    )
     args = parser.parse_args(argv)
     if args.pr_number is not None and not str(args.pr_number).isdigit():
         print(f"--pr-number must be a number, got {args.pr_number!r}", file=sys.stderr)
@@ -1296,6 +1423,7 @@ def main(argv: list[str] | None = None) -> int:
     pr_number = int(args.pr_number) if args.pr_number is not None else None
     root = args.root.resolve()
     base = _resolve_base(root, args.base) if args.base is not None else None
+    link_base = _resolve_base(root, args.pr_base) if args.pr_base is not None else base
     if args.materialize and args.render:
         print("pass only one of --materialize and --render", file=sys.stderr)
         return 2
@@ -1305,12 +1433,23 @@ def main(argv: list[str] | None = None) -> int:
         render_changelogs(root)
         errors = []
     else:
-        errors = validate(root, base=base)
-        if base is not None:
-            links = validate_pr_links(root, base, pr_number=pr_number, strict=args.strict_links)
+        findings = validate_with_warnings(
+            root, base, allow_released_edits=args.allow_released_edits
+        )
+        errors = findings.errors
+        warnings = findings.warnings
+        if link_base is not None:
+            links = validate_pr_links(
+                root,
+                link_base,
+                pr_number=pr_number,
+                strict=args.strict_links,
+                allow_released_edits=args.allow_released_edits,
+            )
             errors.extend(links.errors)
-            for warning in links.warnings:
-                print(f"warning: {warning}", file=sys.stderr)
+            warnings.extend(links.warnings)
+        for warning in warnings:
+            print(f"warning: {warning}", file=sys.stderr)
     for error in errors:
         print(error, file=sys.stderr)
     return 1 if errors else 0

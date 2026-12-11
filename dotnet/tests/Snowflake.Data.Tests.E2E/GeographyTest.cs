@@ -268,7 +268,10 @@ public class GeographyTest : IClassFixture<ITFixture>
     public async Task ShouldSelectGeographyUsingParameterBindingWithInputTypeValueAsync(string inputType, string? boundValue, bool expectNull)
     {
         _ = inputType;
-        Skip.FutureMilestone("Commands with bound parameters are not implemented (SNOW-4382583)");
+        if (!expectNull)
+        {
+            Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
+        }
 
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -305,7 +308,8 @@ public class GeographyTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldInsertGeographyUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone("Commands with bound parameters are not implemented (SNOW-4382583)");
+        // TODO(SNOW-4483010): GEOGRAPHY GetString conversion
+        Skip.FutureMilestone();
 
         string[] wktValues = ["POINT(-122.35 37.55)", "LINESTRING(0 0, 1 1, 2 2)", "POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))"];
 

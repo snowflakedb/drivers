@@ -35,6 +35,31 @@ public sealed class SfCoreTransportCancellationTest
         Assert.Equal(2, resp.Code);
     }
 
+    [SnowflakeFact]
+    [Trait("Category", "Unit")]
+    public async Task AsyncCall_Cancellation_CompletesOnlyWhenTheNativeCallFinishesAsync()
+    {
+        using var cts = new CancellationTokenSource();
+
+        // "block_unwind" keeps the stub call running after sf_core_api_cancel until the test releases it,
+        // the way sf_core still reads the request's buffers while it unwinds a cancelled operation.
+        var task = Transport.HandleMessageAsync("svc", "block_unwind", HelloBytes, cts.Token);
+        try
+        {
+            cts.Cancel();
+            await Task.Delay(100, TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+            Assert.False(task.IsCompleted);
+        }
+        finally
+        {
+            StubNativeMethods.sf_stub_release_unwinding();
+        }
+
+        var resp = await task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken).ConfigureAwait(false);
+        Assert.Equal(2, resp.Code);
+    }
+
     [SnowflakeTheory]
     [InlineData(10, SkipCondition.SkipOnMacOS | SkipCondition.SkipOn32Bit)] // ~1k — cumulative threads exceed macOS limit
     [InlineData(13, SkipCondition.SkipOnMacOS | SkipCondition.SkipOn32Bit)] // ~8k

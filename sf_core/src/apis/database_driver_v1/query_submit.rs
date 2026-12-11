@@ -14,7 +14,7 @@ use super::connection::{
 use super::error::*;
 use crate::apis::operation_ctx::{OperationCtx, run_opt};
 use crate::config::rest_parameters::QueryParameters;
-use crate::config::retry::RetryPolicy;
+use crate::config::retry::{CleanupWait, RetryPolicy};
 use crate::rest::snowflake::query_response::Response;
 use crate::rest::snowflake::{
     AbortOutcome, DetachableQueryOutcome, DetachedContext, QueryExecutionMode, QueryInput,
@@ -24,9 +24,7 @@ use crate::rest::snowflake::{
 use crate::utils::sync::MutexRecoverExt;
 use crate::xp_backend::SnowflakeBackend;
 
-/// Upper bound on the abort POST itself. Distinct from `OperationCtx`'s cleanup
-/// wait, which bounds how long a cancelled caller blocks.
-pub(super) const ABORT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const STATEMENT_TIMEOUT_GRACE: Duration = Duration::from_secs(60);
 
 /// Connection fields a query submission reads under one lock.
 pub(super) struct QueryTransport {
@@ -34,6 +32,19 @@ pub(super) struct QueryTransport {
     pub(super) http_client: reqwest::Client,
     pub(super) retry_policy: RetryPolicy,
     pub(super) xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    /// Bound on the abort POST itself, from `abort_request_timeout`; `None`
+    /// leaves it unbounded. Distinct from `cleanup_wait`, which bounds how long
+    /// a cancelled caller blocks.
+    pub(super) abort_request_timeout: Option<Duration>,
+    pub(super) cleanup_wait: CleanupWait,
+}
+
+pub(super) enum SubmitDeadline {
+    Statement {
+        query_timeout: Option<Duration>,
+        statement_timeout: Option<Duration>,
+    },
+    Request(Option<Duration>),
 }
 
 /// Slot the abort-cleanup writes so `Cancelled` can carry the acknowledgement.
@@ -158,8 +169,8 @@ pub(super) fn abort_on_cancel(
 /// Submit `query_input` with session refresh. Cancellation and client-side
 /// timeout abort the query server-side. `cancellation` is `None` when the
 /// caller cannot be cancelled. `request_id` is minted by the caller so submit
-/// and abort share one identity. `query_timeout` bounds the whole
-/// submit-and-refresh loop; `None` leaves only the retry policy.
+/// and abort share one identity. The client deadline spans submission,
+/// result polling, and session refresh.
 pub(super) async fn submit_query(
     cancellation: Option<(&OperationCtx, &AbortReport)>,
     conn_arc: &Arc<Mutex<Connection>>,
@@ -167,9 +178,28 @@ pub(super) async fn submit_query(
     query_input: QueryInput<'_>,
     execution_mode: QueryExecutionMode,
     request_id: uuid::Uuid,
-    query_timeout: Option<Duration>,
+    deadline: SubmitDeadline,
 ) -> Result<Response, ApiError> {
     let sql = query_input.sql.clone();
+    let (budget, statement_timeout, retry_polls_until_stopped) = match deadline {
+        SubmitDeadline::Statement {
+            query_timeout,
+            statement_timeout,
+        } => {
+            if let Some(timeout) = statement_timeout
+                && query_timeout.is_none_or(|deadline| timeout + STATEMENT_TIMEOUT_GRACE < deadline)
+            {
+                (Some(timeout + STATEMENT_TIMEOUT_GRACE), Some(timeout), true)
+            } else {
+                (
+                    query_timeout,
+                    None,
+                    query_timeout.is_some() || cancellation.is_some(),
+                )
+            }
+        }
+        SubmitDeadline::Request(budget) => (budget, None, false),
+    };
 
     let submit = Box::pin(async {
         let attempt = post_then_poll(
@@ -178,14 +208,20 @@ pub(super) async fn submit_query(
             query_input.clone(),
             execution_mode,
             request_id,
+            retry_polls_until_stopped,
         );
 
-        match query_timeout {
+        match budget {
             Some(budget) => match tokio::time::timeout(budget, attempt).await {
                 Ok(result) => result,
                 Err(_elapsed) => {
                     spawn_abort_after_timeout(conn_arc, request_id, query_input.sql.clone());
-                    Err(QueryTimeoutSnafu { budget, request_id }.build())
+                    Err(QueryTimeoutSnafu {
+                        budget,
+                        statement_timeout,
+                        request_id,
+                    }
+                    .build())
                 }
             },
             None => attempt.await,
@@ -196,7 +232,9 @@ pub(super) async fn submit_query(
         Some((operation_ctx, report)) => {
             // Armed here so a cancel during bind-stage upload issues no abort.
             let cleanup = abort_on_cancel(conn_arc.clone(), request_id, sql, report, "query");
-            operation_ctx.with_cleanup(cleanup, submit).await
+            operation_ctx
+                .with_cleanup(transport.cleanup_wait, cleanup, submit)
+                .await
         }
         None => submit.await,
     }
@@ -223,13 +261,13 @@ pub(super) async fn poll_until_complete(
 ) -> Result<Response, ApiError> {
     let mut is_first_poll = true;
     let mut delay_i = 0;
-    let mut sleep_ms = retry_policy.backoff.base.as_millis() as f64;
+    let mut sleep_ms = retry_policy.poll_backoff.base.as_millis() as f64;
     loop {
         if !is_first_poll {
             let delay = if delay_i < INLINE_SHORT_POLL_DELAYS.len() {
                 INLINE_SHORT_POLL_DELAYS[delay_i]
             } else {
-                sleep_ms = next_poll_delay_ms(sleep_ms, &retry_policy.backoff);
+                sleep_ms = next_poll_delay_ms(sleep_ms, &retry_policy.poll_backoff);
                 Duration::from_millis(sleep_ms as u64)
             };
             delay_i += 1;
@@ -278,6 +316,7 @@ async fn post_then_poll(
     query_input: QueryInput<'_>,
     execution_mode: QueryExecutionMode,
     request_id: uuid::Uuid,
+    retry_polls_until_stopped: bool,
 ) -> Result<Response, ApiError> {
     let posted = with_session_refresh(conn_arc, |token| {
         let query_input = query_input.clone();
@@ -308,11 +347,13 @@ async fn post_then_poll(
     let result = match posted {
         Ok(Posted::Done(response)) => Ok(*response),
         Ok(Posted::Poll(detached_ctx)) => {
+            let poll_policy =
+                retry_polls_until_stopped.then(|| transport.retry_policy.for_accepted_query_poll());
             let polled = poll_until_complete(
                 conn_arc,
                 &transport.http_client,
                 &transport.query_parameters,
-                &transport.retry_policy,
+                poll_policy.as_ref().unwrap_or(&transport.retry_policy),
                 detached_ctx,
                 PollRefresh::Submit,
             )
@@ -368,7 +409,7 @@ async fn post_then_poll(
 }
 
 /// Spawned so `QueryTimeout` surfaces at the deadline, not deadline + abort latency.
-fn spawn_abort_after_timeout(
+pub(super) fn spawn_abort_after_timeout(
     conn_arc: &Arc<Mutex<Connection>>,
     request_id: uuid::Uuid,
     sql: String,
@@ -410,15 +451,27 @@ pub(super) async fn abort_query_by_request_id(
         }
     });
 
-    tokio::time::timeout(ABORT_REQUEST_TIMEOUT, cancel)
+    bound_abort(transport.abort_request_timeout, &request_id, cancel).await
+}
+
+/// Waits for `cancel` for at most `timeout`; `None` waits without a bound.
+async fn bound_abort<F>(
+    timeout: Option<Duration>,
+    request_id: &str,
+    cancel: F,
+) -> Result<AbortOutcome, ApiError>
+where
+    F: Future<Output = Result<AbortOutcome, ApiError>>,
+{
+    let Some(timeout) = timeout else {
+        return cancel.await;
+    };
+    tokio::time::timeout(timeout, cancel)
         .await
         .unwrap_or_else(|_elapsed| {
-            tracing::warn!(
-                timeout_secs = ABORT_REQUEST_TIMEOUT.as_secs(),
-                "abort-request timed out"
-            );
+            tracing::warn!(timeout_secs = timeout.as_secs(), "abort-request timed out");
             Err(CancelTimeoutSnafu {
-                timeout: ABORT_REQUEST_TIMEOUT,
+                timeout,
                 request_id,
             }
             .build())
@@ -434,14 +487,17 @@ pub(super) async fn query_context(
     if conn.close_state.load(Ordering::SeqCst) != CloseState::Open {
         return ConnectionClosedSnafu {}.fail();
     }
+    let settings = conn.effective_settings();
     Ok(QueryTransport {
         query_parameters: conn.query_transport_parameters().await?,
         http_client: conn
             .http_client
             .clone()
             .context(ConnectionNotInitializedSnafu)?,
-        retry_policy: RetryPolicy::query(&conn.effective_settings()),
+        retry_policy: RetryPolicy::query(&settings),
         xp_backend: conn.xp_backend_arc().context(QuerySnafu)?,
+        abort_request_timeout: conn.timeout_config.abort_request_timeout,
+        cleanup_wait: conn.timeout_config.cleanup_wait,
     })
 }
 
@@ -482,6 +538,41 @@ mod tests {
     use crate::apis::database_driver_v1::global_state::WrapperPresets;
     use crate::config::ParamStore;
     use crate::rest::snowflake::query_response::{Data, QueryContext, QueryContextEntry};
+
+    fn never_answers() -> impl Future<Output = Result<AbortOutcome, ApiError>> {
+        std::future::pending()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unbounded_abort_outlives_any_finite_timeout() {
+        let waited = tokio::time::timeout(
+            Duration::from_secs(3600),
+            bound_abort(None, "request-id", never_answers()),
+        )
+        .await;
+
+        assert!(waited.is_err(), "an unbounded abort returned on its own");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bounded_abort_reports_timeout_at_its_bound() {
+        let started = tokio::time::Instant::now();
+        let outcome =
+            bound_abort(Some(Duration::from_secs(30)), "request-id", never_answers()).await;
+
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
+        match outcome {
+            Err(ApiError::CancelTimeout {
+                timeout,
+                request_id,
+                ..
+            }) => {
+                assert_eq!(timeout, Duration::from_secs(30));
+                assert_eq!(request_id, "request-id");
+            }
+            other => panic!("expected CancelTimeout, got {other:?}"),
+        }
+    }
 
     #[tokio::test]
     async fn query_context_returns_transport_fields() {

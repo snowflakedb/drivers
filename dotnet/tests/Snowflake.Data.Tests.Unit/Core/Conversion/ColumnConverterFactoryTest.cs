@@ -1,3 +1,4 @@
+using System.Globalization;
 using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Proto;
 
@@ -11,7 +12,7 @@ public sealed class ColumnConverterFactoryTest
     [InlineData("TEXT")]
     public void TextColumnsGetTheTextConverter(string type)
     {
-        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type));
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), ConversionOptions.Default);
 
         Assert.IsType<TextColumnConverter>(converter);
     }
@@ -21,7 +22,7 @@ public sealed class ColumnConverterFactoryTest
     [InlineData("FIXED")]
     public void FixedColumnsWithScaleZeroGetTheFixedConverter(string type)
     {
-        var converter = ColumnConverterFactory.Instance.Create(new ColumnMetadata { Name = "C1", Type = type, Scale = 0 });
+        var converter = ColumnConverterFactory.Instance.Create(new ColumnMetadata { Name = "C1", Type = type, Scale = 0 }, ConversionOptions.Default);
 
         Assert.IsType<FixedColumnConverter>(converter);
     }
@@ -29,22 +30,50 @@ public sealed class ColumnConverterFactoryTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void FixedColumnsWithAScaleGetTheStub()
     {
-        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.FixedColumn(scale: 2));
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.FixedColumn(scale: 2), ConversionOptions.Default);
 
         Assert.IsType<NotImplementedColumnConverter>(converter);
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("date")]
+    [InlineData("DATE")]
+    public void DateColumnsGetTheDateConverter(string type)
+    {
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), ConversionOptions.Default);
+
+        Assert.IsType<DateColumnConverter>(converter);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("time")]
+    [InlineData("TIME")]
+    public void TimeColumnsGetTheTimeConverter(string type)
+    {
+        var converter = ColumnConverterFactory.Instance.Create(new ColumnMetadata { Name = "C1", Type = type, Scale = 3 }, ConversionOptions.Default);
+
+        Assert.IsType<TimeColumnConverter>(converter);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TimeColumnsWithoutAScaleReadNanoseconds()
+    {
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", "time"), ConversionOptions.Default);
+        converter.Bind(UnitBatches.Int64(45_296_123_456_789));
+
+        Assert.Equal(TimeSpan.Parse("12:34:56.1234567", CultureInfo.InvariantCulture), converter.Get<TimeSpan>(0));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("real")]
     [InlineData("boolean")]
-    [InlineData("date")]
     [InlineData("timestamp_ltz")]
     [InlineData("variant")]
     [InlineData("geography")]
     [InlineData("a_type_the_driver_has_never_seen")]
     public void EveryOtherTypeGetsTheStub(string type)
     {
-        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type));
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), ConversionOptions.Default);
 
         Assert.IsType<NotImplementedColumnConverter>(converter);
     }
@@ -54,6 +83,19 @@ public sealed class ColumnConverterFactoryTest
     {
         var column = UnitBatches.TextColumn();
 
-        Assert.NotSame(ColumnConverterFactory.Instance.Create(column), ColumnConverterFactory.Instance.Create(column));
+        Assert.NotSame(
+            ColumnConverterFactory.Instance.Create(column, ConversionOptions.Default),
+            ColumnConverterFactory.Instance.Create(column, ConversionOptions.Default));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void CreatePassesTheOptionsToTheConverter()
+    {
+        var options = new ConversionOptions(true, ResultShape.Json);
+
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.TextColumn(), options);
+
+        Assert.Equal(options, converter.Options);
+        Assert.Equal(ConversionMode.OldJson, converter.Options.Mode);
     }
 }

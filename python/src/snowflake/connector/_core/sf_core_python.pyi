@@ -1,10 +1,10 @@
 """Type stubs for the sf_core_python native extension (auto-generated)."""
 
 def init(logger_callback: object) -> tuple[int, bool]:
-    """Initialize the core state: logging, tokio runtime, and transport.
+    """Initialize the core state: logging and transport.
 
-    Called by the Python connector at import time, before any API call.
-    Must be called before any other function.
+    Called by the Python connector at import time, before any proto call. Starts
+    no threads: the tokio runtime is built by the first call that needs it.
 
     Returns `(status, troubleshooting_enabled)` where:
     - `status`: `0` = success, non-zero = failure
@@ -32,14 +32,28 @@ def call_proto(api: str, method: str, request: bytes) -> tuple[int, bytes]:
     - `0` — success
     - `1` — application error (response holds the error payload)
     - `2` — transport error (including panics / missing init caught at this boundary)
+
+    Raises `ProgrammingError` in a process forked after the core was first used.
+
+    Raises the exception of a Python signal handler that runs during the call
+    (`KeyboardInterrupt`, or whatever a `SIGALRM` handler raises). The operation
+    is cancelled first, which aborts a submitted query server-side, and the call
+    waits up to 10 seconds for that cleanup. A second exception or the end of
+    that wait abandons the call, which keeps running detached; operations that
+    do not observe cancellation are abandoned this way. The exception is raised
+    even when the operation completed during the wait, so the caller cannot tell
+    whether a state-changing call took effect.
     """
     ...
 
 async def call_proto_async(api: str, method: str, request: bytes) -> object:
     """Async proto API call. Returns a Python awaitable → `(status_code, response)`.
 
-    Same contract as [`call_proto`]: always returns `(u32, bytes)`, never raises
-    for protocol-level failures.
+    Same status-code contract as [`call_proto`]: protocol-level failures return
+    `(u32, bytes)`. Raises `ProgrammingError` in a process forked after the core
+    was first used, and `RuntimeError` when the tokio runtime could not be
+    built. Signal handlers are Python's event loop's concern, so no signal
+    exception is raised from here.
 
     Python cancel drops the awaitable which fires the CancellationToken.
     """
@@ -53,8 +67,25 @@ def connection_set_browser_opener(conn_id: int, conn_magic: int, opener: object)
     `connection_init`. The return value is ignored; a raised exception fails the
     login with the exception text.
 
-    Returns `0` on success, `1` for an unknown connection handle, and `2` when
-    `init` was not called.
+    Returns `0` on success, `1` for an unknown connection handle, `2` when
+    `init` was not called, and `3` when the tokio runtime could not be built.
+    Raises `ProgrammingError` in a process forked after the core was first used.
+    """
+    ...
+
+def set_token_cache_backend(backend: object | None) -> None:
+    """Send core token cache reads, writes, and removals to `backend`, or back to
+    the core's own cache when `backend` is `None`.
+
+    `backend` provides `read(key) -> str | None`, `write(key, token)`, and
+    `remove(key)`. Each call runs on its own thread and counts as failed after
+    30 seconds. At most 32 calls run at once; further calls fail without
+    running. Raises `RuntimeError` when `init` has not been called.
+    """
+    ...
+
+def token_cache_service_name() -> str:
+    """Returns the service name the core stores cached tokens under.
     """
     ...
 
@@ -88,5 +119,11 @@ def split_sql_script(sql: str, delimiter: str, remove_comments: bool) -> list[tu
     An unterminated quote, block comment, or dollar quote keeps the rest of
     the script in that statement. An empty delimiter raises `ValueError`.
     """
+    ...
+
+def config_get_paths() -> tuple[str, str]:
+    ...
+
+def config_load_all_sections(config_file: str | None, connections_file: str | None, skip_permissions: bool) -> str:
     ...
 

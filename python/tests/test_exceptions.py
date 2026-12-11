@@ -10,6 +10,7 @@ import pytest
 
 from snowflake.connector._internal.api_client.client_api import _proto_to_public_error
 from snowflake.connector._internal.error_kinds import (
+    ERROR_KIND_AMBIGUOUS_REMOTE_FILE,
     ERROR_KIND_AUTHENTICATION_ERROR,
     ERROR_KIND_INTERNAL_ERROR,
     ERROR_KIND_INVALID_ARGUMENT,
@@ -285,6 +286,12 @@ class TestErrorKindMapping:
 
     def test_stage_binding_maps_to_operational(self):
         assert KIND_TO_EXCEPTION[ERROR_KIND_STAGE_BINDING] is OperationalError
+
+    def test_ambiguous_remote_file_maps_to_operational(self):
+        assert KIND_TO_EXCEPTION[ERROR_KIND_AMBIGUOUS_REMOTE_FILE] is OperationalError
+
+    def test_ambiguous_remote_file_maps_to_failed_to_download_from_stage_errno(self):
+        assert KIND_TO_ERRNO[ERROR_KIND_AMBIGUOUS_REMOTE_FILE] == 253002
 
 
 class TestConvertProtoError:

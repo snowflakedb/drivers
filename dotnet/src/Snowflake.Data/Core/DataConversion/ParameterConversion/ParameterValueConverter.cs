@@ -17,7 +17,8 @@ namespace Snowflake.Data.Core.DataConversion.ParameterConversion;
 /// <para>
 /// Temporal values are sent as integers counted from the Unix epoch: DATE in milliseconds, TIME in nanoseconds since
 /// midnight, and the timestamps in nanoseconds. TIMESTAMP_TZ is followed by a space and the offset in minutes plus
-/// 1440. The <see cref="DateTimeKind"/> of a value is ignored. Errors carry the value as hidden.
+/// 1440. The <see cref="DateTimeKind"/> of a value is ignored. Errors carry the value as hidden. The
+/// <c>FromText</c> methods read that temporal text back.
 /// </para>
 /// </remarks>
 internal static class ParameterValueConverter
@@ -29,19 +30,6 @@ internal static class ParameterValueConverter
     private static readonly DateTime UnixEpoch = DateTime.UnixEpoch;
     private static readonly string[] ShorterDoubleFormats = ["G15", "G16"];
     private static readonly string[] ShorterSingleFormats = ["G7", "G8"];
-
-    /// <summary>
-    /// The Snowflake type <paramref name="dbType"/> binds as, and <paramref name="value"/> as text in that type.
-    /// </summary>
-    /// <exception cref="SnowflakeDriverException">
-    /// <see cref="SFError.UNSUPPORTED_DOTNET_TYPE"/> when <paramref name="dbType"/> has no Snowflake counterpart, or
-    /// a failure of <see cref="ToSnowflakeText"/>.
-    /// </exception>
-    internal static (SFDataType Type, string? Text) Convert(DbType dbType, object? value)
-    {
-        var type = ToSnowflakeType(dbType);
-        return (type, ToSnowflakeText(type, value));
-    }
 
     /// <summary>
     /// <paramref name="value"/> as text in <paramref name="type"/>, or null for a null or <see cref="DBNull"/> value.
@@ -71,7 +59,11 @@ internal static class ParameterValueConverter
         };
     }
 
-    private static SFDataType ToSnowflakeType(DbType dbType) => dbType switch
+    /// <summary>The Snowflake type <paramref name="dbType"/> binds as.</summary>
+    /// <exception cref="SnowflakeDriverException">
+    /// <see cref="SFError.UNSUPPORTED_DOTNET_TYPE"/> when <paramref name="dbType"/> has no Snowflake counterpart.
+    /// </exception>
+    internal static SFDataType ToSnowflakeType(DbType dbType) => dbType switch
     {
         DbType.Decimal or DbType.SByte or DbType.Int16 or DbType.Int32 or DbType.Int64 or DbType.Byte
             or DbType.UInt16 or DbType.UInt32 or DbType.UInt64 or DbType.VarNumeric => SFDataType.FIXED,
@@ -86,6 +78,21 @@ internal static class ParameterValueConverter
         DbType.Binary => SFDataType.BINARY,
         _ => throw new SnowflakeDriverException(SFError.UNSUPPORTED_DOTNET_TYPE, null, dbType),
     };
+
+    internal static DateTime DateFromText(string text) => UnixEpoch.AddMilliseconds(ParseLong(text));
+
+    internal static TimeSpan TimeFromText(string text) => TimeSpan.FromTicks(NanosTextToTicks(text));
+
+    internal static DateTime TimestampNtzFromText(string text) => UnixEpoch.AddTicks(NanosTextToTicks(text));
+
+    internal static DateTimeOffset TimestampLtzFromText(string text) => new(TimestampNtzFromText(text).Ticks, TimeSpan.Zero);
+
+    internal static DateTimeOffset TimestampTzFromText(string text)
+    {
+        var parts = text.Split(' ');
+        var offset = TimeSpan.FromMinutes(ParseLong(parts[1])) - TimestampTzOffsetBias;
+        return new DateTimeOffset(TimestampNtzFromText(parts[0]).Ticks + offset.Ticks, offset);
+    }
 
     private static T Expect<T>(object value, DbType target) => Expect<T>(value, target.ToString());
 
@@ -153,6 +160,11 @@ internal static class ParameterValueConverter
 
     private static string TicksToNanosText(long ticks) =>
         ticks == 0 ? "0" : ticks.ToString(CultureInfo.InvariantCulture) + "00";
+
+    private static long NanosTextToTicks(string nanos) =>
+        (long)(decimal.Parse(nanos, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture) / 100);
+
+    private static long ParseLong(string text) => long.Parse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
 
     private static string BinaryToText(byte[] value)
     {

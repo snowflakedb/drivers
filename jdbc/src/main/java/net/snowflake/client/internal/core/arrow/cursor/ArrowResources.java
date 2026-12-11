@@ -22,7 +22,7 @@ public final class ArrowResources {
     try {
       return reader.getBatch();
     } catch (IOException e) {
-      throw SFSQLException.fromErrorCode(INTERNAL_ERROR, "Unable to read Arrow schema", e);
+      throw SFSQLException.fromErrorCode(INTERNAL_ERROR, e, "Unable to read Arrow schema, " + e);
     }
   }
 

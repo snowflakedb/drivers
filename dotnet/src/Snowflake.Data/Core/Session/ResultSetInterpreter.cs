@@ -3,7 +3,6 @@ using Snowflake.Data.Proto;
 
 namespace Snowflake.Data.Core.Session;
 
-// TODO(SNOW-4382583): an array-bound DML statement reports its count as the sum of the result row's columns.
 internal sealed class ResultSetInterpreter : IResultSetInterpreter
 {
     /// <summary>The shared stateless instance.</summary>

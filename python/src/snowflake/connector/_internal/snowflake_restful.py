@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 DEFAULT_PROTOCOL = "https"
 DEFAULT_PORT = 443
 APPLICATION_JSON = "application/json"
+APPLICATION_SNOWFLAKE = "application/snowflake"
 
 _TOKEN_REQUEST_TYPE_MAP = {
     "ISSUE": TOKEN_REQUEST_TYPE_ISSUE,
@@ -42,12 +43,7 @@ class SnowflakeRestful:
         return self._connection._get_connection_info()
 
     def get_user_agent(self) -> str | None:
-        """User-Agent string built by the driver core (None before connect).
-
-        The Rust core constructs the User-Agent from the client app id, version
-        and platform; consumers building REST requests should use this rather
-        than reconstructing the value themselves.
-        """
+        """User-Agent string built by the driver core (None before connect)."""
         user_agent: str | None = self._connection_info.user_agent
         return user_agent if user_agent else None
 
@@ -158,17 +154,13 @@ class SnowflakeRestful:
         _include_retry_params: bool = False,
         _no_retry: bool = False,
     ) -> dict:
-        if client == "sfsql":
-            raise NotImplementedError(
-                "request() with client='sfsql' is not supported. Use cursor.execute() for SQL queries."
-            )
-
+        """Send a ``get`` or ``post`` request to a Snowflake endpoint and return the server JSON."""
         if method.lower() not in self._SUPPORTED_REQUEST_METHODS:
             raise ValueError(f"Unsupported HTTP method '{method}'. Only 'get' and 'post' are supported.")
 
         headers = {
             "Content-Type": APPLICATION_JSON,
-            "Accept": APPLICATION_JSON,
+            "Accept": APPLICATION_SNOWFLAKE if client == "sfsql" else APPLICATION_JSON,
         }
 
         status_code, _, response_body = self._send_http(
@@ -220,3 +212,7 @@ class SnowflakeRestful:
         if response.HasField("validity_in_seconds"):
             data["validityInSecondsST"] = response.validity_in_seconds
         return {"data": data, "success": True}
+
+    def _renew_session(self) -> dict:
+        """Renews the session; ``token`` and ``master_token`` return the renewed values afterwards."""
+        return self._token_request("RENEW")

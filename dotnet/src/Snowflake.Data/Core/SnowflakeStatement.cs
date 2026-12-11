@@ -1,7 +1,9 @@
 using System.Data.Common;
 using System.Diagnostics;
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Snowflake.Data.Client;
+using Snowflake.Data.Core.DataConversion.ParameterConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Core.Handles;
@@ -11,9 +13,11 @@ using Snowflake.Data.Interfaces;
 using Snowflake.Data.Interop;
 using Snowflake.Data.Interop.Extensions;
 using Snowflake.Data.Interop.Handles;
+using Snowflake.Data.Logging;
 using Snowflake.Data.Proto;
 using Snowflake.Data.Proto.Errors;
 using Snowflake.Data.Telemetry;
+using TimeZoneConverter;
 
 namespace Snowflake.Data.Core;
 
@@ -32,6 +36,9 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
     private const int QueryCanceledSqlState = 57014;
     private const int QueryCanceledVendorCode = 604;
     private const string QueryCanceledMessage = "SQL execution canceled";
+    private const string StageBindingThresholdParameter = "CLIENT_STAGE_ARRAY_BINDING_THRESHOLD";
+    private const string TimeZoneParameter = "TIMEZONE";
+    private const long DefaultStageBindingThreshold = 65280;
 
     private readonly IConnectionHandleWrapper _connection;
     private readonly IResultSetInterpreter _resultSetInterpreter;
@@ -65,7 +72,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
             new QueryStatusPoller(new DatabaseDriverServiceClient(SfCoreTransport.Instance), QueryResultsRetryConfig.GetDefault),
             new DatabaseDriverServiceClient(SfCoreTransport.Instance),
             ResultSetReaderFactory.Instance,
-            LoggerAndTelemetryStubs.GetLogger<SnowflakeStatement>())
+            LoggerProvider.GetLogger<SnowflakeStatement>())
     {
     }
 
@@ -151,9 +158,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         try
         {
             using var statement = await CreateNativeStatementAsync(ctx, asyncExecution: false, cancellationToken).ConfigureAwait(false);
-            // TODO(SNOW-4382583): upload array bindings above CLIENT_STAGE_ARRAY_BINDING_THRESHOLD to a stage before executing.
-            var request = statement.BuildExecuteQueryRequest();
-            var response = await _driverService.StatementExecuteQueryAsync(request, cancellationToken).ConfigureAwait(false);
+            var response = await ExecuteQueryAsync(statement, ctx.Bindings, cancellationToken).ConfigureAwait(false);
             var resultSet = GetSingleResult(response);
             using var resultSetHandle = new NativeResultSetHandle(_driverService, resultSet.ResultSetHandle, _logger);
 
@@ -179,13 +184,10 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         try
         {
             using var statement = await CreateNativeStatementAsync(ctx, asyncExecution: false, cancellationToken).ConfigureAwait(false);
-
             if (ctx.DescribeOnly)
-                return await DescribeAsync(statement, cancellationToken).ConfigureAwait(false);
+                return await DescribeAsync(statement, ctx.Bindings, cancellationToken).ConfigureAwait(false);
 
-            // TODO(SNOW-4382583): upload array bindings above CLIENT_STAGE_ARRAY_BINDING_THRESHOLD to a stage before executing.
-            var request = statement.BuildExecuteQueryRequest();
-            var response = await _driverService.StatementExecuteQueryAsync(request, cancellationToken).ConfigureAwait(false);
+            var response = await ExecuteQueryAsync(statement, ctx.Bindings, cancellationToken).ConfigureAwait(false);
             var resultSet = GetSingleResult(response);
             SetLastQueryId(resultSet.ResultDescriptor.QueryId);
             return await OpenReaderAsync(resultSet, cancellationToken).ConfigureAwait(false);
@@ -201,8 +203,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         try
         {
             using var statement = await CreateNativeStatementAsync(ctx, asyncExecution: true, cancellationToken).ConfigureAwait(false);
-            var request = statement.BuildExecuteQueryRequest();
-            var response = await _driverService.StatementExecuteQueryAsync(request, cancellationToken).ConfigureAwait(false);
+            var response = await ExecuteQueryAsync(statement, ctx.Bindings, cancellationToken).ConfigureAwait(false);
             var resultSet = GetSingleResult(response);
             using var resultSetHandle = new NativeResultSetHandle(_driverService, resultSet.ResultSetHandle, _logger);
             SetLastQueryId(resultSet.ResultDescriptor.QueryId);
@@ -272,9 +273,82 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         }
     }
 
-    private async Task<DbDataReader> DescribeAsync(NativeStatementHandle statement, CancellationToken cancellationToken)
+    /// <summary>
+    /// Executes <paramref name="statement"/> with <paramref name="bindings"/> uploaded to the bind stage when they can be
+    /// staged and reach <c>CLIENT_STAGE_ARRAY_BINDING_THRESHOLD</c> cells. Otherwise, or when the session time zone of
+    /// TIMESTAMP_LTZ bindings cannot be resolved, or when the upload fails with <see cref="ErrorKind.StageBinding"/>,
+    /// the bindings are sent with the query.
+    /// </summary>
+    private async Task<ExecuteQueryResponse> ExecuteQueryAsync(NativeStatementHandle statement, ParameterBindings bindings, CancellationToken cancellationToken)
     {
-        var request = statement.BuildPrepareRequest();
+        if (await ReachesStageBindingThresholdAsync(bindings, cancellationToken).ConfigureAwait(false)
+            && await GetStageTimeZoneAsync(bindings, cancellationToken).ConfigureAwait(false) is { } stageTimeZone)
+        {
+            try
+            {
+                using var csv = new BindingsBufferHandle(StageBindingsCsvWriter.Write(bindings, stageTimeZone), QueryBindings.BindingTypeOneofCase.Csv);
+                var stageRequest = statement.BuildExecuteQueryRequest(csv.ToProto());
+                return await _driverService.StatementExecuteQueryAsync(stageRequest, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ServiceException ex) when (ex.Error.Kind == ErrorKind.StageBinding)
+            {
+                _logger.LogWarning(ex, "Uploading the bindings to the bind stage failed; sending them with the query instead.");
+            }
+        }
+
+        using var json = JsonBindings(bindings);
+        var request = statement.BuildExecuteQueryRequest(json?.ToProto());
+        return await _driverService.StatementExecuteQueryAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> ReachesStageBindingThresholdAsync(ParameterBindings bindings, CancellationToken cancellationToken)
+    {
+        if (bindings.StageCellCount == 0)
+            return false;
+
+        var threshold = ToStageBindingThreshold(await GetConnectionParameterAsync(StageBindingThresholdParameter, cancellationToken).ConfigureAwait(false));
+        return threshold > 0 && bindings.StageCellCount >= threshold;
+    }
+
+    /// <summary>
+    /// The session time zone TIMESTAMP_LTZ bindings are staged in, UTC when there are none, or null when the session
+    /// <c>TIMEZONE</c> cannot be resolved.
+    /// </summary>
+    private async Task<TimeZoneInfo?> GetStageTimeZoneAsync(ParameterBindings bindings, CancellationToken cancellationToken)
+    {
+        if (!bindings.HasStageTimestampLtz)
+            return TimeZoneInfo.Utc;
+
+        var setting = await GetConnectionParameterAsync(TimeZoneParameter, cancellationToken).ConfigureAwait(false);
+        var timeZoneName = setting?.ValueCase == ConfigSetting.ValueOneofCase.StringValue ? setting.StringValue : null;
+        if (timeZoneName is not null && TZConvert.TryGetTimeZoneInfo(timeZoneName, out var timeZone))
+            return timeZone;
+
+        _logger.LogWarning("The session time zone {TimeZone} cannot be resolved; sending the bindings with the query instead.", timeZoneName);
+        return null;
+    }
+
+    private async Task<ConfigSetting?> GetConnectionParameterAsync(string key, CancellationToken cancellationToken)
+    {
+        var request = new ConnectionGetParameterRequest { ConnHandle = GetConnectionHandle(), Key = key };
+        var response = await _driverService.ConnectionGetParameterAsync(request, cancellationToken).ConfigureAwait(false);
+        return response.TypedValue;
+    }
+
+    private static long ToStageBindingThreshold(ConfigSetting? setting) => setting?.ValueCase switch
+    {
+        ConfigSetting.ValueOneofCase.IntValue => setting.IntValue,
+        ConfigSetting.ValueOneofCase.StringValue when long.TryParse(setting.StringValue, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var threshold) => threshold,
+        _ => DefaultStageBindingThreshold,
+    };
+
+    private static BindingsBufferHandle? JsonBindings(ParameterBindings bindings) =>
+        bindings.IsEmpty ? null : new BindingsBufferHandle(ParameterBindingsSerializer.Serialize(bindings), QueryBindings.BindingTypeOneofCase.Json);
+
+    private async Task<DbDataReader> DescribeAsync(NativeStatementHandle statement, ParameterBindings bindings, CancellationToken cancellationToken)
+    {
+        using var json = JsonBindings(bindings);
+        var request = statement.BuildPrepareRequest(json?.ToProto());
         var response = await _driverService.StatementPrepareAsync(request, cancellationToken).ConfigureAwait(false);
         var prepared = response.Result;
         SetLastQueryId(prepared.QueryId);

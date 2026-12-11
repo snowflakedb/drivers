@@ -78,6 +78,9 @@ public class SnowflakeColumnTypes {
       case DECFLOAT:
         columnTypeInfo = new ColumnTypeInfo(Types.DECIMAL, "DECFLOAT", baseType);
         break;
+      case IPADDRESS:
+        columnTypeInfo = new ColumnTypeInfo(Types.OTHER, "IPADDRESS", baseType);
+        break;
       case FIXED:
         if (isVectorType) {
           columnTypeInfo =
@@ -217,8 +220,7 @@ public class SnowflakeColumnTypes {
         break;
 
       default:
-        // INTERNAL_ERROR carries the verbatim message (null template) — see SFSQLException.
-        throw new SFSQLException(
+        throw SFSQLException.fromErrorCode(
             ErrorCode.INTERNAL_ERROR, "Unknown column type: " + internalColTypeName);
     }
 

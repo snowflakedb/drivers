@@ -11,12 +11,123 @@
 
 use sf_core::config::rest_parameters::test_fixtures::test_client_info;
 use sf_core::config::rest_parameters::{DEFAULT_LOG_MAX_QUERY_LENGTH, QueryParameters};
+use sf_core::config::{ParamStore, retry::RetryPolicy, settings::Setting};
+use sf_core::http::retry::HttpError;
 use sf_core::rest::snowflake::query_request;
-use sf_core::rest::snowflake::{QueryInput, QueryOptions, snowflake_query_with_client};
+use sf_core::rest::snowflake::{
+    QueryExecutionMode, QueryInput, QueryOptions, snowflake_query_with_client,
+};
+use sf_core::rest::snowflake::{RestError, SnowflakeResponseError};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+#[tokio::test]
+async fn should_keep_the_retry_window_for_internal_query_result_polls() {
+    let (addr, server) = spawn_capture_server(2, |request| {
+        if request.starts_with("POST ") {
+            json_response(
+                r#"{"success":true,"code":"333334","data":{"queryId":"test-query-id","getResultUrl":"/queries/test-query-id/result"}}"#,
+            )
+        } else {
+            crate::common::test_server::service_unavailable_response("{}", 10)
+        }
+    })
+    .await;
+    let mut settings = ParamStore::new();
+    settings.insert("retry_window".to_owned(), Setting::Int(2));
+    let options = QueryOptions {
+        retry_policy: RetryPolicy::query(&settings),
+        ..Default::default()
+    };
+    let result = snowflake_query_with_client(
+        &reqwest::Client::new(),
+        test_query_params(&addr),
+        "test-token",
+        QueryInput::new("SELECT 1"),
+        options,
+        None,
+    )
+    .await;
+    server.await.unwrap();
+    match result {
+        Err(RestError::HttpRetry {
+            source: HttpError::RetryAfterExceeded { .. },
+            ..
+        }) => {}
+        Err(error) => panic!("unexpected poll error: {error:?}"),
+        Ok(_) => panic!("the internal query must exhaust the poll retry window"),
+    }
+}
+
+#[test_case::test_case(false, true; "submission_with_content_length")]
+#[test_case::test_case(true, false; "poll_with_chunked_body")]
+#[tokio::test]
+async fn should_preserve_a_nonretryable_http_status_when_the_body_is_interrupted(
+    poll: bool,
+    with_content_length: bool,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (headers, expected_message) = if with_content_length {
+        (
+            "Content-Length: 16\r\n\r\nDenied",
+            "Unexpected response, body length 16.",
+        )
+    } else {
+        (
+            "Transfer-Encoding: chunked\r\n\r\n6\r\nDenied\r\n",
+            "Unexpected response.",
+        )
+    };
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let captured_attempts = attempts.clone();
+    let (addr, server) = spawn_capture_server(if poll { 3 } else { 2 }, move |request| {
+        if poll && request.starts_with("POST ") {
+            return json_response(
+                r#"{"success":true,"code":"333334","data":{"queryId":"test-query-id","getResultUrl":"/queries/test-query-id/result"}}"#,
+            );
+        }
+        captured_attempts.fetch_add(1, Ordering::Relaxed);
+        format!("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n{headers}").into_bytes()
+    })
+    .await;
+    let mut settings = ParamStore::new();
+    settings.insert("retry_max_attempts".to_owned(), Setting::Int(2));
+    let error = snowflake_query_with_client(
+        &reqwest::Client::new(),
+        test_query_params(&addr),
+        "test-token",
+        QueryInput::new("SELECT 1"),
+        QueryOptions {
+            retry_policy: RetryPolicy::query(&settings),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .err()
+    .expect("the query should surface HTTP 403");
+
+    server.abort();
+    let _ = server.await;
+    assert!(
+        matches!(
+            &error,
+            RestError::InvalidSnowflakeResponse {
+                source: SnowflakeResponseError::ResponseStatus {
+                    status: reqwest::StatusCode::FORBIDDEN,
+                    message,
+                    ..
+                },
+                ..
+            } if message == expected_message
+        ),
+        "expected HTTP 403 and {expected_message}, got {error:?}"
+    );
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+}
 
 #[tokio::test]
 async fn should_include_request_id_in_query_parameters() {
@@ -386,4 +497,190 @@ where
     });
 
     (addr, handle)
+}
+
+#[derive(Clone, Copy)]
+enum BodyDelivery {
+    Stall,
+    StallPastRetryWindow,
+    Reset,
+    Steady,
+}
+
+#[test_case::test_case(QueryExecutionMode::Blocking, false, BodyDelivery::Stall; "sync_submit_stall")]
+#[test_case::test_case(QueryExecutionMode::Blocking, false, BodyDelivery::StallPastRetryWindow; "sync_submit_stall_past_retry_window")]
+#[test_case::test_case(QueryExecutionMode::Blocking, false, BodyDelivery::Reset; "sync_submit_reset")]
+#[test_case::test_case(QueryExecutionMode::Async, false, BodyDelivery::Stall; "async_submit_stall")]
+#[test_case::test_case(QueryExecutionMode::Async, false, BodyDelivery::Reset; "async_submit_reset")]
+#[test_case::test_case(QueryExecutionMode::Blocking, true, BodyDelivery::Stall; "poll_stall")]
+#[test_case::test_case(QueryExecutionMode::Blocking, true, BodyDelivery::Reset; "poll_reset")]
+#[test_case::test_case(QueryExecutionMode::Blocking, false, BodyDelivery::Steady; "sync_submit_steady")]
+#[test_case::test_case(QueryExecutionMode::Blocking, true, BodyDelivery::Steady; "poll_steady")]
+#[tokio::test]
+async fn should_read_query_responses_with_an_inactivity_timeout(
+    execution_mode: QueryExecutionMode,
+    poll: bool,
+    delivery: BodyDelivery,
+) {
+    use axum::serve::ListenerExt;
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    const SUBMIT: &str = "/queries/v1/query-request";
+    const POLL: &str = "/queries/test-query-id/result";
+    const ACCEPTED: &str = r#"{"success":true,"code":"333334","data":{"queryId":"test-query-id","getResultUrl":"/queries/test-query-id/result"}}"#;
+    const DONE: &str = r#"{"success":true,"data":{"queryId":"test-query-id","rowset":[]}}"#;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured_requests = Arc::new(Mutex::new(Vec::new()));
+    let server_requests = captured_requests.clone();
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        let server_requests = server_requests.clone();
+        async move {
+            if poll && uri.path() == SUBMIT {
+                return axum::body::Body::from(ACCEPTED);
+            }
+            assert_eq!(uri.path(), if poll { POLL } else { SUBMIT });
+
+            let attempt = {
+                let mut requests = server_requests.lock().unwrap();
+                requests.push(uri);
+                requests.len()
+            };
+            if attempt == 1 {
+                streamed_query_body(delivery, DONE)
+            } else {
+                axum::body::Body::from(DONE)
+            }
+        }
+    });
+    let listener = listener.tap_io(|stream| stream.set_nodelay(true).unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let steady = matches!(delivery, BodyDelivery::Steady);
+    let window_expires = matches!(delivery, BodyDelivery::StallPastRetryWindow);
+    let mut settings = ParamStore::new();
+    settings.insert("retry_max_attempts".to_owned(), Setting::Int(2));
+    if !steady {
+        settings.insert("query_read_timeout".to_owned(), Setting::Int(5));
+    }
+    if window_expires {
+        settings.insert("retry_window".to_owned(), Setting::Int(2));
+    }
+    let (response, elapsed) = crate::common::test_server::run_with_virtual_time(
+        async move {
+            let start = Instant::now();
+            let response = snowflake_query_with_client(
+                &reqwest::Client::new(),
+                test_query_params(&addr),
+                "test-token",
+                QueryInput::new("SELECT 1"),
+                QueryOptions {
+                    retry_policy: RetryPolicy::statement_submission(&settings, false),
+                    execution_mode,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await;
+            (response, start.elapsed())
+        },
+        if steady { 370 } else { 25 },
+    )
+    .await;
+
+    server.abort();
+    let requests = captured_requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        if steady || window_expires { 1 } else { 2 },
+        "query finished after {elapsed:?}"
+    );
+
+    if window_expires {
+        let Err(error) = response else {
+            panic!("the retry window should expire");
+        };
+        let RestError::HttpRetry { source, .. } = error else {
+            panic!("expected an HTTP retry error, got {error:?}");
+        };
+        let HttpError::BodyReadDeadlineExceeded {
+            attempts: 1,
+            source: ref cause,
+            ..
+        } = source
+        else {
+            panic!("expected the retry window to expire after one attempt, got {source:?}");
+        };
+        assert!(matches!(
+            cause.as_ref(),
+            HttpError::BodyReadTimeout { timeout, .. } if *timeout == Duration::from_secs(5)
+        ));
+        let message = "no response body data within 5s";
+        assert_eq!(
+            std::error::Error::source(&source)
+                .map(ToString::to_string)
+                .as_deref(),
+            Some(message)
+        );
+        let trace = error_trace::ErrorTrace::error_trace(&source);
+        assert_eq!(
+            trace.last().map(|entry| entry.message.as_str()),
+            Some(message)
+        );
+        return;
+    }
+
+    let response = response.expect("the query should receive a complete response");
+    assert_eq!(response.data.query_id.as_deref(), Some("test-query-id"));
+    if steady {
+        assert!(elapsed > Duration::from_secs(300), "{elapsed:?}");
+    }
+    if !poll && let [first, retry] = requests.as_slice() {
+        let request_id = |uri: &axum::http::Uri| {
+            url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                .find_map(|(key, value)| (key == "requestId").then(|| value.into_owned()))
+                .expect("submission must include a requestId")
+        };
+        assert_eq!(
+            request_id(first),
+            request_id(retry),
+            "submission retry must reuse the original requestId"
+        );
+    }
+}
+
+fn streamed_query_body(delivery: BodyDelivery, json: &'static str) -> axum::body::Body {
+    use axum::body::Body;
+    use bytes::Bytes;
+    use futures::StreamExt;
+    use std::io;
+    use std::time::Duration;
+
+    match delivery {
+        BodyDelivery::Steady => {
+            let mut parts = vec![Bytes::from_static(json.as_bytes())];
+            parts.extend(std::iter::repeat_n(Bytes::from(vec![b' '; 128 * 1024]), 8));
+            Body::from_stream(futures::stream::iter(parts).then(|part| async move {
+                tokio::time::sleep(Duration::from_secs(38)).await;
+                Ok::<_, io::Error>(part)
+            }))
+        }
+        BodyDelivery::Stall | BodyDelivery::StallPastRetryWindow | BodyDelivery::Reset => {
+            let prefix = futures::stream::iter([Ok(Bytes::from_static(&json.as_bytes()[..16]))]);
+            let interrupted = futures::stream::once(async move {
+                match delivery {
+                    BodyDelivery::Stall | BodyDelivery::StallPastRetryWindow => {
+                        std::future::pending().await
+                    }
+                    _ => {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        Err(io::Error::from(io::ErrorKind::ConnectionReset))
+                    }
+                }
+            });
+            Body::from_stream(prefix.chain(interrupted))
+        }
+    }
 }

@@ -481,7 +481,8 @@ impl ColumnBuilder {
             | RowType::Object { .. }
             | RowType::Array { .. }
             | RowType::Map { .. }
-            | RowType::File { .. } => ColumnBuilder::Text {
+            | RowType::File { .. }
+            | RowType::IpAddress { .. } => ColumnBuilder::Text {
                 builder: arrow::array::StringBuilder::with_capacity(capacity, capacity * 8),
             },
             RowType::Geography { representation, .. }
@@ -2201,6 +2202,26 @@ mod tests {
         assert_eq!(col.value(0), "hello");
         assert!(col.is_null(1));
         assert_eq!(col.value(2), "world");
+    }
+
+    #[test]
+    fn ip_address_values_stay_canonical_text() {
+        let rt = vec![RowType::ip_address("ip", true)];
+        let data = b"[\"192.168.0.1\"],\n[null],\n[\"2001:db8::1\"],\n";
+        let batches = parse(rt, data);
+        let field = batches[0].schema().field(0).clone();
+        assert_eq!(
+            field.metadata().get("logicalType"),
+            Some(&"IPADDRESS".to_string())
+        );
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(col.value(0), "192.168.0.1");
+        assert!(col.is_null(1));
+        assert_eq!(col.value(2), "2001:db8::1");
     }
 
     #[test]

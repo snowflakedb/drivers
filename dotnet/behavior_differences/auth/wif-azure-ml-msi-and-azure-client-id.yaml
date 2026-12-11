@@ -1,0 +1,18 @@
+name: "Azure workload identity reads the Azure ML MSI endpoint and AZURE_CLIENT_ID"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  The Azure provider requests a managed identity token from the Azure Functions endpoint
+  (`IDENTITY_ENDPOINT`, `IDENTITY_HEADER`) or from IMDS. It does not read `MSI_ENDPOINT`,
+  `MSI_SECRET` or `AZURE_CLIENT_ID`.
+new_driver_behavior: |
+  `MSI_ENDPOINT` with `MSI_SECRET` (Azure ML) selects the Azure ML token endpoint, and
+  `AZURE_CLIENT_ID` selects the user-assigned managed identity when
+  `MANAGED_IDENTITY_CLIENT_ID` is not set.
+rationale: |
+  The shared core implements these Azure token sources for every wrapper. A host that sets
+  `AZURE_CLIENT_ID` for another purpose can now request a token for that identity instead of the
+  default one.

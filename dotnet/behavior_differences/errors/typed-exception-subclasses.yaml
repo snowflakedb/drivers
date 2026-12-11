@@ -1,0 +1,26 @@
+name: "Driver failures are thrown as subclasses of SnowflakeDbException"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+rationale: |
+  Callers can tell connection, authentication, configuration, query, file transfer, data
+  conversion and unsupported-operation failures apart by type instead of by vendor code
+  ranges. Every new type derives from `SnowflakeDbException`, so a `catch (SnowflakeDbException)`
+  still catches all of them.
+old_driver_behavior: |
+  `SnowflakeDbException` is sealed. Every driver and server failure is a `SnowflakeDbException`
+  itself, and only `ErrorCode` and `SqlState` tell failures apart.
+new_driver_behavior: |
+  `SnowflakeDbException` is not sealed. A failure of a narrower kind is thrown as
+  `SnowflakeConnectionException`, `SnowflakeAuthenticationException` (which derives from
+  `SnowflakeConnectionException`), `SnowflakeConfigurationException`, `SnowflakeQueryException`,
+  `SnowflakeFileTransferException`, `SnowflakeDataConversionException` or
+  `SnowflakeNotSupportedException`. For example, a SQL compilation error is a
+  `SnowflakeQueryException` with `ErrorCode` 1003. `ErrorCode`, `SqlState`, `QueryId` and the
+  message are the same as for a `SnowflakeDbException`. Code that compares the exact runtime
+  type, such as `ex.GetType() == typeof(SnowflakeDbException)` or xUnit's
+  `Assert.Throws<SnowflakeDbException>`, no longer matches these failures. `GetType().Name`
+  and the type name at the start of `ToString()` name the subclass instead of
+  `SnowflakeDbException`, which affects logs and telemetry that group by exception type.

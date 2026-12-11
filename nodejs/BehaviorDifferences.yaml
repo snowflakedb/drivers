@@ -1054,59 +1054,63 @@ behavior_differences:
       Bugfixes in the changelog, next to the isAnError(status) type fix (BD#42).
 
   46:
-    name: 'RequestFailedError is not implemented'
-    status: unknown
+    name: 'RequestFailedError has only the HTTP status on response, and has a cause'
+    status: allowed
     type: api_incompatibility
-    reviewed: false
+    reviewed: true
     is_breaking_change: true
-    impact: medium
+    impact: low
     old_driver_behavior: |
       Any request to Snowflake (login, query, query status, abort, and others) that gets
       an HTTP status other than 200 rejects with RequestFailedError, code 401002, and
       message `Request to Snowflake failed.` Retryable statuses (5xx, 429) are retried
-      first. err.response holds the HTTP response, so callers can read
-      err.response.statusCode.
+      first.
+      `response` is the axios response object (AxiosResponse), with the request data and
+      headers removed. It has `statusCode`, `statusText` (the reason phrase the server
+      sent), `body`, `headers`, `getResponseHeader()`, `config` and the other axios
+      fields. There is no `cause`.
       A 401 whose body has code 390104 uses code 401004 and message
       `Request to Snowflake failed.  Invalid token`.
       No HTTP response at all is NetworkError 401001. A 200 with `success: false` is
       OperationFailedError.
     new_driver_behavior: |
-      The same failures reject with a plain Error. code is undefined and there is no
-      response field:
-      - A retryable status (5xx, 408, 429, 307, 308), after the last retry: message
-        `HTTP request failed after retries: <operation>`, for example
-        `... query status`. cause.message is
-        `max attempts (N) reached; last status 500 Internal Server Error`.
-      - Any other 4xx: message `Invalid Snowflake response`. cause.message is
-        `Snowflake responded with error status: 400 Bad Request, message: ...`.
-      - A 401 refreshes the session and retries the request. If the refresh fails,
-        the error comes from the session refresh. No test checks this case yet.
-      The HTTP status appears only in the cause text. NetworkError 401001 is the same
-      as in the old driver. ErrorCode.ERR_SF_RESPONSE_FAILURE is still exported, but
-      nothing throws it.
+      A login, query, query status, session refresh or token request that gets an HTTP
+      error status rejects with RequestFailedError, code 401002, and message
+      `Request to Snowflake failed.`, as in the old driver. A retryable status (5xx, 408,
+      429, 307, 308) rejects this way after the last retry.
+      `response` is no longer an AxiosResponse, because the new driver doesn't send
+      requests with axios. It is a plain object with only two keys:
+      - `statusCode`, the same as in the old driver.
+      - `statusText`, the standard reason phrase for the code, for example
+        "Internal Server Error" for 500, not the phrase the server sent.
+      It has no body or headers, so they can't end up in logs by accident.
+      `cause` is an Error that describes the failed request, including the status, for
+      example "HTTP request failed after retries: query status: deadline exceeded after
+      1.02s (budget 1s); 2 attempts; last status 500".
+      For a non-retryable HTTP error on query submission or result polling, the cause
+      ends in "Unexpected response." when the response has no known length. When the
+      length is known, it ends in "Unexpected response, body length N.".
+      NetworkError 401001 and OperationFailedError are the same as in the old driver.
+    status_rationale: |
+      The new driver doesn't use axios, so it can't return an AxiosResponse. The status is
+      the part of the response that tells the application what went wrong, and
+      `err.response.statusCode` works as in the old driver. The body and headers are left
+      out because they can contain secrets, and errors are often logged as a whole.
     description: |
-      Status is unknown: this needs more investigation before a decision.
-      Without RequestFailedError, a failed request looks the same as other errors with
-      no name or code (invalid argument, row decode), so callers can only match the
-      message text. They also cannot write "retry on 5xx or 429" logic, because the
-      status is not a field.
-      The first reason given for this difference, fewer custom error types, does not
-      fit well. The bridge already keeps NetworkError 401001 and LargeResultSetError
-      402002, and RequestFailedError is an existing type that callers check for.
-      To check before deciding:
-      - Map the core errors that carry a Snowflake HTTP status to RequestFailedError
-        401002 in nodejs_bridge/src/error.rs: RestError::HttpRetry with
-        HttpError::MaxAttempts, InvalidSnowflakeResponse with
-        SnowflakeResponseError::ResponseStatus, SessionRefresh, and TokenRequestHttp.
-        InvalidSnowflakeResponse also wraps bodies the core cannot parse. Those are
-        not failed requests and stay out.
-      - Decide what err.response holds. The old driver attaches the whole response.
-        The body can contain sensitive data, so { statusCode } may be enough.
-      - Decide what to do with retries that end on time (HttpError::DeadlineExceeded,
-        RetryAfterExceeded). These carry no status.
-      - Check what a failed session refresh after a 401 shows, and whether 401004 is
-        needed.
-      A server that rejects an abort is covered by BD#116, not by this entry.
+      The `SnowflakeError` type declares `response` as
+      `{ statusCode: number; statusText: string }`. The old `index.d.ts` declares it as
+      `Record<string, any>`, so TypeScript code that reads other keys, such as
+      `err.response.body` or `err.response.headers`, no longer compiles.
+
+      Cases that still differ, too small for their own entry:
+      - A 401 makes the new driver refresh the session and retry the request, so it
+        never rejects with 401004. If the refresh gets an HTTP error status, that is
+        RequestFailedError 401002.
+      - Retries that run out of time (the retry timeout, or a Retry-After longer than
+        the time left) have no HTTP status and still reject with a plain Error.
+      A server that rejects an abort is covered by BD#116, a 2xx response whose body the
+      driver cannot read or parse by BD#187, and a result chunk download that cloud storage
+      answers with an HTTP error status by BD#130, not by this entry.
 
   47:
     name: 'getQueryStatusThrowIfError may not propagate snowflake server error code'
@@ -1284,13 +1288,13 @@ behavior_differences:
       HTTP 400, which the driver surfaces as RequestFailedError `401002`.
       Only a UUID from `getRequestId()` actually resubmits.
     new_driver_behavior: |
-      `execute()` throws synchronously with `460001` / InvalidParameterError and
+      `execute()` throws synchronously with InvalidParameterError, no `code`, and
       `Invalid requestId: {id}` for a malformed `requestId`. No statement is
       returned and no HTTP call is made.
     status_rationale: |
       The old client check was wrong. GS never executed a non-UUID `requestId`;
-      rejecting up front with the same code as a bad `queryId` is the fix, not
-      an incompatibility.
+      rejecting up front with the same error as a bad `queryId` (BD#134) is the
+      fix, not an incompatibility.
       No changelog entry. The general note about different error messages and
       codes in the new architecture covers it:
       - A call with a non-UUID `requestId` failed in both drivers. No working app
@@ -1648,7 +1652,7 @@ behavior_differences:
       driver API returns it. Sending it after login means connect does not wait for detection.
 
   71:
-    name: 'deserializeConnection either restores the session or throws 408003'
+    name: 'deserializeConnection either restores the session or throws InvalidParameterError'
     status: allowed
     type: bugfix
     reviewed: false
@@ -1670,7 +1674,9 @@ behavior_differences:
       - When all four are present, the connection starts connected, even if the tokens are
         empty strings or numbers. The first request then fails with a server error.
     new_driver_behavior: |
-      Every payload that cannot restore a session throws InvalidParameterError 408003.
+      Every payload that cannot restore a session throws InvalidParameterError with no `code`
+      and the message "Invalid serializedConnection. The value must be a string obtained by
+      calling another connection's serialize() method.".
       The payload must have a tokenInfo object with `sessionToken` and `masterToken` as
       non-empty strings. The expiration times are optional, but must be numbers when present.
       A payload with both tokens and no expiration times is restored (BD#84 writes such
@@ -1683,11 +1689,9 @@ behavior_differences:
       at once instead of on the first request.
 
       The TypeScript signature only accepts a string. The driver does not check the type at
-      runtime and reports every payload it cannot read with one error code.
+      runtime and reports every payload it cannot read with one error.
 
-      We probably want to remove error code completely and throw a plain Error instead.
-
-      InvalidParameterError probably should never have error codes.
+      The error has no code (BD#134).
 
   72:
     name: 'First use of a logged-out serialized session returns GS 390111'
@@ -2108,7 +2112,7 @@ behavior_differences:
       a configurable login-retry count must use the new driver's timeout model instead.
 
   91:
-    name: 'retryTimeout maps to login_timeout with a different default, scope, and invalid-value error'
+    name: 'retryTimeout limits login and later HTTP retries, with a different default and invalid-value error'
     status: unknown
     type: unknown
     reviewed: false
@@ -2125,11 +2129,18 @@ behavior_differences:
       The thrown error is InvalidParameterError, its message is the string
       "undefined", and it has no code.
     new_driver_behavior: |
-      Omitted, login gives up after 120 seconds. 0 and any negative value, e.g. -1,
-      mean login has no deadline. A positive integer is used as the number of
-      seconds given, so 2 stays 2 and 400 stays 400. A non-integer fails configuration
-      validation: "Expected type Int for parameter 'retryTimeout'". The deadline
-      covers the whole login, including retries, rather than one request.
+      Omitted, it is 120 seconds. A positive integer is used as the number of seconds
+      given, so 2 stays 2 and 400 stays 400. A non-integer fails configuration
+      validation: "Expected type Int for parameter 'retryTimeout'". It limits:
+      - the whole login, including retries, rather than one request.
+      - after login, the retries of other HTTP requests, such as getQueryStatus and
+        getResultsFromQueryId (BD#195).
+      0 and any negative value, e.g. -1, remove the limit. The driver then stops
+      starting new retries after 300 seconds.
+      Query submission keeps its own 300-second retry window. A larger retryTimeout
+      makes that window longer, a smaller one does not shorten it. Result chunk
+      downloads and file transfers don't use retryTimeout. timeout still limits each
+      single attempt.
 
   92:
     name: 'Token cache failures do not fail connect'
@@ -2319,8 +2330,9 @@ behavior_differences:
       InvalidParameterError, `error.code` undefined, and a message that names the failing
       settings. There is no MissingParameterError.
 
-      Values in a connections.toml or config.toml profile are not type-checked. A value that
-      cannot be read as the option's type is treated as not set.
+      Values in a connections.toml or config.toml profile are checked at connect too. A value
+      of the wrong type rejects with InvalidParameterError naming the profile key, for example
+      "Expected type Int for parameter 'jwtTimeout', got String".
     status_rationale: |
       connect() is the only step that can tell whether the settings work: it loads the
       profile, reads key and token files, and lets Snowflake check the credentials. In the
@@ -2357,7 +2369,8 @@ behavior_differences:
       createConnection ignores an option it does not know and always logs the warning
       "Unknown parameter '<key>'". This includes old-driver options the new driver does
       not support, and validateDefaultParameters itself. A connections.toml or config.toml
-      profile also ignores keys it does not know.
+      profile also ignores keys it does not know, with the same warning when connect() loads
+      the profile.
     status_rationale: |
       Ignoring unknown options keeps code that passes old-driver options working. TypeScript
       reports an unknown key only in an inline object literal, so options built in a variable,
@@ -2383,7 +2396,8 @@ behavior_differences:
       profile, and other options passed alongside it override the profile's values. Profiles
       can also live under `[connections.<name>]` in `config.toml`, whose
       `default_connection_name` names the default profile. When both files define the same
-      profile, the two are merged and `connections.toml` wins for keys set in both. A profile
+      profile, the two are merged and `connections.toml` wins for options set in both, even
+      under different spellings such as `user` and `username`. A profile
       that cannot be loaded fails at connect (BD#101) with an error that names the reason.
     description: |
       Profile loading is done by the core and matches the other universal-driver wrappers.
@@ -2892,31 +2906,42 @@ behavior_differences:
       honors it, so this is a bugfix and no code needs to change.
 
   130:
-    name: 'LargeResultSetError has the HTTP status on cause instead of the raw response object'
+    name: 'A chunk download that gets an HTTP error status is RequestFailedError 402002, not LargeResultSetError'
     status: allowed
     type: api_incompatibility
-    reviewed: false
+    reviewed: true
     is_breaking_change: true
     impact: low
     old_driver_behavior: |
       When cloud storage answers a result chunk download with an error status after retries,
-      the query fails with LargeResultSetError 402002 "Request to S3/Blob failed." and the
-      axios response object on `response` (status, headers, body). There is no `cause`.
+      the query fails with LargeResultSetError 402002 "Request to S3/Blob failed.".
+      `response` is the axios response object (status, headers, body). There is no `cause`.
+      A chunk that is an XML document with status 200 fails the same way.
+      When cloud storage cannot be reached, the query fails with NetworkError 402001, not
+      LargeResultSetError.
     new_driver_behavior: |
-      The query fails with LargeResultSetError 402002 "Request to S3/Blob failed." without a
-      `response` property. The HTTP status, for example "HTTP status 404 Not Found", is on
-      `cause`. Name, code and message match the old driver.
+      The query fails with RequestFailedError 402002 "Request to S3/Blob failed.". Code and
+      message are the same as in the old driver.
+      `response` is a plain object with only `statusCode` and `statusText`, as on
+      RequestFailedError 401002 (BD#46). `cause` has the HTTP status, for example
+      "HTTP status 404 Not Found".
+    status_rationale: |
+      LargeResultSetError means that a server answered a request with an HTTP error status.
+      For Snowflake that is RequestFailedError 401002, so the two names meant the same kind of
+      failure. The old driver was not consistent here: a chunk download that cannot reach
+      cloud storage already fails with NetworkError 402001, not LargeResultSetError.
+      In the new driver the name tells what kind of failure it is, and the code tells which
+      server:
+      - NetworkError 401001 or 402001 when Snowflake or cloud storage cannot be reached.
+      - RequestFailedError 401002 or 402002 when it answers with an HTTP error status.
+      Code that checks `err.code === 402002` or reads `err.response.statusCode` keeps
+      working. Code that checks `err.name === 'LargeResultSetError'` has to check the code
+      instead.
     description: |
-      Chunks are downloaded by the Rust core, which does not hand the HTTP response to Node.
-      The status is the part of that response that tells the application what went wrong.
-
-      The public types changed too, for every error, not only this one:
-      - The old `index.d.ts` declares `data`, `response`, `responseBody` and `externalize()` on
-        `SnowflakeError`. The new `SnowflakeError` type declares only `code`, `sqlState` and
-        `isFatal`.
-      - The `SnowflakeErrorExternal` type, returned by `externalize()`, no longer exists.
-      - TypeScript code that reads `err.response` or calls `err.externalize()` no longer
-        compiles.
+      Chunks are downloaded by the Rust core, which passes only the HTTP status to Node, not
+      the whole response.
+      A 403 from an expired chunk URL also fails this way, see BD#131. The new driver reads
+      an XML chunk with status 200 as zero rows, and the query succeeds (SNOW-4334410).
 
   131:
     name: 'An expired result chunk URL fails the query instead of being refreshed'
@@ -2932,7 +2957,7 @@ behavior_differences:
       continues reading. It does this up to 3 times per result stream
       (resultStreamInterrupts).
     new_driver_behavior: |
-      The query fails at once with LargeResultSetError 402002 "Request to S3/Blob failed.",
+      The query fails at once with RequestFailedError 402002 "Request to S3/Blob failed.",
       with "HTTP status 403 Forbidden" on `cause`. Chunk URLs are not refreshed.
     status_rationale: |
       Needs a core change: on 403 from a chunk URL, fetch the query result again for fresh
@@ -2980,22 +3005,38 @@ behavior_differences:
       configure option, so code that sets logging options in several calls gets what it asks for.
 
   134:
-    name: 'An invalid logLevel throws an InvalidParameterError without an error code'
+    name: 'InvalidParameterError has no error code'
     status: allowed
     type: api_incompatibility
     reviewed: true
     is_breaking_change: true
     impact: low
     old_driver_behavior: |
-      configure({ logLevel }) with an unknown level throws an InvalidParameterError with code 403001
-      (ERR_GLOBAL_CONFIGURE_INVALID_LOG_LEVEL) and the message "Invalid logLevel. The specified
-      value must be one of these five levels: error, warn, debug, info and trace."
+      Each check stops at the first invalid value and throws an error with its own code. When
+      several values are wrong, the caller fixes one, retries, and gets the next error. For example:
+      - configure({ logLevel }) with an unknown level throws InvalidParameterError 403001 and the
+        message "Invalid logLevel. The specified value must be one of these five levels: error,
+        warn, debug, info and trace."
+      - deserializeConnection with a payload it cannot read throws 408001, 408002 or 408003.
+      - getQueryStatus(), getQueryStatusThrowIfError() and getResultsFromQueryId() with a queryId
+        that is not a UUID reject with 460001 and "Invalid queryId: <value>".
+      snowflake.ErrorCode has 147 members, one for every code the old driver declares.
     new_driver_behavior: |
-      The same call throws an InvalidParameterError with no `code` and the message
-      "Invalid logLevel: <value>".
+      InvalidParameterError has `code` undefined. When several values are invalid, one error
+      names all of them, for example "Configuration validation failed (2 issue(s)): ...".
+      An unknown logLevel throws the message "Invalid logLevel: <value>".
+
+      The driver checks at runtime mostly what the TypeScript types cannot express, such as a UUID
+      format or values read from a connection profile. TypeScript reports a value of the wrong
+      type when it compiles. configure({ customCredentialManager }) still checks at runtime that
+      read, write and remove are functions, because the driver needs them to call the manager.
+
+      snowflake.ErrorCode lists only the 13 codes the driver can return, with the same names and
+      values as in the old driver.
     status_rationale: |
-      The old driver also throws InvalidParameterError, so only the code and the message text
-      differ. New driver errors for invalid parameters do not carry error codes.
+      One error can describe several invalid values, so a single code cannot identify it. Callers
+      check `error.name === 'InvalidParameterError'` instead. Each removed ErrorCode member belongs
+      to an error the new driver never returns, so code that compares against it can never match.
 
   135:
     name: 'HTTP connect phase times out after 60 seconds'
@@ -3038,7 +3079,7 @@ behavior_differences:
       message are the same in both drivers.
 
   137:
-    name: 'HTTP attempts time out after 300 seconds by default'
+    name: 'Query responses retry after 60 seconds of inactivity'
     status: unknown
     type: enhancement
     reviewed: false
@@ -3050,17 +3091,14 @@ behavior_differences:
       the whole request, including result chunk downloads. Result chunk downloads retry up
       to 10 times.
     new_driver_behavior: |
-      retry_timeout defaults to 300 seconds and bounds each ordinary HTTP attempt from
-      start until the response body finishes. 0 removes the per-attempt limit. Result chunk
-      downloads use an inactivity timeout instead: when timeout is set, that duration applies
-      (0 or negative disables the timer); when omitted, chunk downloads time out after 30
-      seconds without data and retry up to 6 total attempts (retry_max_attempts).
-    description: |
-      The new driver applies a 300-second wall-clock cap per ordinary HTTP attempt, matching
-      the old JDBC socket default. A request that stays active longer than 300 seconds
-      fails here; the old driver waited up to its request timeout. The Node timeout option
-      still maps to retry_timeout and also steers the result chunk download inactivity
-      timeout (defaulting to 30 seconds when omitted, versus 90 seconds in the old driver).
+      Query submission and result polling retry interrupted response bodies and
+      retry after 60 seconds without headers or body data. A positive `timeout`
+      adds a limit on the total time of each attempt. Login and other ordinary
+      HTTP attempts default to a 300-second total limit. With no explicit
+      `timeout`, active query responses can continue past 300 seconds. Result chunk
+      downloads retry for up to six total attempts and use a separate inactivity
+      timer, which defaults to 30 seconds. An explicit `timeout` sets that timer,
+      and `0` disables it and the per-attempt limit.
 
   138:
     name: 'Client-credentials token endpoint failures expose different errors'
@@ -3572,21 +3610,23 @@ behavior_differences:
       snowflake.configure() accepts enableExperimentalMultipartUploads (default false).
       - false: PUT uploads each file in one request, and GET downloads each file in one
         request.
-      - true: PUT splits uploads of 64 MiB or more into parts on S3, Azure and GCS, and
-        sends the parts one at a time.
+      - true: PUT splits uploads of more than 64 MiB into 8 MiB parts on S3, Azure and GCS,
+        and sends the parts one at a time. GET still downloads each file in one request.
     new_driver_behavior: |
       ConfigureOptions has no enableExperimentalMultipartUploads, so TypeScript code that
       sets it does not compile. In JavaScript, configure() accepts it and ignores it.
       PUT and GET always transfer a file in parts on S3 and Azure when its size, after
       compression and encryption, is at least the limit that Snowflake sends for each
       command (200 MiB today):
-      - Parts are 8 MiB, or bigger when needed to stay within 10,000 parts on S3 and 50,000
-        on Azure.
+      - PUT parts are 64 MiB and GET parts are 8 MiB. Both are bigger when needed to stay
+        within 10,000 parts on S3 and 50,000 on Azure.
       - Parts are sent in parallel. PARALLEL limits the requests of the whole command, and
         one file uses at most 16 at once.
       - A failed part is retried on its own. A failed S3 upload is cancelled, which deletes
         the parts already sent.
-      On GCS, PUT always sends each file in one request.
+      On GCS, PUT always sends each file in one request. GET downloads in 8 MiB parts the
+      same way when the stage uses an access token, and in one request when it uses a
+      presigned URL.
     description: |
       On GCS, one request measured about three times faster than an upload in parts.
     status_rationale: |
@@ -3658,11 +3698,16 @@ behavior_differences:
     old_driver_behavior: |
       customCredentialManager in snowflake.configure() is typed as object. At runtime
       configure() throws InvalidParameterError when the object does not have read, write
-      and remove functions as its own properties.
+      and remove functions as its own properties. The message is "Invalid custom credential
+      manager value. The specified value must be an object, and it should have three methods:
+      write, read, remove".
     new_driver_behavior: |
       The exported CustomCredentialManager type declares read, write and remove, and
       customCredentialManager is typed with it. TypeScript reports a manager without these
-      methods when it compiles. The runtime check in configure() is the same.
+      methods when it compiles. At runtime configure() still throws InvalidParameterError,
+      with no `code` (BD#134). The message names the first missing method, for example
+      "Object property 'read' type mismatch. Expect value to be Function, but received
+      Undefined".
     status_rationale: |
       The type only describes what configure() already checked at runtime, so no working
       code breaks.
@@ -3687,21 +3732,45 @@ behavior_differences:
       sends traffic through that proxy.
 
   167:
-    name: 'snowflake.getFipsStatus() reports whether the native library uses a FIPS crypto module'
+    name: 'FIPS mode depends on the native library build, not on the Node.js crypto settings'
     status: allowed
-    type: enhancement
+    type: api_incompatibility
     reviewed: true
-    is_breaking_change: false
+    is_breaking_change: true
     impact: low
     old_driver_behavior: |
-      There is no getFipsStatus(). The driver uses the Node.js crypto module, so FIPS mode
-      follows the Node.js settings.
+      The driver uses the Node.js crypto module, so FIPS mode follows the Node.js settings
+      (--enable-fips, --force-fips, crypto.setFips()). There is no getFipsStatus().
     new_driver_behavior: |
-      snowflake.getFipsStatus() returns FipsStatus, { isFips: boolean }. It needs no
-      connection and makes no network call. The prebuilt addons are not FIPS builds today,
-      so they return { isFips: false }.
+      The Node.js FIPS settings do not change the crypto the driver uses. Whether the driver
+      uses a FIPS crypto module depends on how its native library was built.
+      - snowflake.getFipsStatus() returns { isFips: boolean } for the loaded native library. It
+        needs no connection and makes no network call. The published addons return
+        { isFips: false }.
+      - When Node.js is already in FIPS mode as the driver loads (crypto.getFips() returns 1) and
+        the native library is not a FIPS build, loading the driver throws
+        `Error: Node.js runs in FIPS mode, but the Snowflake native library is not a FIPS build.`
+      - crypto.setFips(true) called after the driver has loaded does not throw.
+    description: |
+      The old driver does its cryptography through the Node.js crypto module, so turning on
+      FIPS mode in Node.js also applied to the driver. The new driver does TLS, key-pair
+      signing and file encryption in its native library, which links its own crypto module
+      (AWS-LC) instead of using Node.js crypto. The Node.js FIPS switch cannot reach that code.
+      A process that asked Node.js for FIPS mode would therefore run the driver's crypto
+      without FIPS. To avoid that, loading the driver fails when Node.js is in FIPS mode and
+      the native library is not a FIPS build.
+
+      Where this stands today: the native library can be built with FIPS crypto, but that
+      build is not published, and how users will install it is not decided yet. Until then,
+      a process that starts Node.js in FIPS mode cannot load the driver.
+
+      FIPS support is not complete. This entry will be updated when a FIPS build of the native
+      library is published and documented.
     status_rationale: |
-      A new method. The old driver has no equivalent, so no existing code changes.
+      The old way of enabling FIPS cannot work in the new driver, because the Node.js FIPS
+      settings do not apply to the native library's crypto. Failing on load is safer than
+      running non-FIPS crypto in a process that asked for FIPS. getFipsStatus() is a new method
+      that lets users check which build they loaded.
 
   168:
     name: 'The OAuth identity provider error text differs'
@@ -4177,3 +4246,288 @@ behavior_differences:
       rejected when it is replayed, and the identity provider may revoke the
       whole token family, so the new driver does not resend it after a failure
       where the identity provider may have used it.
+  186:
+    name: 'Reused REST HTTP client keeps the initial macOS/Windows OS system proxy'
+    status: unknown
+    type: bug
+    reviewed: false
+    is_breaking_change: true
+    impact: low
+    old_driver_behavior: |
+      The old driver reads proxy environment variables (`HTTP_PROXY`,
+      `HTTPS_PROXY`, `NO_PROXY`) and does not read macOS System Configuration
+      or Windows Internet Options system proxy settings.
+    new_driver_behavior: |
+      One driver instance reuses its most recent REST HTTP client across
+      connections with equal TLS, explicit-proxy, proxy-environment-variable,
+      and connect-timeout settings. When `useEnvProxy` (`use_proxy_env`) is
+      enabled (the Node.js default) and proxy environment variables are unset,
+      the macOS or Windows OS system proxy is read once when the client is
+      built and is not re-read on reused connections. Mid-process OS system
+      proxy changes take effect only when another transport setting changes,
+      the process restarts, or `SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE=true` is
+      set.
+    description: |
+      Environment-variable proxy changes still build a new client, and Linux
+      is unaffected because no OS proxy store is queried there.
+  187:
+    name: 'A 2xx response with a body the driver cannot read or parse rejects with a plain Error'
+    status: unknown
+    type: api_incompatibility
+    reviewed: false
+    is_breaking_change: true
+    impact: low
+    old_driver_behavior: |
+      A request to Snowflake that gets a 200 with a JSON content type and a body that is
+      not valid JSON rejects with NetworkError 401001
+      "Network error. Could not reach Snowflake.". The JSON.parse SyntaxError is wrapped
+      as if no response had arrived.
+    new_driver_behavior: |
+      A request to Snowflake that gets a 2xx status rejects with a plain Error, with no
+      `code`, when:
+      - the body cannot be read, for example because the connection drops while the body
+        is sent.
+      - the body is not valid JSON, or does not have the shape of a Snowflake response.
+      The message is `Invalid Snowflake response`, with the prefix "Failed to login: " on
+      login. `cause` is the message of the underlying read or JSON error, for example
+      "expected value at line 1 column 1".
+    description: |
+      These responses have a 2xx status, so they are not failed requests and are not
+      RequestFailedError (BD#46). A non-2xx response is RequestFailedError even when its
+      body cannot be parsed, because the driver checks the status before it reads the body.
+      To investigate:
+      - Whether these errors should have a name and code, for example NetworkError 401001
+        as in the old driver, or UnexpectedContentError 401003, which the old driver
+        declares for a response that is not JSON.
+      - What the old driver does with a body that is not JSON and has no JSON content
+        type. It does not parse such a body, so it takes a different path.
+      No test covers this case yet.
+
+  188:
+    name: 'isFatal is set only when the connection can no longer be used'
+    status: allowed
+    type: bugfix
+    reviewed: true
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      isFatal is true on:
+      - ClientError 407002, a request on a connection that was destroyed, whose login failed, or
+        whose session Snowflake ended.
+      - ClientError 405505 and 405506 from connect(), when the clientConfigFile or the
+        authenticator cannot be set up.
+      - ClientError 460002 and 460003 from getResultsFromQueryId(), when the results of the query
+        cannot be retrieved. The connection still works after these errors.
+      A failed login and ClientError 405503 (connect() on a terminated connection) do not set
+      isFatal, although the connection can't be used after them.
+    new_driver_behavior: |
+      isFatal is true exactly when the connection can't be used anymore:
+      - any error from a connect() whose login ran and failed.
+      - ClientError 405503, connect() on a connection that can't be used anymore.
+      - ClientError 407002, a request on a connection that was destroyed, whose login failed, or
+        whose session ended.
+      - an error for which Snowflake ended the session (BD#72, BD#115).
+      ClientError 405501 and 405502 (connect() while a login is running or after it succeeded),
+      and ClientError 460002 and 460003 from getResultsFromQueryId(), do not set isFatal, because
+      the connection still works after them.
+    description: |
+      An application uses isFatal to decide whether to create a new connection. With the old
+      driver, code that retried connect() on the same object after a failed login got 405503,
+      which is not fatal either, and code that recreated the connection on isFatal did so after
+      getResultsFromQueryId() errors that leave the connection working.
+      The new driver has no 405505 or 405506. clientConfigFile is rejected by createConnection()
+      (BD#159).
+    status_rationale: |
+      One meaning for isFatal is easier to act on: create a new connection when it is set, and keep
+      using the connection when it is not. Code that branches on the flag keeps working. A failed
+      connect() needs a new connection in both drivers, and the connection still works after
+      460002 and 460003, so dropping the flag there only saves an unneeded reconnect.
+
+  189:
+    name: 'Errors have no data, responseBody or externalize()'
+    status: allowed
+    type: api_incompatibility
+    reviewed: true
+    is_breaking_change: true
+    impact: low
+    old_driver_behavior: |
+      The SnowflakeError type declares `data`, `responseBody` and `externalize()`:
+      - `data` on OperationFailedError is the `data` object of the Snowflake response.
+      - `responseBody` on UnexpectedContentError is the body of a response that is not JSON,
+        or '(EMPTY)'.
+      - `externalize()` is set on some errors and returns a copy with only the public fields:
+        `name`, `code`, `message`, `sqlState`, `data`, `response`, `responseBody`, `cause`,
+        `isFatal` and `stack`. Errors passed to callbacks and `'error'` events are already such
+        copies, so they have no `externalize()`.
+      The `SnowflakeErrorExternal` type, returned by `externalize()`, is exported.
+    new_driver_behavior: |
+      Errors have none of these fields, and the SnowflakeError type doesn't declare them.
+      The `SnowflakeErrorExternal` type is not exported.
+      The message, `code` and `sqlState` that the old driver also copied from the Snowflake
+      response are on the error itself. TypeScript code that reads `err.data`,
+      `err.responseBody`, calls `err.externalize()` or imports `SnowflakeErrorExternal` no
+      longer compiles.
+    status_rationale: |
+      The parts of the Snowflake response that an application needs, the message, `code` and
+      `sqlState`, are on the error itself. Leaving out the rest of the response keeps secrets
+      out of logs. Errors have only public fields, so `externalize()` has nothing to remove.
+    description: |
+      Every error has the public fields only, so there is nothing to externalize. The
+      Snowflake response is not exposed, for the same reason as the response body on
+      RequestFailedError (BD#46): it can contain secrets, and errors are often logged as a
+      whole. The new driver has no UnexpectedContentError; a 2xx response it can't read is
+      BD#183.
+
+  190:
+    name: 'ADVISORY certRevocationCheckMode fails the connection when the CRL check cannot finish'
+    status: fixed
+    type: bug
+    reviewed: true
+    is_breaking_change: true
+    impact: medium
+    old_driver_behavior: |
+      With certRevocationCheckMode ADVISORY, only a revoked certificate fails the connection.
+      Any other CRL problem logs the WARN "Failed to check CRL revocation, but
+      checkMode=ADVISORY. Allowing connection. Error: <error>" and the connection goes on.
+      Such problems include:
+      - the CRL download fails, for example with HTTP 404 or a timeout.
+      - the CRL has an invalid signature, issuer or issuing distribution point, or is expired.
+      - the certificate has no CRL URL and crlAllowCertificatesWithoutCrlURL is false.
+    new_driver_behavior: |
+      With certRevocationCheckMode ADVISORY, every CRL problem fails the connection, the same
+      way as ENABLED. Connect fails with NetworkError 401001, caused by "CRL validation
+      failed: chain revoked", and no ADVISORY warning is logged. In sf_core, a certificate
+      whose CRL check fails is marked as not valid, the same as a revoked intermediate
+      certificate. The chain is then reported as revoked, and a revoked chain fails in every
+      mode.
+    description: |
+      The drivers CRL design ("Drivers revocation checks with CRL - design") defines ADVISORY
+      as failing only for an explicitly revoked certificate. A chain with a CRL error is
+      CHAIN_ERROR, not CHAIN_REVOKED, and ADVISORY allows the connection unless every chain
+      is revoked. sf_core did not have a separate result for a chain with an error, so its
+      ADVISORY branch that logs a warning and allows the connection was never reached.
+      The bug was in sf_core, so every driver built on sf_core had it.
+
+      Fixed in sf_core by snowflakedb/drivers#3566 (SNOW-4573799). The CRL validator now
+      returns a separate Indeterminate result for CRL errors that are not a revocation, so
+      ADVISORY logs the warning and allows the connection. A revoked certificate later in
+      the chain still fails the connection. The new driver now matches the old driver.
+
+  191:
+    name: 'Error messages and log messages have different text'
+    status: allowed
+    type: api_incompatibility
+    reviewed: true
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      Error and log messages use the old driver's own text. For example, when the CRL download
+      fails with certRevocationCheckMode ADVISORY, it logs one WARN: "Failed to check CRL
+      revocation, but checkMode=ADVISORY. Allowing connection. Error: <error>".
+    new_driver_behavior: |
+      Error and log messages for the same event often have different text, and one old-driver
+      log line can be split into several. For example, when the CRL download fails with
+      certRevocationCheckMode ADVISORY, it logs two WARN lines: "CRL check failed for one
+      certificate in the chain error=<error>" and "CRL validation errors but no revoked chain;
+      allowing (advisory)".
+    description: |
+      Many error and log messages come from sf_core, which all new drivers share, so their text
+      does not follow the old Node.js driver. Entries for a specific error, where the
+      difference is more than the text, stay separate.
+    status_rationale: |
+      Error name, code and SQL state are the stable contract for detecting a failure. Message
+      text and log text are not. A rewritten driver can't keep every old message, and matching
+      the old text would make the messages of the drivers built on sf_core differ. No changelog
+      entry: the changelog already says that error messages differ in the new driver.
+
+  192:
+    name: 'additionalLogToConsole is typed as boolean, without null'
+    status: allowed
+    type: bugfix
+    reviewed: true
+    is_breaking_change: true
+    impact: low
+    old_driver_behavior: |
+      additionalLogToConsole in snowflake.configure() is typed as boolean | null. Any value
+      that is not a boolean, including null, means the default true.
+    new_driver_behavior: |
+      additionalLogToConsole is typed as boolean. additionalLogToConsole: null no longer
+      compiles in TypeScript. At runtime, null still means true, because only false turns
+      stdout off.
+    status_rationale: |
+      null never had its own meaning: it worked the same as true or leaving the option out.
+      The only code that breaks is TypeScript code that sets the option to null.
+
+  193:
+    name: 'The sessionParameters connection option sets any session parameter'
+    status: allowed
+    type: enhancement
+    reviewed: true
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      There is no sessionParameters connection option. createConnection ignores it like any
+      other unknown option. Only the few session parameters that have their own connection
+      option, such as jsTreatIntegerAsBigInt or queryTag, can be set when connecting.
+    new_driver_behavior: |
+      sessionParameters takes an object whose keys are session parameter names, in any letter
+      case, and whose values are converted to strings. The connection starts with these
+      session parameters. A value there replaces the value that another connection option
+      sets for the same parameter, for example queryTag for QUERY_TAG, or
+      jsTreatIntegerAsBigInt for JS_TREAT_INTEGER_AS_BIGINT. jsTreatIntegerAsBigInt,
+      arrayBindingThreshold and resultPrefetch are deprecated in favor of it.
+    status_rationale: |
+      A new option, the connection-level form of the parameters option of execute(). Python
+      has the same option as session_parameters. The old driver ignored a sessionParameters
+      key, so code that already sets one now applies those session parameters.
+    description: |
+      Requested in https://github.com/snowflakedb/snowflake-connector-nodejs/issues/756. Its
+      example passes sessionParameters to createConnection, which the old driver ignored.
+      That issue asks for session variables (SET name = value). This option sets session
+      parameters only, not session variables.
+
+  194:
+    name: 'A profile that sets one option under two spellings uses the spelling that sorts last'
+    status: unknown
+    type: unknown
+    reviewed: false
+    is_breaking_change: true
+    impact: low
+    old_driver_behavior: |
+      When a connections.toml profile sets one option under two spellings, for example
+      `clientSessionKeepAliveHeartbeatFrequency` and
+      `client_session_keep_alive_heartbeat_frequency`, or `user` and `username`, the spelling
+      that comes first in the file is used.
+    new_driver_behavior: |
+      The spelling that sorts last by byte order is used, whatever its place in the file.
+      Uppercase letters sort before `_`, so a snake_case key wins over its camelCase form
+      (`jwt_timeout` over `jwtTimeout`), but `username` wins over `user`.
+    description: |
+      The TOML parser returns the keys of a profile table in sorted order and does not keep
+      their order in the file. When two keys name the same option, the later key in that
+      order replaces the earlier one. Keeping the first spelling in the file, as the old
+      driver does, needs a parser that keeps file order. That change would also decide which
+      spelling wins for the Python, JDBC, ODBC and .NET drivers, which read profiles through
+      the same parser. The exported normalizeConnectionOptions helper still keeps the first
+      spelling, so code that parses the TOML file and calls it gets a different value than
+      the profile that connect() loads.
+
+  195:
+    name: 'Query status and result requests by query ID are retried until retryTimeout'
+    status: unknown
+    type: enhancement
+    reviewed: false
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      getQueryStatus, getQueryStatusThrowIfError and getResultsFromQueryId send each
+      request once. An HTTP 5xx or a network error fails the call at once. retryTimeout
+      applies only to login.
+    new_driver_behavior: |
+      HTTP 5xx, 408, 429 and network errors on these requests are retried with backoff
+      (1 second, doubling up to 60 seconds). The retries stop when retryTimeout runs out
+      (120 seconds by default, see BD#91), and the call then fails with RequestFailedError.
+    description: |
+      A short outage no longer fails a status check or a result fetch, but a call against a
+      server that keeps failing now takes up to retryTimeout to fail instead of failing at
+      once. Code that needs a fast failure sets a small retryTimeout.

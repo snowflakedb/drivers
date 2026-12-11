@@ -53,7 +53,7 @@ impl DownloadChunk for BackendChunkDownloader {
 /// cancel, so the host owns timeouts on that path.
 #[derive(Clone)]
 pub(crate) enum ChunkTransport {
-    Http(HttpChunkDownloader),
+    Http(Arc<HttpChunkDownloader>),
     Backend(BackendChunkDownloader),
 }
 
@@ -66,11 +66,11 @@ impl ChunkTransport {
     ) -> Self {
         match xp_backend {
             Some(backend) => Self::Backend(BackendChunkDownloader { backend }),
-            None => Self::Http(HttpChunkDownloader {
+            None => Self::Http(Arc::new(HttpChunkDownloader {
                 client,
                 read_timeout,
                 retry_policy,
-            }),
+            })),
         }
     }
 }

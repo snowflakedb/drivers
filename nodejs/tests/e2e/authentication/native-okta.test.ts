@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { Connection, ConnectionOptions } from '../../types/sdk-types.js';
-import { acceptUntrustedHttps } from '../utils/fixtures.js';
+import { acceptUntrustedHttps } from '../utils/env.js';
 import getTestParameter from '../utils/getTestParameter.js';
 import {
   baseConnectionOptions,

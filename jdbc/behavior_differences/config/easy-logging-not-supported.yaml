@@ -1,0 +1,23 @@
+name: "Easy Logging (sf_client_config.json) is not supported"
+status: allowed
+type: api_incompatibility
+reviewed: true
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  On connect, the driver reads `sf_client_config.json` from `client_config_file`,
+  `SF_CLIENT_CONFIG_FILE`, the JAR directory or the home directory, and, when the JDK logger is used
+  and `java.util.logging.config.file` is unset, applies its log level and path. A missing or
+  invalid file named by `client_config_file` or `SF_CLIENT_CONFIG_FILE`, or an invalid file at a
+  default location, fails the connection with error 200001.
+new_driver_behavior: |
+  No Easy Logging file is read. `SF_CLIENT_CONFIG_FILE` and default file locations are ignored
+  silently. `client_config_file` is accepted but ignored, with an `Unknown parameter` warning.
+description: |
+  To capture logs, set `SNOWFLAKE_TROUBLESHOOTING_ENABLED=true` and
+  `SNOWFLAKE_TROUBLESHOOTING_REPORT_PATH`, use the `TRACING` property or
+  `-Djava.util.logging.config.file`, or switch to SLF4J. The removed `setClientConfigFile`
+  DataSource setter is BD#31.
+status_rationale: |
+  Accepted. Logging is configured through troubleshooting mode, `TRACING` or the application's own
+  logging setup, and accepting `client_config_file` keeps existing URLs connecting.

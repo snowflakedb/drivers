@@ -12,7 +12,7 @@
 # flow attests against.
 #
 # Usage:
-#   ./tests/auth/run_wif.sh <sf_core|nodejs> [--reference] [--provider AWS|AZURE|GCP]... [wrapper args...]
+#   ./tests/auth/run_wif.sh <sf_core|nodejs|dotnet> [--reference] [--provider AWS|AZURE|GCP]... [wrapper args...]
 #
 # Arguments:
 #   * lane (required) selects which artifact is shipped and run.
@@ -25,6 +25,8 @@
 #   ./tests/auth/run_wif.sh sf_core
 #   ./tests/auth/run_wif.sh nodejs                                        # universal (e2e)
 #   ./tests/auth/run_wif.sh nodejs --reference                            # reference (e2e-old-driver)
+#   ./tests/auth/run_wif.sh dotnet                                        # universal (new driver)
+#   ./tests/auth/run_wif.sh dotnet --reference                            # reference (old driver)
 #   ./tests/auth/run_wif.sh nodejs --provider AWS
 #   ./tests/auth/run_wif.sh nodejs --provider AWS --provider GCP -t "should authenticate"
 #   ./tests/auth/run_wif.sh nodejs -t "should authenticate"
@@ -47,16 +49,17 @@ export ARTIFACT_DIR="$THIS_DIR/wif/artifacts"
 # so the prebuilt binary's glibc/libstdc++ deps line up.
 RUNTIME_IMAGE="${WIF_RUNTIME_IMAGE:-rockylinux:8}"
 NODEJS_RUNTIME_IMAGE="${WIF_NODEJS_RUNTIME_IMAGE:-node:22-slim}"
+DOTNET_RUNTIME_IMAGE="${WIF_DOTNET_RUNTIME_IMAGE:-mcr.microsoft.com/dotnet/runtime:10.0}"
 
 if [[ -n "${WIF_LANE:-}" ]]; then
   echo "ERROR: WIF_LANE is unused; pass the lane as the first argument" >&2
-  echo "Usage: $0 <sf_core|nodejs> [--reference] [--provider AWS|AZURE|GCP]... [wrapper args...]" >&2
+  echo "Usage: $0 <sf_core|nodejs|dotnet> [--reference] [--provider AWS|AZURE|GCP]... [wrapper args...]" >&2
   exit 1
 fi
 
 WIF_LANE="${1:-}"
 case "$WIF_LANE" in
-  sf_core|nodejs)
+  sf_core|nodejs|dotnet)
     shift
     ;;
   *)
@@ -139,8 +142,19 @@ case "$WIF_LANE" in
       SUITE="e2e"
     fi
     ;;
+  dotnet)
+    LANE_ARTIFACT="$ARTIFACT_DIR/dotnet_wif.tar.gz"
+    LANE_BUILD_SCRIPT="tests/auth/build_wif_dotnet_artifacts.sh"
+    LANE_IMAGE="$DOTNET_RUNTIME_IMAGE"
+    LANE_ENTRYPOINT="wif_run_dotnet_in_container.sh"
+    if [[ "$REFERENCE" -eq 1 ]]; then
+      SUITE="e2e-old-driver"
+    else
+      SUITE="e2e"
+    fi
+    ;;
   *)
-    echo "ERROR: lane must be sf_core or nodejs (got '$WIF_LANE')" >&2
+    echo "ERROR: lane must be sf_core, nodejs or dotnet (got '$WIF_LANE')" >&2
     exit 1
     ;;
 esac
@@ -257,6 +271,13 @@ run_wif_tests() {
     fi
     transfers+=("$test_args_file|nodejs_test_args")
   fi
+  if [[ "$WIF_LANE" == "dotnet" ]]; then
+    test_args_file="$(mktemp)"
+    if [[ ${#TEST_ARGS[@]} -gt 0 ]]; then
+      printf '%s\0' "${TEST_ARGS[@]}" > "$test_args_file"
+    fi
+    transfers+=("$test_args_file|dotnet_test_args")
+  fi
 
   local src dst spec scp_started
   for spec in "${transfers[@]}"; do
@@ -281,7 +302,7 @@ run_wif_tests() {
   log "${provider}: running ${LANE_ENTRYPOINT} in ${LANE_IMAGE}"
   local run_started=$SECONDS
   ssh "${ssh_opts[@]}" "$host" \
-    env REMOTE_DIR="$remote_dir" RUNTIME_IMAGE="$LANE_IMAGE" ENTRYPOINT="$LANE_ENTRYPOINT" VITEST_PROJECT="$SUITE" bash <<'EOF'
+    env REMOTE_DIR="$remote_dir" RUNTIME_IMAGE="$LANE_IMAGE" ENTRYPOINT="$LANE_ENTRYPOINT" VITEST_PROJECT="$SUITE" WIF_SUITE="$SUITE" bash <<'EOF'
     set -e
     set -o pipefail
     docker run \
@@ -291,6 +312,7 @@ run_wif_tests() {
       -v "$HOME/$REMOTE_DIR":/tests \
       -e SNOWFLAKE_RUNNING_INSIDE_WIF_VM=true \
       -e VITEST_PROJECT="$VITEST_PROJECT" \
+      -e WIF_SUITE="$WIF_SUITE" \
       "$RUNTIME_IMAGE" \
       bash "/tests/$ENTRYPOINT"
 EOF

@@ -45,7 +45,9 @@ use crate::api::utils::{
 };
 use crate::api::{
     ConnectionState, GetDataExtensions, OdbcError, OdbcResult, conn_from_handle, env_from_handle,
-    types::{AccessMode, AutocommitValue, ConnectionAttribute, Dbc, StatementState},
+    types::{
+        AccessMode, AutocommitValue, ConnectionAttribute, Dbc, LoginNamespace, StatementState,
+    },
 };
 use crate::conversion::NumericSettings;
 use crate::conversion::warning::{Warning, Warnings};
@@ -851,7 +853,7 @@ fn connect_with_params(
     // already established (state = Connected). Use warn-and-continue rather than `?`
     // to avoid returning an error after the state was set to Connected.
     // ConnectionHandle is Copy, so conn_handle is still accessible after the move above.
-    let current_catalog = match global().context(OdbcRuntimeSnafu) {
+    let login_namespace = match global().context(OdbcRuntimeSnafu) {
         Ok(rt) => rt
             .block_on(async |c| {
                 let info = c
@@ -861,20 +863,27 @@ fn connect_with_params(
                         include_master_token: false,
                     })
                     .await?;
-                Ok::<Option<String>, crate::api::OdbcError>(info.database)
+                Ok::<LoginNamespace, crate::api::OdbcError>(LoginNamespace {
+                    database: info.database,
+                    schema: info.server_schema,
+                })
             })
             .unwrap_or_else(|e| {
                 tracing::warn!("connect_with_params: failed to fetch current catalog: {e:?}");
-                None
+                LoginNamespace::default()
             }),
         Err(e) => {
             tracing::warn!(
                 "connect_with_params: runtime unavailable for initial catalog fetch: {e:?}"
             );
-            None
+            LoginNamespace::default()
         }
     };
-    dbc.connection.lock().current_catalog = current_catalog;
+    {
+        let mut c = dbc.connection.lock();
+        c.current_catalog = login_namespace.database.clone();
+        c.login_namespace = login_namespace;
+    }
 
     Ok(())
 }
@@ -1686,29 +1695,16 @@ pub fn set_connect_attr<E: OdbcEncoding>(
             }
             let catalog = read_string_from_pointer::<E>(value_ptr, string_length)?;
             let catalog = catalog.trim().to_string();
+            let restore_schema =
+                schema_to_restore(&connection.login_namespace, &catalog).map(str::to_string);
             drop(connection);
-            global()
-                .context(OdbcRuntimeSnafu)?
-                .block_on(async |c| {
-                    c.connection_use_database(ConnectionUseDatabaseRequest {
-                        conn_handle: Some(conn_handle),
-                        database: catalog.clone(),
-                    })
-                    .await
-                })
-                .map_err(|e| -> crate::api::OdbcError {
-                    // Map any application-level USE DATABASE error to 3D000 (invalid catalog
-                    // name). Snowflake returns 42000 for a non-existent database, which is not
-                    // a meaningful ODBC state for this context. Transport/protocol errors are
-                    // always propagated as-is.
-                    match &e {
-                        proto_utils::ProtoError::Application(_) => InvalidCatalogNameSnafu {
-                            name: catalog.clone(),
-                        }
-                        .build(),
-                        _ => e.into(),
-                    }
-                })?;
+            let restored = match restore_schema {
+                Some(schema) => try_use_schema(conn_handle, &catalog, &schema)?,
+                None => false,
+            };
+            if !restored {
+                use_database(conn_handle, &catalog)?;
+            }
             dbc.connection.lock().current_catalog = Some(catalog);
             Ok(())
         }
@@ -2162,6 +2158,63 @@ fn current_database(dbc: &HandleGuard<Dbc>) -> OdbcResult<Option<String>> {
             Ok(db)
         }
         None => Ok(cached),
+    }
+}
+
+fn schema_to_restore<'a>(login: &'a LoginNamespace, catalog: &str) -> Option<&'a str> {
+    if login.database.as_deref()? != catalog {
+        return None;
+    }
+    login
+        .schema
+        .as_deref()
+        .filter(|schema| !schema.is_empty() && *schema != "PUBLIC")
+}
+
+fn use_database(conn_handle: ConnectionHandle, catalog: &str) -> OdbcResult<()> {
+    global()
+        .context(OdbcRuntimeSnafu)?
+        .block_on(async |c| {
+            c.connection_use_database(ConnectionUseDatabaseRequest {
+                conn_handle: Some(conn_handle),
+                database: catalog.to_string(),
+            })
+            .await
+        })
+        .map_err(|e| -> crate::api::OdbcError {
+            // Map any application-level USE DATABASE error to 3D000 (invalid catalog
+            // name). Snowflake returns 42000 for a non-existent database, which is not
+            // a meaningful ODBC state for this context. Transport/protocol errors are
+            // always propagated as-is.
+            match &e {
+                proto_utils::ProtoError::Application(_) => InvalidCatalogNameSnafu {
+                    name: catalog.to_string(),
+                }
+                .build(),
+                _ => e.into(),
+            }
+        })?;
+    Ok(())
+}
+
+fn try_use_schema(conn_handle: ConnectionHandle, catalog: &str, schema: &str) -> OdbcResult<bool> {
+    let result = global().context(OdbcRuntimeSnafu)?.block_on(async |c| {
+        c.connection_use_schema(ConnectionUseSchemaRequest {
+            conn_handle: Some(conn_handle),
+            database: Some(catalog.to_string()),
+            schema: schema.to_string(),
+        })
+        .await
+    });
+    match result {
+        Ok(_) => Ok(true),
+        Err(e @ proto_utils::ProtoError::Application(_)) => {
+            tracing::warn!(
+                "set_connect_attr: could not restore schema {schema} in {catalog}, using USE DATABASE: {e:?}"
+            );
+            Ok(false)
+        }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -4235,6 +4288,58 @@ mod tests {
         assert_eq!(config_string(&options, "application"), Some("Tableau"));
         assert!(!options.contains_key("APPLICATION"));
         assert!(!options.contains_key("client_app_id"));
+    }
+
+    fn login(database: Option<&str>, schema: Option<&str>) -> LoginNamespace {
+        LoginNamespace {
+            database: database.map(str::to_owned),
+            schema: schema.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn schema_to_restore_returns_schema_for_login_database() {
+        assert_eq!(
+            schema_to_restore(&login(Some("MHR"), Some("DBO")), "MHR"),
+            Some("DBO")
+        );
+    }
+
+    #[test]
+    fn schema_to_restore_is_none_for_other_database() {
+        assert_eq!(
+            schema_to_restore(&login(Some("MHR"), Some("DBO")), "OTHER"),
+            None
+        );
+    }
+
+    #[test]
+    fn schema_to_restore_is_none_without_login_database() {
+        assert_eq!(schema_to_restore(&login(None, Some("DBO")), "MHR"), None);
+    }
+
+    #[test]
+    fn schema_to_restore_is_none_without_usable_schema() {
+        assert_eq!(schema_to_restore(&login(Some("MHR"), None), "MHR"), None);
+        assert_eq!(
+            schema_to_restore(&login(Some("MHR"), Some("")), "MHR"),
+            None
+        );
+        assert_eq!(
+            schema_to_restore(&login(Some("MHR"), Some("PUBLIC")), "MHR"),
+            None
+        );
+    }
+
+    #[test]
+    fn mark_disconnected_clears_login_namespace() {
+        let dbc = Dbc::new_disconnected_for_test();
+        let mut connection = dbc.connection.lock();
+        connection.login_namespace = login(Some("MHR"), Some("DBO"));
+
+        dbc.mark_disconnected(&mut connection);
+
+        assert_eq!(connection.login_namespace, LoginNamespace::default());
     }
 
     #[test]

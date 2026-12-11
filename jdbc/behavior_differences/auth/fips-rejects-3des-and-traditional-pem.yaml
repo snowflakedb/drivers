@@ -1,18 +1,20 @@
-name: "FIPS builds reject 3DES-encrypted and traditional MD5-encrypted private keys"
-status: unknown
+name: "FIPS jars reject 3DES-encrypted PKCS#8 and traditional encrypted PEM private keys"
+status: allowed
 type: api_incompatibility
-reviewed: false
+reviewed: true
 is_breaking_change: true
 impact: medium
 old_driver_behavior: |
-  `snowflake-jdbc-fips` decrypts private keys with BouncyCastle FIPS in the JVM. Encrypted
-  PKCS#8 that BC-FIPS can unwrap, including some 3DES constructions when the provider
-  allows them, can be used for key-pair login.
+  `snowflake-jdbc-fips` decrypts 3DES-encrypted PKCS#8 keys once the application registers the
+  `BCFIPS` provider. Traditional encrypted PEM (`Proc-Type: 4,ENCRYPTED`) is not supported by any
+  old jar and fails with error 200045.
 new_driver_behavior: |
-  A FIPS `jdbc_bridge` rejects 3DES-CBC PKCS#8 unwrap and traditional encrypted PEM
-  (`Proc-Type: 4,ENCRYPTED`, MD5 KDF). Login fails with a conversion error. AES-encrypted
-  PKCS#8, a `java.security.PrivateKey` object, and `private_key_file` still work. A
-  standard (non-FIPS) native still unwraps the rejected formats.
+  The FIPS jars reject 3DES-encrypted PKCS#8 and traditional encrypted PEM keys from
+  `private_key_file`, `private_key_base64` or `private_key`. Connect fails with a message that names
+  the 3DES-CBC or traditional encrypted-PEM format and gives a conversion command. AES-encrypted
+  PKCS#8 and unencrypted keys work. The standard jars read both formats.
 description: |
-  Customers moving from `snowflake-jdbc-fips` who still ship 3DES or traditional PEM keys
-  must re-encrypt those keys before using the FIPS native jars.
+  Re-encrypt the key once, for example `openssl pkcs8 -topk8 -v2 aes-256-cbc`.
+status_rationale: |
+  Accepted. The FIPS build does not decrypt keys with 3DES or MD5-based key derivation, and the
+  error gives the fix.

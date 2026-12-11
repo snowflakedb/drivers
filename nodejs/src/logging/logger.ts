@@ -6,18 +6,6 @@ import { LOG_LEVEL_TO_CORE_VALUE } from './log-level.js';
 
 const { ERROR, WARN, INFO, DEBUG } = LOG_LEVEL_TO_CORE_VALUE;
 
-export interface SnowflakeLogger {
-  error(message: string): void;
-  warn(message: string): void;
-  info(message: string): void;
-  debug(message: string): void;
-  /**
-   * The driver doesn't produce trace-level logs, but this method is kept for backward
-   * compatibility with older driver versions.
-   */
-  trace(message: string): void;
-}
-
 export interface CoreLogging {
   logEvent(level: number, message: string): void;
   setLogLevel(level: number): void;

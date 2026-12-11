@@ -6,7 +6,6 @@ import {
   executeAsync,
   getStatementColumn,
   isRunningNewDriverWithBD,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
 } from '../../utils/index.js';
 import { createLiveNullPreservingConnection } from '../utils.js';
 
@@ -301,7 +300,7 @@ describe('DECFLOAT data type', () => {
       });
     });
 
-    describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+    describe('multiple chunks', () => {
       const rowCount = 20_000;
 
       it('should download large result set with multiple chunks from GENERATOR for decfloat', async () => {

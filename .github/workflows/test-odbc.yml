@@ -15,6 +15,16 @@ on:
         type: boolean
         required: false
         default: false
+      ci_event:
+        description: "Event the matrix and event gates resolve for. Driver CI sets pull_request for a Buildkite PR dispatch; empty means this run's own event."
+        type: string
+        required: false
+        default: ''
+      ci_labels:
+        description: "Comma-separated PR labels for a Buildkite PR dispatch; empty means the pull_request payload's labels."
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   # Group by PR number for PRs; fall back to run ID for push-to-main,
@@ -27,10 +37,16 @@ concurrency:
   # the github context belongs to the caller, so github.workflow would resolve
   # to "Driver CI" and put this run in the orchestrator's own group. GitHub
   # reads that as a deadlock and fails the call before any job starts.
-  group: odbc-ci-${{ github.event.pull_request.number || github.run_id }}
+  # A label event this workflow does not act on gets its own group: a newly
+  # queued run replaces the group's pending run even without
+  # cancel-in-progress (C3a).
+  group: odbc-ci-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && !contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name) && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) && format('-noop-{0}', github.run_id) || '' }}
   # Cancel only in-flight PR runs. Unrelated labels must not replace the
-  # matrix; push-to-main must never cancel a sibling run.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name)) }}
+  # matrix; push-to-main and dispatch must never cancel a sibling run.
+  # ci:buildkite (added or removed) is relevant only on a same-repo PR on
+  # the private repo: fork and mirror PRs never route to Buildkite, so there
+  # it is an irrelevant label event (unique group, no cancel; R12, C3a).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly","run_long_running_tests"]'), github.event.label.name) || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) }}
 
 jobs:
   odbc_unit_tests:
@@ -149,12 +165,18 @@ jobs:
     # reusable workflow; reusable workflows do NOT auto-inherit secrets
     # even in the same repo.
     secrets: inherit
+    with:
+      ci_event: ${{ inputs.ci_event }}
+      ci_labels: ${{ inputs.ci_labels }}
 
   odbc_tests:
     if: inputs.run_odbc
     uses: ./.github/workflows/_test-odbc.yml
     # See odbc_tests_reference above for the secrets-inherit rationale.
     secrets: inherit
+    with:
+      ci_event: ${{ inputs.ci_event }}
+      ci_labels: ${{ inputs.ci_labels }}
 
   # Label-gated lane for `[long_running]`-tagged ODBC tests (e.g. the
   # multi-round-trip catalog metadata suites that would otherwise time out on a
@@ -169,8 +191,9 @@ jobs:
   # diagnostic lane, mirroring the label-gated `full_put_get_tests` workflow.
   odbc_long_running:
     if: >-
-      github.event_name == 'schedule'
+      (inputs.ci_event || github.event_name) == 'schedule'
       || contains(github.event.pull_request.labels.*.name, 'run_long_running_tests')
+      || contains(format(',{0},', inputs.ci_labels), ',run_long_running_tests,')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -298,9 +321,7 @@ jobs:
 
           # Each `needs.<X>.result` for a reusable-workflow call aggregates
           # every job inside the called workflow:
-          #   needs.odbc_tests          → _test-odbc.yml
-          #                               (load-odbc-matrix, build_odbc_driver,
-          #                                odbc_tests, cleanup_odbc)
+          #   needs.odbc_tests          → _test-odbc.yml (platform tests and cleanup)
           #   needs.odbc_tests_reference → _test-odbc-reference.yml
           # — any internal failure surfaces here. This must run before the
           # "tests skipped" check below: a failure in an upstream job can cause

@@ -1062,6 +1062,16 @@ fn map_http_error(e: HttpError) -> GcsRequestError {
             configured,
             elapsed,
             ..
+        }
+        | HttpError::TransportDeadlineExceeded {
+            configured,
+            elapsed,
+            ..
+        }
+        | HttpError::BodyReadDeadlineExceeded {
+            configured,
+            elapsed,
+            ..
         } => GcsRequestError::DeadlineExceeded {
             elapsed,
             budget: configured,
@@ -1069,6 +1079,7 @@ fn map_http_error(e: HttpError) -> GcsRequestError {
         other @ HttpError::MaxAttempts { .. }
         | other @ HttpError::RetryAfterExceeded { .. }
         | other @ HttpError::ResponseTooLarge { .. }
+        | other @ HttpError::BodyReadTimeout { .. }
         | other @ HttpError::ResponseTimeout { .. } => GcsRequestError::RetryExhausted {
             detail: other.to_string(),
         },
@@ -4530,6 +4541,8 @@ mod tests {
         let mapped = map_http_error(HttpError::DeadlineExceeded {
             configured,
             elapsed,
+            attempts: 2,
+            last_status: crate::http::retry::LastStatus::Transport,
             location: Location::default(),
         });
 

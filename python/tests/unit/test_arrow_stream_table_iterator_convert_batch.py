@@ -21,21 +21,10 @@ from snowflake.connector._internal.arrow_context import ArrowConverterContext
 from snowflake.connector._internal.arrow_stream_utils import create_table_iterator
 from snowflake.connector.errors import InterfaceError
 from tests.compatibility import native_arrow_enabled
+from tests.helpers.arrow_stream import ArrowArrayStream
 
 
 pa = pytest.importorskip("pyarrow")
-
-
-class _ArrowArrayStream(ctypes.Structure):
-    """Mirrors the Arrow C Data Interface ``ArrowArrayStream`` struct layout."""
-
-    _fields_ = [
-        ("get_schema", ctypes.c_void_p),
-        ("get_next", ctypes.c_void_p),
-        ("get_last_error", ctypes.c_void_p),
-        ("release", ctypes.c_void_p),
-        ("private_data", ctypes.c_void_p),
-    ]
 
 
 def _iterate_batches(
@@ -49,7 +38,7 @@ def _iterate_batches(
     batch = pa.record_batch(arrays, schema=schema)
     reader = pa.RecordBatchReader.from_batches(schema, [batch])
 
-    stream = _ArrowArrayStream()
+    stream = ArrowArrayStream()
     stream_ptr = ctypes.addressof(stream)
     reader._export_to_c(stream_ptr)
 

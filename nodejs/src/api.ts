@@ -8,27 +8,28 @@ export { normalizeConnectionOptions } from './normalize-connection-options.js';
 export { getFipsStatus } from './core/index.js';
 export { updateGlobalConfig as configure } from './global-config.js';
 
+// TODO(SNOW-4710802): Every public type must be stored in public-types/*
 export type { ConnectionCallback } from './connection.js';
 export type {
   Column,
+  ConfigureOptions,
   Connection,
   ConnectionOptions,
+  CustomCredentialManager,
+  CustomParser,
   FetchResultOptions,
-  RowStatement,
-  StatementOption,
-} from './public-types/index.js';
-export type { SnowflakeError } from './error.js';
-export type { Bind, Binds, InsertBinds } from './query-result/binds.js';
-export type {
-  StatementCallback,
-  StreamOptions,
-  DataType,
-  RowMode,
+  LogLevel,
   QueryStatus,
+  RowStatement,
   SessionState,
+  SnowflakeError,
+  SnowflakeLogger,
+  StatementOption,
   StatementStatus,
-} from './query-result/types.js';
-export type { CustomParser, XMlParserConfigOption, ConfigureOptions } from './global-config.js';
-export type { LogLevel, SnowflakeLogger } from './logging/index.js';
+  StreamOptions,
+  XMlParserConfigOption,
+} from './public-types/index.js';
+export type { Bind, Binds, InsertBinds } from './query-result/binds.js';
+export type { StatementCallback, DataType, RowMode } from './query-result/types.js';
 export type { Pool, PoolOptions } from './create-pool.js';
-export type { CustomCredentialManager, FipsStatus } from './core/index.js';
+export type { FipsStatus } from './core/binary-types.generated.js';

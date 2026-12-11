@@ -20,23 +20,17 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     {
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectWithoutBindingAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectWithoutBindingAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         var testDate = "2020-03-11 12:34:56 +0000";
         var testTime = "12:34:56";
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 5);
@@ -92,21 +86,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         await conn.CloseAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
-    [SnowflakeTheory(retriesCount: RetriesCount.Once)]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadMultipleResultSetsWithAsyncReaderAsync(string resultFormat)
+    [SnowflakeFact(retriesCount: RetriesCount.Once)]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadMultipleResultSetsWithAsyncReaderAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 2);
@@ -136,21 +124,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         await conn.CloseAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
-    [SnowflakeTheory(retriesCount: RetriesCount.Thrice)]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectWithBindingAsync(string resultFormat)
+    [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectWithBindingAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 3);
@@ -182,24 +164,18 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         await conn.CloseAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldExecuteMixedQueryTypesWithBindingAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldExecuteMixedQueryTypesWithBindingAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
 
             using var cmd = conn.CreateCommand();
             cmd.CommandText = $"create or replace table {tableName}(cola integer, colb string);" +
@@ -260,8 +236,9 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldExecuteMixedQueryTypesWithBindingWhenMultiStatementCountIsZeroAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -326,24 +303,17 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReturnTotalRowsAffectedFromMultiStatementExecuteNonQueryAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReturnTotalRowsAffectedFromMultiStatementExecuteNonQueryAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
 
             using var cmd = conn.CreateCommand();
             cmd.CommandText = $"create or replace temporary table {tableName}(cola integer, colb string);" +
@@ -370,24 +340,17 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReportRowsAffectedForAllQueryTypesAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReportRowsAffectedForAllQueryTypesAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
             var role = CurrentRole(conn);
 
             using var cmd = conn.CreateCommand();
@@ -460,21 +423,14 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldHonorMultiStatementCountFromSessionAndParameterAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldHonorMultiStatementCountFromSessionAndParameterAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "alter session set MULTI_STATEMENT_COUNT=1";
@@ -524,24 +480,17 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         await conn.CloseAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReturnResultSetForAllQueryTypesAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReturnResultSetForAllQueryTypesAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
-            SetResultFormat(conn, resultFormat);
+            SetResultFormat(conn, ResultFormat);
             var role = CurrentRole(conn);
 
             using var cmd = conn.CreateCommand();
@@ -587,21 +536,14 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldExecuteMultipleUseStatementsAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldExecuteMultipleUseStatementsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
         var schema = CurrentSchema(conn);
 
         using var cmd = conn.CreateCommand();
@@ -627,21 +569,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         await conn.CloseAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldSelectWithMultiStatementCountZeroAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldSelectWithMultiStatementCountZeroAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
+
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-        SetResultFormat(conn, resultFormat);
+        SetResultFormat(conn, ResultFormat);
 
         using var cmd = conn.CreateCommand();
         AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 0);
@@ -685,7 +621,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
             return;
         }
 
-        var neu = Assert.IsType<NewSnowflakeDbException>(thrown);
+        var neu = Assert.IsAssignableFrom<NewSnowflakeDbException>(thrown);
         Assert.Equal(MultiStatementCountMismatchErrorCode, neu.ErrorCode);
         Assert.Equal(FeatureNotSupportedSqlState, neu.SqlState);
     }

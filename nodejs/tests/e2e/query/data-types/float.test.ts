@@ -6,7 +6,6 @@ import {
   executeAsync,
   getStatementColumn,
   isRunningNewDriverWithBD,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
 } from '../../utils/index.js';
 import { createLiveNullPreservingConnection, isArrowResultFormat } from '../utils.js';
 
@@ -326,7 +325,7 @@ describe('FLOAT data type', () => {
       });
     });
 
-    describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+    describe('multiple chunks', () => {
       const ROW_COUNT = 50_000;
 
       it('should download large result set with multiple chunks from GENERATOR for float and synonyms', async () => {

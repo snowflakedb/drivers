@@ -1,23 +1,82 @@
 name: Shipped Rust crypto dependencies
+run-name: ${{ inputs.buildkite_job_id && format('Shipped Rust crypto dependencies bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
   pull_request:
+    # unlabeled: removing ci:buildkite re-runs the check on the legacy route.
+    types: [opened, synchronize, reopened, unlabeled]
   push:
     branches: [main]
   merge_group:
     types: [checks_requested]
+  # Buildkite (ci:buildkite route) dispatches this on the PR branch.
+  workflow_dispatch:
+    inputs:
+      buildkite_job_id:
+        required: false
+        type: string
+      pr_number:
+        required: false
+        type: string
+      pr_base_ref:
+        required: false
+        type: string
+      pr_base_sha:
+        required: false
+        type: string
+      expected_sha:
+        required: false
+        type: string
+      bk_receipt_id:
+        description: 'Route receipt id (Buildkite dispatch)'
+        type: string
+        required: false
+      bk_build_id:
+        description: 'Buildkite build ID (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_level:
+        description: 'Trigger level frozen by the route (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_scope_labels:
+        description: 'Scope labels (ci:scope-*) frozen by the route, comma list (Buildkite dispatch)'
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    uses: ./.github/workflows/_route.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      own_labels: ''
+
   shipped-crypto:
+    # Did-work name (plan C5): a run that does no work posts "shipped-crypto (no-op)",
+    # so removing an unrelated label cannot post a newer skipped "shipped-crypto" over
+    # an earlier red one.
+    name: "${{ (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && 'shipped-crypto' || 'shipped-crypto (no-op)' }}"
+    needs: route
+    # GitHub does not evaluate the name of a job skipped by its job-level if
+    # and posts the raw expression instead. So the job runs whenever route was
+    # not cancelled, and each step carries the work condition: a no-op run
+    # skips every step and passes as "shipped-crypto (no-op)". The step ifs
+    # have no status function, so a failing step still stops the later ones.
+    if: ${{ !cancelled() && needs.route.result != 'cancelled' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
+        if: ${{ (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) }}
         uses: actions/checkout@v7
 
       - name: Install pinned cargo-deny
+        if: ${{ (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) }}
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz"
@@ -29,11 +88,13 @@ jobs:
             cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny
 
       - name: Reject prohibited shipped crypto backends
+        if: ${{ (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) }}
         run: |
           "$RUNNER_TEMP/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny" \
             --manifest-path Cargo.toml --config deny.toml --locked check bans
 
       - name: Reject prohibited Python sdist crypto backends
+        if: ${{ (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) }}
         run: |
           set -euo pipefail
           sdist_workspace="$(mktemp -d "$RUNNER_TEMP/python-sdist-crypto.XXXXXX")"

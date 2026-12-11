@@ -1,9 +1,9 @@
 using Apache.Arrow;
-using Apache.Arrow.C;
 using Apache.Arrow.Ipc;
 using Apache.Arrow.Types;
 using Snowflake.Data.Interop;
 using Snowflake.Data.Proto;
+using Snowflake.Data.Tests.Utilities;
 
 namespace Snowflake.Data.Tests.Core;
 
@@ -17,7 +17,7 @@ public sealed class UnitArrowStreamsTest
         var stream = UnitArrowStreams.Int64Column(1);
 
         Assert.Equal(nint.Size, stream.Value.Length);
-        Assert.NotEqual(0, ArrowPtrCodec.Decode(stream.Value.Span));
+        Assert.NotEqual(0, PtrCodec.Decode(stream.Value.Span));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -58,9 +58,6 @@ public sealed class UnitArrowStreamsTest
         using var secondImported = Import(second);
     }
 
-    private static unsafe IArrowArrayStream Import(ArrowArrayStreamPtr stream)
-    {
-        var address = ArrowPtrCodec.Decode(stream.Value.Span);
-        return CArrowArrayStreamImporter.ImportArrayStream((CArrowArrayStream*)address);
-    }
+    private static IArrowArrayStream Import(ArrowArrayStreamPtr stream) =>
+        ArrowStreamExporter.Import(PtrCodec.Decode(stream.Value.Span));
 }

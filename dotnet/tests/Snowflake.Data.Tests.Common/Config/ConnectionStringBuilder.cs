@@ -133,10 +133,7 @@ public sealed class ConnectionStringBuilder : IConnectionStringBuilderNoAuth, IC
             keys.Add($"{nameof(_warehouse).Substring(1)}={_warehouse}");
 
         if (_database != null)
-        {
-            keys.Add($"{nameof(_database).Substring(1)}={_database}");
             keys.Add($"db={_database}");
-        }
 
         if (_schema != null)
             keys.Add($"{nameof(_schema).Substring(1)}={_schema}");

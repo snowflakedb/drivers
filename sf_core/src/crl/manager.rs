@@ -1,7 +1,7 @@
 use crate::crl::cache::{BackgroundRefresher, CrlCache};
 use crate::crl::config::CrlConfig;
 use crate::crl::error::CrlError;
-use crate::crl::stats_buffer::CrlStatsBuffer;
+use crate::crl::stats_buffer::PreSessionStatsBuffer;
 use crate::crl::worker::{CrlWorker, SharedCrlWorker};
 use crate::telemetry::session_telemetry::SessionTelemetry;
 use crate::tls::RootStoreSnapshot;
@@ -66,47 +66,55 @@ impl CrlManager {
             CrlCache::open_cache(config, self.0.default_cache_dir.clone(), roots)
         })?;
         let mut slot = self.0.refresher.lock_recover();
-        if slot.is_none() {
+        if slot.as_ref().is_none_or(BackgroundRefresher::is_finished) {
             *slot = CrlCache::spawn_background_refresher(Arc::clone(cache));
         }
         Ok(Arc::clone(cache))
     }
 
+    #[cfg(test)]
+    pub(crate) fn cancel_refresher(&self) {
+        if let Some(refresher) = self.0.refresher.lock_recover().as_ref() {
+            refresher.cancel();
+        }
+    }
+
     /// A copy that shares this manager's worker and caches and carries a new
-    /// `client_crl_stats` buffer. Clones of the returned handle share that buffer.
+    /// pre-session telemetry buffer. Clones of the returned handle share that buffer.
     pub fn connection_crl(&self) -> ConnectionCrl {
         ConnectionCrl {
             manager: self.clone(),
-            stats: CrlStatsBuffer::new(),
+            stats: PreSessionStatsBuffer::new(),
         }
     }
 }
 
-/// The driver's [`CrlManager`] plus the `client_crl_stats` buffer for one connection.
+/// The driver's [`CrlManager`] plus a pre-session telemetry buffer. Connections
+/// that share a client share the buffer of the connection that built it.
 ///
 /// [`Deref`] forwards cache and worker calls to the shared manager. Cloning keeps
 /// both the manager and this connection's buffer.
 #[derive(Clone, Debug)]
 pub struct ConnectionCrl {
     manager: CrlManager,
-    stats: CrlStatsBuffer,
+    stats: PreSessionStatsBuffer,
 }
 
 impl ConnectionCrl {
-    pub(crate) fn stats(&self) -> CrlStatsBuffer {
+    pub(crate) fn stats(&self) -> PreSessionStatsBuffer {
         self.stats.clone()
     }
 
-    pub(crate) fn flush_crl_stats(&self, telemetry: &SessionTelemetry, telemetry_id: u64) {
+    pub(crate) fn flush_stats(&self, telemetry: &SessionTelemetry, telemetry_id: u64) {
         self.stats.flush_to(telemetry, telemetry_id);
     }
 
-    pub(crate) fn discard_crl_stats(&self) {
+    pub(crate) fn discard_stats(&self) {
         self.stats.discard();
     }
 
     #[cfg(test)]
-    pub(crate) fn pending_crl_stats(&self) -> Vec<crate::crl::stats_buffer::CrlStat> {
+    pub(crate) fn pending_stats(&self) -> Vec<crate::crl::stats_buffer::Parked> {
         self.stats.pending()
     }
 }
@@ -152,14 +160,14 @@ mod tests {
         assert!(Arc::ptr_eq(&account_a.worker(), &account_b.worker()));
 
         let telemetry_a = crate::crl::stats_buffer::disconnected_session_telemetry(1);
-        account_a.flush_crl_stats(&telemetry_a, 1);
+        account_a.flush_stats(&telemetry_a, 1);
         account_b
             .stats()
             .record("http://crl.snowflake.com/b.crl", None, None, None, None);
 
         assert!(telemetry_a.raw_log_messages(1).is_empty());
-        let pending_b = account_b.pending_crl_stats();
-        let [stat] = pending_b.as_slice() else {
+        let pending_b = account_b.pending_stats();
+        let [crate::crl::stats_buffer::Parked::Crl(stat)] = pending_b.as_slice() else {
             panic!("expected one parked event for account B, got {pending_b:?}");
         };
         assert_eq!(stat.url, "http://crl.snowflake.com/b.crl");
@@ -168,7 +176,7 @@ mod tests {
         cloned
             .stats()
             .record("http://crl.snowflake.com/b2.crl", None, None, None, None);
-        assert_eq!(account_b.pending_crl_stats().len(), 2);
+        assert_eq!(account_b.pending_stats().len(), 2);
     }
 
     #[test]
@@ -246,5 +254,36 @@ mod tests {
         assert!(!Arc::ptr_eq(&first_cache, &second_cache));
         drop(second);
         second_cache.wait_for_scheduler(false);
+    }
+
+    #[test]
+    fn should_replace_a_finished_refresher_on_the_next_cache_call() {
+        let manager = CrlManager::new();
+        let cache = manager
+            .cache(memory_only(), &RootStoreProvider::new().snapshot())
+            .expect("cache");
+        cache.wait_for_scheduler(true);
+        manager.cancel_refresher();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !manager
+            .0
+            .refresher
+            .lock_recover()
+            .as_ref()
+            .is_some_and(BackgroundRefresher::is_finished)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "crl-refresh thread did not exit"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!cache.scheduler_is_published());
+
+        manager
+            .cache(memory_only(), &RootStoreProvider::new().snapshot())
+            .expect("cache");
+
+        cache.wait_for_scheduler(true);
     }
 }

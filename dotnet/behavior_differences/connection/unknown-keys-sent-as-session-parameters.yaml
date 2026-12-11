@@ -1,0 +1,21 @@
+name: "Unrecognized connection-string keys are sent to Snowflake as session parameters"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  A connection-string key the driver does not recognize is ignored and logged at
+  debug level. It is not sent to Snowflake.
+new_driver_behavior: |
+  A connection-string key the driver does not recognize is logged as a warning
+  and sent to Snowflake in the login request as a session parameter, with the key
+  upper-cased and the value unchanged. A key that is not a Snowflake session
+  parameter, for example a misspelled driver option, can make the login fail or
+  is ignored by the server. Misspelled names of secret options, such as a
+  misspelled password key, reach the server in the login request.
+rationale: |
+  The shared core forwards every option it does not recognize as a login session
+  parameter, for every wrapper, so that session parameters can be set from the
+  connection string. The .NET wrapper keeps that behavior and drops only the old
+  driver's secret option names that the core does not resolve yet.

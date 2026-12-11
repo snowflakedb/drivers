@@ -1,15 +1,17 @@
 name: "Loader finish() before start() reports that the loader was never started"
-status: unknown
+status: allowed
 type: bugfix
-reviewed: false
+reviewed: true
 is_breaking_change: false
 impact: low
 old_driver_behavior: |
-  `finish()` on a loader that was never started throws `Loader.DataError` with the message
-  `"Failed to join StreamLoader queue: "` plus the message of an internal
-  `NullPointerException`, which is also the cause. That message depends on the JVM.
+  `finish()` on a loader that was never started throws `Loader.DataError` with
+  `"Failed to join StreamLoader queue: "` plus the JVM-dependent message of an internal
+  `NullPointerException`.
 new_driver_behavior: |
-  `finish()` throws `Loader.DataError` with the message
-  `"Failed to join StreamLoader queue: the loader was never started"` and no cause.
+  `finish()` throws `Loader.DataError` with `"Failed to join StreamLoader queue: the loader was
+  never started"` and no cause.
 description: |
-  The exception type and the message prefix are unchanged.
+  The exception type and message prefix are unchanged.
+status_rationale: |
+  Accepted. The old message came from an accidental null dereference and varied by JVM version.

@@ -17,9 +17,9 @@
 // Reproduce with `CARGO_INCREMENTAL=0` on a cleaned crate.
 #![recursion_limit = "256"]
 
-use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, OnceLock};
 
+use java_functions::JavaFunctions;
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jint, jlong, jobject, jstring};
@@ -33,9 +33,11 @@ use sf_core::wrapper_event;
 use tracing::instrument::WithSubscriber;
 
 mod arrow_stream;
+mod java_functions;
 mod native_buffer;
 
 static JDBC_LOG_MANAGER: Mutex<Option<LogManager>> = Mutex::new(None);
+static JDBC_JAVA_FUNCTIONS: Mutex<Option<JavaFunctions>> = Mutex::new(None);
 
 fn jstring_to_string(env: &mut JNIEnv, s: &JString) -> String {
     if s.is_null() {
@@ -46,20 +48,13 @@ fn jstring_to_string(env: &mut JNIEnv, s: &JString) -> String {
         .unwrap_or_default()
 }
 
-/// In-flight async RPC tasks, keyed by the operation handle. Each task resolves
-/// to the `(code, bytes)` pair `nativeAwaitMessage` returns.
-type ResultMap = HashMap<u64, tokio::task::JoinHandle<(i32, Vec<u8>)>>;
-
 struct JdbcBridge {
     runtime: tokio::runtime::Runtime,
     transport: RustTransport,
     dispatch: tracing::dispatcher::Dispatch,
-    /// In-flight async RPCs submitted via `nativeSubmitMessage`, keyed by the
-    /// operation handle. Holds only the result plumbing — the cancellation token
-    /// lives on the transport's registry (`RustTransport::register`).
-    results: Mutex<ResultMap>,
     native_buffers: native_buffer::NativeBufferRegistry,
     arrow_streams: arrow_stream::ArrowStreamRegistry,
+    java_functions: Option<JavaFunctions>,
 }
 
 impl JdbcBridge {
@@ -68,6 +63,7 @@ impl JdbcBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        let java_functions = JDBC_JAVA_FUNCTIONS.lock_recover().take();
         let dispatch = lm
             .as_ref()
             .map(|m| m.dispatch().clone())
@@ -84,9 +80,9 @@ impl JdbcBridge {
                 .expect("Failed to create tokio runtime"),
             transport: RustTransport::new_with(providers),
             dispatch,
-            results: Mutex::new(HashMap::new()),
             native_buffers: native_buffer::NativeBufferRegistry::new(),
             arrow_streams: arrow_stream::ArrowStreamRegistry::new(),
+            java_functions,
         }
     }
 
@@ -104,42 +100,31 @@ impl JdbcBridge {
         ))
     }
 
-    fn results(&self) -> std::sync::MutexGuard<'_, ResultMap> {
-        self.results.lock_recover()
-    }
-
-    /// Non-blocking submit: register a cancellation handle, spawn the RPC under
-    /// it, stash the `JoinHandle`, and return the handle immediately.
-    fn submit(&self, service_name: String, method_name: String, request_bytes: Vec<u8>) -> u64 {
+    fn handle_message_async<F>(
+        &self,
+        service_name: String,
+        method_name: String,
+        request_bytes: Vec<u8>,
+        on_complete: F,
+    ) -> u64
+    where
+        F: FnOnce(i32, Vec<u8>) + Send + 'static,
+    {
         let (handle, _token) = self.transport.register();
         let dispatch = self.dispatch.clone();
-        let join = self.runtime.spawn(
+        self.runtime.spawn(
             async move {
+                let guard = java_functions::CompletionGuard::new(on_complete);
                 let result = JDBC_BRIDGE
                     .transport
                     .handle_message_cancellable(&service_name, &method_name, request_bytes, handle)
                     .await;
-                encode_result(result)
+                let (code, bytes) = encode_result(result);
+                guard.complete(code, bytes);
             }
             .with_subscriber(dispatch),
         );
-        self.results().insert(handle, join);
         handle
-    }
-
-    /// Blocking await for a submitted handle. Blocks the calling (JVM) thread on
-    /// the spawned task, then deregisters the token. `None` if the handle is
-    /// unknown (already awaited, or never submitted).
-    fn await_result(&self, handle: u64) -> Option<(i32, Vec<u8>)> {
-        // The spawned task deregisters its own handle on completion (RAII inside
-        // handle_message_cancellable), so a concurrent cancel(handle) during
-        // block_on still finds the token until the op actually finishes.
-        let join = self.results().remove(&handle)?;
-        let out = self.runtime.block_on(join).unwrap_or_else(|e| {
-            tracing::error!(cause = %e, "async RPC task panicked");
-            (2, b"async task join error".to_vec())
-        });
-        Some(out)
     }
 }
 
@@ -153,6 +138,7 @@ fn encode_result(result: Result<Vec<u8>, ProtoError<Vec<u8>>>) -> (i32, Vec<u8>)
     }
 }
 
+/// Build a `CoreTransport$TransportResponse` Java object; null on any JNI error.
 /// Build a `CoreTransport$TransportResponse` Java object; null on any JNI error.
 fn build_transport_response(env: &mut JNIEnv, code: i32, bytes: &[u8]) -> jobject {
     let response_class = match env
@@ -220,6 +206,14 @@ static LOG_DISPATCH: OnceLock<tracing::dispatcher::Dispatch> = OnceLock::new();
 pub extern "system" fn JNI_OnLoad(jvm: *mut jni::sys::JavaVM, _: *mut u8) -> jint {
     // The tracing pipeline does not exist until initialization succeeds, so bootstrap failures
     // use stderr.
+    let java_functions = match JavaFunctions::from_jvm(jvm) {
+        Ok(fns) => fns,
+        Err(e) => {
+            eprintln!("Failed to initialize Java callback bridge: {e:?}");
+            return -1;
+        }
+    };
+    *JDBC_JAVA_FUNCTIONS.lock_recover() = Some(java_functions);
     let layer = match sflogger_layer::SFLoggerLayer::new(jvm) {
         Ok(layer) => layer,
         Err(e) => {
@@ -296,20 +290,15 @@ pub unsafe extern "system" fn Java_net_snowflake_client_internal_unicore_JNICore
     })
 }
 
-/// Non-blocking submit for an async-first RPC. Returns a cancellation handle
-/// (0 on argument-conversion failure). Pair with `nativeAwaitMessage` /
-/// `nativeCancel`.
-///
-/// # Safety
-/// Called from Java; args must be valid for the duration of the call.
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
-pub unsafe extern "system" fn Java_net_snowflake_client_internal_unicore_JNICoreTransport_nativeSubmitMessage(
+pub extern "system" fn Java_net_snowflake_client_internal_unicore_JNICoreTransport_nativeHandleMessageAsync(
     mut env: JNIEnv,
     _class: JClass,
     service_name: JString,
     method_name: JString,
     request_bytes: JByteArray,
+    future: JObject,
 ) -> jlong {
     ffi_guard(0, move || {
         let service = match env.get_string(&service_name) {
@@ -324,27 +313,17 @@ pub unsafe extern "system" fn Java_net_snowflake_client_internal_unicore_JNICore
             Ok(b) => b,
             Err(_) => return 0,
         };
-        JDBC_BRIDGE.submit(service, method, request) as jlong
-    })
-}
-
-/// Blocking await for a handle returned by `nativeSubmitMessage`. Returns a
-/// `TransportResponse`, or null if the handle is unknown.
-///
-/// # Safety
-/// Called from Java.
-#[unsafe(no_mangle)]
-#[allow(non_snake_case)]
-pub unsafe extern "system" fn Java_net_snowflake_client_internal_unicore_JNICoreTransport_nativeAwaitMessage(
-    mut env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-) -> jobject {
-    ffi_guard(std::ptr::null_mut(), move || {
-        match JDBC_BRIDGE.await_result(handle as u64) {
-            Some((code, bytes)) => build_transport_response(&mut env, code, &bytes),
-            None => std::ptr::null_mut(),
-        }
+        let future_ref = match env.new_global_ref(&future) {
+            Ok(r) => r,
+            Err(_) => return 0,
+        };
+        let Some(java_functions) = JDBC_BRIDGE.java_functions.as_ref() else {
+            tracing::error!("JavaFunctions not initialized; cannot submit async RPC");
+            return 0;
+        };
+        JDBC_BRIDGE.handle_message_async(service, method, request, move |code, bytes| {
+            java_functions.complete_async_message(future_ref, code, &bytes);
+        }) as jlong
     })
 }
 
@@ -715,20 +694,22 @@ mod tests {
     }
 
     #[test]
-    fn submit_then_await_round_trips_through_encode_result() {
-        // Exercises the real submit → spawn → await_result → encode_result path
-        // (minus JNI). An unknown service resolves deterministically to a
-        // transport error (code 2), so no network/WireMock is needed here;
-        // cross-thread cancellation timing is covered by the sf_core tests.
-        let handle = JDBC_BRIDGE.submit("UnknownService".into(), "whatever".into(), vec![]);
-        let (code, bytes) = JDBC_BRIDGE.await_result(handle).expect("handle is present");
+    fn handle_message_async_invokes_completion_callback_with_encoded_result() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = JDBC_BRIDGE.handle_message_async(
+            "UnknownService".into(),
+            "whatever".into(),
+            vec![],
+            move |code, bytes| {
+                let _ = tx.send((code, bytes));
+            },
+        );
+        assert_ne!(handle, 0);
+        let (code, bytes) = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("completion callback fired");
         assert_eq!(code, 2, "unknown service should map to a transport error");
         assert!(String::from_utf8_lossy(&bytes).contains("Unknown API"));
-    }
-
-    #[test]
-    fn await_unknown_handle_returns_none() {
-        assert!(JDBC_BRIDGE.await_result(u64::MAX).is_none());
     }
 
     #[test]

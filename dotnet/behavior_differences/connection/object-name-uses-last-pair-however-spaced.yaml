@@ -1,0 +1,25 @@
+name: "DB, SCHEMA, WAREHOUSE and ROLE keep their quotes and last value when the key has surrounding whitespace"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  To keep the quotes of a DB, SCHEMA, WAREHOUSE or ROLE name, the driver reads
+  the connection string a second time and matches each key exactly, whitespace
+  included. A key written with whitespace around it, as in `account=a; db="MyDb"`,
+  is not matched, so the name loses its quotes and the server treats it as an
+  unquoted, case-insensitive identifier. When the key repeats, the second read
+  overrides the value DbConnectionStringBuilder kept with an earlier pair:
+  `role=ACCOUNTADMIN; role=PUBLIC` connects with ACCOUNTADMIN, and
+  `db="First";db=x=y` connects to "First", although the builder holds PUBLIC
+  and x=y.
+new_driver_behavior: |
+  The second read trims each key, as DbConnectionStringBuilder does, and takes
+  the value from the key's last pair. `account=a; db="MyDb"` sends the quoted
+  name "MyDb", `role=ACCOUNTADMIN; role=PUBLIC` connects with PUBLIC, and
+  `db="First";db=x=y` sends x=y. An error that the key repeats is still logged.
+rationale: |
+  The DB, SCHEMA, WAREHOUSE and ROLE sent to the server are the values the
+  connection string builder reports, so an application that checks or appends
+  them through DbConnectionStringBuilder gets the session it checked.

@@ -1,10 +1,14 @@
 const assert = require('assert');
 const net = require('net');
+const crypto = require('crypto');
+const jsonwebtoken = require('jsonwebtoken');
+const fs = require('fs');
 const sinon = require('sinon');
 
 const authenticator = require('./../../../lib/authentication/authentication');
 const AuthDefault = require('./../../../lib/authentication/auth_default');
 const AuthWeb = require('./../../../lib/authentication/auth_web');
+const AuthKeypair = require('./../../../lib/authentication/auth_keypair');
 const AuthOkta = require('./../../../lib/authentication/auth_okta');
 const AuthIDToken = require('./../../../lib/authentication/auth_idtoken');
 const AuthenticationTypes = require('./../../../lib/authentication/authentication_types');
@@ -15,6 +19,10 @@ const mockConnectionOptions = MockTestUtil.connectionOptions;
 const connectionOptions = mockConnectionOptions.default;
 const connectionOptionsDefault = mockConnectionOptions.authDefault;
 const connectionOptionsExternalBrowser = mockConnectionOptions.authExternalBrowser;
+const connectionOptionsKeyPair = mockConnectionOptions.authKeyPair;
+const connectionOptionsKeyPairPath = mockConnectionOptions.authKeyPairPath;
+// since-snapshot: added in d603662c
+const connectionOptionsKeyPairEncrypted = mockConnectionOptions.authKeyPairEncrypted;
 const connectionOptionsOkta = mockConnectionOptions.authOkta;
 const connectionOptionsIdToken = mockConnectionOptions.authIdToken;
 
@@ -116,6 +124,7 @@ describe('default authentication', function () {
   });
 });
 
+// since-snapshot: changed in 93765b5c
 describe('external browser authentication', function () {
   let browserRedirectPort;
   let httpclient;
@@ -126,9 +135,16 @@ describe('external browser authentication', function () {
 
   const credentials = connectionOptionsExternalBrowser;
   const BROWSER_ACTION_TIMEOUT = 10000;
+  // since-snapshot: added in 93765b5c
+  const connectLoopback = (port, onConnect) => {
+    const client = net.createConnection({ port, host: '127.0.0.1' }, onConnect);
+    client.on('error', () => {});
+    return client;
+  };
+  // since-snapshot: changed in 93765b5c
   const browserOpenCallback = () => {
-    const client = net.createConnection({ port: browserRedirectPort }, () => {
-      client.write(`GET /?token=${mockToken} HTTP/1.1\r\n`);
+    const client = connectLoopback(browserRedirectPort, () => {
+      client.write(`GET /?token=${mockToken} HTTP/1.1\r\n\r\n`);
     });
   };
   const connectionConfig = {
@@ -139,6 +155,7 @@ describe('external browser authentication', function () {
     getDisableConsoleLogin: () => true,
     browserRedirectPort: 0,
     host: 'fakehost',
+    accessUrl: 'https://fakehost',
     account: credentials.account,
     username: credentials.username,
     openExternalBrowserCallback: browserOpenCallback,
@@ -188,6 +205,83 @@ describe('external browser authentication', function () {
 
     assert.strictEqual(body['data']['TOKEN'], mockToken);
     assert.strictEqual(body['data']['PROOF_KEY'], mockProofKey);
+  });
+
+  // since-snapshot: added in 93765b5c
+  it('external browser - binds the callback listener to 127.0.0.1', async function () {
+    const originalListen = net.Server.prototype.listen;
+    const listenArgs = [];
+    net.Server.prototype.listen = function (...args) {
+      listenArgs.push(args);
+      return originalListen.apply(this, args);
+    };
+    try {
+      const auth = new AuthWeb(connectionConfig, httpclient);
+      await auth.authenticate();
+      assert.ok(
+        listenArgs.some((args) => args[1] === '127.0.0.1'),
+        `expected listen(..., '127.0.0.1'), got ${JSON.stringify(listenArgs)}`,
+      );
+    } finally {
+      net.Server.prototype.listen = originalListen;
+    }
+  });
+
+  // since-snapshot: added in 93765b5c
+  it('external browser - completes from POST JSON body token', async function () {
+    const auth = new AuthWeb(
+      {
+        ...connectionConfig,
+        openExternalBrowserCallback: () => {
+          const client = connectLoopback(browserRedirectPort, () => {
+            const body = `{"token":"${mockToken}","consent":true}`;
+            client.write(
+              'POST / HTTP/1.1\r\n' +
+                'Origin: https://fakehost\r\n' +
+                'Content-Type: application/json\r\n' +
+                `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+                '\r\n' +
+                body,
+            );
+          });
+        },
+      },
+      httpclient,
+    );
+
+    await auth.authenticate();
+
+    const body = { data: {} };
+    auth.updateBody(body);
+    assert.strictEqual(body['data']['TOKEN'], mockToken);
+  });
+
+  // since-snapshot: added in 93765b5c
+  it('external browser - ignores foreign Origin before valid callback', async function () {
+    const auth = new AuthWeb(
+      {
+        ...connectionConfig,
+        openExternalBrowserCallback: () => {
+          const foreign = connectLoopback(browserRedirectPort, () => {
+            foreign.write(
+              'GET /?token=foreign-token HTTP/1.1\r\nOrigin: https://other.snowflakecomputing.com\r\n\r\n',
+            );
+          });
+          foreign.on('close', () => {
+            const valid = connectLoopback(browserRedirectPort, () => {
+              valid.write(`GET /?token=${mockToken} HTTP/1.1\r\n\r\n`);
+            });
+          });
+        },
+      },
+      httpclient,
+    );
+
+    await auth.authenticate();
+
+    const body = { data: {} };
+    auth.updateBody(body);
+    assert.strictEqual(body['data']['TOKEN'], mockToken);
   });
 
   it('external browser - get fail', async function () {
@@ -267,6 +361,67 @@ describe('external browser authentication', function () {
 // The "key-pair authentication" describe block that used to live here was
 // mapped to sf_core private-key JWT coverage and
 // nodejs/tests/e2e/authentication/private-key-auth.test.ts, then removed.
+// Only the test added after the snapshot (inline encrypted private key) is kept below.
+
+// since-snapshot: changed in d603662c (earlier version was migrated and removed from this folder)
+describe('key-pair authentication', function () {
+  let sinonSandbox;
+
+  const mockToken = 'mockToken';
+  const mockPrivateKeyFile = 'mockPrivateKeyFile';
+  const mockPublicKeyObj = 'mockPublicKeyObj';
+
+  before(function () {
+    sinonSandbox = sinon.createSandbox();
+    sinonSandbox.stub(crypto, 'createPrivateKey').callsFake((options) => {
+      // The key material may come from the file (mockPrivateKeyFile) or inline
+      assert.ok(
+        options.key === mockPrivateKeyFile ||
+          options.key === connectionOptionsKeyPair.getPrivateKey(),
+      );
+      if (options.passphrase) {
+        assert.strictEqual(options.passphrase, connectionOptionsKeyPairPath.getPrivateKeyPass());
+      }
+      return {
+        export: () => connectionOptionsKeyPair.getPrivateKey(),
+      };
+    });
+    sinonSandbox.stub(crypto, 'createPublicKey').callsFake((options) => {
+      assert.strictEqual(options.key, connectionOptionsKeyPair.getPrivateKey());
+      return {
+        export: () => mockPublicKeyObj,
+      };
+    });
+    sinonSandbox.stub(crypto, 'createHash').returns({
+      update: (publicKeyObj) => {
+        assert.strictEqual(publicKeyObj, mockPublicKeyObj);
+        return { digest: () => {} };
+      },
+    });
+    sinonSandbox.stub(jsonwebtoken, 'sign').returns(mockToken);
+    sinonSandbox.stub(fs, 'readFileSync').returns(mockPrivateKeyFile);
+  });
+
+  after(() => {
+    sinonSandbox.restore();
+  });
+
+  // since-snapshot: added in d603662c
+  it('key-pair - get token with inline encrypted private key and passphrase', function () {
+    const auth = new AuthKeypair(connectionOptionsKeyPairEncrypted);
+    auth.authenticate(
+      connectionOptionsKeyPairEncrypted.authenticator,
+      '',
+      connectionOptionsKeyPairEncrypted.account,
+      connectionOptionsKeyPairEncrypted.username,
+    );
+
+    const body = { data: {} };
+    auth.updateBody(body);
+
+    assert.strictEqual(body['data']['TOKEN'], mockToken, 'Token should be equal');
+  });
+});
 
 // The "oauth authentication" describe that used to live here (thenable,
 // check token, check authenticator) has been removed. AuthOauth / updateBody /

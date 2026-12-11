@@ -59,13 +59,7 @@ describe('Statement - fetch as string', function () {
       strmOpts: strmOptsDate,
       verifyFn: verifyOnlyDateConverted,
     },
-    {
-      name: 'connection = none, statement = boolean, stream = number',
-      connOpts: connOptsNone,
-      stmtOpts: stmtOptsBoolean,
-      strmOpts: strmOptsNumber,
-      verifyFn: verifyOnlyNumberConverted,
-    },
+    // "connection = none, statement = boolean, stream = number" is covered by nodejs/tests/e2e/query/fetch-as-string.test.ts.
     {
       name: 'connection = date, statement = boolean, stream = number',
       connOpts: connOptsDate,

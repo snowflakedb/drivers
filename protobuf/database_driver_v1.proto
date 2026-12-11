@@ -42,6 +42,7 @@ enum ErrorKind {
   ERROR_KIND_QUERY_FAILED = 13; // Snowflake query failure (syntax, missing object, ...)
   ERROR_KIND_TIMEOUT = 14;
   ERROR_KIND_STAGE_BINDING = 15;
+  ERROR_KIND_AMBIGUOUS_REMOTE_FILE = 16; // more than one stage file matches a single-file request
 }
 
 // Distinguishes ERROR_KIND_IO failures that share one kind but different
@@ -389,6 +390,9 @@ message ConnectionGetInfoResponse {
   // include_master_token.
   optional int64 session_token_expires_at_ms = 19;
   optional int64 master_token_expires_at_ms = 20;
+  // Schema most recently reported by the server for the session. Unlike
+  // `schema`, it is never filled in from the configured value.
+  optional string server_schema = 21;
 }
 
 message ConnectionGetObjectsRequest {
@@ -485,6 +489,9 @@ message ConnectionUseDatabaseResponse {
 message ConnectionUseSchemaRequest {
   ConnectionHandle conn_handle = 1;
   string schema = 2;
+  // Database that qualifies the schema. When unset or empty, the schema is
+  // qualified with the session's current database.
+  optional string database = 3;
 }
 
 message ConnectionUseSchemaResponse {
@@ -719,6 +726,29 @@ message ConnectionStageUploadResponse {
   ResultSetDescriptor result_descriptor = 2;
 }
 
+// Downloads stage files to a local directory without the caller rendering GET
+// SQL. The core builds the GET when it must ask GS for stage credentials, and
+// lists and downloads the files directly when a host backend serves stage I/O.
+//
+// `stage_location` names a stage file or a prefix, interpreted as in
+// `ConnectionStageUploadRequest.stage_location`. `options` carries GET options
+// by name (`PARALLEL`, `PATTERN`), as in `ConnectionStageUploadRequest.options`.
+// A host listing has no `PATTERN` argument, so a non-empty `PATTERN` is listed
+// through `ls`.
+message ConnectionStageDownloadRequest {
+  ConnectionHandle conn_handle = 1;
+  string stage_location = 2;
+  // Local directory, optionally `file://`-prefixed and single-quoted.
+  string target_directory = 3;
+  map<string, string> options = 4;
+}
+
+// Same shape as `ResultSetResponse`: the standard GET rowset.
+message ConnectionStageDownloadResponse {
+  ResultSetHandle result_set_handle = 1;
+  ResultSetDescriptor result_descriptor = 2;
+}
+
 // Handle for a chunked download stream session opened by
 // ConnectionDownloadStreamBegin. Opaque outside sf_core, same shape as the
 // other handle types.
@@ -731,10 +761,12 @@ message DownloadStreamHandle {
 // session that streams the file from cloud storage without ever landing the
 // whole file on local disk or fully buffering it in memory. The core keeps
 // only a small bounded window of bytes in flight regardless of file size.
-// Supports S3, GCS, and Azure-backed stages.
+// Supports S3, GCS, and Azure-backed stages. A stage served by a host backend
+// is also supported, but the host hands the core the whole file at once.
 // Cancelling the operation while the GET runs aborts it on the server.
-// Cancelling while the cloud download opens sends no abort-request. In both
-// cases the call reports CANCELLED and opens no session.
+// Cancelling while the cloud download opens, or while a host backend reads the
+// file, sends no abort-request. In every case the call reports CANCELLED and
+// opens no session.
 message ConnectionDownloadStreamBeginRequest {
   ConnectionHandle conn_handle = 1;
   string stage_name = 2;
@@ -1306,9 +1338,12 @@ service DatabaseDriver {
   rpc ConnectionStageUpload(ConnectionStageUploadRequest) returns (ConnectionStageUploadResponse) {
     option (async_first) = true;
   }
+  rpc ConnectionStageDownload(ConnectionStageDownloadRequest) returns (ConnectionStageDownloadResponse) {
+    option (async_first) = true;
+  }
   // Chunked streaming GET: begin a session, pull chunks, then close.
   // Zero-disk, bounded-memory streaming download. Supports S3, GCS, and
-  // Azure-backed stages.
+  // Azure-backed stages, and stages served by a host backend.
   rpc ConnectionDownloadStreamBegin(ConnectionDownloadStreamBeginRequest) returns (ConnectionDownloadStreamBeginResponse) {
     option (async_first) = true;
   }

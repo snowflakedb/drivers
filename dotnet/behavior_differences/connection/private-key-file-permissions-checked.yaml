@@ -1,0 +1,18 @@
+name: "PRIVATE_KEY_FILE is rejected on Unix when group or others can write it"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  The driver reads the file named by PRIVATE_KEY_FILE regardless of its
+  permissions.
+new_driver_behavior: |
+  On Linux and macOS, Open fails when the file named by PRIVATE_KEY_FILE is
+  writable by its group or by others. Setting
+  unsafe_skip_config_file_permissions_check=true in the connection string skips
+  the check. Windows is not checked.
+rationale: |
+  The shared core applies the file-permission check it uses for configuration
+  files to the private key file, for every wrapper. A key file that other users
+  can replace lets them substitute the identity used for key-pair login.

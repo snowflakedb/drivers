@@ -16,13 +16,11 @@ describe('normalizeConnectionOptions', () => {
     expect(
       normalizeConnectionOptions({
         account: 'testaccount',
-        client_request_mfa_token: true,
         disable_saml_url_check: true,
         crl_allow_certificates_without_crl_url: true,
       }),
     ).toEqual({
       account: 'testaccount',
-      clientRequestMFAToken: true,
       disableSamlURLCheck: true,
       crlAllowCertificatesWithoutCrlURL: true,
     });

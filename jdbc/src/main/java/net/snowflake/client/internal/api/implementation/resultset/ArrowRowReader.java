@@ -231,7 +231,7 @@ class ArrowRowReader implements RowReader {
 
   private void checkState() {
     if (closed) {
-      throw new SFSQLException(ErrorCode.RESULTSET_ALREADY_CLOSED, "ResultSet is closed");
+      throw SFSQLException.fromErrorCode(ErrorCode.RESULTSET_ALREADY_CLOSED);
     }
     if (cursor.isAfterLast()) {
       throw new IllegalStateException("After last row");

@@ -1,0 +1,27 @@
+name: "OAuth authorization-code login no longer rejects an https redirect URI, a single endpoint URL, or unset client credentials at connect"
+status: allowed
+type: enhancement
+reviewed: true
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  Connect fails when `oauthRedirectUri` starts with `https`, when only one of
+  `oauthAuthorizationUrl` / `oauthTokenRequestUrl` is set, or when `oauthClientId` or
+  `oauthClientSecret` is unset and the default Snowflake client does not apply. Differing
+  authorize and token hosts log a warning. The default `LOCAL_APPLICATION` client is used when no
+  credentials are set and the OAuth URLs are unset or contain `snowflakecomputing.com`.
+new_driver_behavior: |
+  Only malformed or non-HTTPS URLs fail at connect. An `https` redirect URI is accepted. With a
+  loopback host and an explicit port the browser redirect does not complete. A single endpoint URL
+  is accepted and the other defaults to the account host. Unset credentials are sent as they are and the identity provider rejects them.
+  No host warning is logged. `LOCAL_APPLICATION` is used only when `oauthClientId` and
+  `oauthTokenRequestUrl` are unset, so setting the token URL to the account's own endpoint without
+  credentials fails.
+description: |
+  Rejected configurations are now accepted at connect and may fail later in the OAuth flow. Leave
+  `oauthTokenRequestUrl` unset or set client credentials. The redirect does not complete because
+  the local callback listener serves plain HTTP. See also
+  `oauth-auth-code-keeps-public-client-id` and `oauth-endpoints-require-https`.
+status_rationale: |
+  Accepted. The removed checks only blocked configurations that cannot complete a login, and every
+  other configuration behaves the same on both drivers.

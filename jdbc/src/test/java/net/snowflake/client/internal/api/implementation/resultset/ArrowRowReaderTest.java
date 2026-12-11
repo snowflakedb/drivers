@@ -383,7 +383,7 @@ class ArrowRowReaderTest {
       SQLException sql = failure.toSQLException();
       assertEquals(ErrorCode.RESULTSET_ALREADY_CLOSED.getMessageCode(), sql.getErrorCode());
       assertEquals(ErrorCode.RESULTSET_ALREADY_CLOSED.getSqlState(), sql.getSQLState());
-      assertEquals("ResultSet is closed", failure.getMessage());
+      assertEquals("Result set has been closed.", failure.getMessage());
     }
   }
 

@@ -1,0 +1,24 @@
+name: "A ; or = inside a quoted connection-string value no longer changes DB, SCHEMA, WAREHOUSE or ROLE"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  To keep the quotes of a quoted DB, SCHEMA, WAREHOUSE or ROLE name, the driver
+  reads the connection string a second time, split on every ; and every =
+  without regard to quotes. A key=value pair written inside another parameter's
+  quoted value, for example application="x;role=ACCOUNTADMIN", replaces the
+  ROLE (or DB, SCHEMA, WAREHOUSE) the connection string sets, and an error is
+  logged that the key is repeated. A quoted name that contains ; is cut at the ;
+  (DB="a;b" is read as "a), and a quoted name that contains = loses its quotes.
+new_driver_behavior: |
+  The second read splits on ; and = only outside a value that starts with a
+  double or single quote, where a doubled quote character is part of the value.
+  A pair written inside a quoted value is part of that value, so it does not
+  change DB, SCHEMA, WAREHOUSE or ROLE and is not reported as a repeated key. A
+  quoted name that contains ; or = keeps its quotes and its whole value.
+rationale: |
+  A value quoted by DbConnectionStringBuilder could otherwise set the role,
+  database, schema or warehouse of the session, even when the application
+  escaped untrusted text correctly.

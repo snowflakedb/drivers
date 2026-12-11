@@ -55,11 +55,12 @@ ci-all-non-fips = [
 ]
 
 [dependencies]
-tracing-opentelemetry = "0.31.0"
-opentelemetry = { version = "0.30.0", default-features = false, features = ["trace", "metrics"] }
-opentelemetry_sdk = { version = "0.30.0", default-features = false, features = ["trace", "metrics"] }
-opentelemetry-otlp = { version = "0.30.0" }
-opentelemetry-semantic-conventions = { version = "0.30.0" }
+tracing-opentelemetry = "0.33.0"
+opentelemetry = { version = "0.32.0", default-features = false, features = ["trace", "metrics"] }
+opentelemetry_sdk = { version = "0.32.1", default-features = false, features = ["trace", "metrics"] }
+opentelemetry-otlp = { version = "0.32.0", default-features = false, features = ["http-proto", "http-json", "trace", "metrics"] }
+opentelemetry-http = { version = "0.32.0", default-features = false }
+opentelemetry-semantic-conventions = { version = "0.32.1" }
 tracing = "0.1.41"
 tracing-core = "0.1.34"
 tracing-appender = "0.2"
@@ -99,6 +100,9 @@ reqwest = { version = "0.12.23", default-features = false, features = ["json", "
 # 0.4.18 has neither problem. A later release, including a security update,
 # keeps the empty-frame limit unless upstream changes it.
 h2 = "=0.4.18"
+# Floor for transitive `reqwest` dep: <0.1.20 pulls `system-configuration` 0.6,
+# which panics on macOS when `SCDynamicStore` is unavailable (e.g. sandboxes).
+hyper-util = { version = "0.1.20", default-features = false }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.143", features = ["raw_value"] }
 futures = "0.3"
@@ -173,30 +177,30 @@ proto_utils = { path = "../proto_utils", optional = true }
 # `telemetry/platform_detection/aws.rs`, which passes no provider at all.
 # `file_manager/s3_transfer.rs` is unaffected either way; it supplies explicit
 # Snowflake-issued credentials.
-aws-sdk-s3 = { version = "1.106.0", default-features = false, features = ["rt-tokio"] }
-aws-sdk-sts = { version = "1.96.0", default-features = false, features = ["rt-tokio"] }
-aws-config = { version = "1.8.12", default-features = false, features = ["rt-tokio", "credentials-process"] }
-aws-runtime = { version = "1.5.18", default-features = false }
-aws-smithy-runtime = { version = "1.9.8", default-features = false, features = ["client"] }
-aws-credential-types = "1.2.11"
-# Enables `ByteStream::from_body_1_x` so the S3 PUT path can stream a custom
+aws-sdk-s3 = { version = "1.144.0", default-features = false, features = ["rt-tokio"] }
+aws-sdk-sts = { version = "1.113.0", default-features = false, features = ["rt-tokio"] }
+aws-config = { version = "1.11.0", default-features = false, features = ["rt-tokio", "credentials-process"] }
+aws-runtime = { version = "1.9.1", default-features = false }
+aws-smithy-runtime = { version = "1.14.0", default-features = false, features = ["client"] }
+aws-credential-types = "1.3.0"
+# `SdkBody::from_body_1_x` lets the S3 PUT path stream a custom
 # (lazily-encrypting) http-body without buffering ciphertext.
-aws-smithy-types = { version = "1.3", features = ["http-body-1-x"] }
+aws-smithy-types = "1.6.2"
 # aws-smithy-http-client's own TLS API exposes no min/max protocol-version knob,
 # no CRL hook, and no custom root store, so it cannot honour the connection's
 # full `TlsConfig`. Instead of a second HTTP stack, `tls::aws_http_client` adapts
 # the shared reqwest transport (the one Azure/GCS use) to smithy's `HttpClient`
 # trait — hence only the smithy runtime-api trait surface is needed here.
-aws-smithy-runtime-api = { version = "1.9", features = ["client", "http-1x"] }
+aws-smithy-runtime-api = { version = "1.15.0", features = ["client", "http-1x"] }
 
 snafu = "0.8.7"
 error_trace = { path = "../error_trace" }
 sf_params_spec = { path = "../sf_params_spec" }
 glob = "0.3.3"
+regex = "1.11"
 
 # CRL and TLS dependencies
 rustls = { version = "0.23.20", features = ["aws_lc_rs"] }
-rustls-pemfile = "2.2.0"
 rustls-native-certs = "0.8"
 # Exact pin. The crates.io 0.103.16 crate requires aws-lc-rs ^1.18; the
 # workspace patch supplies 0.103.13 plus that release's distrusted-SPKI check
@@ -262,7 +266,6 @@ const-oid = "0.9"
 dirs = "5.0"
 dunce = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
-lru = "0.12"
 chrono = { version = "0.4", features = ["serde"] }
 url = "2.5"
 html-escape = "0.2"
@@ -288,7 +291,7 @@ libc = "0.2"
 sf_core = { path = ".", default-features = false, features = ["test-utils"] }
 sha2 = "0.10"
 tokio = { version = "1.47.1", features = ["fs", "process", "test-util"] }
-opentelemetry_sdk = { version = "0.30.0", default-features = false, features = ["experimental_metrics_custom_reader"] }
+opentelemetry_sdk = { version = "0.32.1", default-features = false, features = ["experimental_metrics_custom_reader"] }
 arrow_deserialize_macro = { path = "tests/common/arrow_deserialize_macro" }
 bzip2 = "0.6.0"
 brotli = "8.0.2"
@@ -404,6 +407,14 @@ path = "tests/xp_backend_mode_http.rs"
 [[test]]
 name = "xp_backend_mode_xp_unregistered"
 path = "tests/xp_backend_mode_xp_unregistered.rs"
+
+[[test]]
+name = "xp_backend_mode_xp_stage_download"
+path = "tests/xp_backend_mode_xp_stage_download.rs"
+
+[[test]]
+name = "xp_backend_mode_xp_ls_listing"
+path = "tests/xp_backend_mode_xp_ls_listing.rs"
 
 [[test]]
 name = "e2e_tests"

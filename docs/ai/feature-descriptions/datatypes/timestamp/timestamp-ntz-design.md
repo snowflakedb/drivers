@@ -40,7 +40,7 @@ TIMESTAMP_NTZ (No Time Zone) stores a wall-clock datetime without any timezone i
 
 ## Binding Behaviour
 
-**Python `datetime` instances send a `TIMESTAMP_NTZ` type tag in the bind protocol** (source: `python/src/snowflake/connector/_internal/type_codes.py:80`). Note: `struct_time` also maps to `TIMESTAMP_NTZ` in the same lookup table (`type_codes.py:84`) but takes a different code path that uses `time.mktime()` (local-time-dependent); `struct_time` binding is not in scope for these tests.
+**Python `datetime` instances send a `TIMESTAMP_NTZ` type tag in the bind protocol** (source: `python/src/snowflake/connector/constants.py:80`). Note: `struct_time` also maps to `TIMESTAMP_NTZ` in the same lookup table (`constants.py:84`) but takes a different code path that uses `time.mktime()` (local-time-dependent); `struct_time` binding is not in scope for these tests.
 ```python
 "datetime": "TIMESTAMP_NTZ",
 ```

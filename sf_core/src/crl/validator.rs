@@ -1,6 +1,6 @@
 use super::config::CrlConfig;
 use crate::crl::cache::CrlCache;
-use crate::crl::stats_buffer::CrlStatsBuffer;
+use crate::crl::stats_buffer::PreSessionStatsBuffer;
 use std::sync::Arc;
 use x509_cert::der::{Decode, Encode};
 
@@ -22,7 +22,7 @@ pub struct CrlValidator {
     pub config: CrlConfig,
     cache: Arc<CrlCache>,
     root_store: Option<Arc<rustls::RootCertStore>>, // used to verify CRL signatures for top-most intermediates
-    crl_stats: Option<CrlStatsBuffer>,
+    crl_stats: Option<PreSessionStatsBuffer>,
 }
 
 impl CrlValidator {
@@ -48,7 +48,7 @@ impl CrlValidator {
         }
     }
 
-    pub(crate) fn with_crl_stats(mut self, crl_stats: CrlStatsBuffer) -> Self {
+    pub(crate) fn with_crl_stats(mut self, crl_stats: PreSessionStatsBuffer) -> Self {
         self.crl_stats = Some(crl_stats);
         self
     }

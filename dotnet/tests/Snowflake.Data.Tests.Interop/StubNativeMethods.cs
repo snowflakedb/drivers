@@ -18,11 +18,16 @@ internal static class StubNativeMethods
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories | DllImportSearchPath.AssemblyDirectory)]
     public static extern long sf_stub_leaked_alloc_count();
 
+    /// <summary>Lets one cancelled <c>block_unwind</c> call fire its callback.</summary>
+    [DllImport(StubLibraryNames.TransportCopy, EntryPoint = "sf_stub_release_unwinding", CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories | DllImportSearchPath.AssemblyDirectory)]
+    public static extern void sf_stub_release_unwinding();
+
     /// <summary>
     /// Invokes the log callback registered by <c>sf_core_init_dotnet</c> on a worker thread.
     /// Returns 0 on success, 1 when no callback is registered, and 2 if the worker panics.
     /// </summary>
-    [DllImport(StubLibraryNames.LogCallbackHolder, EntryPoint = "sf_stub_emit_log", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport(StubLibraryNames.TransportCopy, EntryPoint = "sf_stub_emit_log", CallingConvention = CallingConvention.Cdecl)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories | DllImportSearchPath.AssemblyDirectory)]
     public static extern uint sf_stub_emit_log(
         uint level,

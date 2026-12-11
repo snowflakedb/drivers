@@ -1,0 +1,41 @@
+{
+  "name": "Query succeeds only when authenticated with the renewed session token",
+  "request": {
+    "urlPathPattern": "/queries/v1/query-request.*",
+    "method": "POST",
+    "headers": {
+      "Authorization": {
+        "contains": "renewed-session-token"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "success": true,
+      "data": {
+        "queryId": "renewed-token-query-id",
+        "queryResultFormat": "json",
+        "rowtype": [
+          {
+            "name": "STATUS",
+            "type": "text",
+            "nullable": true,
+            "length": 16777216,
+            "byteLength": 16777216,
+            "precision": null,
+            "scale": null
+          }
+        ],
+        "rowset": [["authenticated with renewed token"]],
+        "total": 1,
+        "returned": 1,
+        "parameters": [],
+        "statementTypeId": 4096
+      }
+    }
+  }
+}

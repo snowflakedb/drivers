@@ -1,0 +1,262 @@
+name: Route
+
+# Per-PR switch between the legacy (native GitHub Actions) route and the
+# Buildkite route, driven by the `ci:buildkite` label. Called as the `route`
+# job of every routed workflow. Callers need `permissions: pull-requests: read`
+# and run the job only for `pull_request` or a Buildkite dispatch
+# (`github.event.inputs.buildkite_job_id`).
+#
+# Everything is read from the CALLER's event (`$GITHUB_EVENT_PATH`), never from
+# this workflow's `inputs`, so Buildkite's dispatch inputs arrive untouched.
+#
+# outputs: run, route, labels
+#   pull_request: route=legacy, no API call. run='true' unless the PR carries
+#     `ci:buildkite` (fork PRs ignore the label: always legacy) or the event is
+#     an irrelevant label event. `labeled`/`unlabeled` count only on open PRs,
+#     for removing `ci:buildkite` (legacy re-runs without a push) or a label in
+#     `own_labels` (comma list, entries trimmed). A re-run (run attempt above 1)
+#     reads the live labels from the API, because it replays the original
+#     payload: label-dispatch.yml re-runs the routed workflows after a
+#     `ci:buildkite` change.
+#   workflow_dispatch with buildkite_job_id: route=buildkite, labels = live
+#     labels, except that with a `ci_level` input the scope labels
+#     (ci:scope-*) are replaced by exactly the `ci_scope_labels` comma list
+#     (possibly none), so the level the Buildkite route froze wins over a
+#     later label change; every other label (run_long_running_tests, ...) stays live.
+#     run='true' only if the live PR is open, same-repo, still labelled
+#     and GITHUB_SHA equals expected_sha; otherwise the job writes run='false'
+#     and then fails (a stale dispatch is a red Buildkite step, never a vacuous
+#     green). API error fails the job without outputs (rerunnable).
+#
+# The did-work rule lives in the callers: the final gate job carrying a
+# required name is never skipped and names itself from this job only, as
+# `<name>` when the route job was skipped or run=='true', else `<name> (no-op)`.
+# Checks from workflow_dispatch runs never satisfy required checks, so the
+# Buildkite route reaches the required names through buildkite-route.yml.
+#
+# Label lists are compared as comma-joined strings, so a label whose name
+# contains a comma could match `ci:buildkite`; only maintainers create labels,
+# so that is accepted.
+#
+# The public mirror (snowflakedb) and every other event (merge_group, push,
+# schedule, manual dispatch) are legacy with no API call: run='true', except
+# mirror label events (labeled/unlabeled), which give run='true' only for a
+# label in `own_labels` (`ci:buildkite` means nothing on the mirror).
+on:
+  workflow_call:
+    inputs:
+      own_labels:
+        description: "Comma list of labels whose (un)labeling the caller already reacts to"
+        type: string
+        default: ''
+    outputs:
+      run:
+        value: ${{ jobs.route.outputs.run }}
+      route:
+        value: ${{ jobs.route.outputs.route }}
+      labels:
+        value: ${{ jobs.route.outputs.labels }}
+jobs:
+  route:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      run: ${{ steps.route.outputs.run }}
+      route: ${{ steps.route.outputs.route }}
+      labels: ${{ steps.route.outputs.labels }}
+    steps:
+      - name: Resolve route
+        id: route
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWN_LABELS: ${{ inputs.own_labels }}
+        run: |
+          set -euo pipefail
+          ROUTE_LABEL=ci:buildkite
+
+          # Field from the caller's event payload by dotted path; '' if absent.
+          event() {
+            python3 - "$1" <<'PY'
+          import json, os, sys
+          v = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
+          for k in sys.argv[1].split("."):
+              v = v.get(k) if isinstance(v, dict) else None
+          print("" if v is None else v)
+          PY
+          }
+
+          # Comma list of label names from a payload or REST `labels` array.
+          event_labels() {
+            python3 <<'PY'
+          import json, os
+          pr = json.load(open(os.environ["GITHUB_EVENT_PATH"])).get("pull_request") or {}
+          print(",".join(l["name"] for l in pr.get("labels") or []))
+          PY
+          }
+
+          has_label() { [[ ",$1," == *",$2,"* ]]; }
+
+          # Comma list $1 with its ci:scope-* labels replaced by exactly the
+          # comma list $3 of scope labels; $2 is the level the route froze. Same
+          # table as LABEL_TO_LEVEL in ci/test_matrix/generate_matrix.py.
+          freeze_level() {
+            python3 - "$1" "$2" "$3" <<'PY'
+          import sys
+          SCOPE = {"ci:scope-merge-queue": "merge_queue", "ci:scope-merge": "merge", "ci:scope-nightly": "nightly"}
+          live, level, frozen = sys.argv[1], sys.argv[2], [l for l in sys.argv[3].split(",") if l]
+          if level not in {"pr", *SCOPE.values()}:
+              sys.exit("unknown ci_level " + level)
+          unknown = [l for l in frozen if l not in SCOPE]
+          if unknown:
+              sys.exit("unknown ci_scope_labels " + ",".join(unknown))
+          # The route sends the level its scope labels resolve to; a pair that disagrees is refused.
+          ORDER = ["pr", "merge_queue", "merge", "nightly"]
+          implied = max((SCOPE[l] for l in frozen), key=ORDER.index, default="pr")
+          if level != implied:
+              sys.exit(f"ci_level {level} disagrees with ci_scope_labels (they resolve to {implied})")
+          print(",".join([l for l in live.split(",") if l and l not in SCOPE] + frozen))
+          PY
+          }
+
+          # Whether $1 is an entry of OWN_LABELS. Entries are trimmed (callers
+          # may write a block scalar) but inner spaces are part of the name.
+          is_own_label() {
+            python3 - "$1" <<'PY'
+          import os, sys
+          own = {l.strip() for l in os.environ["OWN_LABELS"].split(",")}
+          sys.exit(0 if sys.argv[1] in own - {""} else 1)
+          PY
+          }
+
+          # Sets live_state, live_same_repo, live_labels from the REST
+          # pull; returns non-zero if the API call fails.
+          read_pr() {
+            local pr=$1 json fields
+            if [[ ! "$pr" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Invalid pr_number '$pr' in the dispatch inputs"
+              exit 1
+            fi
+            json=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr") || return 1
+            fields=$(python3 -c '
+          import json, sys
+          p = json.load(sys.stdin)
+          head = (p["head"].get("repo") or {}).get("full_name") or ""
+          print(p["state"], str(head == p["base"]["repo"]["full_name"]).lower(),
+                ",".join(l["name"] for l in p["labels"]))
+          ' <<<"$json") || return 1
+            read -r live_state live_same_repo live_labels <<<"$fields"
+            live_labels=${live_labels:-}
+          }
+
+          live_route() {
+            if [[ "$live_state" == open && "$live_same_repo" == true ]] \
+                && has_label "$live_labels" "$ROUTE_LABEL"; then
+              echo buildkite
+            else
+              echo legacy
+            fi
+          }
+
+          bk_job_id=""
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            bk_job_id=$(event inputs.buildkite_job_id)
+          fi
+          # The mirror has no Buildkite route; everything else that is neither a
+          # PR nor a Buildkite dispatch keeps today's behaviour.
+          routed=false
+          if [[ "$GITHUB_REPOSITORY_OWNER" != snowflakedb ]] \
+              && [[ "$GITHUB_EVENT_NAME" == pull_request || -n "$bk_job_id" ]]; then
+            routed=true
+          fi
+
+          run=true route=legacy labels="" stale=""
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            labels=$(event_labels)
+            if [[ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]]; then
+              if ! read_pr "$(event pull_request.number)"; then
+                echo "::error::Could not read the pull request from the GitHub API; rerun this job"
+                exit 1
+              fi
+              labels=$live_labels
+            fi
+          fi
+          if [[ "$routed" == true && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            fork=false
+            if [[ "$(event pull_request.head.repo.full_name)" != "$(event pull_request.base.repo.full_name)" ]]; then
+              fork=true
+            fi
+            if [[ "$fork" == false ]] && has_label "$labels" "$ROUTE_LABEL"; then
+              echo "PR carries $ROUTE_LABEL: Buildkite runs this PR"
+              run=false
+            fi
+            action=$(event action)
+            if [[ "$action" == labeled || "$action" == unlabeled ]]; then
+              changed=$(event label.name)
+              if [[ "$(event pull_request.state)" != open ]]; then
+                # Label cleanup on closed/merged PRs must not start CI.
+                echo "Label event '$action $changed' on a closed PR"
+                run=false
+              elif ! is_own_label "$changed" \
+                  && ! [[ "$fork" == false && "$action" == unlabeled && "$changed" == "$ROUTE_LABEL" ]]; then
+                echo "Label event '$action $changed' does not change this workflow"
+                run=false
+              fi
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Public mirror: no Buildkite route, so ci:buildkite means nothing;
+            # routed callers subscribe to labeled/unlabeled, and only their own
+            # labels may re-run work.
+            action=$(event action)
+            if [[ "$action" == labeled || "$action" == unlabeled ]]; then
+              changed=$(event label.name)
+              if ! is_own_label "$changed"; then
+                echo "Label event '$action $changed' does not change this workflow"
+                run=false
+              fi
+            fi
+          elif [[ "$routed" == true ]]; then
+            route=buildkite
+            pr=$(event inputs.pr_number)
+            expected_sha=$(event inputs.expected_sha)
+            if ! read_pr "$pr"; then
+              echo "::error::Could not read pull request #$pr from the GitHub API; rerun this job"
+              exit 1
+            fi
+            labels=$live_labels
+            ci_level=$(event inputs.ci_level)
+            if [[ -n "$ci_level" ]]; then
+              labels=$(freeze_level "$live_labels" "$ci_level" "$(event inputs.ci_scope_labels)") || {
+                echo "::error::Invalid ci_level or ci_scope_labels in the dispatch inputs"
+                exit 1
+              }
+            fi
+            if [[ "$(live_route)" != buildkite ]]; then
+              why=()
+              [[ "$live_state" == open ]] || why+=("state=$live_state")
+              [[ "$live_same_repo" == true ]] || why+=("head is a fork")
+              has_label "$live_labels" "$ROUTE_LABEL" || why+=("no $ROUTE_LABEL label")
+              stale="PR #$pr is no longer on the Buildkite route (${why[*]})"
+            elif [[ -z "$expected_sha" ]]; then
+              stale="Dispatch has no expected_sha input; cannot tell whether $GITHUB_SHA is current"
+            elif [[ "$GITHUB_SHA" != "$expected_sha" ]]; then
+              stale="Dispatched commit $GITHUB_SHA is not the expected $expected_sha: the PR branch moved"
+            fi
+          fi
+          if [[ -n "$stale" ]]; then
+            run=false
+          fi
+          echo "run=$run route=$route labels=$labels"
+          {
+            echo "run=$run"
+            echo "route=$route"
+            echo "labels=$labels"
+          } >> "$GITHUB_OUTPUT"
+          # A stale dispatch fails (red Buildkite step) rather than passing
+          # vacuously; run=false is already written so nothing downstream works.
+          if [[ -n "$stale" ]]; then
+            echo "::error::$stale. This Buildkite build is stale; nothing ran."
+            exit 1
+          fi

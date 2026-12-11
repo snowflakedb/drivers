@@ -1,6 +1,6 @@
 # snowflake-sdk
 
-Node.js driver for Snowflake.
+Node.js driver for Snowflake. See the [Snowflake Node.js Driver documentation](https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver) for installation, usage, and configuration.
 
 ## Building
 

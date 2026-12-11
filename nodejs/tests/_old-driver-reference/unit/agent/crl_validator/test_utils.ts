@@ -119,6 +119,7 @@ export function createPSSAlgorithmIdentifier(
 
 type TestCertificateCrlDistributionPointValue = string | { type: string; value: string } | null;
 
+// since-snapshot: changed in ab89d417
 export function createTestCertificate(
   options: {
     serialNumber?: number;
@@ -129,8 +130,7 @@ export function createTestCertificate(
     signatureAlgorithmOid?: string;
     rsassaPssHashOid?: string;
     crlDistributionPoints?: (
-      | TestCertificateCrlDistributionPointValue
-      | TestCertificateCrlDistributionPointValue[]
+      TestCertificateCrlDistributionPointValue | TestCertificateCrlDistributionPointValue[]
     )[];
   } = {},
 ): rfc5280.CertificateDecoded {
@@ -198,6 +198,7 @@ export function createTestCertificate(
   };
 }
 
+// since-snapshot: changed in 128ca5be, 3925d636
 export function createTestCRL(
   options: {
     issuerCertificate?: rfc5280.CertificateDecoded;
@@ -219,8 +220,7 @@ export function createTestCRL(
       rsassaPssHashOid: options.rsassaPssHashOid,
     });
   const issuingDistributionPointUrls = options.issuingDistributionPointUrls ?? null;
-  const revokedCertificates = options.revokedCertificates ?? ['0'];
-  const nextUpdate = options.nextUpdate ?? new Date('2026-06-08T00:00:00Z').getTime();
+  const nextUpdate = options.nextUpdate ?? Date.now() + 1000 * 60 * 60 * 24 * 365; // 1 year from now
 
   const tbsCertList: rfc5280.TBSCertList = {
     version: new asn1.bignum(1),
@@ -228,7 +228,7 @@ export function createTestCRL(
     issuer: issuerCertificate.tbsCertificate.subject,
     thisUpdate: { type: 'utcTime', value: new Date('2026-06-01T00:00:00Z').getTime() },
     nextUpdate: { type: 'utcTime', value: nextUpdate },
-    revokedCertificates: revokedCertificates.map((serialNumber) => ({
+    revokedCertificates: options.revokedCertificates?.map((serialNumber) => ({
       userCertificate: new asn1.bignum(serialNumber),
       revocationDate: {
         type: 'utcTime' as const,

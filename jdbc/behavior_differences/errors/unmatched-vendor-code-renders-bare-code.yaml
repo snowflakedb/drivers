@@ -1,14 +1,19 @@
-name: "SnowflakeSQLException with a vendor code that matches no ErrorCode renders the bare code"
-status: unknown
+name: "SnowflakeSQLException message for a vendor code without an ErrorCode is the code instead of !<code>!"
+status: allowed
 type: api_incompatibility
-reviewed: false
-is_breaking_change: false
+reviewed: true
+is_breaking_change: true
 impact: low
 old_driver_behavior: |
-  A `SnowflakeSQLException` built from a vendor code that matches no `ErrorCode` looks the
-  message up in a resource bundle.
+  A `SnowflakeSQLException` built with a vendor code that has no bundle message gets the message
+  `!<code>!` and drops parameters; `200057` has a bundle message but no `ErrorCode`. The bundle
+  name is public as `ErrorCode.errorMessageResource`.
 new_driver_behavior: |
-  The message is the vendor code, followed by `: [params]` when parameters are given. There
-  is no message bundle.
+  The message is the vendor code, or `<code>: [params]` when parameters are given; for
+  `INVALID_PROXY_PROPERTIES` and `INVALID_OKTA_USERNAME`, which have no template, `<code>` is the
+  constant name. There is no message bundle and no `ErrorCode.errorMessageResource`.
 description: |
-  Only applies to exceptions constructed by application code with an arbitrary vendor code.
+  Only exceptions that application code builds itself are affected. Code that references
+  `ErrorCode.errorMessageResource` no longer compiles.
+status_rationale: |
+  Accepted. The old output was a placeholder, and the driver never raises unknown codes itself.

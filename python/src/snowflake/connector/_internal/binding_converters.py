@@ -23,13 +23,19 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from ipaddress import IPv4Address, IPv6Address
 from typing import Any
 
 from .._common.extras import MissingOptionalDependency
 from .._common.extras import numpy as np
+from ..constants import _PYTHON_TO_SNOWFLAKE_TYPE
 from ..errors import ProgrammingError
 from .errorcode import ER_NOT_SUPPORT_DATA_TYPE
-from .type_codes import PYTHON_TO_SNOWFLAKE_TYPE
+
+
+def is_type_hint(value: Any) -> bool:
+    """Whether *value* is an explicit ``("SNOWFLAKE_TYPE", value)`` binding hint."""
+    return isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], str)
 
 
 class ParamStyle(StrEnum):
@@ -117,6 +123,7 @@ if not isinstance(np, MissingOptionalDependency):
     _NUMPY_FLOAT_TYPES = (np.float16, np.float32, np.float64)
 
 _FLOAT_TYPES: tuple[type, ...] = (float,) + _NUMPY_FLOAT_TYPES
+_IP_ADDRESS_TYPES: tuple[type, ...] = (IPv4Address, IPv6Address)
 
 
 def _is_numeric(value: Any) -> bool:
@@ -247,7 +254,7 @@ class BindingConverterBase:
         unpacked and the explicit type is used; otherwise, the type is inferred
         via ``_convert_value``.
         """
-        if isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], str):
+        if is_type_hint(value):
             snowflake_type, raw_value = value
             _, converted = cls._convert_value(raw_value)
             return snowflake_type, converted
@@ -265,7 +272,7 @@ class BindingConverterBase:
             return "ANY", None
 
         type_name = value.__class__.__name__.lower()
-        snowflake_type = PYTHON_TO_SNOWFLAKE_TYPE.get(type_name)
+        snowflake_type = _PYTHON_TO_SNOWFLAKE_TYPE.get(type_name)
         if snowflake_type is None:
             if isinstance(value, _NUMPY_BOOL_TYPES):
                 snowflake_type = "BOOLEAN"
@@ -301,6 +308,8 @@ class BindingConverterBase:
             converted = str(value)
         elif isinstance(value, str):
             converted = value
+        elif isinstance(value, _IP_ADDRESS_TYPES):
+            converted = str(value)
         elif _is_binary(value):
             converted = binascii.hexlify(value).decode("utf-8")
         else:
@@ -474,7 +483,7 @@ class CsvBindingConverter(BindingConverterBase):
     def _format_csv_cell(cls, value: Any) -> str:
         if value is None:
             return ""
-        if isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], str):
+        if is_type_hint(value):
             snowflake_type, raw = value
             if snowflake_type.upper() in ("TIME", "TIMESTAMP_TZ"):
                 converted: Any = cls._stage_csv_clock_value(raw)
@@ -584,6 +593,8 @@ class ClientSideBindingConverter:
             return value
         elif isinstance(value, str):
             return value
+        elif isinstance(value, _IP_ADDRESS_TYPES):
+            return str(value)
         elif _is_binary(value):
             return value
         elif isinstance(value, datetime):

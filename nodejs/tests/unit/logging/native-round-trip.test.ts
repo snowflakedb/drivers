@@ -1,7 +1,8 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import '../../../src/index.js';
+import type { SnowflakeLogger } from '../../../src/public-types/index.js';
 import { resetGlobalConfig, updateGlobalConfig } from '../../../src/global-config.js';
-import { logger, type SnowflakeLogger } from '../../../src/logging/logger.js';
+import { logger } from '../../../src/logging/logger.js';
 
 describe('native logEvent round-trip', () => {
   it('should deliver wrapper logs through the native pipeline when the bridge is initialized', async () => {

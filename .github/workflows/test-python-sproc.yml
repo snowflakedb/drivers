@@ -11,6 +11,12 @@ name: Python Stored Procedure Tests
 #
 # Only the Linux aarch64 wheel is built. The test job runs on an arm runner so
 # it can install the same wheel to stage the payload.
+#
+# On the ci:buildkite route the label event does no work here. Buildkite
+# dispatches the lane with the defaults on every build while the PR carries
+# ci:python-sproc. Removing ci:buildkite does not re-run the lane; re-apply
+# ci:python-sproc, as for any other re-run.
+run-name: ${{ inputs.buildkite_job_id && format('Python Stored Procedure Tests bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
   pull_request:
@@ -44,10 +50,46 @@ on:
         required: false
         type: string
         default: ""
+      buildkite_job_id:
+        required: false
+        type: string
+      pr_number:
+        required: false
+        type: string
+      pr_base_ref:
+        required: false
+        type: string
+      pr_base_sha:
+        required: false
+        type: string
+      expected_sha:
+        required: false
+        type: string
+      bk_receipt_id:
+        description: 'Route receipt id (Buildkite dispatch)'
+        type: string
+        required: false
+      bk_build_id:
+        description: 'Buildkite build ID (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_level:
+        description: 'Trigger level frozen by the route (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_scope_labels:
+        description: 'Scope labels (ci:scope-*) frozen by the route, comma list (Buildkite dispatch)'
+        type: string
+        required: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.label.name == 'ci:python-sproc' }}
+  # Other labels do no work; a group of their own keeps them from replacing a
+  # ci:python-sproc run waiting in the PR group. Adding ci:buildkite cancels
+  # the in-flight run (the PR moves to Buildkite).
+  # ci:buildkite counts only on same-repo PRs outside the public mirror
+  # (forks keep their legacy run; the mirror has no Buildkite route).
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.label.name != 'ci:python-sproc' && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) && github.run_id || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.label.name == 'ci:python-sproc' || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -55,20 +97,33 @@ env:
   UV_HTTP_TIMEOUT: "300"
 
 jobs:
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    uses: ./.github/workflows/_route.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      own_labels: 'ci:python-sproc'
+
   build_wheels:
+    needs: route
     # `labeled` fires for every label. Only ci:python-sproc starts the lane.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.action == 'labeled' && github.event.label.name == 'ci:python-sproc')
+      !cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true'))
+      && (github.event_name == 'workflow_dispatch' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'ci:python-sproc'))
     uses: ./.github/workflows/_build-python-wheels.yml
     with:
       targets: '{"linux_aarch":["3.13"]}'
       build_sdist: false
 
   build_snowpark:
+    needs: route
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.action == 'labeled' && github.event.label.name == 'ci:python-sproc')
+      !cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true'))
+      && (github.event_name == 'workflow_dispatch' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'ci:python-sproc'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -98,6 +153,12 @@ jobs:
 
   python_sproc_tests:
     needs: [build_wheels, build_snowpark]
+    # A manual dispatch skips `route`; the implicit success() would also skip
+    # this job for that skipped ancestor (actions/runner#491).
+    if: >-
+      !cancelled() &&
+      needs.build_wheels.result == 'success' &&
+      needs.build_snowpark.result == 'success'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     name: python_sproc_tests (py3.13, ${{ inputs.cloud_provider || 'aws' }})

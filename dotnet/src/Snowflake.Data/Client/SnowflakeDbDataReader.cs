@@ -136,18 +136,31 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
     public TimeSpan GetTimeSpan(int ordinal) => Run(ordinal, static (resultSet, column) => resultSet.GetFieldValue<TimeSpan>(column))!;
 
     /// <summary>The value of a structured OBJECT column mapped onto <typeparamref name="T"/>.</summary>
+    /// <exception cref="SnowflakeDataConversionException">The column is not an OBJECT (<see cref="SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR"/>).</exception>
     public T GetObject<T>(int ordinal)
         where T : class, new() =>
-        Run(ordinal, static (resultSet, column) => resultSet.GetFieldValue<T>(column))!;
+        Run(ordinal, static (resultSet, column) =>
+            IsColumnOf(resultSet, column, nameof(SFDataType.OBJECT))
+                ? resultSet.GetFieldValue<T>(column)
+                : throw NotStructured("when getting an object", $"Method GetObject<{typeof(T)}> can be used only for structured object"))!;
 
-    /// <summary>The value of a structured ARRAY column.</summary>
-    public T[] GetArray<T>(int ordinal) => Run(ordinal, static (resultSet, column) => resultSet.GetFieldValue<T[]>(column))!;
+    /// <summary>The value of a structured ARRAY or VECTOR column.</summary>
+    /// <exception cref="SnowflakeDataConversionException">The column is not an ARRAY or VECTOR (<see cref="SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR"/>).</exception>
+    public T[] GetArray<T>(int ordinal) =>
+        Run(ordinal, static (resultSet, column) =>
+            IsColumnOf(resultSet, column, nameof(SFDataType.ARRAY)) || IsColumnOf(resultSet, column, nameof(SFDataType.VECTOR))
+                ? resultSet.GetFieldValue<T[]>(column)
+                : throw NotStructured("when getting an array", $"Method GetArray<{typeof(T)}> can be used only for structured array or vector types"))!;
 
     /// <summary>The value of a structured MAP column.</summary>
+    /// <exception cref="SnowflakeDataConversionException">The column is not a MAP (<see cref="SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR"/>).</exception>
     // TODO future milestone: read structured types.
     public Dictionary<TKey, TValue> GetMap<TKey, TValue>(int ordinal)
         where TKey : notnull =>
-        Run(ordinal, static (resultSet, column) => resultSet.GetFieldValue<Dictionary<TKey, TValue>>(column))!;
+        Run(ordinal, static (resultSet, column) =>
+            IsColumnOf(resultSet, column, nameof(SFDataType.MAP))
+                ? resultSet.GetFieldValue<Dictionary<TKey, TValue>>(column)
+                : throw NotStructured("when getting a map", $"Method GetMap<{typeof(TKey)}, {typeof(TValue)}> can be used only for structured map"))!;
 
     /// <summary>The Snowflake type of the column in upper case, for example <c>FIXED</c> or <c>TEXT</c>.</summary>
     public override string GetDataTypeName(int ordinal) => Run(ordinal, static (resultSet, column) => resultSet.GetDataTypeName(column));
@@ -179,7 +192,7 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
         if (_resultSet.IsClosed)
             return;
 
-        using var activity = LoggerAndTelemetryStubs.StartActivity(TelemetryActivities.DataReaderClose);
+        using var activity = TelemetryStub.StartActivity(TelemetryActivities.DataReaderClose);
         _resultSet.Close();
         activity?.SetSuccess();
     }
@@ -189,6 +202,13 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
         _logger.LogDebug("Disposing the reader of query {QueryId}", _resultSet.QueryId);
         base.Dispose(disposing);
     }
+
+    // TODO(SNOW-4636744): also reject a semi-structured ARRAY or OBJECT, which has no nested fields, as the previous driver does.
+    private static bool IsColumnOf(ISnowflakeResultSet resultSet, int column, string snowflakeType) =>
+        string.Equals(resultSet.GetDataTypeName(column), snowflakeType, StringComparison.Ordinal);
+
+    private static SnowflakeDriverException NotStructured(string context, string detail) =>
+        new(SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR, null, context, detail);
 
     private static void ThrowIfInvalidCopyArguments(long dataOffset, int? bufferLength, int bufferOffset, int length)
     {

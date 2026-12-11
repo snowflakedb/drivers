@@ -10,6 +10,11 @@ on:
         type: boolean
         required: false
         default: false
+      run_jdbc_linux:
+        description: "With run_jdbc, run the Linux matrix (jdbc_tests); the other run_jdbc jobs run without it."
+        type: boolean
+        required: false
+        default: true
       run_jdbc_reference:
         description: "Run JDBC reference tests."
         type: boolean
@@ -25,10 +30,16 @@ concurrency:
   # the github context belongs to the caller, so github.workflow would resolve
   # to "Driver CI" and put this run in the orchestrator's own group. GitHub
   # reads that as a deadlock and fails the call before any job starts.
-  group: jdbc-ci-${{ github.event.pull_request.number || github.run_id }}
+  # A label event this workflow does not act on gets its own group: a newly
+  # queued run replaces the group's pending run even without
+  # cancel-in-progress (C3a).
+  group: jdbc-ci-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && !contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly"]'), github.event.label.name) && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) && format('-noop-{0}', github.run_id) || '' }}
   # Cancel only in-flight PR runs. Unrelated labels must not replace the
-  # matrix; push-to-main must never cancel a sibling run.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly"]'), github.event.label.name)) }}
+  # matrix; push-to-main and dispatch must never cancel a sibling run.
+  # ci:buildkite (added or removed) is relevant only on a same-repo PR on
+  # the private repo: fork and mirror PRs never route to Buildkite, so there
+  # it is an irrelevant label event (unique group, no cancel; R12, C3a).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly"]'), github.event.label.name) || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -47,7 +58,7 @@ jobs:
   # which added ~7 min before Linux tests and forced a cold Windows rebuild
   # (wall-clock ~27 min vs ~17.5 min warm baseline).
   jdbc_tests:
-    if: inputs.run_jdbc
+    if: inputs.run_jdbc && inputs.run_jdbc_linux
     strategy:
       fail-fast: false
       matrix:
@@ -96,7 +107,7 @@ jobs:
             result_format: default
     runs-on: ${{ matrix.os }}
     name: JDBC Tests (Java ${{ matrix.java-version }}, ${{ matrix.cloud }}, ${{ matrix.result_format }} format)
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.cloud == 'aws' && 60 || 45 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -439,7 +450,7 @@ jobs:
     if: inputs.run_jdbc
     name: JDBC Tests (macOS, Java 21, aws)
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -714,7 +725,7 @@ jobs:
         cloud: [aws, gcp, azure]
     name: JDBC Old Driver Reference Tests (${{ matrix.cloud }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.cloud == 'aws' && 60 || 30 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

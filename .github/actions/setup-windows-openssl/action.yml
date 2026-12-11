@@ -41,14 +41,22 @@ runs:
         path: C:\vcpkg\installed\${{ steps.triplet.outputs.value }}
         key: vcpkg-openssl-${{ steps.triplet.outputs.value }}-${{ env.VCPKG_VER }}
 
+    - name: Relocate a restored OpenSSL to C:\vcpkg
+      id: relocate
+      if: steps.cache.outputs.cache-hit == 'true'
+      uses: ./.github/actions/vcpkg-cache-relocate
+      with:
+        triplet: ${{ steps.triplet.outputs.value }}
+        cache-key: vcpkg-openssl-${{ steps.triplet.outputs.value }}-${{ env.VCPKG_VER }}
+
     - name: Setup MSVC environment (ARM64, for vcpkg build)
-      if: steps.cache.outputs.cache-hit != 'true' && inputs.arch == 'arm64'
+      if: (steps.cache.outputs.cache-hit != 'true' || steps.relocate.outputs.ok != 'true') && inputs.arch == 'arm64'
       uses: ./.github/actions/setup-msvc
       with:
         arch: arm64
 
     - name: Install OpenSSL via vcpkg (ARM64)
-      if: steps.cache.outputs.cache-hit != 'true' && inputs.arch == 'arm64'
+      if: (steps.cache.outputs.cache-hit != 'true' || steps.relocate.outputs.ok != 'true') && inputs.arch == 'arm64'
       shell: cmd
       run: vcpkg install openssl:${{ steps.triplet.outputs.value }}
 
@@ -56,7 +64,7 @@ runs:
     # toolchain (x64) and cross-builds for the target triplet without needing
     # an explicit setup-msvc step (vcpkg has its own MSVC bootstrap).
     - name: Install OpenSSL via vcpkg (x86_64 / x86)
-      if: steps.cache.outputs.cache-hit != 'true' && inputs.arch != 'arm64'
+      if: (steps.cache.outputs.cache-hit != 'true' || steps.relocate.outputs.ok != 'true') && inputs.arch != 'arm64'
       shell: pwsh
       run: vcpkg install openssl:${{ steps.triplet.outputs.value }}
 

@@ -1,0 +1,16 @@
+name: "Stage-bound bindings fall back to inline only when the stage upload fails"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  An error that is not about the bind stage does not trigger a second attempt with inline bindings.
+  The driver falls back only on `ErrorKind.StageBinding`, which sf_core reports for creating the
+  stage, the PUT and the upload.
+old_driver_behavior: |
+  Any exception while uploading the bindings, other than a caller cancellation or a rejected TLS
+  configuration, sends the bindings with the query instead.
+new_driver_behavior: |
+  Only a failure of the bind stage itself (creating the stage or uploading the file) sends the
+  bindings with the query instead. Any other error fails the statement.

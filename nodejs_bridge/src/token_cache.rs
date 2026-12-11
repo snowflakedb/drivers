@@ -1,3 +1,5 @@
+use crate::error::{BridgeError, ToJsError};
+use napi::Env;
 use napi::bindgen_prelude::{
     Either, FnArgs, FromNapiValue, Function, JsObjectValue, JsValuesTupleIntoVec, Object, Promise,
     TypeName, ValidateNapiValue, ValueType, block_on,
@@ -77,6 +79,12 @@ where
     })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sf_core's TokenCache trait is sync, while the JS callback returns a Promise awaited \
+              via ThreadsafeFunction; safe because sf_core calls it inside spawn_blocking (off JS \
+              and Tokio worker threads) and CALLBACK_TIMEOUT bounds the wait"
+)]
 fn wait_for_callback<T>(future: impl Future<Output = napi::Result<T>>) -> napi::Result<T> {
     block_on(async {
         match tokio::time::timeout(CALLBACK_TIMEOUT, future).await {
@@ -171,7 +179,7 @@ pub struct CustomCredentialManager {
 }
 
 #[napi(ts_args_type = "manager: CustomCredentialManager | null")]
-pub fn set_custom_credential_manager(manager: Option<Object>) -> napi::Result<()> {
+pub fn set_custom_credential_manager(env: Env, manager: Option<Object>) -> napi::Result<()> {
     let callbacks = manager
         .map(|manager| -> napi::Result<_> {
             Ok(CredentialManagerCallbacks {
@@ -180,7 +188,8 @@ pub fn set_custom_credential_manager(manager: Option<Object>) -> napi::Result<()
                 remove: threadsafe(manager, "remove")?,
             })
         })
-        .transpose()?;
+        .transpose()
+        .map_err(|e| BridgeError::InvalidParameter(e.reason.clone()).to_js_error(env, None))?;
     crate::BRIDGE.token_cache.set_callbacks(callbacks);
     Ok(())
 }

@@ -13,9 +13,8 @@ use crate::session_state::SessionState;
 use crate::validation_utils::{require_valid_query_id, require_valid_request_id};
 use napi::bindgen_prelude::{spawn, *};
 use napi::threadsafe_function::ThreadsafeFunction;
-use napi::tokio::sync::MutexGuard;
 use napi_derive::napi;
-use result::{QueryResult, ResultValue, StatementResult};
+use result::{CoreResultSet, QueryResult, ResultValue, StatementResult};
 use sf_core::apis::database_driver_v1::{BindingType, DataPtr, ErrorKind};
 use sf_core::apis::operation_ctx::OperationCtx;
 use sf_core::config::settings::Setting;
@@ -140,16 +139,13 @@ impl Statement {
     pub fn fetch_next_batch(&self, env: &Env, row_options: RowOptions) -> Result<AsyncBlock<bool>> {
         let result = self.result.clone();
         async_to_js(env, Some(self.session.clone()), async move {
-            let value = result.ready().await?;
-            let ResultValue::QueryResult(query_result) = value else {
+            let Some(query_result) = result.ready().await?.query_result() else {
                 return Ok(false);
             };
-            let query_result = query_result.lock().await;
-            let stream_state = Arc::clone(&query_result.stream_state);
-            let session_params = Arc::clone(&query_result.session_params);
-            drop(query_result);
-            stream_state
-                .fetch_next_batch(&session_params, &row_options)
+            query_result
+                .current()
+                .stream_state
+                .fetch_next_batch(&query_result.session_params, &row_options)
                 .await
         })
     }
@@ -166,12 +162,12 @@ impl Statement {
         match self.result.get() {
             None => Ok(None),
             Some(Err(error)) => Err(error.to_js_error(*env, Some(&self.session))),
-            Some(Ok(value)) => match value.lock_query_result() {
-                Some(query_result) => {
-                    query_result
-                        .stream_state
-                        .next_row(env, &self.session, on_precision_loss)
-                }
+            Some(Ok(value)) => match value.query_result() {
+                Some(query_result) => query_result.current().stream_state.next_row(
+                    env,
+                    &self.session,
+                    on_precision_loss,
+                ),
                 None => Ok(None),
             },
         }
@@ -207,23 +203,27 @@ impl Statement {
     }
 
     /// `None` while pending, on failure, or for async-submitted queries.
-    fn successful_query_result(&self) -> Option<MutexGuard<'_, Box<QueryResult>>> {
+    fn successful_query_result(&self) -> Option<&QueryResult> {
         match self.result.get() {
-            Some(Ok(value)) => value.lock_query_result(),
+            Some(Ok(value)) => value.query_result(),
             None | Some(Err(_)) => None,
         }
     }
 
+    fn current_result_set(&self) -> Option<Arc<CoreResultSet>> {
+        self.successful_query_result().map(QueryResult::current)
+    }
+
     #[napi]
     pub fn get_num_rows(&self) -> Option<i64> {
-        self.successful_query_result()
-            .and_then(|query_result| query_result.result_set_descriptor.row_count)
+        self.current_result_set()
+            .and_then(|current| current.descriptor.row_count)
     }
 
     #[napi]
     pub fn get_num_updated_rows(&self) -> Option<i64> {
-        let query_result = self.successful_query_result()?;
-        let query_type = QueryType::from_raw(query_result.result_set_descriptor.statement_type_id);
+        let current = self.current_result_set()?;
+        let query_type = QueryType::from_raw(current.descriptor.statement_type_id);
         Some(
             if matches!(
                 query_type,
@@ -234,10 +234,7 @@ impl Statement {
                     | QueryType::MULTI_TABLE_INSERT
                     | QueryType::COPY
             ) {
-                query_result
-                    .result_set_descriptor
-                    .rows_affected
-                    .unwrap_or(0)
+                current.descriptor.rows_affected.unwrap_or(0)
             } else {
                 NUM_UPDATED_ROWS_NOT_APPLICABLE
             },
@@ -246,8 +243,8 @@ impl Statement {
 
     #[napi]
     pub fn get_session_state(&self) -> Option<SessionState> {
-        self.successful_query_result()
-            .map(|query_result| SessionState::from_descriptor(&query_result.result_set_descriptor))
+        self.current_result_set()
+            .map(|current| SessionState::from_descriptor(&current.descriptor))
     }
 
     /// Not part of the driver's public API. Callers are suposed to invoke this only after the
@@ -259,7 +256,7 @@ impl Statement {
                 "session parameters snapshot requested before the statement finished".to_string(),
             )
             .to_js_error(*env, Some(&self.session))),
-            Some(Ok(value)) => match value.lock_query_result() {
+            Some(Ok(value)) => match value.query_result() {
                 Some(query_result) => Ok((*query_result.session_params).clone()),
                 None => Err(BridgeError::Message(
                     "session parameters snapshot requested on a statement with no result set"
@@ -273,8 +270,8 @@ impl Statement {
 
     #[napi]
     pub fn get_columns(&self, rename_duplicates: bool) -> Option<Vec<Column>> {
-        self.successful_query_result().map(|query_result| {
-            let columns = &query_result.result_set_descriptor.columns;
+        self.current_result_set().map(|current| {
+            let columns = &current.descriptor.columns;
             columns
                 .iter()
                 .zip(column_names(columns, rename_duplicates))
@@ -290,8 +287,8 @@ impl Statement {
         identifier: Either<String, u32>,
         rename_duplicates: bool,
     ) -> Option<Column> {
-        let query_result = self.successful_query_result()?;
-        let columns = &query_result.result_set_descriptor.columns;
+        let current = self.current_result_set()?;
+        let columns = &current.descriptor.columns;
         let mut names = column_names(columns, rename_duplicates);
         let index = match identifier {
             Either::A(name) => names.iter().position(|candidate| *candidate == name)?,
@@ -309,7 +306,7 @@ impl Statement {
     // processed from the bridge
     #[napi]
     pub fn close(&self) -> Result<()> {
-        if let Some(mut query_result) = self.successful_query_result() {
+        if let Some(query_result) = self.successful_query_result() {
             query_result.close();
         }
         Ok(())
@@ -322,20 +319,18 @@ impl Statement {
     }
 
     #[napi]
-    pub fn is_multi_statement(&self) -> bool {
+    pub fn get_multi_statement_index(&self) -> Option<u32> {
         self.successful_query_result()
-            .is_some_and(|query_result| query_result.is_multi_statement())
+            .and_then(|query_result| query_result.multi_statement_index())
     }
 
     #[napi]
     pub fn next_result(&self, env: &Env) -> Result<AsyncBlock<bool>> {
         let result = self.result.clone();
         async_to_js(env, Some(self.session.clone()), async move {
-            let value = result.ready().await?;
-            let ResultValue::QueryResult(query_result) = value else {
+            let Some(query_result) = result.ready().await?.query_result() else {
                 return Ok(false);
             };
-            let mut query_result = query_result.lock().await;
             query_result.next_result().await
         })
     }

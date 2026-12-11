@@ -51,10 +51,12 @@ impl RowStream {
             magic: handle_magic as u64,
         };
         // TODO(SNOW-4438601): map the ApiError to a typed driver error instead of RuntimeError.
+        let runtime =
+            crate::runtime::runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
         let driver = bridge.transport.database_driver();
         let reader = py
             .detach(|| {
-                bridge.runtime.block_on(
+                runtime.block_on(
                     driver
                         .result_set_get_stream_without_nullable_metadata(handle)
                         .with_subscriber(bridge.dispatch.clone()),

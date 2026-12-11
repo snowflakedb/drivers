@@ -63,6 +63,8 @@ from ..protobuf_gen.database_driver_v1_pb2 import (
     ConnectionSetOptionsResponse,
     ConnectionSetSessionParametersRequest,
     ConnectionSetSessionParametersResponse,
+    ConnectionStageDownloadRequest,
+    ConnectionStageDownloadResponse,
     ConnectionStageUploadRequest,
     ConnectionStageUploadResponse,
     ConnectionTokenRequest,
@@ -491,6 +493,17 @@ class CoreDriver:
         )
         return self.client.connection_stage_upload(request)
 
+    def stage_download(
+        self, conn_handle: ConnectionHandle, stage_location: str, target_directory: str, options: Mapping[str, str]
+    ) -> ConnectionStageDownloadResponse:
+        request = ConnectionStageDownloadRequest(
+            conn_handle=conn_handle,
+            stage_location=stage_location,
+            target_directory=target_directory,
+            options=options,
+        )
+        return self.client.connection_stage_download(request)
+
     def upload_stream_chunk(
         self, upload_handle: UploadStreamHandle, data: bytes
     ) -> ConnectionUploadStreamChunkResponse:
@@ -567,9 +580,14 @@ class CoreDriver:
         return self.client.statement_set_options(request)
 
     def statement_execute_query(
-        self, stmt_handle: StatementHandle, bindings: QueryBindings | None = None
+        self,
+        stmt_handle: StatementHandle,
+        bindings: QueryBindings | None = None,
+        timeout_seconds: int | None = None,
     ) -> ExecuteQueryResponse:
-        request = StatementExecuteQueryRequest(stmt_handle=stmt_handle, bindings=bindings)
+        request = StatementExecuteQueryRequest(
+            stmt_handle=stmt_handle, bindings=bindings, timeout_seconds=timeout_seconds
+        )
         return self.client.statement_execute_query(request)
 
     def statement_execute_async(
@@ -922,10 +940,13 @@ class AsyncCoreDriver:
         )
 
     async def statement_execute_query(
-        self, stmt_handle: StatementHandle, bindings: QueryBindings | None = None
+        self,
+        stmt_handle: StatementHandle,
+        bindings: QueryBindings | None = None,
+        timeout_seconds: int | None = None,
     ) -> ExecuteQueryResponse:
         return await self.client.statement_execute_query(
-            StatementExecuteQueryRequest(stmt_handle=stmt_handle, bindings=bindings)
+            StatementExecuteQueryRequest(stmt_handle=stmt_handle, bindings=bindings, timeout_seconds=timeout_seconds)
         )
 
     async def statement_execute_async(

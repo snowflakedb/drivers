@@ -99,6 +99,15 @@ class SnowflakeColumnTypesTest {
   }
 
   @Test
+  void shouldMapIpAddressToJdbcOtherWithIpAddressTypeName() {
+    ColumnTypeInfo info =
+        SnowflakeColumnTypes.getSnowflakeType("ipaddress", null, null, Types.NUMERIC, false, false);
+    assertEquals(Types.OTHER, info.getColumnType());
+    assertEquals("IPADDRESS", info.getExtColTypeName());
+    assertEquals(SnowflakeType.IPADDRESS, info.getSnowflakeType());
+  }
+
+  @Test
   void shouldReportUnknownInternalTypeAsJdbcOtherWithExtName() {
     ColumnTypeInfo info =
         SnowflakeColumnTypes.getSnowflakeType(
@@ -312,6 +321,6 @@ class SnowflakeColumnTypesTest {
     assertEquals(ErrorCode.INTERNAL_ERROR, ex.getErrorCode());
     assertEquals(ErrorCode.INTERNAL_ERROR.getSqlState(), ex.toSQLException().getSQLState());
     assertEquals(ErrorCode.INTERNAL_ERROR.getMessageCode(), ex.toSQLException().getErrorCode());
-    assertEquals("Unknown column type: ANY", ex.getMessage());
+    assertEquals("JDBC driver internal error: Unknown column type: ANY.", ex.getMessage());
   }
 }

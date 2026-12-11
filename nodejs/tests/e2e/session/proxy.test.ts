@@ -1,12 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
-import {
-  acceptUntrustedHttps,
-  createConnection,
-  createLiveConnection,
-  stubEnv,
-} from '../utils/fixtures.js';
+import { acceptUntrustedHttps, stubEnv } from '../utils/env.js';
+import { createConnection, createLiveConnection } from '../utils/fixtures.js';
 import {
   connectAsyncWithErrorBD,
+  FAIL_FAST_LOGIN_OPTIONS,
   IS_RUNNING_FOR_OLD_DRIVER,
   isRunningNewDriverWithBD,
   resetGlobalConfig,
@@ -124,7 +121,7 @@ describe('proxy session options', () => {
         proxyProtocol: 'http:',
         ...proxyEndpoint(),
         noProxy: TARGET_HOST,
-        ...(IS_RUNNING_FOR_OLD_DRIVER ? { sfRetryMaxLoginRetries: 0 } : {}),
+        ...FAIL_FAST_LOGIN_OPTIONS,
       });
 
       // Then the connect fails and the proxy received no requests
@@ -227,7 +224,7 @@ describe('proxy session options', () => {
         host: TARGET_HOST,
         port: TARGET_PORT,
         protocol: 'http',
-        ...(IS_RUNNING_FOR_OLD_DRIVER ? { sfRetryMaxLoginRetries: 0 } : {}),
+        ...FAIL_FAST_LOGIN_OPTIONS,
       });
       await expect(connectAsyncWithErrorBD(connection)).rejects.toThrow();
 
@@ -244,7 +241,7 @@ describe('proxy session options', () => {
         host: TARGET_HOST,
         port: TARGET_PORT,
         protocol: 'http',
-        ...(IS_RUNNING_FOR_OLD_DRIVER ? { sfRetryMaxLoginRetries: 0 } : {}),
+        ...FAIL_FAST_LOGIN_OPTIONS,
       });
       await expect(connectAsyncWithErrorBD(connection)).rejects.toThrow();
 
@@ -262,7 +259,7 @@ describe('proxy session options', () => {
         protocol: 'http',
         ...proxyEndpoint(),
         proxyProtocol: 'https',
-        ...(IS_RUNNING_FOR_OLD_DRIVER ? { sfRetryMaxLoginRetries: 0 } : {}),
+        ...FAIL_FAST_LOGIN_OPTIONS,
       });
       await expect(connectAsyncWithErrorBD(connection)).rejects.toThrow();
 
@@ -324,7 +321,7 @@ describe('proxy session options', () => {
         host: TARGET_HOST,
         port: TARGET_PORT,
         protocol: 'https',
-        ...(IS_RUNNING_FOR_OLD_DRIVER ? { sfRetryMaxLoginRetries: 0 } : {}),
+        ...FAIL_FAST_LOGIN_OPTIONS,
       });
       await expect(connectAsyncWithErrorBD(connection)).rejects.toThrow();
 
@@ -389,7 +386,7 @@ describe('proxy session options', () => {
         host,
         port: TARGET_PORT,
         protocol: 'http',
-        ...(IS_RUNNING_FOR_OLD_DRIVER ? { sfRetryMaxLoginRetries: 0 } : {}),
+        ...FAIL_FAST_LOGIN_OPTIONS,
       });
       try {
         await connectAsyncWithErrorBD(connection);

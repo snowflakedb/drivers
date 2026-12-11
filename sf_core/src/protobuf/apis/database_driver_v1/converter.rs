@@ -460,6 +460,22 @@ impl From<NativeResultSetInfo> for ResultSetResponse {
     }
 }
 
+#[allow(clippy::result_large_err)]
+fn descriptor_rowset_to_arrow_ipc_base64(
+    rowset: &[Vec<Option<String>>],
+    descriptor: &NativeResultSetDescriptor,
+) -> Result<String, DriverException> {
+    let row_types: Vec<RowType> = descriptor
+        .columns
+        .iter()
+        .map(column_metadata_to_row_type)
+        .collect::<Result<Vec<_>, _>>()
+        .to_protobuf()?;
+    json_rowset_to_arrow_ipc_base64(rowset, &row_types)
+        .context(InlineJsonEncodeSnafu)
+        .to_protobuf()
+}
+
 impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
     type Error = DriverException;
 
@@ -492,18 +508,25 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
                     i32::try_from(payload_rows - remote_rows).ok()
                 })
                 .filter(|rows| *rows >= 0),
+            InlineData::SchemaOnly(_) => Some(0),
             InlineData::None => None,
         };
         let inline_base64 = match &chunk_data.inline {
             InlineData::Json(rowset) => {
-                let row_types: Vec<RowType> = descriptor
-                    .columns
+                Some(descriptor_rowset_to_arrow_ipc_base64(rowset, &descriptor)?)
+            }
+            InlineData::SchemaOnly(rowtype) => {
+                let row_types = rowtype
                     .iter()
-                    .map(column_metadata_to_row_type)
+                    .map(|rt| {
+                        RowType::try_from(rt).context(InvalidColumnMetadataSnafu {
+                            column: rt.name.clone(),
+                        })
+                    })
                     .collect::<Result<Vec<_>, _>>()
                     .to_protobuf()?;
                 Some(
-                    json_rowset_to_arrow_ipc_base64(rowset, &row_types)
+                    json_rowset_to_arrow_ipc_base64(&[], &row_types)
                         .context(InlineJsonEncodeSnafu)
                         .to_protobuf()?,
                 )
@@ -568,6 +591,7 @@ impl ConnectionGetInfoResponse {
             no_proxy: info.no_proxy,
             session_token_expires_at_ms: info.session_token_expires_at_ms,
             master_token_expires_at_ms: info.master_token_expires_at_ms,
+            server_schema: info.server_schema,
         }
     }
 }
@@ -596,33 +620,6 @@ impl From<crate::rest::snowflake::QueryStatusResult> for ConnectionGetQueryStatu
 // ---------------------------------------------------------------------------
 // Setting / config conversions
 // ---------------------------------------------------------------------------
-
-/// Recursively convert a TOML value into a JSON value, preserving all nesting.
-///
-/// Used to hand the full merged config document to Python via `json.loads`.
-/// Unlike a scalar-only flattening, nested tables (e.g. `[cli.plugins.<name>]`)
-/// and arrays are carried through intact.
-pub(super) fn toml_value_to_json(value: &toml::Value) -> serde_json::Value {
-    match value {
-        toml::Value::String(s) => serde_json::Value::String(s.clone()),
-        toml::Value::Integer(i) => serde_json::Value::Number((*i).into()),
-        toml::Value::Float(f) => serde_json::Number::from_f64(*f)
-            .map(serde_json::Value::Number)
-            .unwrap_or(serde_json::Value::Null),
-        toml::Value::Boolean(b) => serde_json::Value::Bool(*b),
-        // TOML datetimes have no JSON counterpart; emit their RFC 3339 string.
-        toml::Value::Datetime(dt) => serde_json::Value::String(dt.to_string()),
-        toml::Value::Array(arr) => {
-            serde_json::Value::Array(arr.iter().map(toml_value_to_json).collect())
-        }
-        toml::Value::Table(table) => serde_json::Value::Object(
-            table
-                .iter()
-                .map(|(k, v)| (k.clone(), toml_value_to_json(v)))
-                .collect(),
-        ),
-    }
-}
 
 pub(super) fn config_setting_to_setting(cs: ConfigSetting) -> Option<Setting> {
     match cs.value? {
@@ -694,6 +691,7 @@ impl From<CoreErrorKind> for ErrorKind {
             CoreErrorKind::LoginError => ErrorKind::LoginError,
             CoreErrorKind::LocalFileNotFound => ErrorKind::LocalFileNotFound,
             CoreErrorKind::RemoteFileNotFound => ErrorKind::RemoteFileNotFound,
+            CoreErrorKind::AmbiguousRemoteFile => ErrorKind::AmbiguousRemoteFile,
             CoreErrorKind::UnsupportedCompression => ErrorKind::UnsupportedCompression,
             CoreErrorKind::QueryFailed => ErrorKind::QueryFailed,
             CoreErrorKind::Timeout => ErrorKind::Timeout,
@@ -1465,6 +1463,7 @@ mod tests {
     fn query_timeout_carries_request_id_and_hyt00() {
         let err = crate::apis::database_driver_v1::error::QueryTimeoutSnafu {
             budget: std::time::Duration::from_secs(1),
+            statement_timeout: None,
             request_id: "req-123".to_owned(),
         }
         .build();
@@ -1499,6 +1498,23 @@ mod tests {
         let exc = to_driver_exception(err);
         assert_eq!(exc.kind, ErrorKind::StageBinding as i32);
         assert_eq!(exc.sql_state, None);
+        assert_eq!(exc.vendor_code, None);
+    }
+
+    #[test]
+    fn ambiguous_remote_file_maps_to_ambiguous_remote_file_kind() {
+        let err = ApiError::QueryResponseProcess {
+            location: loc(),
+            source: Box::new(
+                crate::apis::database_driver_v1::error::QueryResponseProcessingError::AmbiguousRemoteFile {
+                    file_name: "data.csv".into(),
+                    matches: vec!["a/data.csv".into(), "b/data.csv".into()],
+                    location: loc(),
+                },
+            ),
+        };
+        let exc = to_driver_exception(err);
+        assert_eq!(exc.kind, ErrorKind::AmbiguousRemoteFile as i32);
         assert_eq!(exc.vendor_code, None);
     }
 

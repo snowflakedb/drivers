@@ -1,0 +1,19 @@
+name: "Stage-bound DATE and TIME values do not depend on the machine culture"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: false
+impact: medium
+rationale: |
+  The server reads the staged file with fixed formats, so text that follows the culture of the
+  machine running the application can load as a different date or fail to load.
+old_driver_behavior: |
+  A stage-bound DATE value is written with `ToShortDateString()`, and TIME, TIMESTAMP_NTZ,
+  TIMESTAMP_LTZ and TIMESTAMP_TZ values with format strings in the current culture. On an en-US
+  machine 2024-02-01 is written as `2/1/2024` and loads as February 1. On an en-GB machine it is
+  written as `01/02/2024` and loads as January 2 without an error. On a de-DE machine it is
+  written as `01.02.2024` and the insert fails.
+new_driver_behavior: |
+  Stage-bound temporal values are written in the invariant culture: DATE as `yyyy-MM-dd`, TIME as
+  `HH:mm:ss.fffffff`, and timestamps as `yyyy-MM-dd HH:mm:ss.fffffff` with the offset for
+  TIMESTAMP_LTZ and TIMESTAMP_TZ. The stored value is the same on every machine.

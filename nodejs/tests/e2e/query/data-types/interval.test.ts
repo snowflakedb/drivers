@@ -922,7 +922,7 @@ describe('INTERVAL data type', () => {
       expect(Object.values(rows[0])).toEqual(['1845123000000', '-59999999999999999000']);
     });
 
-    describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+    describe('multiple chunks', () => {
       const CHUNK_ROW_COUNT = 50_000;
 
       it('should download INTERVAL YEAR TO MONTH data in multiple chunks', async () => {

@@ -11,19 +11,63 @@ name: Nightly wheels build
 # these wheels at 02:00 UTC. workflow_dispatch still works on both
 # repos (including cold_cache) so the first-build path can be forced.
 
+run-name: ${{ inputs.buildkite_job_id && format('Nightly wheels build bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
+
 on:
   schedule:
     - cron: '0 2 * * *'  # Same slot as Python CI nightly
   pull_request:
+    # labeled: adding ci:buildkite cancels an in-flight legacy run (the new run
+    # is a no-op). unlabeled: removing it re-runs the legacy route without a push.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - '.github/workflows/cold-wheel-check.yml'
       - '.github/workflows/_build-python-wheels.yml'
       - '.github/actions/setup-msvc/**'
       - '.github/actions/setup-windows-openssl/**'
+      - '.github/actions/vcpkg-cache-relocate/**'
       - '.github/actions/cargo-cache/**'
       - 'ci/test_matrix/**'
   workflow_dispatch:
     inputs:
+      # Buildkite dispatch (gha_trigger) only; empty on a manual dispatch.
+      # A dispatch with buildkite_job_id runs this workflow as the PR would.
+      buildkite_job_id:
+        type: string
+        required: false
+        description: 'Buildkite job id (set by Buildkite; leave empty)'
+      pr_number:
+        type: string
+        required: false
+        description: 'PR number (Buildkite dispatch)'
+      pr_base_ref:
+        type: string
+        required: false
+        description: 'PR base branch (Buildkite dispatch)'
+      pr_base_sha:
+        type: string
+        required: false
+        description: 'PR base commit (Buildkite dispatch)'
+      expected_sha:
+        type: string
+        required: false
+        description: 'PR head commit the run must test (Buildkite dispatch)'
+      bk_receipt_id:
+        description: 'Route receipt id (Buildkite dispatch)'
+        type: string
+        required: false
+      bk_build_id:
+        description: 'Buildkite build ID (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_level:
+        description: 'Trigger level frozen by the route (Buildkite dispatch)'
+        type: string
+        required: false
+      ci_scope_labels:
+        description: 'Scope labels (ci:scope-*) frozen by the route, comma list (Buildkite dispatch)'
+        type: string
+        required: false
       cold_cache:
         description: "Skip Rust/vcpkg cache restores (cold build)."
         type: boolean
@@ -32,17 +76,42 @@ on:
 concurrency:
   # PR number for PRs; unique run ID for nightly/dispatch so a later event
   # cannot cancel an in-flight main run.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # C3a: GitHub cancels a PENDING run in the same group whatever
+  # cancel-in-progress says, so no-op label runs get a group of their own:
+  # any label other than ci:buildkite, any label event on the mirror, and
+  # ci:buildkite added to or removed from a fork PR (C1a: ignored there).
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && (github.event.label.name != 'ci:buildkite' || github.repository_owner == 'snowflakedb' || github.event.pull_request.head.repo.full_name != github.repository)) && format('-noop-{0}', github.run_id) || '' }}
+  # R12/C3a: ci:buildkite label events cancel only on a same-repo eng PR
+  # (adding moves it to Buildkite; removing re-runs legacy). Forks and the
+  # mirror ignore the label. Dispatch/push/schedule never cancel.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.label.name == 'ci:buildkite' && github.repository_owner != 'snowflakedb' && github.event.pull_request.head.repo.full_name == github.repository)) }}
 
 jobs:
+  # Legacy XOR Buildkite: a PR labelled ci:buildkite runs this through
+  # Buildkite's dispatch instead. Other events skip the route and run as before.
+  route:
+    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/_route.yml
+    with:
+      own_labels: ''
+
   load-targets:
     # Schedule is mirror-only. Dispatch and wheel-infra PRs may run anywhere
     # so the cold path can be validated before Copybara ships the file.
+    # Label events exist only for the Buildkite route; the mirror ignores them.
+    needs: route
     if: >-
-      github.repository_owner == 'snowflakedb'
-      || github.event_name == 'workflow_dispatch'
-      || github.event_name == 'pull_request'
+      !cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (
+        github.repository_owner == 'snowflakedb'
+        || github.event_name == 'workflow_dispatch'
+        || github.event_name == 'pull_request'
+      ) && (
+        github.repository_owner != 'snowflakedb'
+        || !contains(fromJSON('["labeled","unlabeled"]'), github.event.action)
+      )
     runs-on: ubuntu-latest
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
@@ -56,10 +125,13 @@ jobs:
 
   build_wheels:
     needs: load-targets
+    # !cancelled() is required: route is skipped on schedule and dispatch,
+    # and without a status function the skip cascades past load-targets.
+    if: ${{ !cancelled() && needs.load-targets.result == 'success' }}
     uses: ./.github/workflows/_build-python-wheels.yml
     with:
       targets: ${{ needs.load-targets.outputs.targets }}
       # Nightly matches eng (warm caches, keep the mirror populated).
       # Infra PRs and dispatch default to cold so first-build regressions
-      # still get a dedicated run.
-      cold_cache: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.cold_cache) }}
+      # still get a dedicated run. A Buildkite dispatch is a PR run.
+      cold_cache: ${{ github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != '' || (github.event_name == 'workflow_dispatch' && inputs.cold_cache) }}

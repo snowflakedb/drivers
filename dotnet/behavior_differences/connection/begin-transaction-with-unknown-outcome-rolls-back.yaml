@@ -1,0 +1,27 @@
+name: "BeginTransaction with an unknown outcome rolls back the session's open transaction"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  When BEGIN is canceled, times out or hits a transport failure, the wrapper cannot tell whether
+  the server started the transaction. It rolls back so the session is not left with an open
+  transaction that no transaction object tracks. sf_core's rollback ends whatever transaction
+  the session has open, and the wrapper cannot tell a transaction this BEGIN started from one
+  that was already open, because a session transaction is ambient state shared by every command
+  on the connection.
+old_driver_behavior: |
+  `BeginTransaction` runs BEGIN synchronously, and `BeginTransactionAsync` falls back to it.
+  When BEGIN fails for any reason, the exception propagates and nothing is rolled back, so a
+  transaction the server may have started stays open on the session.
+new_driver_behavior: |
+  When BEGIN of `BeginTransaction` or `BeginTransactionAsync` is canceled or fails with a
+  transport error after it was sent, the driver sends one best-effort ROLLBACK before
+  rethrowing. The ROLLBACK of `BeginTransactionAsync` is bounded by 30 seconds; the ROLLBACK of
+  the synchronous `BeginTransaction` has no time bound. When that rollback fails, the failure
+  is logged and the transaction is abandoned, so a later `BeginTransaction` is not blocked by
+  it. The rollback
+  ends any transaction open on the session, including uncommitted statements that ran before
+  `BeginTransaction`, for example with `AUTOCOMMIT=false`. A BEGIN that the server rejects, or
+  that fails before it is sent, rolls nothing back.

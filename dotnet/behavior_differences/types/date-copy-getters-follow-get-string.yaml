@@ -1,0 +1,19 @@
+name: "GetBytes and GetChars on DATE copy the GetString text"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetString` on a DATE value is the date in `DATE_OUTPUT_FORMAT`, for example `"2024-01-02"`,
+  for both result formats. `GetBytes`, `GetChars`, and `GetStream` do not copy that text. For a
+  JSON result they copy the days since 1 January 1970, for example `"19724"`. For an Arrow result
+  they copy the `DateTime` formatted in the current culture, for example `"1/2/2024 12:00:00 AM"`
+  in en-US.
+new_driver_behavior: |
+  `GetBytes`, `GetChars`, and `GetStream` on a DATE value copy the `GetString` text, for example
+  `"2024-01-02"`, for both result formats.
+rationale: |
+  The legacy copy getters disagree with `GetString` and with each other across result formats.
+  The new driver reads every result through one path, and the copy getters follow `GetString` as
+  they do for the other types.

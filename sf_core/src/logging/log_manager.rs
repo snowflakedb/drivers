@@ -574,9 +574,11 @@ impl LogManager {
             // would flow through `SnowflakeSpanProcessor::on_end`, take the
             // per-session buffer mutex, scan attributes for `snowflake.session.id`
             // (always absent), and be dropped — pure overhead on the hot path.
-            let layer = OpenTelemetryLayer::new(tracer).with_filter(
-                tracing_subscriber::filter::Targets::new().with_target("sf_core", Level::TRACE),
-            );
+            let layer = OpenTelemetryLayer::new(tracer)
+                .with_target(false)
+                .with_filter(
+                    tracing_subscriber::filter::Targets::new().with_target("sf_core", Level::TRACE),
+                );
             (Some(layer), Some(provider))
         } else {
             (None, None)

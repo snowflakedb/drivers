@@ -1,6 +1,4 @@
-import type { CoreSessionStateInstance } from '../core/index.js';
-import type { SnowflakeError } from '../error.js';
-import type { RowStatement } from '../public-types/index.js';
+import type { RowStatement, SnowflakeError } from '../public-types/index.js';
 
 // TODO: consider converting to an enum -- these string literals are reused
 // as bare values across many test cases, which risks silent typos. Public API
@@ -17,8 +15,6 @@ export type DataType = 'String' | 'Boolean' | 'Number' | 'Date' | 'JSON' | 'Buff
 
 export type CellConverter = (value: unknown) => unknown;
 
-export type SessionState = CoreSessionStateInstance;
-
 export interface RowOptions {
   representNullAsStringNull: boolean;
   rowMode: RowMode;
@@ -31,10 +27,3 @@ export type StatementCallback = (
   stmt: RowStatement,
   rows?: any[],
 ) => void;
-
-export interface StreamOptions {
-  start?: number;
-  end?: number;
-  fetchAsString?: DataType[];
-}
-export type { QueryStatus, StatementStatus } from '../core/index.js';

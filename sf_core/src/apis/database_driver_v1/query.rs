@@ -2,7 +2,8 @@ use super::ColumnMetadata;
 use super::connection::{Connection, RefreshContext};
 use super::error::{ApiError, QueryResponseProcessSnafu};
 use super::global_state::{PutGetResultsetFlavor, WrapperPresets};
-use crate::apis::operation_ctx::OperationCtx;
+use super::xp_stage_listing::XpStageBackend;
+use crate::apis::operation_ctx::CleanupScope;
 use crate::arrow_utils::ArrowUtilsError;
 use crate::arrow_utils::{boxed_arrow_reader, create_schema};
 use crate::chunks::{
@@ -68,11 +69,11 @@ pub struct StageInfoRefreshContext {
 /// errors re-issue the original PUT/GET SQL for a fresh `StageInfoSnapshot` and
 /// retry the operation; non-PUT/GET callers pass `None`.
 ///
-/// `operation_ctx` is what the transfer registers its cancellation cleanup against; `None`
+/// `cleanup` is what the transfer registers its cancellation cleanup against; `None`
 /// makes it uncancellable.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn perform_put_get_transfer(
-    operation_ctx: Option<&OperationCtx>,
+    cleanup: Option<&CleanupScope>,
     command: &str,
     data: &query_response::Data,
     wrapper_presets: &WrapperPresets,
@@ -102,11 +103,8 @@ pub(super) async fn perform_put_get_transfer(
     let refresher_handle = refresher
         .as_ref()
         .map(|r| r as &dyn file_manager::StageInfoRefresher);
-    let transfer_ctx = file_manager::TransferCtx::new(
-        refresher_handle,
-        operation_ctx.map(OperationCtx::cleanup_scope),
-    )
-    .with_http_client_cache(http_client_cache);
+    let transfer_ctx = file_manager::TransferCtx::new(refresher_handle, cleanup)
+        .with_http_client_cache(http_client_cache);
 
     match command {
         "UPLOAD" => {
@@ -172,11 +170,11 @@ pub(super) async fn perform_put_get_transfer(
 /// overwrite, and encryption all follow the GS response, exactly as a normal
 /// file-path PUT.
 ///
-/// `operation_ctx` is what the upload registers its cancellation cleanup against; `None`
+/// `cleanup` is what the upload registers its cancellation cleanup against; `None`
 /// makes it uncancellable.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_and_upload_stream(
-    operation_ctx: Option<&OperationCtx>,
+    cleanup: Option<&CleanupScope>,
     data: &query_response::Data,
     wrapper_presets: &WrapperPresets,
     stage_info_refresh_context: Option<StageInfoRefreshContext>,
@@ -256,10 +254,7 @@ pub(super) async fn build_and_upload_stream(
         transfer: upload_data.transfer,
     };
 
-    let transfer_ctx = file_manager::TransferCtx::new(
-        refresher_handle,
-        operation_ctx.map(OperationCtx::cleanup_scope),
-    );
+    let transfer_ctx = file_manager::TransferCtx::new(refresher_handle, cleanup);
     let result = upload_prepared_source(payload, single, put_get_policy, transfer_ctx)
         .await
         .context(FileUploadSnafu)?;
@@ -267,30 +262,67 @@ pub(super) async fn build_and_upload_stream(
     Ok(RowsetData::Upload(vec![result]))
 }
 
-/// Uploads the files matched by `upload_data` through `backend`.
+/// Uploads the files matched by `upload_data` through `xp`.
 pub(super) async fn upload_files_via_xp_backend(
     upload_data: &file_manager::UploadData,
     retry_policy: &RetryPolicy,
-    backend: &dyn crate::xp_backend::SnowflakeBackend,
-    operation_ctx: Option<&OperationCtx>,
+    xp: &XpStageBackend,
+    cleanup: Option<&CleanupScope>,
 ) -> Result<RowsetData, QueryResponseProcessingError> {
     let transfer_ctx =
-        file_manager::TransferCtx::new(None, operation_ctx.map(OperationCtx::cleanup_scope))
-            .with_backend(backend);
+        file_manager::TransferCtx::new(None, cleanup).with_xp_backend(xp.backend(), xp);
     let results = upload_files(upload_data, retry_policy, transfer_ctx)
         .await
         .context(FileUploadSnafu)?;
     Ok(RowsetData::Upload(results))
 }
 
-/// Uploads one in-memory or spooled `source` through `backend`.
+/// Lists the files under `stage_location` through `xp`, narrowed by `pattern`
+/// when given.
+pub(super) async fn list_stage_files_via_xp_backend(
+    stage_location: &str,
+    pattern: Option<&str>,
+    xp: &XpStageBackend,
+) -> Result<Vec<String>, QueryResponseProcessingError> {
+    file_manager::list_xp_backend_stage_files(xp, stage_location, pattern)
+        .await
+        .context(FileDownloadSnafu)
+}
+
+/// Downloads the files named by `download_data` through `xp`.
+pub(super) async fn download_files_via_xp_backend(
+    download_data: file_manager::DownloadData,
+    retry_policy: &RetryPolicy,
+    xp: &XpStageBackend,
+    cleanup: Option<&CleanupScope>,
+) -> Result<RowsetData, QueryResponseProcessingError> {
+    let transfer_ctx =
+        file_manager::TransferCtx::new(None, cleanup).with_xp_backend(xp.backend(), xp);
+    let results = download_files(download_data, retry_policy, transfer_ctx)
+        .await
+        .context(FileDownloadSnafu)?;
+    Ok(RowsetData::Download(results))
+}
+
+/// Opens a chunked download of the stage file `stage_path` through `backend`.
+pub(super) async fn open_download_stream_via_xp_backend(
+    stage_path: &str,
+    decompress: bool,
+    backend: &dyn crate::xp_backend::SnowflakeBackend,
+) -> Result<file_manager::DownloadStreamOpen, QueryResponseProcessingError> {
+    file_manager::open_xp_backend_download_stream(backend, stage_path, decompress)
+        .await
+        .context(FileDownloadSnafu)
+}
+
+/// Uploads one in-memory or spooled `source` through `xp`.
 pub(super) async fn upload_stream_via_xp_backend(
     source: ByteSource,
     single: SingleUploadData,
     retry_policy: &RetryPolicy,
-    backend: &dyn crate::xp_backend::SnowflakeBackend,
+    xp: &XpStageBackend,
 ) -> Result<RowsetData, QueryResponseProcessingError> {
-    let transfer_ctx = file_manager::TransferCtx::default().with_backend(backend);
+    let transfer_ctx = file_manager::TransferCtx::default().with_xp_backend(xp.backend(), xp);
     let result = upload_prepared_source(source, single, retry_policy, transfer_ctx)
         .await
         .context(FileUploadSnafu)?;
@@ -584,13 +616,14 @@ async fn fetch_fresh_stage_info_with_sql(
         .context(QueryFailedSnafu)?;
     // `from_arc` already validates that `http_client` is present (via the
     // is_closed check + `RefreshContext::new`), so this lookup just clones it.
-    let (http_client, xp_slot) = {
+    let (http_client, xp_slot, retry_policy) = {
         let conn = stage_refresh_ctx.conn.lock().await;
         (
             conn.http_client
                 .clone()
                 .expect("http_client present after RefreshContext::from_arc succeeded"),
             std::sync::Arc::clone(&conn.xp_slot),
+            RetryPolicy::query(&conn.effective_settings()),
         )
     };
 
@@ -600,6 +633,7 @@ async fn fetch_fresh_stage_info_with_sql(
             let http_client = http_client.clone();
             let query_parameters = stage_refresh_ctx.query_parameters.clone();
             let query_input = query_input.clone();
+            let retry_policy = retry_policy.clone();
             let xp_slot = std::sync::Arc::clone(&xp_slot);
             async move {
                 let xp_backend = xp_slot.active()?.cloned();
@@ -608,7 +642,10 @@ async fn fetch_fresh_stage_info_with_sql(
                     query_parameters,
                     session_token.reveal(),
                     query_input,
-                    rest::snowflake::QueryOptions::default(),
+                    rest::snowflake::QueryOptions {
+                        retry_policy,
+                        ..Default::default()
+                    },
                     xp_backend.as_deref(),
                 )
                 .await
@@ -954,7 +991,8 @@ fn put_column_names(flavor: &PutGetResultsetFlavor) -> PutColumnNames {
         },
         PutGetResultsetFlavor::Python
         | PutGetResultsetFlavor::Odbc
-        | PutGetResultsetFlavor::Jdbc => PutColumnNames {
+        | PutGetResultsetFlavor::Jdbc
+        | PutGetResultsetFlavor::DotNet => PutColumnNames {
             source_size: "source_size",
             target_size: "target_size",
             source_compression: "source_compression",
@@ -963,7 +1001,51 @@ fn put_column_names(flavor: &PutGetResultsetFlavor) -> PutColumnNames {
     }
 }
 
+const DOTNET_TRANSFER_COLUMNS: [(&str, bool); 8] = [
+    ("SourceFileName", false),
+    ("DestinationFileName", false),
+    ("SourceFileSize", false),
+    ("DestinationFileSize", false),
+    ("SourceCompressionType", true),
+    ("DestinationCompressionType", true),
+    ("ResultStatus", false),
+    ("ErrorDetails", true),
+];
+
+fn is_dotnet(wrapper_presets: &WrapperPresets) -> bool {
+    wrapper_presets.put_get_resultset_flavor == PutGetResultsetFlavor::DotNet
+}
+
+fn dotnet_transfer_row_types() -> Vec<(RowType, DataType)> {
+    DOTNET_TRANSFER_COLUMNS
+        .iter()
+        .map(|(name, nullable)| build_text_rowtype(name, *nullable))
+        .collect()
+}
+
+fn dotnet_transfer_reader(
+    rows: Vec<[Option<String>; 8]>,
+) -> Result<Box<dyn RecordBatchReader + Send>, ArrowError> {
+    let schema =
+        create_schema(&dotnet_transfer_row_types()).expect("Failed to create schema from RowTypes");
+    let columns: Vec<Arc<dyn Array>> = (0..DOTNET_TRANSFER_COLUMNS.len())
+        .map(|i| {
+            Arc::new(StringArray::from_iter(
+                rows.iter().map(|row| row[i].as_deref()),
+            )) as Arc<dyn Array>
+        })
+        .collect();
+    boxed_arrow_reader(schema, columns)
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 fn upload_row_types(wrapper_presets: &WrapperPresets) -> Vec<(RowType, DataType)> {
+    if is_dotnet(wrapper_presets) {
+        return dotnet_transfer_row_types();
+    }
     let flavor = &wrapper_presets.put_get_resultset_flavor;
     let names = put_column_names(flavor);
     let mut row_types = vec![
@@ -983,6 +1065,9 @@ fn upload_row_types(wrapper_presets: &WrapperPresets) -> Vec<(RowType, DataType)
 }
 
 fn download_row_types(wrapper_presets: &WrapperPresets) -> Vec<(RowType, DataType)> {
+    if is_dotnet(wrapper_presets) {
+        return dotnet_transfer_row_types();
+    }
     let mut row_types = vec![
         build_generic_text_rowtype("file"),
         build_generic_fixed_rowtype("size"),
@@ -1000,6 +1085,25 @@ pub(super) fn upload_results_reader(
     upload_results: &[UploadResult],
     wrapper_presets: &WrapperPresets,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ArrowError> {
+    if is_dotnet(wrapper_presets) {
+        return dotnet_transfer_reader(
+            upload_results
+                .iter()
+                .map(|r| {
+                    [
+                        Some(r.source.clone()),
+                        Some(r.target.clone()),
+                        Some(r.source_size.to_string()),
+                        Some(r.target_size.to_string()),
+                        Some(r.source_compression.clone()),
+                        Some(r.target_compression.clone()),
+                        Some(r.status.clone()),
+                        non_empty(&r.message),
+                    ]
+                })
+                .collect(),
+        );
+    }
     let schema = create_schema(&upload_row_types(wrapper_presets))
         .expect("Failed to create schema from RowTypes");
 
@@ -1028,6 +1132,25 @@ pub(super) fn download_results_reader(
     download_results: &[DownloadResult],
     wrapper_presets: &WrapperPresets,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ArrowError> {
+    if is_dotnet(wrapper_presets) {
+        return dotnet_transfer_reader(
+            download_results
+                .iter()
+                .map(|r| {
+                    [
+                        Some(r.file.clone()),
+                        Some(r.local_file.clone()),
+                        Some(r.cloud_size.to_string()),
+                        Some(r.size.to_string()),
+                        None,
+                        None,
+                        Some(r.status.clone()),
+                        non_empty(&r.message),
+                    ]
+                })
+                .collect(),
+        );
+    }
     let schema = create_schema(&download_row_types(wrapper_presets))
         .expect("Failed to create schema from RowTypes");
 
@@ -1048,10 +1171,14 @@ pub(super) fn download_results_reader(
 }
 
 fn build_generic_text_rowtype(name: &str) -> (RowType, DataType) {
+    build_text_rowtype(name, false)
+}
+
+fn build_text_rowtype(name: &str, nullable: bool) -> (RowType, DataType) {
     (
         RowType::text(
             name,
-            false,
+            nullable,
             PUT_GET_ROWSET_TEXT_LENGTH,
             PUT_GET_ROWSET_TEXT_LENGTH,
         ),
@@ -1184,10 +1311,27 @@ pub enum QueryResponseProcessingError {
         #[snafu(implicit)]
         location: Location,
     },
+    #[snafu(display(
+        "There are more than one file matching {file_name}: {}",
+        matches.join(",")
+    ))]
+    AmbiguousRemoteFile {
+        file_name: String,
+        matches: Vec<String>,
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 pub(crate) fn remote_file_not_found() -> QueryResponseProcessingError {
     RemoteFileNotFoundSnafu.build()
+}
+
+pub(crate) fn ambiguous_remote_file(
+    file_name: &str,
+    matches: Vec<String>,
+) -> QueryResponseProcessingError {
+    AmbiguousRemoteFileSnafu { file_name, matches }.build()
 }
 
 #[derive(Debug, Snafu, error_trace::ErrorTrace)]
@@ -1326,6 +1470,46 @@ pub(crate) fn test_counting_coordinator(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::settings::Setting;
+    use crate::rest::snowflake::SessionTokens;
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn stage_credential_refresh_honors_the_explicit_attempt_limit() {
+        let server = MockServer::start().await;
+        Mock::given(path("/queries/v1/query-request"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut context = stub_ctx();
+        context.query_parameters.server_url = server.uri();
+        {
+            let mut conn = context.conn.lock().await;
+            conn.http_client = Some(reqwest::Client::new());
+            conn.server_url = Some(server.uri());
+            conn.client_info = Some(context.query_parameters.client_info.clone());
+            conn.connection_seed
+                .insert("retry_max_attempts".into(), Setting::Int(1));
+            *conn.tokens.write().await = Some(SessionTokens {
+                session_token: "session".into(),
+                master_token: "master".into(),
+                session_id: Some(1),
+                session_expires_at: None,
+                master_expires_at: None,
+                master_validity: None,
+            });
+        }
+        let result =
+            tokio::time::timeout(Duration::from_millis(500), fetch_fresh_stage_info(&context))
+                .await
+                .expect("the explicit one-attempt limit must stop the refresh immediately");
+        assert!(
+            result.is_err(),
+            "a failed credential refresh must surface its error"
+        );
+    }
 
     #[test]
     fn column_count_mismatch_is_reported_for_any_row() {
@@ -1573,6 +1757,116 @@ mod tests {
         assert_eq!(columns[3].name, "encryption");
         assert_eq!(columns[3].r#type, "TEXT");
         assert_eq!(columns[4].name, "message");
+    }
+
+    const DOTNET_COLUMN_NAMES: [&str; 8] = [
+        "SourceFileName",
+        "DestinationFileName",
+        "SourceFileSize",
+        "DestinationFileSize",
+        "SourceCompressionType",
+        "DestinationCompressionType",
+        "ResultStatus",
+        "ErrorDetails",
+    ];
+
+    #[test]
+    fn put_and_get_column_metadata_share_the_legacy_layout_dotnet() {
+        let presets = WrapperPresets::dotnet();
+        for columns in [
+            upload_column_metadata(&presets),
+            download_column_metadata(&presets),
+        ] {
+            let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, DOTNET_COLUMN_NAMES);
+            assert!(columns.iter().all(|c| c.r#type == "TEXT"));
+            let nullable: Vec<bool> = columns.iter().map(|c| c.nullable).collect();
+            assert_eq!(
+                nullable,
+                [false, false, false, false, true, true, false, true]
+            );
+        }
+    }
+
+    fn collect_dotnet_rows(reader: Box<dyn RecordBatchReader + Send>) -> Vec<Vec<Option<String>>> {
+        let mut rows = Vec::new();
+        for batch in reader {
+            let batch = batch.unwrap();
+            assert_eq!(batch.num_columns(), DOTNET_COLUMN_NAMES.len());
+            for row in 0..batch.num_rows() {
+                rows.push(
+                    (0..batch.num_columns())
+                        .map(|col| {
+                            let column = batch
+                                .column(col)
+                                .as_any()
+                                .downcast_ref::<StringArray>()
+                                .unwrap();
+                            (!column.is_null(row)).then(|| column.value(row).to_string())
+                        })
+                        .collect(),
+                );
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn upload_results_reader_dotnet_emits_text_cells_and_null_error_details() {
+        let results = vec![UploadResult {
+            source: "two.csv".to_string(),
+            target: "two.csv.gz".to_string(),
+            source_size: 6,
+            target_size: 26,
+            source_compression: "none".to_string(),
+            target_compression: "gzip".to_string(),
+            status: "UPLOADED".to_string(),
+            message: String::new(),
+        }];
+
+        let reader = upload_results_reader(&results, &WrapperPresets::dotnet()).unwrap();
+
+        assert_eq!(
+            collect_dotnet_rows(reader),
+            vec![vec![
+                Some("two.csv".to_string()),
+                Some("two.csv.gz".to_string()),
+                Some("6".to_string()),
+                Some("26".to_string()),
+                Some("none".to_string()),
+                Some("gzip".to_string()),
+                Some("UPLOADED".to_string()),
+                None,
+            ]]
+        );
+    }
+
+    #[test]
+    fn download_results_reader_dotnet_emits_source_and_destination_sizes_with_null_compression() {
+        let results = vec![DownloadResult {
+            file: "sub/deep/data.csv".to_string(),
+            local_file: "data.csv".to_string(),
+            cloud_size: 16,
+            size: 6,
+            status: "DOWNLOADED".to_string(),
+            message: String::new(),
+        }];
+
+        let reader = download_results_reader(&results, &WrapperPresets::dotnet()).unwrap();
+
+        assert_eq!(
+            collect_dotnet_rows(reader),
+            vec![vec![
+                Some("sub/deep/data.csv".to_string()),
+                Some("data.csv".to_string()),
+                Some("16".to_string()),
+                Some("6".to_string()),
+                None,
+                None,
+                Some("DOWNLOADED".to_string()),
+                None,
+            ]]
+        );
     }
 
     #[test]

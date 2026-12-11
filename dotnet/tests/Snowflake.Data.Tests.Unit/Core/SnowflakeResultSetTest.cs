@@ -113,7 +113,7 @@ public sealed class SnowflakeResultSetTest
         AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetFieldValue<string>(1));
         AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetFieldValue<long>(2));
         AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetFieldValue<bool>(2));
-        AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetBytes(2, 0, null, 0, 0));
+        AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetBytes(0, 0, null, 0, 0));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -332,14 +332,17 @@ public sealed class SnowflakeResultSetTest
     public void EachColumnGetsItsConverterFromTheFactoryOnce()
     {
         var factory = Substitute.For<IColumnConverterFactory>();
-        factory.Create(Arg.Any<ColumnMetadata>()).Returns(call => new NotImplementedColumnConverter(call.Arg<ColumnMetadata>().Type));
+        factory.Create(Arg.Any<ColumnMetadata>(), Arg.Any<ConversionOptions>()).Returns(call =>
+            new NotImplementedColumnConverter(call.Arg<ColumnMetadata>().Type, call.Arg<ConversionOptions>()));
 
-        using var resultSet = new SnowflakeResultSet(ResultSetInterpreter.Instance, new FakeRecordBatchSource(), factory, IdAndName, -1, NullLogger<SnowflakeResultSet>.Instance);
+        using var resultSet = new SnowflakeResultSet(
+            ResultSetInterpreter.Instance, new FakeRecordBatchSource(), factory, ConversionOptions.Default, IdAndName, -1,
+            NullLogger<SnowflakeResultSet>.Instance);
 
         Received.InOrder(() =>
         {
-            factory.Create(IdAndName.Columns[0]);
-            factory.Create(IdAndName.Columns[1]);
+            factory.Create(IdAndName.Columns[0], ConversionOptions.Default);
+            factory.Create(IdAndName.Columns[1], ConversionOptions.Default);
         });
         Assert.Equal(2, factory.ReceivedCalls().Count());
     }
@@ -428,7 +431,8 @@ public sealed class SnowflakeResultSetTest
     {
         var logger = Substitute.For<ILogger<SnowflakeResultSet>>();
         var source = new FakeRecordBatchSource { FailNextWith = new SnowflakeCancellationException(SFError.QUERY_CANCELLED, null, null) };
-        using var resultSet = new SnowflakeResultSet(ResultSetInterpreter.Instance, source, ColumnConverterFactory.Instance, IdAndName, -1, logger);
+        using var resultSet = new SnowflakeResultSet(
+            ResultSetInterpreter.Instance, source, ColumnConverterFactory.Instance, ConversionOptions.Default, IdAndName, -1, logger);
         Assert.Throws<SnowflakeCancellationException>(() => resultSet.Read());
         Assert.DoesNotContain(LoggedEntries(logger), entry => entry.Level >= LogLevel.Error);
         Assert.Contains(LoggedEntries(logger), entry => entry.Level == LogLevel.Debug && entry.Message.Contains("was cancelled"));
@@ -439,6 +443,36 @@ public sealed class SnowflakeResultSetTest
 
         var error = Assert.Single(LoggedEntries(logger), entry => entry.Level == LogLevel.Error);
         Assert.Same(failure, error.Exception);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(true, nameof(ConversionMode.OldJson))]
+    [InlineData(false, nameof(ConversionMode.OldArrow))]
+    public void OldConversionsAreLoggedAtDebugWithTheQueryIdAndTheVariable(bool json, string mode)
+    {
+        var logger = Substitute.For<ILogger<SnowflakeResultSet>>();
+
+        using var resultSet = new SnowflakeResultSet(
+            ResultSetInterpreter.Instance, new FakeRecordBatchSource(), ColumnConverterFactory.Instance,
+            new ConversionOptions(true, json ? ResultShape.Json : ResultShape.Arrow), IdAndName, -1, logger);
+
+        var entry = Assert.Single(LoggedEntries(logger));
+        Assert.Equal(LogLevel.Debug, entry.Level);
+        Assert.Contains(QueryId, entry.Message);
+        Assert.Contains(mode, entry.Message);
+        Assert.Contains(OldConversionEnvironment.VariableName, entry.Message);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void DefaultConversionsLogNothingWhenTheResultIsBuilt()
+    {
+        var logger = Substitute.For<ILogger<SnowflakeResultSet>>();
+
+        using var resultSet = new SnowflakeResultSet(
+            ResultSetInterpreter.Instance, new FakeRecordBatchSource(), ColumnConverterFactory.Instance,
+            ConversionOptions.Default, IdAndName, -1, logger);
+
+        Assert.Empty(LoggedEntries(logger));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -508,8 +542,8 @@ public sealed class SnowflakeResultSetTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void AColumnOfAnUnsupportedTypeDoesNotBlockTheOthers()
     {
-        var descriptor = UnitBatches.Descriptor(UnitBatches.FixedColumn("ID"), UnitBatches.Column("D", "date"));
-        var batch = UnitBatches.Batch(UnitBatches.Int64(5), new Date32Array.Builder().AppendNull().Build());
+        var descriptor = UnitBatches.Descriptor(UnitBatches.FixedColumn("ID"), UnitBatches.Column("G", "geography"));
+        var batch = UnitBatches.Batch(UnitBatches.Int64(5), UnitBatches.Strings((string?)null));
         using var resultSet = ResultSet(new FakeRecordBatchSource(batch), descriptor);
         resultSet.Read();
 
@@ -603,7 +637,7 @@ public sealed class SnowflakeResultSetTest
     }
 
     private static SnowflakeResultSet ResultSet(IRecordBatchSource source, ResultSetDescriptor descriptor, int recordsAffected = -1) =>
-        new(ResultSetInterpreter.Instance, source, ColumnConverterFactory.Instance, descriptor, recordsAffected, NullLogger<SnowflakeResultSet>.Instance);
+        new(ResultSetInterpreter.Instance, source, ColumnConverterFactory.Instance, ConversionOptions.Default, descriptor, recordsAffected, NullLogger<SnowflakeResultSet>.Instance);
 
     private static RecordBatch IdNameBatch(params (long Id, string? Name)[] rows) =>
         UnitBatches.Batch(

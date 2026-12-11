@@ -1,22 +1,26 @@
 package net.snowflake.client.internal.unicore;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import lombok.RequiredArgsConstructor;
 
 /**
- * A {@link Future} over an async-first core RPC submitted through {@link
- * CoreTransport#submitMessage}.
+ * A {@link Future} representing an in-flight async RPC submitted through {@link
+ * CoreTransport#handleMessageAsync}.
  *
- * <p><b>Lazy-await:</b> the RPC runs in the background from the moment it is submitted; {@link
- * #get()} runs the blocking {@link CoreTransport#awaitMessage} on the calling thread and decodes
- * the response. Cancelling from another thread ({@link #cancel(boolean)}) flips the core
- * cancellation token, which completes the background operation and unblocks a parked {@code get()}.
+ * <p>Awaiting parks in Java on the underlying CompletableFuture - not blocking inside native code.
+ * Virtual threads are un-mounted and don't pin OS thread.
  *
- * <p>{@link #get(long, TimeUnit)} and pre-{@code get()} completion state are intentionally not
- * supported yet — they require an executor-backed variant, which will be added when a timeout or
- * cancel trigger (e.g. JDBC login timeout) is wired.
+ * <p>Decoding the response runs on the awaiting thread, not on the native thread completing future.
+ * {@link #get()} decodes the raw response on each invocation without caching and is expected to be
+ * called once.
+ *
+ * <p>Cancel forwards cancellation to the core, not cancelling the underlying CompletableFuture.
+ * Awaiting consumers receive the core's structured cancellation error instead of a bare {@link
+ * java.util.concurrent.CancellationException}.
  *
  * @param <T> decoded response type
  */
@@ -31,41 +35,46 @@ public final class CoreFuture<T> implements Future<T> {
 
   private final CoreTransport transport;
   private final long handle;
+  private final CompletableFuture<CoreTransport.TransportResponse> rawFuture;
   private final Decoder<T> decoder;
 
   private volatile boolean cancelled = false;
-  private volatile boolean done = false;
-  private T result;
-  private Throwable failure;
 
-  @Override
-  public synchronized T get() throws InterruptedException, ExecutionException {
-    if (!done) {
-      try {
-        result = decoder.decode(transport.awaitMessage(handle));
-      } catch (Throwable t) {
-        failure = t;
-      }
-      done = true;
-    }
-    if (failure != null) {
-      throw new ExecutionException(failure);
-    }
-    return result;
+  public static CoreFuture<CoreTransport.TransportResponse> raw(
+      CoreTransport transport,
+      long handle,
+      CompletableFuture<CoreTransport.TransportResponse> rawFuture) {
+    return new CoreFuture<>(transport, handle, rawFuture, response -> response);
+  }
+
+  public <U> CoreFuture<U> withDecoder(Decoder<U> nextDecoder) {
+    return new CoreFuture<>(transport, handle, rawFuture, nextDecoder);
   }
 
   @Override
-  public T get(long timeout, TimeUnit unit) {
-    throw new UnsupportedOperationException(
-        "Timed get() is not supported yet; needs an executor-backed CoreFuture or a"
-            + " timeout-aware awaitMessage");
+  public T get() throws InterruptedException, ExecutionException {
+    return decode(rawFuture.get());
+  }
+
+  @Override
+  public T get(long timeout, TimeUnit unit)
+      throws InterruptedException, ExecutionException, TimeoutException {
+    return decode(rawFuture.get(timeout, unit));
+  }
+
+  private T decode(CoreTransport.TransportResponse response) throws ExecutionException {
+    try {
+      return decoder.decode(response);
+    } catch (RuntimeException e) {
+      throw new ExecutionException(e);
+    }
   }
 
   @Override
   public boolean cancel(boolean mayInterruptIfRunning) {
-    // Must NOT synchronize on this: a parked get() holds the monitor while blocked in
-    // awaitMessage, so locking here would deadlock. Just flip the core token; the background
-    // operation then resolves to a Cancelled result and the parked get() returns.
+    if (rawFuture.isDone()) {
+      return false;
+    }
     cancelled = true;
     transport.cancel(handle);
     return true;
@@ -78,6 +87,6 @@ public final class CoreFuture<T> implements Future<T> {
 
   @Override
   public boolean isDone() {
-    return done || cancelled;
+    return rawFuture.isDone() || cancelled;
   }
 }

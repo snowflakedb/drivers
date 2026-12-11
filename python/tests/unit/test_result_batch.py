@@ -10,6 +10,7 @@ import pytest
 from snowflake.connector._internal.arrow_context import PARAMETER_TIMEZONE
 from snowflake.connector._internal.connection.freezable_proxy import SessionParametersProxy
 from snowflake.connector._internal.protobuf_gen.database_driver_v1_pb2 import ResultChunk
+from snowflake.connector.constants import TIMESTAMP_LTZ
 from snowflake.connector.errors import Error, InterfaceError
 from snowflake.connector.result_batch import (
     IterTableStructure,
@@ -271,6 +272,18 @@ class TestCreateIterValidation:
             mock_to_arrow.assert_called_once()
             assert list(result)  # should have one element
 
+    def test_empty_arrow_table_unit_yields_nothing(self):
+        batch = _make_batch(connection=MagicMock())
+        empty = MagicMock(num_rows=0)
+        with patch.object(batch, "to_arrow", return_value=empty):
+            assert list(batch.create_iter(iter_unit="table", structure="arrow")) == []
+
+    def test_empty_pandas_table_unit_yields_nothing(self):
+        batch = _make_batch(connection=MagicMock())
+        empty = MagicMock(empty=True)
+        with patch.object(batch, "to_pandas", return_value=empty):
+            assert list(batch.create_iter(iter_unit="table", structure="pandas")) == []
+
 
 # ------------------------------------------------------------------
 # create_iter dispatch
@@ -315,7 +328,7 @@ class TestCreateIterDispatch:
 
     def test_table_unit_pandas_calls_to_pandas(self):
         batch = _make_batch(connection=MagicMock())
-        sentinel = MagicMock()
+        sentinel = MagicMock(empty=False)
         with patch.object(batch, "to_pandas", return_value=sentinel):
             result = list(batch.create_iter(iter_unit=IterUnit.TABLE_UNIT, structure=IterTableStructure.PANDAS))
         assert result == [sentinel]
@@ -392,6 +405,24 @@ class TestToArrowConnection:
             force_microsecond_precision=True,
             use_core_arrow=False,
         )
+
+
+class TestToArrowEmptyResult:
+    def test_to_arrow_returns_typed_empty_table(self):
+        pa = pytest.importorskip("pyarrow")
+
+        batch = _make_batch(description=[SimpleNamespace(name="TS", type_code=TIMESTAMP_LTZ)])
+        iterator = MagicMock()
+        iterator.__iter__ = MagicMock(return_value=iter([]))
+        iterator.get_converted_schema.return_value = pa.schema([pa.field("TS", pa.timestamp("ns", tz="UTC"))])
+        with (
+            patch.object(batch, "_fetch_arrow_stream_ptr", return_value=0),
+            patch("snowflake.connector.result_batch.create_table_iterator", return_value=iterator),
+        ):
+            table = batch.to_arrow()
+
+        assert table.num_rows == 0
+        assert table.schema == pa.schema([pa.field("TS", pa.timestamp("ns"))])
 
 
 class TestToPandasConnection:

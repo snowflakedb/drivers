@@ -240,6 +240,7 @@ def _attempt_oauth_connect(int_test_connection_factory, **kwargs):
     *which* error path was reached (missing-param vs invalid-value vs
     network), which is enough to verify the wrapper-level plumbing.
     """
+    kwargs.setdefault("login_timeout", 1)
     with pytest.raises(Exception) as exc_info:
         int_test_connection_factory(**kwargs)
     return exc_info.value

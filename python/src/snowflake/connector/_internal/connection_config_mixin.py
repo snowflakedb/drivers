@@ -256,6 +256,7 @@ class ConnectionConfigMixin:
         "private_key_passphrase": "private_key_password",
         "oauth_socket_uri": "oauth_redirect_uri",
         "external_browser_timeout": "authentication_timeout",
+        "socket_timeout": "connect_timeout",
         # Old LinuxLocalFileCache internal toggle that leaked out as a
         # connection kwarg; renames to the ``unsafe_`` form so the fan-out
         # block below can handle both names uniformly.
@@ -390,6 +391,17 @@ class ConnectionConfigMixin:
         These identify the driver family on the wire and are wrapper-owned;
         end users must use ``application`` to label their app instead.
         """
+        legacy_names = (
+            cls._LEGACY_REWRITES.keys()
+            | cls._DEPRECATED_REWRITES.keys()
+            | {"unsafe_skip_file_permissions_check", "network_timeout"}
+        )
+        kwargs = {(lower if (lower := key.lower()) in legacy_names else key): value for key, value in kwargs.items()}
+
+        def set_rewrite_default(name: str, value: Any) -> None:
+            if not any(key.lower() == name for key in kwargs):
+                kwargs[name] = value
+
         # Apply legacy rewrites first (silent — canonical replacements). A value
         # may be a bare canonical name (rename) or a ``(name, converter)`` tuple
         # that also maps the value to the core param's unit.
@@ -402,8 +414,7 @@ class ConnectionConfigMixin:
                         value = converter(value)
                 else:
                     new_name = spec
-                if new_name not in kwargs:
-                    kwargs[new_name] = value
+                set_rewrite_default(new_name, value)
 
         # Apply deprecated rewrites with a ``DeprecationWarning`` so callers
         # migrating from snowflake-connector-python see a pointer to the new
@@ -421,8 +432,7 @@ class ConnectionConfigMixin:
                     DeprecationWarning,
                     stacklevel=4,
                 )
-                if new_name not in kwargs:
-                    kwargs[new_name] = value
+                set_rewrite_default(new_name, value)
 
         # The old snowflake-connector-python exposed a single
         # ``unsafe_skip_file_permissions_check`` that governed BOTH the
@@ -435,36 +445,23 @@ class ConnectionConfigMixin:
                 "unsafe_skip_config_file_permissions_check",
                 "crl_unsafe_skip_file_permissions_check",
             ):
-                if target not in kwargs:
-                    kwargs[target] = legacy_skip
+                set_rewrite_default(target, legacy_skip)
 
-        # The old snowflake-connector-python exposes network_timeout (wall-clock,
-        # all non-login/query operations) and socket_timeout (per-attempt socket
-        # timeout) as single knobs. The universal core driver splits each concept
-        # further, so fan the legacy value out onto both underlying params
-        # unless the caller set a specific one explicitly. Using the legacy
-        # names emits a DeprecationWarning pointing callers at the split params.
         if "network_timeout" in kwargs:
             legacy_network_timeout = kwargs.pop("network_timeout")
+            if isinstance(legacy_network_timeout, str):
+                try:
+                    legacy_network_timeout = int(legacy_network_timeout)
+                except ValueError:
+                    # Keep invalid values for the usual option validation.
+                    pass
             warnings.warn(
                 "'network_timeout' is deprecated; use 'query_timeout' and 'request_timeout' instead.",
                 DeprecationWarning,
                 stacklevel=4,
             )
             for target in ("query_timeout", "request_timeout"):
-                if target not in kwargs:
-                    kwargs[target] = legacy_network_timeout
-
-        if "socket_timeout" in kwargs:
-            legacy_socket_timeout = kwargs.pop("socket_timeout")
-            warnings.warn(
-                "'socket_timeout' is deprecated; use 'connect_timeout' and 'retry_timeout' instead.",
-                DeprecationWarning,
-                stacklevel=4,
-            )
-            for target in ("connect_timeout", "retry_timeout"):
-                if target not in kwargs:
-                    kwargs[target] = legacy_socket_timeout
+                set_rewrite_default(target, legacy_network_timeout)
 
         for key in list(kwargs):
             lower_key = key.lower()

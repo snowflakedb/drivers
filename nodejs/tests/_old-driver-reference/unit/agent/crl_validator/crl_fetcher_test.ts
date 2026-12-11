@@ -55,6 +55,7 @@ describe('getCrl', () => {
     assert.strictEqual(clearExpiredCrlFromDiskCacheSpy.callCount, 1);
   });
 
+  // since-snapshot: changed in f5da5e40
   it('returns CRL from fetched URL', async () => {
     axiosGetStub.resolves({ data: testCrlRaw });
     const fetchedCrl = await getCrl(crlUrl, {
@@ -68,9 +69,11 @@ describe('getCrl', () => {
         maxContentLength: 20971520,
       }),
     );
-    assert.deepEqual(fetchedCrl, testCrl);
+    assert.deepEqual(fetchedCrl.crl, testCrl);
+    assert.deepEqual(fetchedCrl.raw, testCrlRaw);
   });
 
+  // since-snapshot: changed in f5da5e40
   it('fetches only once if multiple requests are made at the same time', async () => {
     axiosGetStub.resolves({ data: testCrlRaw });
     const [crl1, crl2] = await Promise.all([
@@ -85,10 +88,11 @@ describe('getCrl', () => {
     ]);
     assert.strictEqual(axiosGetStub.callCount, 1);
     assert.strictEqual(PENDING_FETCH_REQUESTS.size, 0);
-    assert.deepEqual(crl1, testCrl);
-    assert.deepEqual(crl2, testCrl);
+    assert.deepEqual(crl1.crl, testCrl);
+    assert.deepEqual(crl2.crl, testCrl);
   });
 
+  // since-snapshot: changed in f5da5e40
   it('writes fetched data to cache', async () => {
     axiosGetStub.resolves({ data: testCrlRaw });
     await getCrl(crlUrl, {
@@ -96,20 +100,23 @@ describe('getCrl', () => {
       onDiskCache: true,
     });
     assert.strictEqual(axiosGetStub.callCount, 1);
-    assert.deepEqual(crlCacheModule.getCrlFromMemory(crlUrl), testCrl);
-    assert.deepEqual(await crlCacheModule.getCrlFromDisk(crlUrl), testCrl);
+    assert.deepEqual(crlCacheModule.getCrlFromMemory(crlUrl)?.crl, testCrl);
+    assert.deepEqual((await crlCacheModule.getCrlFromDisk(crlUrl))?.crl, testCrl);
   });
 
+  // since-snapshot: changed in f5da5e40
   it('returns from memory cache if entry exists', async () => {
-    crlCacheModule.setCrlInMemory(crlUrl, testCrl);
+    crlCacheModule.setCrlInMemory(crlUrl, testCrl, testCrlRaw);
     const fetchedCrl = await getCrl(crlUrl, {
       inMemoryCache: true,
       onDiskCache: false,
     });
     assert.strictEqual(axiosGetStub.callCount, 0);
-    assert.deepEqual(fetchedCrl, testCrl);
+    assert.deepEqual(fetchedCrl.crl, testCrl);
+    assert.deepEqual(fetchedCrl.raw, testCrlRaw);
   });
 
+  // since-snapshot: changed in f5da5e40
   it('returns from disk cache and adds to memory cache if entry exists', async () => {
     await crlCacheModule.writeCrlToDisk(crlUrl, testCrlRaw);
     const fetchedCrl = await getCrl(crlUrl, {
@@ -117,7 +124,7 @@ describe('getCrl', () => {
       onDiskCache: true,
     });
     assert.strictEqual(axiosGetStub.callCount, 0);
-    assert.deepEqual(fetchedCrl, testCrl);
-    assert.deepEqual(crlCacheModule.getCrlFromMemory(crlUrl), testCrl);
+    assert.deepEqual(fetchedCrl.crl, testCrl);
+    assert.deepEqual(crlCacheModule.getCrlFromMemory(crlUrl)?.crl, testCrl);
   });
 });

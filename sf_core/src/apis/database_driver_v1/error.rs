@@ -7,6 +7,7 @@ pub use crate::apis::database_driver_v1::statement::StatementError;
 use crate::chunks::ChunkError;
 pub use crate::config::ConfigError;
 use crate::config::ConfigErrorContext;
+use crate::config::param_registry::param_names;
 pub use crate::rest::snowflake::RestError;
 use crate::rest::snowflake::master_token_terminal_detail;
 pub use crate::rest::snowflake::workload_identity::AttestationError;
@@ -28,7 +29,7 @@ pub enum CancellationAbortResult {
     /// abort.
     NotRunning,
     /// The abort was issued but its result is unknown: it failed, or it had not
-    /// finished when the cancelled caller was released (see `CLEANUP_WAIT`).
+    /// finished when the cancelled caller was released (see `cleanup_wait`).
     NotConfirmed,
 }
 
@@ -61,6 +62,13 @@ pub enum ApiError {
     #[snafu(display("Invalid argument: {argument}"))]
     InvalidArgument {
         argument: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
+    #[non_exhaustive]
+    #[snafu(display("{feature} is not supported"))]
+    NotImplemented {
+        feature: String,
         #[snafu(implicit)]
         location: Location,
     },
@@ -256,9 +264,15 @@ pub enum ApiError {
         location: Location,
     },
     #[non_exhaustive]
-    #[snafu(display("Query timed out after {budget:?}"))]
+    #[snafu(display(
+        "Query timed out after {budget:?}{details}",
+        details = statement_timeout
+            .map(|timeout| format!(" ({timeout:?} statement timeout plus client grace)"))
+            .unwrap_or_default()
+    ))]
     QueryTimeout {
         budget: Duration,
+        statement_timeout: Option<Duration>,
         request_id: String,
         #[snafu(implicit)]
         location: Location,
@@ -339,6 +353,7 @@ impl ApiError {
                 sql_state: Some(SQLSTATE_TIMEOUT_EXPIRED.to_string()),
                 query_id: None,
                 request_id: Some(request_id.clone()),
+                http_status: None,
             },
             ApiError::MasterTokenTerminal {
                 master_token_gs_code,
@@ -348,12 +363,14 @@ impl ApiError {
                 sql_state: Some(SQLSTATE_CONNECTION_WAS_NOT_ESTABLISHED.to_string()),
                 query_id: None,
                 request_id: None,
+                http_status: None,
             },
             // no wildcard - explicit empty arms
             ApiError::FileTransfersDisabled { .. }
             | ApiError::RuntimeCreation { .. }
             | ApiError::Configuration { .. }
             | ApiError::InvalidArgument { .. }
+            | ApiError::NotImplemented { .. }
             | ApiError::ConnectionLock { .. }
             | ApiError::ConnectionNotInitialized { .. }
             | ApiError::ConnectionClosed { .. }
@@ -394,10 +411,17 @@ impl ApiError {
                 parameter_value: Some(provider.clone()),
                 ..ConfigErrorContext::default()
             },
+            ApiError::Login { source, .. } if source.is_browser_flow_timeout() => {
+                ConfigErrorContext {
+                    parameter: Some(param_names::AUTHENTICATION_TIMEOUT.as_str().to_string()),
+                    ..ConfigErrorContext::default()
+                }
+            }
             // no wildcard - explicit empty arms
             ApiError::FileTransfersDisabled { .. }
             | ApiError::RuntimeCreation { .. }
             | ApiError::InvalidArgument { .. }
+            | ApiError::NotImplemented { .. }
             | ApiError::Login { .. }
             | ApiError::ConnectionLock { .. }
             | ApiError::ConnectionNotInitialized { .. }

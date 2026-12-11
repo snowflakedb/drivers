@@ -649,15 +649,15 @@ fn env_disable_applies_when_the_connection_setting_is_unset() {
 }
 
 #[test]
-fn disable_env_accepts_only_padded_literal_true() {
-    for value in ["TRUE", "True", "  true  "] {
+fn disable_env_accepts_true_and_one() {
+    for value in ["true", "TRUE", "True", "  true  ", "1", " 1 "] {
         assert!(choice(None, None, Some(value), None).disabled, "{value}");
     }
 }
 
 #[test]
-fn disable_env_rejects_values_other_than_true() {
-    for value in ["1", "yes", "on", "", "false", "garbage"] {
+fn disable_env_rejects_values_other_than_true_and_one() {
+    for value in ["yes", "on", "", "false", "0", "garbage"] {
         assert!(!choice(None, None, Some(value), None).disabled, "{value}");
     }
 }
@@ -911,15 +911,12 @@ async fn start_with_runs_detection_once_per_detector() {
 }
 
 #[tokio::test]
-async fn disable_env_value_one_does_not_disable() {
+async fn disable_env_value_one_disables() {
     temp_env::async_with_vars(
         platform_detection_env_vars(&[(env_vars::SNOWFLAKE_DISABLE_PLATFORM_DETECTION, "1")]),
         async {
             let platforms = detect_platforms(&test_detection_config()).await;
-            assert!(
-                platforms.is_empty(),
-                "only the literal true disables detection, got {platforms:?}"
-            );
+            assert_eq!(platforms, vec!["disabled".to_string()]);
         },
     )
     .await;

@@ -1,5 +1,7 @@
 mod abort_query;
+mod accepted_query_retries;
 mod concurrent_execution;
+mod get_objects;
 mod json_result_set;
 mod json_result_set_large;
 mod json_result_set_nulls;

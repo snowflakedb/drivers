@@ -70,9 +70,6 @@ public sealed class SFDbCommandTest : LiveE2ETestBase
     [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
     public async Task ShouldPropagateExternalCancellationDuringBindStageUploadAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var tableName = $"SFDBCOMMANDTEST_{Guid.NewGuid():N}";
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -327,11 +324,11 @@ public sealed class SFDbCommandTest : LiveE2ETestBase
         var expectedType = TestDriver.Current == TestDriver.Kind.Old
             ? typeof(OldSnowflakeDbException)
             : typeof(NewSnowflakeDbException);
-        Assert.IsType(expectedType, exception);
+        Assert.IsAssignableFrom(expectedType, exception);
         return (DbException)exception;
     }
 
-    private static string QueryIdOf(DbException exception) => exception switch
+    private static string? QueryIdOf(DbException exception) => exception switch
     {
         OldSnowflakeDbException old => old.QueryId,
         NewSnowflakeDbException current => current.QueryId,

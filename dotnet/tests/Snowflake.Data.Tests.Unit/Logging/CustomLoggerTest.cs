@@ -25,8 +25,8 @@ public sealed unsafe class CustomLoggerTest : IDisposable
     [InlineData(1u, LogLevel.Warning)]
     [InlineData(2u, LogLevel.Information)]
     [InlineData(3u, LogLevel.Debug)]
-    [InlineData(4u, LogLevel.Trace)]
-    [InlineData(5u, LogLevel.Trace)]
+    [InlineData(4u, LogLevel.Debug)]
+    [InlineData(5u, LogLevel.Debug)]
     public void MapsWireLevelOntoILoggerLevel(uint wireLevel, LogLevel expected)
     {
         var logger = new RecordingLogger { MinLevel = LogLevel.Trace };

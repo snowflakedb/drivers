@@ -188,7 +188,7 @@ class TestTimestampNtzTable:
 class TestTimestampNtzBinding:
     """Tests for TIMESTAMP_NTZ type using parameter binding.
 
-    The driver binds datetimes as TIMESTAMP_NTZ (see PYTHON_TO_SNOWFLAKE_TYPE).
+    The driver binds datetimes as TIMESTAMP_NTZ (see _PYTHON_TO_SNOWFLAKE_TYPE).
     Naive datetimes are stored as-is. Tz-aware datetimes are converted to UTC
     and then tzinfo is stripped — only the UTC wall-clock value is stored.
     Exact returned values are deterministic regardless of session timezone.

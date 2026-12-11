@@ -6,7 +6,6 @@ import {
   executeAsync,
   getStatementColumn,
   isRunningNewDriverWithBD,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
 } from '../../utils/index.js';
 import { createLiveNullPreservingConnection } from '../utils.js';
 
@@ -310,7 +309,7 @@ describe('BINARY data type', () => {
       });
     });
 
-    describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+    describe('multiple chunks', () => {
       const rowCount = 30_000;
 
       it('should download binary data in multiple chunks using GENERATOR', async () => {

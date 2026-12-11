@@ -7,7 +7,9 @@ impact: low
 rationale: |
   `SnowflakeDbParameter` infers `DbType.Time` for a `TimeSpan` value, so a parameter set
   only through `Value` binds as TIME. The new driver accepts the value its own inference
-  picks, so such a parameter can be bound.
+  picks, so such a parameter can be bound. The same applies to each element of an array
+  binding, so `new[] { TimeSpan.FromHours(1) }` binds in the new driver and fails in the old
+  one.
 old_driver_behavior: |
   A TIME parameter accepts only a `DateTime`. A `TimeSpan` value, including one whose
   `DbType` the driver inferred as `Time`, fails with `INVALID_DATA_CONVERSION` (270003).

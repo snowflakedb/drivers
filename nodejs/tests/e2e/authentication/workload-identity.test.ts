@@ -1,15 +1,6 @@
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { Connection, ConnectionOptions } from '../../types/sdk-types.js';
+import { stubEnv } from '../utils/env.js';
 import { createLiveConnection } from '../utils/fixtures.js';
 import getTestParameter from '../utils/getTestParameter.js';
 import {
@@ -316,10 +307,6 @@ describe('tests/definitions/shared/authentication/workload_identity.feature', ()
     describe.skipIf(!IS_AWS_PROVIDER)('AWS workload identity modes', () => {
       const AWS_OUTBOUND_TOKEN_ENV = 'SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN';
 
-      afterEach(() => {
-        vi.unstubAllEnvs();
-      });
-
       it('should authenticate AWS WIF using pre-signed GetCallerIdentity by default', async () => {
         const expectedUser = getTestParameter('SNOWFLAKE_TEST_WIF_USER', true);
         // Given Authentication is set to WORKLOAD_IDENTITY and WORKLOAD_IDENTITY_PROVIDER is AWS
@@ -329,7 +316,7 @@ describe('tests/definitions/shared/authentication/workload_identity.feature', ()
         };
 
         // And SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN is not set
-        vi.stubEnv(AWS_OUTBOUND_TOKEN_ENV, undefined);
+        stubEnv(AWS_OUTBOUND_TOKEN_ENV, undefined);
 
         // When Trying to Connect
         const connection = await createLiveWifConnection(connectionOptionsOverrides);
@@ -355,7 +342,7 @@ describe('tests/definitions/shared/authentication/workload_identity.feature', ()
           };
 
           // And SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN is set to true
-          vi.stubEnv(AWS_OUTBOUND_TOKEN_ENV, 'true');
+          stubEnv(AWS_OUTBOUND_TOKEN_ENV, 'true');
 
           // When Trying to Connect
           const connection = await createLiveWifConnection(connectionOptionsOverrides);
@@ -374,7 +361,7 @@ describe('tests/definitions/shared/authentication/workload_identity.feature', ()
           };
 
           // And SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN is not set
-          vi.stubEnv(AWS_OUTBOUND_TOKEN_ENV, undefined);
+          stubEnv(AWS_OUTBOUND_TOKEN_ENV, undefined);
 
           // And workload_identity_aws_use_outbound_token is set to true
           const outboundConnectionOptions: Partial<ConnectionOptions> = {
@@ -528,21 +515,17 @@ describe('Workload identity wrapper rules', () => {
   });
 });
 
-// stubEnv(undefined) removes the key from process.env, which sf_core reads.
-// onTestFinished runs after each attempt, including retries, and after the
-// connection cleanup registered later in the test.
 function stubAwsRegionFallbackEnv(): void {
-  vi.stubEnv('AWS_REGION', undefined);
-  vi.stubEnv('AWS_DEFAULT_REGION', undefined);
-  vi.stubEnv('AWS_SESSION_TOKEN', undefined);
-  vi.stubEnv('AWS_PROFILE', undefined);
-  vi.stubEnv('AWS_ACCESS_KEY_ID', 'AKIATESTEXAMPLE');
-  vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'test-secret');
-  vi.stubEnv('AWS_EC2_METADATA_SERVICE_ENDPOINT', 'http://127.0.0.1:1');
-  vi.stubEnv('AWS_EC2_METADATA_DISABLED', 'true');
-  vi.stubEnv('SNOWFLAKE_WIF_ALLOWED_HOST_SUFFIXES', 'localhost');
-  onTestFinished(() => {
-    vi.unstubAllEnvs();
+  stubEnv({
+    AWS_REGION: undefined,
+    AWS_DEFAULT_REGION: undefined,
+    AWS_SESSION_TOKEN: undefined,
+    AWS_PROFILE: undefined,
+    AWS_ACCESS_KEY_ID: 'AKIATESTEXAMPLE',
+    AWS_SECRET_ACCESS_KEY: 'test-secret',
+    AWS_EC2_METADATA_SERVICE_ENDPOINT: 'http://127.0.0.1:1',
+    AWS_EC2_METADATA_DISABLED: 'true',
+    SNOWFLAKE_WIF_ALLOWED_HOST_SUFFIXES: 'localhost',
   });
 }
 

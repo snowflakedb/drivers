@@ -1,102 +1,153 @@
 import type { Readable } from 'node:stream';
-import type {
-  SessionState,
-  StatementCallback,
-  StatementStatus,
-  StreamOptions,
-} from '../query-result/types.js';
+import type * as CoreBinary from '../core/binary-types.generated.js';
+import type { StatementCallback } from '../query-result/types.js';
 import type { Column } from './Column.js';
+import type { ConnectionOptions } from './ConnectionOptions.js';
+
+export type StatementStatus = CoreBinary.StatementStatus;
+
+export type SessionState = CoreBinary.SessionState;
+
+export interface StreamOptions {
+  // TODO: BD#155
+  start?: number;
+  end?: number;
+
+  /**
+   * Data types returned as strings instead of their native JavaScript type, for
+   * this stream. Replaces the `fetchAsString` of the statement and the connection,
+   * so `[]` turns it off.
+   *
+   * @default the statement `fetchAsString`, or the connection one (`[]`)
+   * @see https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-consume
+   */
+  fetchAsString?: ConnectionOptions['fetchAsString'];
+}
 
 export interface RowStatement {
   /**
-   * SQL text for the current result, with bind placeholders left as written.
-   * `undefined` when the statement came from `fetchResult()` or `getResultsFromQueryId()`
-   * (no SQL was supplied).
+   * SQL text of this statement, with bind placeholders left as written.
    *
-   * - Single statement: the string passed to `execute()`, including a trailing `;`.
-   * - Multi-statement: the current `;`-separated segment. Advances with {@link RowStatement.NextResult}.
+   * - Single statement: the `sqlText` passed to `execute()`, unchanged.
+   * - Multi-statement: the current `;`-separated segment. Advances with
+   *   {@link RowStatement.NextResult}.
+   *
+   * `undefined` when the statement came from `fetchResult()` or
+   * `getResultsFromQueryId()`.
    */
   getSqlText(): string | undefined;
 
   /**
-   * Returns the current status of this statement.
+   * Status of this statement:
+   * - `fetching` while the query runs;
+   * - `complete` after the query succeeds or fails.
    */
   getStatus(): StatementStatus;
 
   /**
-   * Number of rows in the current result.
-   * `undefined` while the query is running, after it fails, and for `asyncExec` queries.
-   */
-  getNumRows(): number | undefined;
-
-  /**
-   * Number of rows that an `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `COPY INTO <table>`
-   * statement changed or loaded. `-1` for other statements.
-   * `undefined` while the query is running, after it fails, and for `asyncExec` queries.
-   */
-  getNumUpdatedRows(): number | undefined;
-
-  /**
-   * Query ID that Snowflake gave to this statement.
-   * `undefined` until the `complete` callback is called. After a failure, it is set when
-   * Snowflake returned a query ID, and `undefined` when the request did not reach Snowflake.
-   */
-  getQueryId(): string | undefined;
-
-  /**
-   * Request ID sent to Snowflake with this query: the `requestId` option of `execute()`, or a
-   * random UUID. It is set as soon as `execute()` returns.
-   * `undefined` for statements created by `fetchResult()` or `getResultsFromQueryId()`,
-   * because they read the result of an earlier query and send no request ID.
-   */
-  getRequestId(): string | undefined;
-
-  /**
-   * Current database, schema, warehouse and role of the session right after this query.
-   * `undefined` while the query is running, after it fails, and for `asyncExec` queries.
-   */
-  getSessionState(): SessionState | undefined;
-
-  /**
    * Columns of the current result.
-   * `undefined` while the query is running, after it fails, and for `asyncExec` queries.
+   *
+   * `undefined` while the query runs, after it fails, and for `asyncExec` queries.
    */
   getColumns(): Column[] | undefined;
 
   /**
-   * Column of the current result with the given name, or at the given 0-based index.
+   * Column of the current result with the given name or 0-based index.
    * When several columns have the same name, it returns the first one.
-   * `undefined` when no column matches, while the query is running, after it fails, and for
-   * `asyncExec` queries.
+   *
+   * `undefined` when no column matches, while the query runs, after it fails, and
+   * for `asyncExec` queries.
    */
   getColumn(columnIdentifier: string | number): Column | undefined;
 
   /**
-   * Returns true if a multi-statement query has more results.
-   * {@link RowStatement.NextResult} moves to the next one.
+   * Number of rows in the current result.
+   *
+   * `undefined` while the query runs, after it fails, and for `asyncExec` queries.
+   */
+  getNumRows(): number | undefined;
+
+  /**
+   * Number of rows that an `INSERT`, `UPDATE`, `DELETE`, `MERGE` or
+   * `COPY INTO <table>` statement changed or loaded. `-1` for other statements.
+   *
+   * `undefined` while the query runs, after it fails, and for `asyncExec` queries.
+   */
+  getNumUpdatedRows(): number | undefined;
+
+  /**
+   * Database, schema, warehouse and role of the session right after this query.
+   *
+   * `undefined` while the query runs, after it fails, and for `asyncExec` queries.
+   */
+  getSessionState(): SessionState | undefined;
+
+  /**
+   * Request ID sent to Snowflake with this query: the `requestId` option of
+   * `execute()`, or a random UUID. Set as soon as `execute()` returns.
+   *
+   * `undefined` for statements created by `fetchResult()` or `getResultsFromQueryId()`,
+   * which read the result of an earlier query and send no request ID.
+   */
+  getRequestId(): string | undefined;
+
+  /**
+   * Query ID that Snowflake gave to this statement. Set when the `complete`
+   * callback is called, even when the query failed.
+   *
+   * `undefined` until `complete` is called, and when Snowflake did not answer, for
+   * example after a network error.
+   */
+  getQueryId(): string | undefined;
+
+  /**
+   * Cancels the query of this statement on Snowflake, if it is still running.
+   *
+   * - While `execute()` waits for the result, the `complete` callback gets an error
+   *   with code `000604`.
+   * - For an `asyncExec` query, `complete` was already called and is not called
+   *   again.
+   * - On a query that has already finished, it does nothing, and the statement
+   *   keeps its result.
+   */
+  cancel(callback?: StatementCallback): void;
+
+  /**
+   * Streams the rows of the current result. Each item of the stream is one row,
+   * in the shape set by `rowMode`.
+   *
+   * Needs `streamResult: true`, set on the connection or on the statement. Without
+   * it, `complete` gets the full result instead. The rows are ready when `complete`
+   * is called. For a multi-statement query, call it again after
+   * {@link RowStatement.NextResult}.
+   *
+   * `options.fetchAsString` sets the data types returned as strings, for this
+   * stream only. Without it, the stream uses the `fetchAsString` of the statement
+   * or the connection.
+   *
+   * The connection option `rowStreamHighWaterMark` sets how many rows the stream
+   * buffers.
+   *
+   * @see https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-consume
+   */
+  streamRows(options?: StreamOptions): Readable;
+
+  /**
+   * Whether a multi-statement query has more results. `false` for a single
+   * statement. {@link RowStatement.NextResult} moves to the next one.
    */
   hasNext(): boolean;
 
   /**
-   * Moves to the next result of a multi-statement query.
-   * The `complete` callback passed to `execute()` is called again with this statement.
+   * Moves to the next result of a multi-statement query. The `complete` callback
+   * passed to `execute()` is called again with this statement.
    *
-   * When {@link RowStatement.hasNext} is `false`, it does nothing: `complete`
-   * is not called and the statement keeps its current result.
+   * When the query succeeded and {@link RowStatement.hasNext} is `false`, it does
+   * nothing: `complete` is not called and the statement keeps its current result.
    *
    * Errors are passed to `complete`:
    * - The query failed: `complete` gets the same error again.
    * - Loading the next result from Snowflake failed: `complete` gets that error.
    */
   NextResult(): void;
-
-  /**
-   * Streams the rows in this statement's result.
-   */
-  streamRows(options?: StreamOptions): Readable;
-
-  /**
-   * Cancels this statement if possible.
-   */
-  cancel(callback?: StatementCallback): void;
 }

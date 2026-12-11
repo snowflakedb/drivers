@@ -44,7 +44,7 @@ fn value_type_name(vt: ValueType) -> &'static str {
     }
 }
 
-fn value_type_names(primary: ValueType, additional: Option<ValueType>) -> String {
+pub(crate) fn value_type_names(primary: ValueType, additional: Option<ValueType>) -> String {
     match additional {
         Some(value_type) => format!(
             "{} or {}",
@@ -134,7 +134,7 @@ pub fn resolve_options(
     options: HashMap<String, Setting>,
 ) -> (HashMap<String, Setting>, Vec<ValidationIssue>) {
     let registry = param_registry::registry();
-    resolve_options_with(wrapper, options, true, |key| {
+    resolve_options_with(wrapper, options, true, false, |key| {
         registry
             .resolve_for(wrapper, key)
             .map(|def| ResolvedOption {
@@ -154,9 +154,27 @@ pub fn resolve_connection_options(
     options: HashMap<String, Setting>,
 ) -> (HashMap<String, Setting>, Vec<ValidationIssue>) {
     let registry = param_registry::registry();
-    resolve_options_with(wrapper, options, !wrapper.drops_unknown_options(), |key| {
-        registry.resolve_connection_option_for(wrapper, key)
-    })
+    resolve_options_with(
+        wrapper,
+        options,
+        !wrapper.drops_unknown_options(),
+        false,
+        |key| registry.resolve_connection_option_for(wrapper, key),
+    )
+}
+
+pub fn resolve_toml_options(
+    wrapper: Wrapper,
+    options: impl IntoIterator<Item = (String, Setting)>,
+) -> (HashMap<String, Setting>, Vec<ValidationIssue>) {
+    let registry = param_registry::registry();
+    resolve_options_with(
+        wrapper,
+        options,
+        !wrapper.drops_unknown_options(),
+        true,
+        |key| registry.resolve_toml_option_for(wrapper, key),
+    )
 }
 
 /// Converts a value given in `unit` to the parameter's native unit.
@@ -192,8 +210,9 @@ pub(crate) fn convert_alias_unit(unit: AliasUnit, value: Setting) -> Setting {
 
 fn resolve_options_with(
     wrapper: Wrapper,
-    options: HashMap<String, Setting>,
+    options: impl IntoIterator<Item = (String, Setting)>,
     keep_unknown: bool,
+    allow_duplicate_canonical: bool,
     lookup: impl Fn(&str) -> Option<ResolvedOption<'static>>,
 ) -> (HashMap<String, Setting>, Vec<ValidationIssue>) {
     let mut resolved = HashMap::new();
@@ -208,7 +227,9 @@ fn resolve_options_with(
             }) => {
                 let value = convert_alias_unit(unit, value);
                 let canonical_name = param_def.canonical_name.to_string();
-                if let Some(existing_key) = canonical_sources.get(&canonical_name) {
+                if !allow_duplicate_canonical
+                    && let Some(existing_key) = canonical_sources.get(&canonical_name)
+                {
                     // TODO: Move this to the ODBC-specific code.
                     // UID/PWD/SERVER conflict-tiebreak is ODBC-specific.
                     if wrapper == Wrapper::Odbc
@@ -281,7 +302,7 @@ fn resolve_options_with(
             }
             None => {
                 issues.push(unknown_parameter_warning(&key));
-                if keep_unknown {
+                if keep_unknown && !canonical_sources.contains_key(&key) {
                     resolved.insert(key, value);
                 }
             }
@@ -622,6 +643,70 @@ mod tests {
                 "jdbc:snowflake://example.snowflakecomputing.com".to_string()
             ))
         );
+    }
+
+    #[test]
+    fn hidden_retry_window_is_an_unknown_connection_option() {
+        let key = param_names::RETRY_WINDOW.as_str();
+        for wrapper in [
+            Wrapper::Python,
+            Wrapper::Jdbc,
+            Wrapper::Odbc,
+            Wrapper::DotNet,
+            Wrapper::NodeJs,
+        ] {
+            let (resolved, issues) = resolve_connection_options(
+                wrapper,
+                HashMap::from([(key.to_owned(), Setting::Int(1))]),
+            );
+
+            assert_eq!(issues.len(), 1, "{wrapper:?}: {issues:?}");
+            assert_eq!(issues[0].code, ValidationCode::UnknownParameter);
+            assert_eq!(
+                resolved.get(key),
+                if wrapper == Wrapper::NodeJs {
+                    None
+                } else {
+                    Some(&Setting::Int(1))
+                },
+                "{wrapper:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dotnet_legacy_wif_keys_resolve_to_canonical_parameters() {
+        let legacy = [
+            (
+                "workload_impersonation_path",
+                "sa@project.iam.gserviceaccount.com",
+            ),
+            ("workload_identity_host", "sts.example.com"),
+        ];
+
+        for wrapper in [Wrapper::DotNet, Wrapper::Odbc, Wrapper::NodeJs] {
+            let options = legacy
+                .iter()
+                .map(|(key, value)| (key.to_string(), Setting::String(value.to_string())))
+                .collect();
+
+            let (resolved, issues) = resolve_options(wrapper, options);
+
+            let resolves = wrapper == Wrapper::DotNet;
+            assert_eq!(
+                resolved.contains_key("workload_identity_impersonation_path"),
+                resolves,
+                "{wrapper:?}"
+            );
+            assert_eq!(resolved.contains_key("wif_host"), resolves, "{wrapper:?}");
+            assert_eq!(
+                issues
+                    .iter()
+                    .any(|i| i.code == ValidationCode::UnknownParameter),
+                !resolves,
+                "{wrapper:?}: {issues:?}"
+            );
+        }
     }
 
     #[test]
@@ -1190,11 +1275,12 @@ mod tests {
         assert!(!unknown.contains_key("PUT_FASTFAIL"));
     }
 
-    #[test]
-    fn nodejs_unknown_connection_options_are_dropped() {
+    #[test_case("some_string_key"; "unregistered")]
+    #[test_case(param_names::QUERY_READ_TIMEOUT.as_str(); "internal_canonical")]
+    fn nodejs_unknown_connection_options_are_dropped(unknown_key: &str) {
         let options = HashMap::from([
             (
-                "some_string_key".to_string(),
+                unknown_key.to_string(),
                 Setting::String("my_val".to_string()),
             ),
             (
@@ -1205,9 +1291,9 @@ mod tests {
 
         let (resolved, issues) = resolve_connection_options(Wrapper::NodeJs, options);
 
-        assert!(!resolved.contains_key("some_string_key"));
+        assert!(!resolved.contains_key(unknown_key));
         assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].parameter, "some_string_key");
+        assert_eq!(issues[0].parameter, unknown_key);
         assert_eq!(issues[0].code, ValidationCode::UnknownParameter);
     }
 
@@ -1225,6 +1311,58 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].parameter, "jwt_timeout");
         assert_eq!(issues[0].code, ValidationCode::UnknownParameter);
+    }
+
+    #[test_case(false; "legacy_alias_first")]
+    #[test_case(true; "hidden_name_first")]
+    fn jdbc_socket_timeout_takes_precedence_over_the_hidden_name(hidden_first: bool) {
+        let hidden = param_names::QUERY_READ_TIMEOUT.as_str();
+        let mut options = [
+            ("HTTP_CLIENT_SOCKET_TIMEOUT".to_owned(), Setting::Int(90)),
+            (hidden.to_owned(), Setting::Int(30)),
+        ];
+        if hidden_first {
+            options.reverse();
+        }
+
+        let registry = param_registry::registry();
+        let (resolved, issues) = resolve_options_with(Wrapper::Jdbc, options, true, false, |key| {
+            registry.resolve_connection_option_for(Wrapper::Jdbc, key)
+        });
+
+        assert_eq!(resolved.get(hidden), Some(&Setting::Int(90)));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].parameter, hidden);
+        assert_eq!(issues[0].code, ValidationCode::UnknownParameter);
+    }
+
+    #[test_case(Wrapper::Jdbc, "HTTP_CLIENT_SOCKET_TIMEOUT", 90, Some(90), None; "jdbc_socket_timeout")]
+    #[test_case(Wrapper::Jdbc, "HTTP_CLIENT_SOCKET_TIMEOUT", 0, None, None; "jdbc_disabled_read_timeout")]
+    #[test_case(Wrapper::NodeJs, "timeout", 90_000, Some(60), Some(90); "node_attempt_timeout")]
+    #[test_case(Wrapper::Python, "retry_timeout", 90, Some(60), Some(90); "python_attempt_timeout")]
+    fn query_read_and_attempt_timeouts_are_independent(
+        wrapper: Wrapper,
+        key: &str,
+        value: i64,
+        read_secs: Option<u64>,
+        attempt_secs: Option<u64>,
+    ) {
+        let options = HashMap::from([(key.to_owned(), Setting::Int(value))]);
+        let (resolved, issues) = resolve_connection_options(wrapper, options);
+        assert!(issues.is_empty(), "{issues:?}");
+        let mut params = ParamStore::new();
+        for (key, value) in resolved {
+            params.insert(key, value);
+        }
+        let policy = crate::config::retry::RetryPolicy::query(&params);
+        assert_eq!(
+            policy.per_request_timeout,
+            attempt_secs.map(std::time::Duration::from_secs)
+        );
+        assert_eq!(
+            policy.query_read_timeout,
+            read_secs.map(std::time::Duration::from_secs)
+        );
     }
 
     #[test_case(Setting::String("120000".into()), Setting::Int(120) ; "string")]

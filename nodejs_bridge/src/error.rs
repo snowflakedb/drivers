@@ -2,7 +2,7 @@ use crate::rows::RowDecodeError;
 use crate::session::Session;
 use arrow::error::ArrowError;
 use napi::bindgen_prelude::*;
-use sf_core::apis::database_driver_v1::{ApiError, ErrorKind};
+use sf_core::apis::database_driver_v1::{ApiError, ErrorKind, HttpStatus};
 use sf_core::chunks::ChunkError;
 use sf_core::http::retry::HttpError;
 use sf_core::rest::snowflake::RestError;
@@ -27,9 +27,11 @@ pub(crate) trait ToJsError {
 #[derive(Clone, Debug)]
 pub(crate) enum BridgeError {
     Core(Arc<ApiError>),
+    ConnectFailed(Arc<ApiError>),
     UnusableConnection(ConnectionOperation, UnusableConnection),
     InvalidQueryId(String),
     InvalidRequestId(String),
+    InvalidParameter(String),
     QueryStatusFailed {
         query_id: String,
         error_code: Option<i32>,
@@ -58,12 +60,16 @@ impl BridgeError {
 
     pub(crate) fn error_source(&self) -> &'static str {
         match self {
-            BridgeError::Core(error) => core_error_source(error),
+            BridgeError::Core(error) | BridgeError::ConnectFailed(error) => {
+                core_error_source(error)
+            }
             BridgeError::UnusableConnection(..)
             | BridgeError::AlreadyConnected
             | BridgeError::AlreadyConnecting
             | BridgeError::ConnectionTerminated => "cursor_state",
-            BridgeError::InvalidQueryId(_) | BridgeError::InvalidRequestId(_) => "api_misuse",
+            BridgeError::InvalidQueryId(_)
+            | BridgeError::InvalidRequestId(_)
+            | BridgeError::InvalidParameter(_) => "api_misuse",
             BridgeError::QueryStatusFailed { .. }
             | BridgeError::QueryIdNoData(_)
             | BridgeError::QueryIdNotSuccess { .. } => "server_error",
@@ -82,6 +88,7 @@ fn core_error_source(error: &ApiError) -> &'static str {
         | ErrorKind::LoginError
         | ErrorKind::StageBinding
         | ErrorKind::RemoteFileNotFound
+        | ErrorKind::AmbiguousRemoteFile
         | ErrorKind::LocalFileNotFound
         | ErrorKind::Cancelled => "server_error",
         ErrorKind::InvalidArgument
@@ -111,6 +118,7 @@ enum ErrorCode {
     Driver(i32),
 }
 
+#[derive(Default)]
 pub(crate) struct ClientError {
     name: Option<&'static str>,
     message: String,
@@ -118,6 +126,7 @@ pub(crate) struct ClientError {
     sql_state: Option<String>,
     cause: Option<String>,
     is_fatal: bool,
+    http_status: Option<HttpStatus>,
 }
 
 impl ClientError {
@@ -134,6 +143,12 @@ impl ClientError {
             }
             None => {}
         }
+        if let Some(status) = error.http_status() {
+            return Self {
+                is_fatal: error.terminates_session(),
+                ..Self::of_request_failed(status, full_message(error))
+            };
+        }
         if matches!(error.kind(), ErrorKind::Cancelled) {
             return Self::of_cancelled();
         }
@@ -144,12 +159,17 @@ impl ClientError {
             sql_state: error.sql_state(),
             cause: error.root_cause(),
             is_fatal: error.terminates_session(),
+            ..Default::default()
         }
     }
 
     fn of_bridge(error: &BridgeError) -> Self {
         match error {
             BridgeError::Core(error) => Self::of(error),
+            BridgeError::ConnectFailed(error) => Self {
+                is_fatal: true,
+                ..Self::of(error)
+            },
             BridgeError::UnusableConnection(operation, connection) => {
                 Self::of_unusable_connection(*operation, *connection)
             }
@@ -157,6 +177,7 @@ impl ClientError {
             BridgeError::InvalidRequestId(request_id) => {
                 Self::of_invalid_id("requestId", request_id)
             }
+            BridgeError::InvalidParameter(message) => Self::of_invalid_parameter(message.clone()),
             BridgeError::QueryStatusFailed {
                 query_id,
                 error_code,
@@ -205,8 +226,8 @@ impl ClientError {
             message: message.to_string(),
             code: Some(ErrorCode::Driver(code)),
             sql_state: sql_state.map(str::to_string),
-            cause: None,
             is_fatal,
+            ..Default::default()
         }
     }
 
@@ -221,21 +242,19 @@ impl ClientError {
                 .clone()
                 .unwrap_or_else(|| format!("Query {query_id} failed")),
             code: error_code.map(ErrorCode::Server),
-            sql_state: None,
-            cause: None,
-            is_fatal: false,
+            ..Default::default()
         }
     }
 
     fn of_invalid_id(field: &str, value: &str) -> Self {
+        Self::of_invalid_parameter(format!("Invalid {field}: {value}"))
+    }
+
+    fn of_invalid_parameter(message: String) -> Self {
         Self {
             name: Some("InvalidParameterError"),
-            message: format!("Invalid {field}: {value}"),
-            // TODO: move error codes enum to bridge
-            code: Some(ErrorCode::Driver(460001)),
-            sql_state: None,
-            cause: None,
-            is_fatal: false,
+            message,
+            ..Default::default()
         }
     }
 
@@ -245,8 +264,7 @@ impl ClientError {
             message: "Already connected.".to_string(),
             code: Some(ErrorCode::Driver(405502)),
             sql_state: Some("08002".to_string()),
-            cause: None,
-            is_fatal: false,
+            ..Default::default()
         }
     }
 
@@ -256,8 +274,7 @@ impl ClientError {
             message: "Connection already in progress.".to_string(),
             code: Some(ErrorCode::Driver(405501)),
             sql_state: Some("08002".to_string()),
-            cause: None,
-            is_fatal: false,
+            ..Default::default()
         }
     }
 
@@ -267,8 +284,8 @@ impl ClientError {
             message: "Connection already terminated. Cannot connect again.".to_string(),
             code: Some(ErrorCode::Driver(405503)),
             sql_state: Some("08003".to_string()),
-            cause: None,
-            is_fatal: false,
+            is_fatal: true,
+            ..Default::default()
         }
     }
 
@@ -277,9 +294,19 @@ impl ClientError {
             name: Some("NetworkError"),
             message: "Network error. Could not reach Snowflake.".to_string(),
             code: Some(ErrorCode::Driver(401001)),
-            sql_state: None,
             cause,
-            is_fatal: false,
+            ..Default::default()
+        }
+    }
+
+    fn of_request_failed(status: HttpStatus, cause: String) -> Self {
+        Self {
+            name: Some("RequestFailedError"),
+            message: "Request to Snowflake failed.".to_string(),
+            code: Some(ErrorCode::Driver(401002)),
+            cause: Some(cause),
+            http_status: Some(status),
+            ..Default::default()
         }
     }
 
@@ -288,20 +315,19 @@ impl ClientError {
             name: Some("NetworkError"),
             message: "Network error. Could not reach S3/Blob.".to_string(),
             code: Some(ErrorCode::Driver(402001)),
-            sql_state: None,
             cause,
-            is_fatal: false,
+            ..Default::default()
         }
     }
 
-    fn of_cloud_storage_error_status(status: String) -> Self {
+    fn of_cloud_storage_error_status(status: HttpStatus) -> Self {
         Self {
-            name: Some("LargeResultSetError"),
+            name: Some("RequestFailedError"),
             message: "Request to S3/Blob failed.".to_string(),
             code: Some(ErrorCode::Driver(402002)),
-            sql_state: None,
             cause: Some(format!("HTTP status {status}")),
-            is_fatal: false,
+            http_status: Some(status),
+            ..Default::default()
         }
     }
 
@@ -311,8 +337,7 @@ impl ClientError {
             message: "SQL execution canceled".to_string(),
             code: Some(ErrorCode::Server(604)),
             sql_state: Some("57014".to_string()),
-            cause: None,
-            is_fatal: false,
+            ..Default::default()
         }
     }
 
@@ -323,9 +348,7 @@ impl ClientError {
                 "Cannot retrieve data. No information returned from server for query {query_id}"
             ),
             code: Some(ErrorCode::Driver(460002)),
-            sql_state: None,
-            cause: None,
-            is_fatal: true,
+            ..Default::default()
         }
     }
 
@@ -334,20 +357,14 @@ impl ClientError {
             name: Some("ClientError"),
             message: format!("Status of query {query_id} is {status}, results are unavailable"),
             code: Some(ErrorCode::Driver(460003)),
-            sql_state: None,
-            cause: None,
-            is_fatal: true,
+            ..Default::default()
         }
     }
 
     fn unnamed(message: String) -> Self {
         Self {
-            name: None,
             message,
-            code: None,
-            sql_state: None,
-            cause: None,
-            is_fatal: false,
+            ..Default::default()
         }
     }
 
@@ -374,6 +391,12 @@ impl ClientError {
         if self.is_fatal {
             error.set_named_property("isFatal", true)?;
         }
+        if let Some(status) = self.http_status {
+            let mut response = Object::new(&env)?;
+            response.set_named_property("statusCode", u32::from(status.code()))?;
+            response.set_named_property("statusText", status.reason().unwrap_or(""))?;
+            error.set_named_property("response", response)?;
+        }
         Ok(napi::Error::from(error.to_unknown()))
     }
 }
@@ -394,7 +417,7 @@ fn construct_js_error_fail(err: napi::Error) -> napi::Error {
 
 enum ChunkDownloadFailure {
     Unreachable,
-    ErrorStatus(String),
+    ErrorStatus(HttpStatus),
 }
 
 fn chunk_download_failure(error: &ApiError) -> Option<ChunkDownloadFailure> {
@@ -413,9 +436,16 @@ fn chunk_download_failure(error: &ApiError) -> Option<ChunkDownloadFailure> {
             Some(ChunkDownloadFailure::Unreachable)
         }
         ChunkError::UnsuccessfulHttpStatusCode { status, .. } => {
-            Some(ChunkDownloadFailure::ErrorStatus(status.to_string()))
+            Some(ChunkDownloadFailure::ErrorStatus(HttpStatus::from(*status)))
         }
         _ => None,
+    }
+}
+
+fn full_message(error: &ApiError) -> String {
+    match error.root_cause() {
+        Some(cause) => format!("{error}: {cause}"),
+        None => error.to_string(),
     }
 }
 
@@ -546,6 +576,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::StatusCode;
 
     fn code_of(error: &ClientError) -> Option<String> {
         match error.code {
@@ -699,7 +730,6 @@ mod tests {
         let error = ClientError::of_invalid_id("queryId", "invalidQueryId");
 
         assert_eq!(error.name, Some("InvalidParameterError"));
-        assert_eq!(code_of(&error), Some("460001".to_string()));
         assert_eq!(error.message, "Invalid queryId: invalidQueryId");
         assert_eq!(error.sql_state, None);
         assert!(!error.is_fatal);
@@ -710,7 +740,6 @@ mod tests {
         let error = ClientError::of_invalid_id("requestId", "foobar");
 
         assert_eq!(error.name, Some("InvalidParameterError"));
-        assert_eq!(code_of(&error), Some("460001".to_string()));
         assert_eq!(error.message, "Invalid requestId: foobar");
         assert_eq!(error.sql_state, None);
         assert!(!error.is_fatal);
@@ -753,6 +782,52 @@ mod tests {
     }
 
     #[test]
+    fn an_error_status_from_snowflake_is_a_request_failed_error() {
+        let status = HttpStatus::from(StatusCode::SERVICE_UNAVAILABLE);
+        let error = ClientError::of_request_failed(
+            status,
+            "HTTP request failed after retries: query status: \
+             max attempts (3) reached; last status 503 Service Unavailable"
+                .to_string(),
+        );
+
+        assert_eq!(error.name, Some("RequestFailedError"));
+        assert_eq!(code_of(&error), Some("401002".to_string()));
+        assert_eq!(error.message, "Request to Snowflake failed.");
+        assert_eq!(error.sql_state, None);
+        assert_eq!(
+            error.cause.as_deref(),
+            Some(
+                "HTTP request failed after retries: query status: \
+                 max attempts (3) reached; last status 503 Service Unavailable"
+            )
+        );
+        assert_eq!(error.http_status, Some(status));
+        assert!(!error.is_fatal);
+    }
+
+    #[test]
+    fn an_error_status_from_cloud_storage_is_a_request_failed_error() {
+        let status = HttpStatus::from(StatusCode::NOT_FOUND);
+        let error = ClientError::of_cloud_storage_error_status(status);
+
+        assert_eq!(error.name, Some("RequestFailedError"));
+        assert_eq!(code_of(&error), Some("402002".to_string()));
+        assert_eq!(error.message, "Request to S3/Blob failed.");
+        assert_eq!(error.sql_state, None);
+        assert_eq!(error.cause.as_deref(), Some("HTTP status 404 Not Found"));
+        assert_eq!(error.http_status, Some(status));
+        assert!(!error.is_fatal);
+    }
+
+    #[test]
+    fn errors_that_are_not_failed_requests_have_no_http_status() {
+        let error = ClientError::of(&ApiError::invalid_argument("row mode"));
+
+        assert_eq!(error.http_status, None);
+    }
+
+    #[test]
     fn connecting_an_already_connected_connection_is_not_fatal() {
         let error = ClientError::of_already_connected();
 
@@ -775,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn connecting_a_terminated_connection_is_not_fatal() {
+    fn connecting_a_terminated_connection_is_fatal() {
         let error = ClientError::of_connection_terminated();
 
         assert_eq!(error.name, Some("ClientError"));
@@ -785,11 +860,31 @@ mod tests {
             "Connection already terminated. Cannot connect again."
         );
         assert_eq!(error.sql_state.as_deref(), Some("08003"));
-        assert!(!error.is_fatal);
+        assert!(error.is_fatal);
     }
 
     #[test]
-    fn no_data_for_a_query_id_is_a_fatal_client_error() {
+    fn a_failed_login_is_fatal_and_keeps_the_core_error() {
+        let login_error = Arc::new(ApiError::invalid_argument("account"));
+        let core = ClientError::of_bridge(&BridgeError::Core(login_error.clone()));
+        let error = ClientError::of_bridge(&BridgeError::ConnectFailed(login_error));
+
+        assert_eq!(error.name, core.name);
+        assert_eq!(code_of(&error), code_of(&core));
+        assert_eq!(error.message, core.message);
+        assert!(error.is_fatal);
+        assert!(!core.is_fatal);
+    }
+
+    #[test]
+    fn a_failed_login_reports_the_core_error_source() {
+        let error = BridgeError::ConnectFailed(Arc::new(ApiError::invalid_argument("account")));
+
+        assert_eq!(error.telemetry(), Some(("Error", "api_misuse")));
+    }
+
+    #[test]
+    fn no_data_for_a_query_id_is_not_fatal() {
         let error = ClientError::of_query_id_no_data("qid");
 
         assert_eq!(error.name, Some("ClientError"));
@@ -799,11 +894,11 @@ mod tests {
             "Cannot retrieve data. No information returned from server for query qid"
         );
         assert_eq!(error.sql_state, None);
-        assert!(error.is_fatal);
+        assert!(!error.is_fatal);
     }
 
     #[test]
-    fn a_non_success_terminal_status_is_a_fatal_client_error() {
+    fn a_non_success_terminal_status_is_not_fatal() {
         let error = ClientError::of_query_id_not_success("qid", "RESTARTED");
 
         assert_eq!(error.name, Some("ClientError"));
@@ -813,6 +908,6 @@ mod tests {
             "Status of query qid is RESTARTED, results are unavailable"
         );
         assert_eq!(error.sql_state, None);
-        assert!(error.is_fatal);
+        assert!(!error.is_fatal);
     }
 }

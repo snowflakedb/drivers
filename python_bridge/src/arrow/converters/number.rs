@@ -99,7 +99,7 @@ pub(crate) struct NumberMaterializer {
 
 impl PyMaterializer<SnowflakeFixed> for NumberMaterializer {
     // The C++ nanoarrow converters split FIXED the same way: scale 0 is a
-    // Python int, scale > 0 is decimal.Decimal((sign, digits, -scale)).
+    // Python int, scale > 0 is decimal.Decimal.
     fn materialize<'py>(&self, py: Python<'py>, value: i128) -> PyResult<Bound<'py, PyAny>> {
         if self.scale == 0 {
             return Ok(value.into_pyobject(py)?.into_any());

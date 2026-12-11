@@ -14,15 +14,15 @@ internal sealed class SfCoreTransport : ICoreTransport
 {
     internal static readonly SfCoreTransport Instance = new();
 
-    private static readonly Lazy<ISfCoreInterop> SFCore = new(() =>
-    {
-        SfCoreInteropProvider.SfCore.Initialize();
-        return SfCoreInteropProvider.SfCore;
-    });
+    private static readonly Lazy<bool> TroubleshootingAtInit = new(() => SfCoreInteropProvider.SfCore.Initialize());
 
     private SfCoreTransport()
     {
     }
+
+    internal static bool IsInitialized => TroubleshootingAtInit.IsValueCreated;
+
+    internal static bool IsTroubleshooting => IsInitialized && TroubleshootingAtInit.Value;
 
     public TransportResponse HandleMessage(string service, string method, byte[] request)
     {
@@ -40,6 +40,8 @@ internal sealed class SfCoreTransport : ICoreTransport
         return new TransportResponse(result.Code, result.Response, result.Buffer);
     }
 
+    internal static void EnsureInitialized() => _ = TroubleshootingAtInit.Value;
+
     private static unsafe SfCoreResponseData CallProto(string api, string method, byte[] request)
     {
         byte* responsePtr = null;
@@ -49,7 +51,7 @@ internal sealed class SfCoreTransport : ICoreTransport
         nuint resultCode;
         fixed (byte* requestPtr = request)
         {
-            resultCode = SFCore.Value.CallProto(api, method, requestPtr, requestLength, &responsePtr, &responseLen);
+            resultCode = SfCoreInteropProvider.SfCore.CallProto(api, method, requestPtr, requestLength, &responsePtr, &responseLen);
         }
 
         if (responseLen > int.MaxValue)
@@ -64,7 +66,7 @@ internal sealed class SfCoreTransport : ICoreTransport
 
             var result = new SfCoreResponseData((int)resultCode, responseSegment, responseBytes);
 
-            SFCore.Value.CallFreeBuffer(responsePtr, responseLen);
+            SfCoreInteropProvider.SfCore.CallFreeBuffer(responsePtr, responseLen);
             return result;
         }
         catch
@@ -84,10 +86,10 @@ internal sealed class SfCoreTransport : ICoreTransport
         try
         {
             var callDataRef = callData.SelfPin();
-            var asyncHandle = SFCore.Value.CallProtoAsync(api, method, callData.GetRequestPtr(), requestLength, callDataRef);
+            var asyncHandle = SfCoreInteropProvider.SfCore.CallProtoAsync(api, method, callData.GetRequestPtr(), requestLength, callDataRef);
             var registration = cancelToken.Register(() =>
             {
-                SFCore.Value.CallProtoCancel(asyncHandle);
+                SfCoreInteropProvider.SfCore.CallProtoCancel(asyncHandle);
             });
 
             callData.SetCancelRegistration(registration);
@@ -99,6 +101,4 @@ internal sealed class SfCoreTransport : ICoreTransport
             throw;
         }
     }
-
-    private static void EnsureInitialized() => _ = SFCore.Value;
 }

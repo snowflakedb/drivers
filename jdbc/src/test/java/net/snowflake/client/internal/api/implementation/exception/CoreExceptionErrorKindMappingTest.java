@@ -26,8 +26,17 @@ public class CoreExceptionErrorKindMappingTest {
         Arguments.of(ErrorKind.ERROR_KIND_LOCAL_FILE_NOT_FOUND, ErrorCode.FILE_NOT_FOUND),
         Arguments.of(ErrorKind.ERROR_KIND_REMOTE_FILE_NOT_FOUND, ErrorCode.FILE_NOT_FOUND),
         Arguments.of(
-            ErrorKind.ERROR_KIND_UNSUPPORTED_COMPRESSION,
-            ErrorCode.COMPRESSION_TYPE_NOT_SUPPORTED));
+            ErrorKind.ERROR_KIND_AMBIGUOUS_REMOTE_FILE,
+            ErrorCode.TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM),
+        Arguments.of(
+            ErrorKind.ERROR_KIND_UNSUPPORTED_COMPRESSION, ErrorCode.COMPRESSION_TYPE_NOT_SUPPORTED),
+        Arguments.of(ErrorKind.ERROR_KIND_CANCELLED, ErrorCode.QUERY_CANCELED));
+  }
+
+  static Stream<Arguments> missingParameterFallbacks() {
+    return Stream.of(
+        Arguments.of("user", ErrorCode.MISSING_USERNAME, 200011, "28000"),
+        Arguments.of("password", ErrorCode.MISSING_PASSWORD, 200012, "28000"));
   }
 
   static Stream<Arguments> ioClassFallbacks() {
@@ -40,8 +49,8 @@ public class CoreExceptionErrorKindMappingTest {
             200067,
             "XX000"),
         Arguments.of(IoClass.IO_CLASS_NETWORK, ErrorCode.NETWORK_ERROR, 200015, "58030"),
-        Arguments.of(IoClass.IO_CLASS_NO_SPACE_LEFT, ErrorCode.IO_ERROR, 200016, "58000"),
-        Arguments.of(IoClass.IO_CLASS_GENERIC, ErrorCode.IO_ERROR, 200016, "58000"));
+        Arguments.of(IoClass.IO_CLASS_NO_SPACE_LEFT, ErrorCode.IO_ERROR, 200016, "58030"),
+        Arguments.of(IoClass.IO_CLASS_GENERIC, ErrorCode.IO_ERROR, 200016, "58030"));
   }
 
   @ParameterizedTest(name = "shouldMap {0} to {1}")
@@ -82,6 +91,49 @@ public class CoreExceptionErrorKindMappingTest {
     assertEquals(legacyVendorCode, thrown.getErrorCode());
     assertEquals(legacySqlState, thrown.getSQLState());
     assertSame(carrier, thrown.getCause());
+  }
+
+  @ParameterizedTest(name = "shouldMap missing {0} to {1}")
+  @MethodSource("missingParameterFallbacks")
+  public void shouldMapMissingCredentialToLegacyErrorCode(
+      String parameter, ErrorCode expected, int legacyVendorCode, String legacySqlState) {
+    DriverException payload =
+        DriverException.newBuilder()
+            .setMessage("Missing required parameter '" + parameter + "'")
+            .setKind(ErrorKind.ERROR_KIND_MISSING_PARAMETER)
+            .setParameter(parameter)
+            .build();
+    assertEquals(expected, ErrorKindMapper.toErrorCode(payload));
+
+    CoreException carrier = new CoreException(payload, null);
+    SnowflakeSQLException thrown = surface(carrier);
+
+    assertEquals(legacyVendorCode, thrown.getErrorCode());
+    assertEquals(legacySqlState, thrown.getSQLState());
+    assertEquals("Missing required parameter '" + parameter + "'", thrown.getMessage());
+    assertEquals(ErrorSource.API_MISUSE, ErrorSource.of(carrier));
+  }
+
+  @ParameterizedTest(name = "shouldLeave missing {0} unmapped")
+  @MethodSource("unmappedMissingParameters")
+  public void shouldLeaveOtherMissingParametersUnmapped(String parameter) {
+    DriverException payload =
+        DriverException.newBuilder()
+            .setMessage("missing " + parameter)
+            .setKind(ErrorKind.ERROR_KIND_MISSING_PARAMETER)
+            .setParameter(parameter)
+            .build();
+    CoreException carrier = new CoreException(payload, null);
+
+    SnowflakeSQLException thrown = surface(carrier);
+
+    assertEquals(0, thrown.getErrorCode());
+    assertNull(thrown.getSQLState());
+    assertNull(ErrorKindMapper.toErrorCode(payload));
+  }
+
+  static Stream<String> unmappedMissingParameters() {
+    return Stream.of("token", "private_key", "account", "connection: readOnly", "");
   }
 
   @Test
@@ -172,8 +224,8 @@ public class CoreExceptionErrorKindMappingTest {
   public void shouldLeaveVendorCodeAndSqlStateUnsetForUnrelatedErrorKinds() {
     DriverException payload =
         DriverException.newBuilder()
-            .setMessage("cancelled")
-            .setKind(ErrorKind.ERROR_KIND_CANCELLED)
+            .setMessage("lock poisoned")
+            .setKind(ErrorKind.ERROR_KIND_INTERNAL_ERROR)
             .build();
     CoreException carrier = new CoreException(payload, null);
 

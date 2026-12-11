@@ -120,6 +120,12 @@ impl Connection {
             .browser_response_renderer
             .map(browser_response_renderer_from_js)
             .transpose()?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "JS constructor is sync, while sf_core's option setters (and connection_init \
+                      for SESSION_TOKEN) are async over the connection mutex; safe because the \
+                      connection is brand new (uncontended) and makes no network calls"
+        )]
         let session = block_on(Session::open(SessionConfig {
             options,
             internal_options,
@@ -147,7 +153,13 @@ impl Connection {
 
     #[napi]
     pub fn is_up(&self) -> bool {
-        block_on(self.session.is_up())
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "public isUp() is sync, while sf_core::connection_is_usable is async to lock \
+                      the connection mutex; safe because it only reads in-memory state with no I/O"
+        )]
+        let up = block_on(self.session.is_up());
+        up
     }
 
     #[napi]
@@ -160,12 +172,24 @@ impl Connection {
 
     #[napi]
     pub fn get_session_parameters(&self, env: &Env) -> Result<KnownSessionParameters> {
-        block_on(self.session.known_session_parameters())
-            .map_err(|e| e.to_js_error(*env, Some(&self.session)))
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "execute() reads session params synchronously, while sf_core's parameter \
+                      getters are async to lock the connection mutex; safe because they only read \
+                      in-memory maps with no I/O"
+        )]
+        let parameters = block_on(self.session.known_session_parameters());
+        parameters.map_err(|e| e.to_js_error(*env, Some(&self.session)))
     }
 
     #[napi]
     pub fn get_token_info(&self, env: &Env) -> Result<Option<ConnectionTokenInfo>> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "public serialize() is sync, while sf_core::connection_get_info is async to \
+                      lock the connection mutex and tokens RwLock; safe because it only reads \
+                      in-memory fields with no I/O"
+        )]
         let Some(info) = block_on(self.session.token_info())
             .map_err(|e| e.to_js_error(*env, Some(&self.session)))?
         else {

@@ -154,7 +154,7 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
         var tableName = $"CONNECTION_ASYNC_TEST_{Guid.NewGuid():N}";
         var schemaName = $"DLSCHEMA_{Guid.NewGuid():N}".ToUpperInvariant();
         var baseConnectionString = BaseConnectionString();
-        var database = Setting(baseConnectionString, "database");
+        var database = Setting(baseConnectionString, "db");
         var schema = Setting(baseConnectionString, "schema");
         using var conn = CreateConnection(baseConnectionString);
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -230,7 +230,7 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
         conn.Password = password;
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
-        Assert.Equal(Setting(BaseConnectionString(), "database").ToUpperInvariant(), conn.Database);
+        Assert.Equal(Setting(BaseConnectionString(), "db").ToUpperInvariant(), conn.Database);
         Assert.Equal(ConnectionState.Open, conn.State);
 
         await conn.CloseAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -279,7 +279,7 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
         // TODO(SNOW-4382580): Database returns an empty string and ChangeDatabase throws NotSupportedException
         Skip.FutureMilestone();
 
-        var database = Setting(BaseConnectionString(), "database");
+        var database = Setting(BaseConnectionString(), "db");
         using var conn = CreateConnection(BaseConnectionString());
         Assert.Equal(ConnectionState.Closed, conn.State);
 
@@ -313,7 +313,7 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
         // TODO(SNOW-4382580): Database returns an empty string and ChangeDatabase throws NotSupportedException
         Skip.FutureMilestone();
 
-        var database = Setting(BaseConnectionString(), "database");
+        var database = Setting(BaseConnectionString(), "db");
         using var conn = CreateDbConnection(BaseConnectionString());
         Assert.Equal(ConnectionState.Closed, conn.State);
 
@@ -339,7 +339,7 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
         // TODO(SNOW-4382580): Database returns an empty string and ChangeDatabase throws NotSupportedException
         Skip.FutureMilestone();
 
-        var database = Setting(BaseConnectionString(), "database");
+        var database = Setting(BaseConnectionString(), "db");
         using var conn = CreateDbConnection(BaseConnectionString());
         Assert.Equal(ConnectionState.Closed, conn.State);
 
@@ -377,7 +377,7 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
 
         var baseConnectionString = BaseConnectionString();
         var role = Setting(baseConnectionString, "role");
-        var database = Setting(baseConnectionString, "database");
+        var database = Setting(baseConnectionString, "db");
         var schema = Setting(baseConnectionString, "schema");
         var warehouse = Setting(baseConnectionString, "warehouse");
         using var conn = CreateConnection(baseConnectionString.Replace($"role={role}", "role=public"));
@@ -409,9 +409,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldRollbackUncommittedTransactionOnConnectionDisposeAsync()
     {
-        // TODO(SNOW-4382589): BeginTransaction throws NotImplementedException
-        Skip.FutureMilestone();
-
         var tableName = $"CONNECTION_ASYNC_TEST_{Guid.NewGuid():N}";
         try
         {
@@ -605,9 +602,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldTrackExplicitTransactionOperationsAsync()
     {
-        // TODO(SNOW-4382589): BeginTransaction throws NotImplementedException
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var conn = CreateDbConnection(BaseConnectionString());
         await conn.OpenAsync(ct).ConfigureAwait(false);
@@ -740,7 +734,7 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     {
         if (TestDriver.Current == TestDriver.Kind.Old)
             return Assert.IsType<OldSnowflakeDbException>(exception);
-        return Assert.IsType<NewSnowflakeDbException>(exception);
+        return Assert.IsAssignableFrom<NewSnowflakeDbException>(exception);
     }
 
     private static void AssertIsConnectionFailure(Exception exception)

@@ -18,9 +18,34 @@ pub(crate) struct CrlStat {
     timestamp_ms: i64,
 }
 
+/// One `client_tcp_retransmits` event, summing the TCP connections a login opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TcpRetransmitStat {
+    pub connections: usize,
+    pub lossy_connections: usize,
+    pub retransmits: u64,
+    /// `segments` on Linux, `bytes` on macOS.
+    pub retransmit_unit: &'static str,
+    pub min_mss: u32,
+    pub prefer_post_quantum: bool,
+    pub post_quantum_hello_retry: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Parked {
+    Crl(CrlStat),
+    Tcp {
+        stat: TcpRetransmitStat,
+        timestamp_ms: i64,
+    },
+    PostQuantumHelloRetry {
+        timestamp_ms: i64,
+    },
+}
+
 enum State {
     Buffering {
-        pending: Vec<CrlStat>,
+        pending: Vec<Parked>,
     },
     Attached {
         telemetry_id: u64,
@@ -29,28 +54,31 @@ enum State {
     Discarded,
 }
 
-/// One connection's `client_crl_stats` events. [`super::ConnectionCrl`] clones
-/// share this buffer. A discarded buffer drops every later record.
+/// Telemetry events recorded before a session exists (such as `client_crl_stats`,
+/// `client_tcp_retransmits`, and `client_tls_post_quantum_hello_retry`), for one
+/// connection or every connection that shares its client. [`super::ConnectionCrl`]
+/// clones share this buffer. A discarded buffer drops later records until a
+/// session attaches.
 #[derive(Clone)]
-pub(crate) struct CrlStatsBuffer {
+pub(crate) struct PreSessionStatsBuffer {
     state: Arc<Mutex<State>>,
 }
 
-impl std::fmt::Debug for CrlStatsBuffer {
+impl std::fmt::Debug for PreSessionStatsBuffer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &*self.state.lock_recover() {
             State::Buffering { pending } => {
-                write!(f, "CrlStatsBuffer::Buffering({})", pending.len())
+                write!(f, "PreSessionStatsBuffer::Buffering({})", pending.len())
             }
             State::Attached { telemetry_id, .. } => {
-                write!(f, "CrlStatsBuffer::Attached({telemetry_id})")
+                write!(f, "PreSessionStatsBuffer::Attached({telemetry_id})")
             }
-            State::Discarded => f.write_str("CrlStatsBuffer::Discarded"),
+            State::Discarded => f.write_str("PreSessionStatsBuffer::Discarded"),
         }
     }
 }
 
-impl CrlStatsBuffer {
+impl PreSessionStatsBuffer {
     pub(crate) fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(State::Buffering {
@@ -73,16 +101,30 @@ impl CrlStatsBuffer {
             revoked_certificates,
             download_time_ms,
             parse_time_ms,
-            timestamp_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0),
+            timestamp_ms: now_ms(),
         };
+        self.park_or_send(Parked::Crl(stat));
+    }
+
+    pub(crate) fn record_tcp(&self, stat: TcpRetransmitStat) {
+        self.park_or_send(Parked::Tcp {
+            stat,
+            timestamp_ms: now_ms(),
+        });
+    }
+
+    pub(crate) fn record_post_quantum_hello_retry(&self) {
+        self.park_or_send(Parked::PostQuantumHelloRetry {
+            timestamp_ms: now_ms(),
+        });
+    }
+
+    fn park_or_send(&self, record: Parked) {
         let mut state = self.state.lock_recover();
         match &mut *state {
             State::Buffering { pending } => {
                 if pending.len() < CAP {
-                    pending.push(stat);
+                    pending.push(record);
                 }
             }
             State::Attached {
@@ -91,40 +133,42 @@ impl CrlStatsBuffer {
             } => {
                 let (telemetry_id, telemetry) = (*telemetry_id, telemetry.clone());
                 drop(state);
-                push(&telemetry, telemetry_id, &stat);
+                push(&telemetry, telemetry_id, &record);
             }
             State::Discarded => {}
         }
     }
 
-    /// Attaches this connection's session and sends parked events there.
-    /// A later call does not retarget. A discarded buffer sends nothing.
+    /// Sends parked events and later records to this session, replacing any
+    /// earlier session or discard. Only telemetry-enabled connections call
+    /// this, so a shared client's buffer follows the latest of them.
     pub(crate) fn flush_to(&self, telemetry: &SessionTelemetry, telemetry_id: u64) {
-        let pending = {
-            let mut state = self.state.lock_recover();
-            let State::Buffering { pending } = &mut *state else {
-                return;
-            };
-            let pending = std::mem::take(pending);
-            *state = State::Attached {
+        let previous = std::mem::replace(
+            &mut *self.state.lock_recover(),
+            State::Attached {
                 telemetry_id,
                 telemetry: telemetry.clone(),
-            };
-            pending
-        };
-        for stat in pending {
-            push(telemetry, telemetry_id, &stat);
+            },
+        );
+        if let State::Buffering { pending } = previous {
+            for record in pending {
+                push(telemetry, telemetry_id, &record);
+            }
         }
     }
 
-    /// Drops parked events and ignores later records. Used when this
-    /// connection's server left `CLIENT_TELEMETRY_ENABLED` off.
+    /// Drops parked events and ignores later records until a session attaches.
+    /// Used when a connection's server left `CLIENT_TELEMETRY_ENABLED` off; a
+    /// buffer already attached to another session stays attached.
     pub(crate) fn discard(&self) {
-        *self.state.lock_recover() = State::Discarded;
+        let mut state = self.state.lock_recover();
+        if !matches!(*state, State::Attached { .. }) {
+            *state = State::Discarded;
+        }
     }
 
     #[cfg(test)]
-    pub(crate) fn pending(&self) -> Vec<CrlStat> {
+    pub(crate) fn pending(&self) -> Vec<Parked> {
         match &*self.state.lock_recover() {
             State::Buffering { pending } => pending.clone(),
             State::Attached { .. } | State::Discarded => Vec::new(),
@@ -143,7 +187,26 @@ fn telemetry_url(url: &str) -> String {
     parsed.into()
 }
 
-fn push(telemetry: &SessionTelemetry, telemetry_id: u64, stat: &CrlStat) {
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn push(telemetry: &SessionTelemetry, telemetry_id: u64, record: &Parked) {
+    match record {
+        Parked::Crl(stat) => push_crl(telemetry, telemetry_id, stat),
+        Parked::Tcp { stat, timestamp_ms } => {
+            push_tcp(telemetry, telemetry_id, stat, *timestamp_ms)
+        }
+        Parked::PostQuantumHelloRetry { timestamp_ms } => {
+            push_post_quantum_hello_retry(telemetry, telemetry_id, *timestamp_ms)
+        }
+    }
+}
+
+fn push_crl(telemetry: &SessionTelemetry, telemetry_id: u64, stat: &CrlStat) {
     let mut message = serde_json::json!({
         "type": "client_crl_stats",
         "crl_url": stat.url,
@@ -161,6 +224,36 @@ fn push(telemetry: &SessionTelemetry, telemetry_id: u64, stat: &CrlStat) {
         message["crl_parse_time_ms"] = serde_json::json!(parse_time_ms);
     }
     telemetry.add_log(telemetry_id, message.to_string(), stat.timestamp_ms);
+}
+
+fn push_tcp(
+    telemetry: &SessionTelemetry,
+    telemetry_id: u64,
+    stat: &TcpRetransmitStat,
+    timestamp_ms: i64,
+) {
+    let message = serde_json::json!({
+        "type": "client_tcp_retransmits",
+        "connections": stat.connections,
+        "lossy_connections": stat.lossy_connections,
+        "retransmits": stat.retransmits,
+        "retransmit_unit": stat.retransmit_unit,
+        "min_mss": stat.min_mss,
+        "prefer_post_quantum": stat.prefer_post_quantum,
+        "post_quantum_hello_retry": stat.post_quantum_hello_retry,
+    });
+    telemetry.add_log(telemetry_id, message.to_string(), timestamp_ms);
+}
+
+fn push_post_quantum_hello_retry(
+    telemetry: &SessionTelemetry,
+    telemetry_id: u64,
+    timestamp_ms: i64,
+) {
+    let message = serde_json::json!({
+        "type": "client_tls_post_quantum_hello_retry",
+    });
+    telemetry.add_log(telemetry_id, message.to_string(), timestamp_ms);
 }
 
 #[cfg(test)]
@@ -206,13 +299,13 @@ pub(crate) fn disconnected_session_telemetry(telemetry_id: u64) -> SessionTeleme
 mod tests {
     use super::*;
 
-    fn record_sample(buffer: &CrlStatsBuffer, url: &str) {
+    fn record_sample(buffer: &PreSessionStatsBuffer, url: &str) {
         buffer.record(url, Some(123), Some(1), Some(100), Some(25));
     }
 
     #[test]
     fn should_buffer_crl_stats_until_flush() {
-        let buffer = CrlStatsBuffer::new();
+        let buffer = PreSessionStatsBuffer::new();
         let url = "https://snowflake.com/ca.crl";
         record_sample(&buffer, url);
         assert_eq!(buffer.pending().len(), 1);
@@ -233,7 +326,7 @@ mod tests {
 
     #[test]
     fn should_drop_crl_stats_past_the_cap() {
-        let buffer = CrlStatsBuffer::new();
+        let buffer = PreSessionStatsBuffer::new();
         for i in 0..(CAP + 1) {
             record_sample(&buffer, &format!("https://snowflake.com/{i}.crl"));
         }
@@ -242,7 +335,7 @@ mod tests {
 
     #[test]
     fn should_send_later_crl_stats_to_the_attached_session() {
-        let buffer = CrlStatsBuffer::new();
+        let buffer = PreSessionStatsBuffer::new();
         let telemetry = disconnected_session_telemetry(7);
         buffer.flush_to(&telemetry, 7);
         let url = "https://snowflake.com/ca.crl";
@@ -252,8 +345,8 @@ mod tests {
     }
 
     #[test]
-    fn should_discard_crl_stats_instead_of_sending() {
-        let buffer = CrlStatsBuffer::new();
+    fn should_discard_stats_instead_of_sending() {
+        let buffer = PreSessionStatsBuffer::new();
         record_sample(&buffer, "https://snowflake.com/ca.crl");
         buffer.discard();
         record_sample(&buffer, "https://snowflake.com/later.crl");
@@ -261,11 +354,89 @@ mod tests {
         buffer.flush_to(&telemetry, 1);
         assert!(buffer.pending().is_empty());
         assert_eq!(telemetry.buffer_len(1), 0);
+
+        let after_attach = "https://snowflake.com/after-attach.crl";
+        record_sample(&buffer, after_attach);
+        assert_eq!(flushed_message(&telemetry, 1)["crl_url"], after_attach);
+    }
+
+    #[test]
+    fn should_send_later_crl_stats_to_the_latest_attached_session() {
+        let buffer = PreSessionStatsBuffer::new();
+        let first = disconnected_session_telemetry(1);
+        let second = disconnected_session_telemetry(2);
+        buffer.flush_to(&first, 1);
+        buffer.flush_to(&second, 2);
+        let url = "https://snowflake.com/ca.crl";
+        record_sample(&buffer, url);
+        assert_eq!(first.buffer_len(1), 0);
+        assert_eq!(flushed_message(&second, 2)["crl_url"], url);
+    }
+
+    #[test]
+    fn should_keep_an_attached_buffer_attached_on_discard() {
+        let buffer = PreSessionStatsBuffer::new();
+        let telemetry = disconnected_session_telemetry(4);
+        buffer.flush_to(&telemetry, 4);
+        buffer.discard();
+        let url = "https://snowflake.com/ca.crl";
+        record_sample(&buffer, url);
+        assert_eq!(flushed_message(&telemetry, 4)["crl_url"], url);
+    }
+
+    #[test]
+    fn should_park_tcp_retransmit_stats_until_flush() {
+        let buffer = PreSessionStatsBuffer::new();
+        buffer.record_tcp(TcpRetransmitStat {
+            connections: 2,
+            lossy_connections: 1,
+            retransmits: 3,
+            retransmit_unit: "segments",
+            min_mss: 1380,
+            prefer_post_quantum: false,
+            post_quantum_hello_retry: true,
+        });
+        assert!(matches!(buffer.pending().as_slice(), [Parked::Tcp { .. }]));
+        let telemetry = disconnected_session_telemetry(1);
+        assert_eq!(telemetry.buffer_len(1), 0);
+        buffer.flush_to(&telemetry, 1);
+        assert_eq!(
+            flushed_message(&telemetry, 1),
+            serde_json::json!({
+                "type": "client_tcp_retransmits",
+                "connections": 2,
+                "lossy_connections": 1,
+                "retransmits": 3,
+                "retransmit_unit": "segments",
+                "min_mss": 1380,
+                "prefer_post_quantum": false,
+                "post_quantum_hello_retry": true,
+            })
+        );
+    }
+
+    #[test]
+    fn should_park_post_quantum_hello_retry_until_flush() {
+        let buffer = PreSessionStatsBuffer::new();
+        buffer.record_post_quantum_hello_retry();
+        assert!(matches!(
+            buffer.pending().as_slice(),
+            [Parked::PostQuantumHelloRetry { .. }]
+        ));
+        let telemetry = disconnected_session_telemetry(1);
+        assert_eq!(telemetry.buffer_len(1), 0);
+        buffer.flush_to(&telemetry, 1);
+        assert_eq!(
+            flushed_message(&telemetry, 1),
+            serde_json::json!({
+                "type": "client_tls_post_quantum_hello_retry",
+            })
+        );
     }
 
     #[test]
     fn should_omit_crl_stat_fields_the_attempt_did_not_reach() {
-        let buffer = CrlStatsBuffer::new();
+        let buffer = PreSessionStatsBuffer::new();
         buffer.record(
             "https://snowflake.com/bad.crl",
             Some(40),
@@ -285,7 +456,7 @@ mod tests {
 
     #[test]
     fn should_send_only_scheme_host_and_path_of_the_crl_url() {
-        let buffer = CrlStatsBuffer::new();
+        let buffer = PreSessionStatsBuffer::new();
         record_sample(
             &buffer,
             "https://user:secret@crl.example.com:8443/ca.crl?token=abc#frag",
@@ -301,10 +472,10 @@ mod tests {
     fn flushed_message(telemetry: &SessionTelemetry, telemetry_id: u64) -> serde_json::Value {
         let messages = telemetry.raw_log_messages(telemetry_id);
         let [message] = messages.as_slice() else {
-            panic!("expected one flushed client_crl_stats log, got {messages:?}");
+            panic!("expected one flushed telemetry log, got {messages:?}");
         };
         serde_json::from_str(message).unwrap_or_else(|err| {
-            panic!("flushed client_crl_stats log is not json: {err}; body={message}")
+            panic!("flushed telemetry log is not json: {err}; body={message}")
         })
     }
 }

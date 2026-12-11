@@ -1,10 +1,11 @@
-use crate::config::retry::{BackoffConfig, HttpPolicy, Jitter, RetryPolicy};
+use crate::config::retry::{BackoffConfig, HttpPolicy, Jitter, RetryDeadlinePolicy, RetryPolicy};
 use crate::http::dpop::DPoPBinding;
 use rand::{Rng, rng};
 use reqwest::{Method, Response, StatusCode};
 use snafu::{IntoError, Location, ResultExt, Snafu};
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RetryableStatuses {
@@ -54,8 +55,13 @@ impl RetryRules {
             }
     }
 
-    fn retries_body_error(&self, err: &reqwest::Error) -> bool {
-        self.retry_body_errors && is_retryable_transport(err)
+    fn retries_body_error(&self, err: &HttpError) -> bool {
+        self.retry_body_errors
+            && match err {
+                HttpError::Transport { source, .. } => is_retryable_transport(source),
+                HttpError::BodyReadTimeout { .. } => true,
+                _ => false,
+            }
     }
 }
 
@@ -139,10 +145,39 @@ pub enum HttpError {
         #[snafu(implicit)]
         location: Location,
     },
-    #[snafu(display("deadline exceeded after {elapsed:?} (budget {configured:?})"))]
+    #[snafu(display(
+        "deadline exceeded after {elapsed:?} (budget {configured:?}); {attempts} attempt{}; last status {last_status}",
+        if *attempts == 1 { "" } else { "s" }
+    ))]
     DeadlineExceeded {
         configured: Duration,
         elapsed: Duration,
+        attempts: u32,
+        last_status: LastStatus,
+        #[snafu(implicit)]
+        location: Location,
+    },
+    #[snafu(display(
+        "deadline exceeded after {elapsed:?} (budget {configured:?}); {attempts} attempt{}; last status transport error",
+        if *attempts == 1 { "" } else { "s" }
+    ))]
+    TransportDeadlineExceeded {
+        configured: Duration,
+        elapsed: Duration,
+        attempts: u32,
+        source: reqwest::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+    #[snafu(display(
+        "deadline exceeded after {elapsed:?} (budget {configured:?}); {attempts} attempt{}; last status transport error",
+        if *attempts == 1 { "" } else { "s" }
+    ))]
+    BodyReadDeadlineExceeded {
+        configured: Duration,
+        elapsed: Duration,
+        attempts: u32,
+        source: Box<HttpError>,
         #[snafu(implicit)]
         location: Location,
     },
@@ -157,6 +192,7 @@ pub enum HttpError {
     RetryAfterExceeded {
         retry_after: Duration,
         remaining: Duration,
+        last_status: LastStatus,
         #[snafu(implicit)]
         location: Location,
     },
@@ -167,6 +203,13 @@ pub enum HttpError {
         #[snafu(implicit)]
         location: Location,
     },
+    #[snafu(display("no response body data within {timeout:?}"))]
+    #[snafu(visibility(pub(crate)))]
+    BodyReadTimeout {
+        timeout: Duration,
+        #[snafu(implicit)]
+        location: Location,
+    },
     #[snafu(display("no response within {timeout:?} after {attempts} attempts"))]
     ResponseTimeout {
         timeout: Duration,
@@ -174,6 +217,46 @@ pub enum HttpError {
         #[snafu(implicit)]
         location: Location,
     },
+}
+
+impl HttpError {
+    fn with_transport_source(self, source: Option<Self>) -> Self {
+        match (self, source) {
+            (
+                Self::DeadlineExceeded {
+                    configured,
+                    elapsed,
+                    attempts,
+                    last_status: LastStatus::Transport,
+                    location,
+                },
+                Some(Self::Transport { source, .. }),
+            ) => Self::TransportDeadlineExceeded {
+                configured,
+                elapsed,
+                attempts,
+                source,
+                location,
+            },
+            (
+                Self::DeadlineExceeded {
+                    configured,
+                    elapsed,
+                    attempts,
+                    last_status: LastStatus::Transport,
+                    location,
+                },
+                Some(source @ Self::BodyReadTimeout { .. }),
+            ) => Self::BodyReadDeadlineExceeded {
+                configured,
+                elapsed,
+                attempts,
+                source: Box::new(source),
+                location,
+            },
+            (error, _) => error,
+        }
+    }
 }
 
 /// State passed to `build_request` on each attempt inside [`execute_with_retry`].
@@ -219,14 +302,143 @@ impl RetryState {
     pub fn get_attempt(&self) -> u32 {
         self.attempt
     }
+
+    fn deadline_exceeded(&self, configured: Duration, start: Instant) -> HttpError {
+        DeadlineExceededSnafu {
+            configured,
+            elapsed: start.elapsed(),
+            attempts: self.attempt,
+            last_status: self.last_status,
+        }
+        .build()
+    }
 }
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum LastStatus {
     #[default]
     None,
     Transport,
     Code(u16),
+}
+
+impl std::fmt::Display for LastStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("none"),
+            Self::Transport => f.write_str("transport error"),
+            Self::Code(code) => write!(f, "{code}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RetryDelay {
+    WithinBudget(Duration),
+    FinalAttempt(Duration),
+}
+
+impl RetryDelay {
+    fn duration(self) -> Duration {
+        match self {
+            Self::WithinBudget(delay) | Self::FinalAttempt(delay) => delay,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RetryExhaustion {
+    ReturnError,
+    PreserveResponse,
+}
+
+// Allow a small timer wakeup delay at a retry-start deadline.
+const RETRY_START_GRACE: Duration = Duration::from_millis(5);
+
+struct RetryBudget {
+    start: Instant,
+    duration: Option<Duration>,
+    deadline_policy: RetryDeadlinePolicy,
+    operation_deadline_wins: bool,
+    operation_deadline: Option<Instant>,
+}
+
+impl RetryBudget {
+    fn new(policy: &RetryPolicy) -> Self {
+        let start = Instant::now();
+        let operation_remaining = policy
+            .operation_deadline
+            .map(|deadline| deadline.saturating_duration_since(start));
+        let operation_deadline_wins = match (operation_remaining, policy.max_elapsed) {
+            (Some(operation), Some(window)) => operation <= window,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        Self {
+            start,
+            duration: if operation_deadline_wins {
+                operation_remaining
+            } else {
+                policy.max_elapsed
+            },
+            deadline_policy: if operation_deadline_wins {
+                RetryDeadlinePolicy::CompleteWithinBudget
+            } else {
+                policy.deadline_policy
+            },
+            operation_deadline_wins,
+            operation_deadline: policy.operation_deadline,
+        }
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        self.duration
+            .map(|duration| duration.saturating_sub(self.start.elapsed()))
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.remaining()
+            .is_some_and(|remaining| remaining.is_zero())
+    }
+
+    fn exceeded(&self, state: &RetryState) -> HttpError {
+        state.deadline_exceeded(self.duration.unwrap_or_default(), self.start)
+    }
+
+    fn attempt_limits(
+        &self,
+        per_request: Option<Duration>,
+        scheduled_retry: Option<RetryDelay>,
+        state: &RetryState,
+    ) -> Result<(Option<Duration>, bool), HttpError> {
+        let now = Instant::now();
+        if self
+            .operation_deadline
+            .is_some_and(|deadline| now >= deadline)
+        {
+            return Err(self.exceeded(state));
+        }
+        let elapsed = now.duration_since(self.start);
+        let window_retry = self.deadline_policy == RetryDeadlinePolicy::StartAttemptsWithinWindow
+            && scheduled_retry.is_some();
+        let final_attempt =
+            if let Some(duration) = self.duration.filter(|&duration| elapsed >= duration) {
+                if !window_retry || elapsed - duration > RETRY_START_GRACE {
+                    return Err(self.exceeded(state));
+                }
+                true
+            } else {
+                window_retry && matches!(scheduled_retry, Some(RetryDelay::FinalAttempt(_)))
+            };
+        let timeout = match self.deadline_policy {
+            RetryDeadlinePolicy::StartAttemptsWithinWindow => per_request,
+            RetryDeadlinePolicy::CompleteWithinBudget => calculate_request_timeout(
+                per_request,
+                self.duration.map(|duration| duration - elapsed),
+            ),
+        };
+        Ok((timeout, final_attempt))
+    }
 }
 
 /// Calculate effective timeout for a request attempt.
@@ -305,40 +517,43 @@ where
 {
     let mut sleep_ms: f64 = policy.backoff.base.as_millis() as f64;
     let mut retry_state = RetryState::default();
-    let start = Instant::now();
+    let budget = RetryBudget::new(policy);
+    let mut next_delay = None;
+    let mut last_transport_error = None;
 
     let backoff = &policy.backoff;
-    let max_attempts = policy.max_attempts;
     let log_path = strip_query(&http_ctx.path);
     let rules = http_ctx.retry_rules;
+    let exhaustion = if rules.return_exhausted_response {
+        RetryExhaustion::PreserveResponse
+    } else {
+        RetryExhaustion::ReturnError
+    };
     let may_retry = allow_retry(http_ctx, &policy.http);
 
     loop {
-        retry_state.attempt += 1;
+        let scheduled_retry: Option<RetryDelay> = next_delay.take();
+        if let Some(delay) = scheduled_retry {
+            tokio::time::sleep(delay.duration()).await;
+        }
 
-        // When max_elapsed is set, enforce the internal deadline.
-        let remaining = if let Some(budget) = policy.max_elapsed {
-            let elapsed = start.elapsed();
-            if elapsed >= budget {
-                return Err(DeadlineExceededSnafu {
-                    configured: budget,
-                    elapsed,
-                }
-                .build()
-                .into());
-            }
-            Some(budget - elapsed)
-        } else {
-            None
+        let attempt = RetryState {
+            attempt: retry_state.attempt.saturating_add(1),
+            ..retry_state
         };
-
-        let timeout = calculate_request_timeout(policy.per_request_timeout, remaining);
-        let mut req_builder = build_request(&retry_state)?;
+        let request = build_request(&attempt);
+        let (timeout, final_attempt) = budget
+            .attempt_limits(policy.per_request_timeout, scheduled_retry, &retry_state)
+            .map_err(|error| error.with_transport_source(last_transport_error.take()))?;
+        let mut req_builder = request?;
+        retry_state = attempt;
+        let attempt_limit_reached =
+            policy.limit_attempts && retry_state.attempt >= policy.max_attempts;
         if let Some(t) = timeout {
             tracing::debug!(
                 attempt = retry_state.attempt,
                 timeout_secs = t.as_secs(),
-                remaining_secs = remaining.map(|r| r.as_secs()),
+                remaining_secs = budget.remaining().map(|r| r.as_secs()),
                 "Applying per-request timeout"
             );
             req_builder = req_builder.timeout(t);
@@ -361,9 +576,12 @@ where
                 {
                     Ok(result) => result,
                     Err(_) => {
-                        if !allow_retry(http_ctx, &policy.http)
-                            || retry_state.attempt >= max_attempts
-                        {
+                        last_transport_error = None;
+                        retry_state.last_status = LastStatus::Transport;
+                        if final_attempt || budget.is_exhausted() {
+                            return Err(budget.exceeded(&retry_state).into());
+                        }
+                        if !allow_retry(http_ctx, &policy.http) || attempt_limit_reached {
                             return Err(ResponseTimeoutSnafu {
                                 timeout: response_timeout,
                                 attempts: retry_state.attempt,
@@ -378,14 +596,9 @@ where
                             timeout_secs = response_timeout.as_secs(),
                             "No response before the response timeout, retrying"
                         );
-                        retry_state.last_status = LastStatus::Transport;
-                        let delay = transport_retry_delay(
-                            &mut sleep_ms,
-                            backoff,
-                            start,
-                            policy.max_elapsed,
-                        )?;
-                        tokio::time::sleep(delay).await;
+                        let delay =
+                            transport_retry_delay(&mut sleep_ms, policy, &budget, &retry_state)?;
+                        next_delay = Some(delay);
                         continue;
                     }
                 }
@@ -395,6 +608,7 @@ where
 
         match result {
             Ok(resp) => {
+                last_transport_error = None;
                 let status = resp.status();
                 tracing::debug!(
                     status = status.as_u16(),
@@ -407,32 +621,48 @@ where
                 {
                     match on_response(resp).await {
                         Ok(value) => return Ok(value),
-                        Err(HttpError::Transport { source, .. })
-                            if may_retry
-                                && rules.retries_body_error(&source)
-                                && retry_state.attempt < max_attempts =>
-                        {
+                        Err(error) if may_retry && rules.retries_body_error(&error) => {
+                            if attempt_limit_reached {
+                                return Err(error.into());
+                            }
                             retry_state.last_status = LastStatus::Transport;
-                            let delay = transport_retry_delay(
-                                &mut sleep_ms,
-                                backoff,
-                                start,
-                                policy.max_elapsed,
-                            )?;
-                            log_retry(
-                                http_ctx,
-                                retry_state.attempt,
-                                transport_kind(&source),
-                                delay,
-                            );
-                            tokio::time::sleep(delay).await;
+                            let delay = if final_attempt || budget.is_exhausted() {
+                                Err(budget.exceeded(&retry_state))
+                            } else {
+                                transport_retry_delay(&mut sleep_ms, policy, &budget, &retry_state)
+                            };
+                            if budget.operation_deadline_wins
+                                && matches!(delay, Err(HttpError::DeadlineExceeded { .. }))
+                            {
+                                return Err(error.into());
+                            }
+                            let delay = match delay {
+                                Ok(delay) => delay,
+                                Err(deadline) => {
+                                    return Err(deadline.with_transport_source(Some(error)).into());
+                                }
+                            };
+                            let cause = match &error {
+                                HttpError::Transport { source, .. } => transport_kind(source),
+                                _ => "response body inactivity timeout",
+                            };
+                            log_retry(http_ctx, retry_state.attempt, cause, delay.duration());
+                            last_transport_error = Some(error);
+                            next_delay = Some(delay);
                             continue;
                         }
                         Err(err) => return Err(err.into()),
                     }
                 }
 
-                if retry_state.attempt >= max_attempts {
+                retry_state.last_status = LastStatus::Code(status.as_u16());
+                if final_attempt || budget.is_exhausted() {
+                    if rules.return_exhausted_response {
+                        return on_response(resp).await.map_err(E::from);
+                    }
+                    return Err(budget.exceeded(&retry_state).into());
+                }
+                if attempt_limit_reached {
                     if rules.return_exhausted_response {
                         return on_response(resp).await.map_err(E::from);
                     }
@@ -445,29 +675,71 @@ where
                 }
 
                 let retry_after = parse_retry_after(&resp);
-                retry_state.last_status = LastStatus::Code(status.as_u16());
                 let delay = next_retry_delay(&mut sleep_ms, backoff, retry_after);
-                if let Err(err) = check_delay_fits(delay, start, policy.max_elapsed) {
-                    if rules.return_exhausted_response {
-                        return on_response(resp).await.map_err(E::from);
+                let delay = match retry_delay_within_budget(
+                    delay,
+                    retry_after,
+                    &budget,
+                    &retry_state,
+                    exhaustion,
+                ) {
+                    Ok(delay) => delay,
+                    Err(err) => {
+                        if rules.return_exhausted_response {
+                            return on_response(resp).await.map_err(E::from);
+                        }
+                        return Err(err.into());
                     }
-                    return Err(err.into());
-                }
-                log_retry(http_ctx, retry_state.attempt, status.as_u16(), delay);
-                tokio::time::sleep(delay).await;
+                };
+                drop(resp);
+                log_retry(
+                    http_ctx,
+                    retry_state.attempt,
+                    status.as_u16(),
+                    delay.duration(),
+                );
+                next_delay = Some(delay);
                 continue;
             }
             Err(err) => {
-                if !(may_retry && rules.retries_send_error(&err))
-                    || retry_state.attempt >= max_attempts
-                {
+                if !(may_retry && rules.retries_send_error(&err)) {
                     return Err(TransportSnafu.into_error(err).into());
                 }
                 retry_state.last_status = LastStatus::Transport;
+                if attempt_limit_reached {
+                    return Err(TransportSnafu.into_error(err).into());
+                }
+                if final_attempt || budget.is_exhausted() {
+                    if budget.operation_deadline_wins {
+                        return Err(TransportSnafu.into_error(err).into());
+                    }
+                    return Err(budget
+                        .exceeded(&retry_state)
+                        .with_transport_source(Some(TransportSnafu.into_error(err)))
+                        .into());
+                }
                 let delay =
-                    transport_retry_delay(&mut sleep_ms, backoff, start, policy.max_elapsed)?;
-                log_retry(http_ctx, retry_state.attempt, transport_kind(&err), delay);
-                tokio::time::sleep(delay).await;
+                    match transport_retry_delay(&mut sleep_ms, policy, &budget, &retry_state) {
+                        Err(HttpError::DeadlineExceeded { .. })
+                            if budget.operation_deadline_wins =>
+                        {
+                            return Err(TransportSnafu.into_error(err).into());
+                        }
+                        Err(error) => {
+                            return Err(error
+                                .with_transport_source(Some(TransportSnafu.into_error(err)))
+                                .into());
+                        }
+                        Ok(delay) => delay,
+                    };
+                log_retry(
+                    http_ctx,
+                    retry_state.attempt,
+                    transport_kind(&err),
+                    delay.duration(),
+                );
+                last_transport_error = Some(TransportSnafu.into_error(err));
+                next_delay = Some(delay);
                 continue;
             }
         }
@@ -519,48 +791,63 @@ fn next_retry_delay(
     backoff: &BackoffConfig,
     retry_after: Option<Duration>,
 ) -> Duration {
-    *sleep_ms = next_delay_ms(*sleep_ms, backoff);
-    retry_after.unwrap_or(Duration::from_millis(*sleep_ms as u64))
+    let delay_ms = next_delay_ms(sleep_ms, backoff);
+    let delay = Duration::from_millis(delay_ms as u64);
+    retry_after.map_or(delay, |advised| advised.max(delay))
 }
 
-fn check_delay_fits(
+fn retry_delay_within_budget(
     delay: Duration,
-    start: Instant,
-    max_elapsed: Option<Duration>,
-) -> Result<(), HttpError> {
-    let Some(budget) = max_elapsed else {
-        return Ok(());
+    required_delay: Option<Duration>,
+    budget: &RetryBudget,
+    retry_state: &RetryState,
+    exhaustion: RetryExhaustion,
+) -> Result<RetryDelay, HttpError> {
+    let Some(remaining) = budget.remaining() else {
+        return Ok(RetryDelay::WithinBudget(delay));
     };
-    let elapsed = start.elapsed();
-    let remaining = budget
-        .checked_sub(elapsed)
-        .filter(|left| !left.is_zero())
-        .ok_or_else(|| {
-            DeadlineExceededSnafu {
-                configured: budget,
-                elapsed,
-            }
-            .build()
-        })?;
-    if delay >= remaining {
+    if remaining.is_zero() {
+        return Err(budget.exceeded(retry_state));
+    }
+    if let Some(required) = required_delay
+        && required >= remaining
+    {
         return RetryAfterExceededSnafu {
-            retry_after: delay,
+            retry_after: required,
             remaining,
+            last_status: retry_state.last_status,
         }
         .fail();
     }
-    Ok(())
+    if delay >= remaining {
+        return match (budget.deadline_policy, exhaustion) {
+            (RetryDeadlinePolicy::StartAttemptsWithinWindow, RetryExhaustion::ReturnError) => {
+                let earliest = (remaining / 2).max(required_delay.unwrap_or_default());
+                Ok(RetryDelay::FinalAttempt(
+                    rng().random_range(earliest..=remaining),
+                ))
+            }
+            (RetryDeadlinePolicy::CompleteWithinBudget, _)
+            | (_, RetryExhaustion::PreserveResponse) => Err(budget.exceeded(retry_state)),
+        };
+    }
+    Ok(RetryDelay::WithinBudget(delay))
 }
 
 fn transport_retry_delay(
     sleep_ms: &mut f64,
-    backoff: &BackoffConfig,
-    start: Instant,
-    max_elapsed: Option<Duration>,
-) -> Result<Duration, HttpError> {
-    let delay = next_retry_delay(sleep_ms, backoff, None);
-    check_delay_fits(delay, start, max_elapsed)?;
-    Ok(delay)
+    policy: &RetryPolicy,
+    budget: &RetryBudget,
+    retry_state: &RetryState,
+) -> Result<RetryDelay, HttpError> {
+    let delay = next_retry_delay(sleep_ms, &policy.backoff, None);
+    retry_delay_within_budget(
+        delay,
+        None,
+        budget,
+        retry_state,
+        RetryExhaustion::ReturnError,
+    )
 }
 
 fn should_retry_status(status: StatusCode, extra: &BTreeSet<u16>) -> bool {
@@ -581,24 +868,39 @@ fn allow_retry(http_ctx: &HttpContext, http: &HttpPolicy) -> bool {
     }
 }
 
-pub(crate) fn next_delay_ms(prev_ms: f64, backoff: &BackoffConfig) -> f64 {
-    match backoff.jitter {
-        Jitter::None => ((prev_ms.max(backoff.base.as_millis() as f64)) * backoff.factor)
-            .min(backoff.cap.as_millis() as f64),
+pub(crate) fn next_delay_ms(state_ms: &mut f64, backoff: &BackoffConfig) -> f64 {
+    let prev_ms = *state_ms;
+    let (next_state, delay) = match backoff.jitter {
+        Jitter::Symmetric => {
+            let nominal = prev_ms.min(backoff.cap.as_millis() as f64);
+            let next = (nominal * backoff.factor).min(backoff.cap.as_millis() as f64);
+            let delay =
+                (nominal * rng().random_range(0.5..=1.5)).min(backoff.cap.as_millis() as f64);
+            (next, delay)
+        }
+        Jitter::None => {
+            let delay = ((prev_ms.max(backoff.base.as_millis() as f64)) * backoff.factor)
+                .min(backoff.cap.as_millis() as f64);
+            (delay, delay)
+        }
         Jitter::Full => {
             let max = ((prev_ms.max(backoff.base.as_millis() as f64)) * backoff.factor)
                 .min(backoff.cap.as_millis() as f64);
             let mut rng = rng();
-            rng.random_range(0.0..=max)
+            let delay = rng.random_range(0.0..=max);
+            (delay, delay)
         }
         Jitter::Decorrelated => {
             // decorrelated jitter: new = rand(base, prev*3) capped
-            let upper = (prev_ms.max(backoff.base.as_millis() as f64) * 3.0)
-                .min(backoff.cap.as_millis() as f64);
-            let mut rng = rng();
-            rng.random_range(backoff.base.as_millis() as f64..=upper)
+            let cap = backoff.cap.as_millis() as f64;
+            let lower = (backoff.base.as_millis() as f64).min(cap);
+            let upper = (prev_ms.max(lower) * 3.0).min(cap);
+            let delay = rng().random_range(lower..=upper);
+            (delay, delay)
         }
-    }
+    };
+    *state_ms = next_state;
+    delay
 }
 
 fn parse_retry_after(resp: &Response) -> Option<Duration> {
@@ -814,6 +1116,8 @@ mod timeout_tests {
         let policy = RetryPolicy {
             max_attempts: 2,
             max_elapsed: Some(Duration::from_millis(50)),
+            deadline_policy: RetryDeadlinePolicy::CompleteWithinBudget,
+            operation_deadline: None,
             backoff: BackoffConfig {
                 base: Duration::from_millis(30),
                 factor: 1.0,
@@ -850,6 +1154,110 @@ mod timeout_tests {
 #[cfg(test)]
 mod jitter_tests {
     use super::*;
+    use crate::config::{ParamStore, settings::Setting};
+
+    #[test]
+    fn decorrelated_jitter_keeps_the_legacy_default_base_with_a_small_cap() {
+        let mut params = ParamStore::new();
+        params.insert("retry_backoff_cap_ms".to_string(), Setting::Int(750));
+        params.insert(
+            "retry_backoff_jitter".to_string(),
+            Setting::String("decorrelated".to_string()),
+        );
+        let backoff = RetryPolicy::query(&params).backoff;
+        assert_eq!(backoff.base, Duration::from_millis(250));
+        let mut state_ms = backoff.base.as_millis() as f64;
+        let delays: Vec<_> = (0..16)
+            .map(|_| next_delay_ms(&mut state_ms, &backoff))
+            .collect();
+        assert!(delays.iter().all(|delay| (250.0..=750.0).contains(delay)));
+        assert!(delays.iter().any(|delay| *delay != delays[0]));
+    }
+
+    #[test]
+    fn decorrelated_jitter_uses_the_cap_when_the_explicit_base_reaches_it() {
+        let mut params = ParamStore::new();
+        params.insert("retry_backoff_cap_ms".to_string(), Setting::Int(750));
+        params.insert(
+            "retry_backoff_jitter".to_string(),
+            Setting::String("decorrelated".to_string()),
+        );
+        for base in [750, 1_000] {
+            params.insert("retry_backoff_base_ms".to_string(), Setting::Int(base));
+            let backoff = RetryPolicy::query(&params).backoff;
+            let mut state_ms = backoff.base.as_millis() as f64;
+            for _ in 0..3 {
+                assert_eq!(next_delay_ms(&mut state_ms, &backoff), 750.0);
+            }
+        }
+    }
+
+    #[test]
+    fn symmetric_jitter_uses_the_nominal_exponential_schedule() {
+        let backoff = BackoffConfig {
+            base: Duration::from_secs(1),
+            factor: 2.0,
+            cap: Duration::from_secs(16),
+            jitter: Jitter::Symmetric,
+        };
+        let mut state_ms = 1000.0;
+        for nominal_ms in [1000.0_f64, 2000.0, 4000.0, 8000.0, 16000.0, 16000.0] {
+            let delay_ms = next_delay_ms(&mut state_ms, &backoff);
+            assert!(
+                (nominal_ms * 0.5..=(nominal_ms * 1.5).min(16000.0)).contains(&delay_ms),
+                "delay {delay_ms} must be within 50% of {nominal_ms}, capped at 16000 ms"
+            );
+            assert_eq!(
+                state_ms,
+                (nominal_ms * 2.0).min(16000.0),
+                "sampled jitter must not change exponential growth"
+            );
+        }
+    }
+
+    #[test]
+    fn symmetric_jitter_honors_a_zero_cap() {
+        let backoff = BackoffConfig {
+            base: Duration::from_secs(1),
+            factor: 2.0,
+            cap: Duration::ZERO,
+            jitter: Jitter::Symmetric,
+        };
+        assert_eq!(next_delay_ms(&mut 1000.0, &backoff), 0.0);
+    }
+
+    #[test]
+    fn retry_after_can_extend_but_cannot_shorten_the_local_backoff() {
+        let backoff = BackoffConfig {
+            base: Duration::from_secs(1),
+            factor: 2.0,
+            cap: Duration::from_secs(60),
+            jitter: Jitter::None,
+        };
+        assert_eq!(
+            next_retry_delay(&mut 1000.0, &backoff, Some(Duration::ZERO)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            next_retry_delay(&mut 1000.0, &backoff, Some(Duration::from_secs(5))),
+            Duration::from_secs(5)
+        );
+    }
+
+    #[test]
+    fn default_backoff_does_not_spend_its_attempt_limit_before_five_minutes() {
+        let policy = RetryPolicy::default();
+        let mut nominal = policy.backoff.base.as_secs_f64();
+        let mut minimum_wait = 0.0;
+        for _ in 1..policy.max_attempts {
+            minimum_wait += nominal * 0.5;
+            nominal = (nominal * policy.backoff.factor).min(policy.backoff.cap.as_secs_f64());
+        }
+        assert!(
+            minimum_wait >= 300.0,
+            "even the shortest permitted waits must leave room to use the whole retry budget: {minimum_wait}"
+        );
+    }
 
     /// Randomized jitter is sampled independently, so repeated calls with the
     /// same previous delay must not always agree.
@@ -860,7 +1268,9 @@ mod jitter_tests {
             cap: Duration::from_millis(10_000),
             jitter: jitter.clone(),
         };
-        let delays: Vec<f64> = (0..20).map(|_| next_delay_ms(1000.0, &backoff)).collect();
+        let delays: Vec<f64> = (0..20)
+            .map(|_| next_delay_ms(&mut 1000.0, &backoff))
+            .collect();
         assert!(
             delays.iter().any(|&d| d != delays[0]),
             "{jitter:?} should not return the same delay on every call, got {delays:?}"
@@ -885,7 +1295,9 @@ mod jitter_tests {
             cap: Duration::from_millis(10_000),
             jitter: Jitter::None,
         };
-        let delays: Vec<f64> = (0..5).map(|_| next_delay_ms(1000.0, &backoff)).collect();
+        let delays: Vec<f64> = (0..5)
+            .map(|_| next_delay_ms(&mut 1000.0, &backoff))
+            .collect();
         assert!(
             delays.iter().all(|&d| d == delays[0]),
             "Jitter::None must be deterministic, got {delays:?}"
@@ -1182,24 +1594,150 @@ mod retry_rules_tests {
 
     #[test]
     fn delay_that_reaches_the_end_of_the_budget_does_not_fit() {
-        let start = Instant::now();
-        let budget = Some(Duration::from_secs(10));
-
-        assert!(check_delay_fits(Duration::from_secs(1), start, budget).is_ok());
+        let policy = RetryPolicy {
+            max_elapsed: Some(Duration::from_secs(10)),
+            ..RetryPolicy::default()
+        };
+        let budget = RetryBudget::new(&policy);
+        let state = RetryState::default();
+        assert!(
+            retry_delay_within_budget(
+                Duration::from_secs(1),
+                Some(Duration::from_secs(1)),
+                &budget,
+                &state,
+                RetryExhaustion::ReturnError
+            )
+            .is_ok()
+        );
         assert!(matches!(
-            check_delay_fits(Duration::from_secs(10), start, budget),
+            retry_delay_within_budget(
+                Duration::from_secs(10),
+                Some(Duration::from_secs(10)),
+                &budget,
+                &state,
+                RetryExhaustion::ReturnError
+            ),
             Err(HttpError::RetryAfterExceeded { .. })
         ));
-        assert!(check_delay_fits(Duration::from_secs(10), start, None).is_ok());
+        let unlimited = RetryBudget::new(&RetryPolicy {
+            max_elapsed: None,
+            ..policy
+        });
+        assert!(
+            retry_delay_within_budget(
+                Duration::from_secs(10),
+                Some(Duration::from_secs(10)),
+                &unlimited,
+                &state,
+                RetryExhaustion::ReturnError
+            )
+            .is_ok()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn final_retry_is_jittered_without_ignoring_retry_after() {
+        let budget = RetryBudget::new(&RetryPolicy {
+            max_elapsed: Some(Duration::from_secs(10)),
+            deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
+            ..RetryPolicy::default()
+        });
+        let state = RetryState::default();
+        for required_delay in [None, Some(Duration::from_secs(8))] {
+            let delays: Vec<_> = (0..16)
+                .map(|_| {
+                    let delay = retry_delay_within_budget(
+                        Duration::from_secs(12),
+                        required_delay,
+                        &budget,
+                        &state,
+                        RetryExhaustion::ReturnError,
+                    )
+                    .unwrap();
+                    assert!(matches!(delay, RetryDelay::FinalAttempt(_)));
+                    delay.duration()
+                })
+                .collect();
+            let earliest = required_delay.unwrap_or(Duration::from_secs(5));
+            assert!(
+                delays
+                    .iter()
+                    .all(|delay| (earliest..=Duration::from_secs(10)).contains(delay))
+            );
+            assert!(delays.iter().any(|delay| *delay != delays[0]));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_waking_at_the_deadline_is_final_only_under_a_start_window() {
+        let policy = RetryPolicy {
+            max_elapsed: Some(Duration::from_secs(10)),
+            deadline_policy: RetryDeadlinePolicy::StartAttemptsWithinWindow,
+            ..RetryPolicy::default()
+        };
+        let window = RetryBudget::new(&policy);
+        let hard_budget = RetryBudget::new(&RetryPolicy {
+            deadline_policy: RetryDeadlinePolicy::CompleteWithinBudget,
+            ..policy
+        });
+        let state = RetryState::default();
+        let retry = Some(RetryDelay::WithinBudget(Duration::from_millis(9_999)));
+        let per_request = Some(Duration::from_secs(300));
+        assert_eq!(
+            window.attempt_limits(per_request, retry, &state).unwrap(),
+            (per_request, false)
+        );
+
+        tokio::time::advance(Duration::from_secs(10) + RETRY_START_GRACE / 2).await;
+
+        assert_eq!(
+            window.attempt_limits(per_request, retry, &state).unwrap(),
+            (per_request, true)
+        );
+        assert!(
+            hard_budget
+                .attempt_limits(per_request, retry, &state)
+                .is_err()
+        );
+        assert!(window.attempt_limits(per_request, None, &state).is_err());
+
+        tokio::time::advance(RETRY_START_GRACE).await;
+        for scheduled in [
+            retry,
+            Some(RetryDelay::FinalAttempt(Duration::from_secs(9))),
+        ] {
+            assert!(
+                window
+                    .attempt_limits(per_request, scheduled, &state)
+                    .is_err()
+            );
+        }
     }
 
     #[test]
     fn spent_budget_is_a_deadline_error_even_for_a_zero_delay() {
-        let start = Instant::now() - Duration::from_secs(5);
-
-        assert!(matches!(
-            check_delay_fits(Duration::ZERO, start, Some(Duration::from_secs(5))),
-            Err(HttpError::DeadlineExceeded { .. })
-        ));
+        for deadline_policy in [
+            RetryDeadlinePolicy::CompleteWithinBudget,
+            RetryDeadlinePolicy::StartAttemptsWithinWindow,
+        ] {
+            let budget = RetryBudget {
+                start: Instant::now() - Duration::from_secs(5),
+                duration: Some(Duration::from_secs(5)),
+                deadline_policy,
+                operation_deadline_wins: false,
+                operation_deadline: None,
+            };
+            assert!(matches!(
+                retry_delay_within_budget(
+                    Duration::ZERO,
+                    None,
+                    &budget,
+                    &RetryState::default(),
+                    RetryExhaustion::ReturnError
+                ),
+                Err(HttpError::DeadlineExceeded { .. })
+            ));
+        }
     }
 }

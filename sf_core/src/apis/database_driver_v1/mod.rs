@@ -27,10 +27,13 @@ mod query_submit;
 pub(crate) use self::query::test_counting_coordinator;
 pub(crate) mod result_set;
 pub mod spcs_token;
-mod stage_upload;
+mod stage_transfer;
 pub(crate) mod statement;
 mod stream_transfer;
 pub(crate) mod validation;
+mod xp_stage_listing;
+#[cfg(test)]
+mod xp_stage_test_support;
 
 pub use crate::chunks::FetchChunkInput;
 pub use crate::config::settings::Setting;
@@ -40,7 +43,7 @@ pub use connection::{
     Connection, ConnectionInfo, ConnectionUsability, RefreshContext, with_valid_session,
 };
 pub use error::{ApiError, CancellationAbortResult};
-pub use error_kind::ErrorKind;
+pub use error_kind::{ErrorKind, HttpStatus};
 pub use get_objects::{
     ColumnDescriptor, DEPTH_CATALOGS, DEPTH_COLUMNS, DEPTH_DB_SCHEMAS, DEPTH_TABLES,
     FIELD_CATALOG_DB_SCHEMAS, FIELD_CATALOG_NAME, FIELD_COLUMN_BYTE_LENGTH,
@@ -58,6 +61,6 @@ pub use result_set::{
     AsyncArrowBatchFetcher, ChunkData, ChunkDataWithDescriptor, ColumnMetadata, ExecuteQueryResult,
     InlineData, ResultSetDescriptor, ResultSetInfo,
 };
-pub use stage_upload::StageUploadOptions;
+pub use stage_transfer::StageTransferOptions;
 pub use statement::{AsyncExecuteResult, BindingType, DataPtr};
 pub use validation::{ValidationCode, ValidationIssue, ValidationSeverity};

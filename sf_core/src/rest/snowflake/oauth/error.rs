@@ -89,10 +89,9 @@ pub enum OAuthError {
 
     /// End-to-end `authentication_timeout` budget expired during the
     /// OAuth flow — covers the loopback wait, the IdP token exchange
-    /// (or refresh), and any retry attempt (drift B.3; `features/auth/NOMIRROR/oauth.md`
-    /// §2). Distinct from [`Self::BrowserTimeout`] so callers can
-    /// distinguish "browser leg ran too long" from "the whole flow
-    /// budget was exhausted".
+    /// (or refresh), and any retry attempt. Distinct from
+    /// [`Self::BrowserTimeout`] so callers can distinguish "browser leg
+    /// ran too long" from "the whole flow budget was exhausted".
     #[snafu(display("OAuth authentication budget exceeded after {elapsed_secs}s"))]
     AuthenticationTimeout {
         elapsed_secs: u64,
@@ -231,11 +230,15 @@ impl From<HttpError> for OAuthError {
     fn from(err: HttpError) -> Self {
         match err {
             HttpError::Transport { source, .. } => TransportSnafu.into_error(source),
-            HttpError::DeadlineExceeded { elapsed, .. } => AuthenticationTimeoutSnafu {
+            HttpError::DeadlineExceeded { elapsed, .. }
+            | HttpError::TransportDeadlineExceeded { elapsed, .. }
+            | HttpError::BodyReadDeadlineExceeded { elapsed, .. } => AuthenticationTimeoutSnafu {
                 elapsed_secs: elapsed.as_secs(),
             }
             .build(),
-            HttpError::RetryAfterExceeded { .. } | HttpError::ResponseTimeout { .. } => {
+            HttpError::RetryAfterExceeded { .. }
+            | HttpError::ResponseTimeout { .. }
+            | HttpError::BodyReadTimeout { .. } => {
                 AuthenticationTimeoutSnafu { elapsed_secs: 0u64 }.build()
             }
             HttpError::ResponseTooLarge { max_size, .. } => ResponseBodyTooLargeSnafu {

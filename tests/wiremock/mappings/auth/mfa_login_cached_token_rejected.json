@@ -1,0 +1,24 @@
+{
+  "name": "MFA login with a cached MFA token (TOKEN field present) rejected with EXT_AUTHN_DENIED (390120)",
+  "request": {
+    "urlPathPattern": "/session/v1/login-request.*",
+    "method": "POST",
+    "bodyPatterns": [
+      {
+        "matchesJsonPath": "$.data[?(@.AUTHENTICATOR == 'USERNAME_PASSWORD_MFA' && @.LOGIN_NAME == 'wiremock_mfa_cached_token_rejected' && @.TOKEN)]"
+      }
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "data": {},
+      "success": false,
+      "code": "390120",
+      "message": "Authentication denied by external provider"
+    }
+  }
+}

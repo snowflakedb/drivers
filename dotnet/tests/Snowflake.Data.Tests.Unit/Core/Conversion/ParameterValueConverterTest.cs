@@ -4,6 +4,7 @@ using System.Security;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
 using Snowflake.Data.Core.Errors;
+using Snowflake.Data.Tests.Compatibility;
 
 namespace Snowflake.Data.Tests.Core.Conversion;
 
@@ -24,14 +25,14 @@ public sealed class ParameterValueConverterTest
     [InlineData(DbType.VarNumeric, 123, "123")]
     public void NumericDbTypesBindAsFixed(DbType dbType, object value, string expected)
     {
-        Assert.Equal((SFDataType.FIXED, expected), ParameterValueConverter.Convert(dbType, value));
+        Assert.Equal((SFDataType.FIXED, expected), Bind(dbType, value));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [MemberData(nameof(Decimals))]
     public void DecimalBindsAsFixedWithAllItsDigits(decimal value, string expected)
     {
-        Assert.Equal((SFDataType.FIXED, expected), ParameterValueConverter.Convert(DbType.Decimal, value));
+        Assert.Equal((SFDataType.FIXED, expected), Bind(DbType.Decimal, value));
     }
 
     public static TheoryData<decimal, string> Decimals() => new()
@@ -49,7 +50,7 @@ public sealed class ParameterValueConverterTest
     [InlineData(DbType.Double, double.NaN, "NaN")]
     public void FloatingPointDbTypesBindAsReal(DbType dbType, object value, string expected)
     {
-        Assert.Equal((SFDataType.REAL, expected), ParameterValueConverter.Convert(dbType, value));
+        Assert.Equal((SFDataType.REAL, expected), Bind(dbType, value));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -64,6 +65,7 @@ public sealed class ParameterValueConverterTest
     [InlineData(float.MaxValue, "3.4028235E+38")]
     public void FloatingPointIsTheShortestTextThatParsesBackToTheSameValue(object value, string expected)
     {
+        Skip.OnOldDriver("BD#floating-point-parameter-round-trip-text", "pins the new driver's behavior");
         Assert.Equal(expected, ParameterValueConverter.ToSnowflakeText(SFDataType.REAL, value));
     }
 
@@ -72,7 +74,7 @@ public sealed class ParameterValueConverterTest
     [InlineData(false, "False")]
     public void BooleanBindsAsBoolean(bool value, string expected)
     {
-        Assert.Equal((SFDataType.BOOLEAN, expected), ParameterValueConverter.Convert(DbType.Boolean, value));
+        Assert.Equal((SFDataType.BOOLEAN, expected), Bind(DbType.Boolean, value));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -82,15 +84,15 @@ public sealed class ParameterValueConverterTest
     [InlineData(DbType.StringFixedLength)]
     public void StringDbTypesBindAsText(DbType dbType)
     {
-        Assert.Equal((SFDataType.TEXT, "zażółć"), ParameterValueConverter.Convert(dbType, "zażółć"));
-        Assert.Equal((SFDataType.TEXT, string.Empty), ParameterValueConverter.Convert(dbType, string.Empty));
+        Assert.Equal((SFDataType.TEXT, "zażółć"), Bind(dbType, "zażółć"));
+        Assert.Equal((SFDataType.TEXT, string.Empty), Bind(dbType, string.Empty));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [MemberData(nameof(ValuesOfAnotherClrTypeForATextualTarget))]
     public void TextualTargetsSendAFormattableValueOfAnotherClrTypeAsItsInvariantText(DbType dbType, object value, SFDataType expectedType, string expectedText)
     {
-        Assert.Equal((expectedType, expectedText), ParameterValueConverter.Convert(dbType, value));
+        Assert.Equal((expectedType, expectedText), Bind(dbType, value));
     }
 
     public static TheoryData<DbType, object, SFDataType, string> ValuesOfAnotherClrTypeForATextualTarget() => new()
@@ -119,7 +121,7 @@ public sealed class ParameterValueConverterTest
     {
         var guid = new Guid("A1B2C3D4-E5F6-7890-ABCD-EF1234567890");
 
-        Assert.Equal((SFDataType.TEXT, "a1b2c3d4-e5f6-7890-abcd-ef1234567890"), ParameterValueConverter.Convert(DbType.Guid, guid));
+        Assert.Equal((SFDataType.TEXT, "a1b2c3d4-e5f6-7890-abcd-ef1234567890"), Bind(DbType.Guid, guid));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -130,12 +132,12 @@ public sealed class ParameterValueConverterTest
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fi-FI");
         try
         {
-            Assert.Equal((SFDataType.REAL, "-1.2345"), ParameterValueConverter.Convert(DbType.Double, -1.2345));
-            Assert.Equal((SFDataType.FIXED, "-10.5"), ParameterValueConverter.Convert(DbType.Decimal, -10.5m));
-            Assert.Equal((SFDataType.DATE, "-86400000"), ParameterValueConverter.Convert(DbType.Date, new DateTime(1969, 12, 31)));
+            Assert.Equal((SFDataType.REAL, "-1.2345"), Bind(DbType.Double, -1.2345));
+            Assert.Equal((SFDataType.FIXED, "-10.5"), Bind(DbType.Decimal, -10.5m));
+            Assert.Equal((SFDataType.DATE, "-86400000"), Bind(DbType.Date, new DateTime(1969, 12, 31)));
             Assert.Equal(
                 (SFDataType.TIMESTAMP_NTZ, "-1000000000"),
-                ParameterValueConverter.Convert(DbType.DateTime, new DateTime(1969, 12, 31, 23, 59, 59)));
+                Bind(DbType.DateTime, new DateTime(1969, 12, 31, 23, 59, 59)));
             var beforeTheEpoch = new DateTimeOffset(1969, 12, 31, 23, 59, 59, TimeSpan.FromHours(5));
             Assert.Equal("-18001000000000", ParameterValueConverter.ToSnowflakeText(SFDataType.TIMESTAMP_LTZ, beforeTheEpoch));
             Assert.Equal("-18001000000000 1740", ParameterValueConverter.ToSnowflakeText(SFDataType.TIMESTAMP_TZ, beforeTheEpoch));
@@ -154,7 +156,7 @@ public sealed class ParameterValueConverterTest
     {
         var value = new DateTime(2024, 7, 15, 10, 30, 0, kind);
 
-        Assert.Equal((SFDataType.DATE, "1721001600000"), ParameterValueConverter.Convert(DbType.Date, value));
+        Assert.Equal((SFDataType.DATE, "1721001600000"), Bind(DbType.Date, value));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -164,7 +166,7 @@ public sealed class ParameterValueConverterTest
     [InlineData(9999, 12, 31, "253402214400000")]
     public void DateBindsDatesAroundAndFarFromTheEpoch(int year, int month, int day, string expected)
     {
-        Assert.Equal((SFDataType.DATE, expected), ParameterValueConverter.Convert(DbType.Date, new DateTime(year, month, day)));
+        Assert.Equal((SFDataType.DATE, expected), Bind(DbType.Date, new DateTime(year, month, day)));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -175,7 +177,7 @@ public sealed class ParameterValueConverterTest
     {
         var value = new DateTime(2024, 1, 1, hour, minute, second, millisecond);
 
-        Assert.Equal((SFDataType.TIME, expected), ParameterValueConverter.Convert(DbType.Time, value));
+        Assert.Equal((SFDataType.TIME, expected), Bind(DbType.Time, value));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -186,15 +188,15 @@ public sealed class ParameterValueConverterTest
     {
         var value = new DateTime(2024, 7, 15, 10, 30, 0, kind);
 
-        Assert.Equal((SFDataType.TIME, "37800000000000"), ParameterValueConverter.Convert(DbType.Time, value));
-        Assert.Equal((SFDataType.TIMESTAMP_NTZ, "1721039400000000000"), ParameterValueConverter.Convert(DbType.DateTime, value));
+        Assert.Equal((SFDataType.TIME, "37800000000000"), Bind(DbType.Time, value));
+        Assert.Equal((SFDataType.TIMESTAMP_NTZ, "1721039400000000000"), Bind(DbType.DateTime, value));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [MemberData(nameof(TimesOfDay))]
     public void TimeSpanFromZeroUpToOneDayBindsAsNanosecondsSinceMidnight(TimeSpan value, string expected)
     {
-        Assert.Equal((SFDataType.TIME, expected), ParameterValueConverter.Convert(DbType.Time, value));
+        Assert.Equal((SFDataType.TIME, expected), Bind(DbType.Time, value));
     }
 
     public static TheoryData<TimeSpan, string> TimesOfDay() => new()
@@ -209,7 +211,7 @@ public sealed class ParameterValueConverterTest
     {
         var value = new DateTime(2024, 1, 1).AddTicks(1);
 
-        Assert.Equal((SFDataType.TIME, "100"), ParameterValueConverter.Convert(DbType.Time, value));
+        Assert.Equal((SFDataType.TIME, "100"), Bind(DbType.Time, value));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -219,14 +221,14 @@ public sealed class ParameterValueConverterTest
     {
         var value = new DateTime(2024, 7, 15, 10, 30, 0);
 
-        Assert.Equal((SFDataType.TIMESTAMP_NTZ, "1721039400000000000"), ParameterValueConverter.Convert(dbType, value));
+        Assert.Equal((SFDataType.TIMESTAMP_NTZ, "1721039400000000000"), Bind(dbType, value));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [MemberData(nameof(TimestampNtzEdgeCases))]
     public void TimestampNtzBindsTheEpochAndValuesBeforeIt(DateTime value, string expected)
     {
-        Assert.Equal((SFDataType.TIMESTAMP_NTZ, expected), ParameterValueConverter.Convert(DbType.DateTime, value));
+        Assert.Equal((SFDataType.TIMESTAMP_NTZ, expected), Bind(DbType.DateTime, value));
     }
 
     public static TheoryData<DateTime, string> TimestampNtzEdgeCases() => new()
@@ -245,7 +247,7 @@ public sealed class ParameterValueConverterTest
     {
         var value = new DateTimeOffset(2024, 7, 15, 10, 30, 0, TimeSpan.FromHours(offsetHours));
 
-        Assert.Equal((SFDataType.TIMESTAMP_TZ, expected), ParameterValueConverter.Convert(DbType.DateTimeOffset, value));
+        Assert.Equal((SFDataType.TIMESTAMP_TZ, expected), Bind(DbType.DateTimeOffset, value));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -271,7 +273,7 @@ public sealed class ParameterValueConverterTest
     [InlineData(new byte[0], "")]
     public void BinaryBindsAsLowercaseHex(byte[] value, string expected)
     {
-        Assert.Equal((SFDataType.BINARY, expected), ParameterValueConverter.Convert(DbType.Binary, value));
+        Assert.Equal((SFDataType.BINARY, expected), Bind(DbType.Binary, value));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -282,8 +284,8 @@ public sealed class ParameterValueConverterTest
     [InlineData(DbType.Binary, SFDataType.BINARY)]
     public void NullAndDbNullBindAsNullOfTheMappedType(DbType dbType, SFDataType expected)
     {
-        Assert.Equal((expected, null), ParameterValueConverter.Convert(dbType, null));
-        Assert.Equal((expected, null), ParameterValueConverter.Convert(dbType, DBNull.Value));
+        Assert.Equal((expected, null), Bind(dbType, null));
+        Assert.Equal((expected, null), Bind(dbType, DBNull.Value));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -292,7 +294,7 @@ public sealed class ParameterValueConverterTest
     [InlineData(DbType.Xml)]
     public void DbTypeWithoutASnowflakeCounterpartIsRejectedEvenForNull(DbType dbType)
     {
-        var exception = Assert.Throws<SnowflakeDriverException>(() => ParameterValueConverter.Convert(dbType, null));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => Bind(dbType, null));
 
         Assert.Equal(SFError.UNSUPPORTED_DOTNET_TYPE, exception.Error);
         Assert.Equal(new object[] { dbType }, exception.Args);
@@ -339,5 +341,28 @@ public sealed class ParameterValueConverterTest
 
         Assert.Equal(SFError.UNSUPPORTED_SNOWFLAKE_TYPE_FOR_PARAM, exception.Error);
         Assert.Equal(new object[] { type.ToString() }, exception.Args);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TemporalTextReadsBackAsTheBoundValue()
+    {
+        var date = new DateTime(1969, 12, 31);
+        var time = new TimeSpan(23, 59, 59) + TimeSpan.FromTicks(1234567);
+        var ntz = new DateTime(9999, 12, 31, 23, 59, 59).AddTicks(9999999);
+        var ltz = new DateTimeOffset(1, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var tz = new DateTimeOffset(2024, 2, 29, 13, 45, 30, TimeSpan.FromMinutes(-330)).AddTicks(1234567);
+
+        Assert.Equal(date, ParameterValueConverter.DateFromText(ParameterValueConverter.ToSnowflakeText(SFDataType.DATE, date)!));
+        Assert.Equal(time, ParameterValueConverter.TimeFromText(ParameterValueConverter.ToSnowflakeText(SFDataType.TIME, time)!));
+        Assert.Equal(ntz, ParameterValueConverter.TimestampNtzFromText(ParameterValueConverter.ToSnowflakeText(SFDataType.TIMESTAMP_NTZ, ntz)!));
+        Assert.Equal(ltz, ParameterValueConverter.TimestampLtzFromText(ParameterValueConverter.ToSnowflakeText(SFDataType.TIMESTAMP_LTZ, ltz)!));
+        var readTz = ParameterValueConverter.TimestampTzFromText(ParameterValueConverter.ToSnowflakeText(SFDataType.TIMESTAMP_TZ, tz)!);
+        Assert.Equal((tz.DateTime, tz.Offset), (readTz.DateTime, readTz.Offset));
+    }
+
+    private static (SFDataType Type, string? Text) Bind(DbType dbType, object? value)
+    {
+        var type = ParameterValueConverter.ToSnowflakeType(dbType);
+        return (type, ParameterValueConverter.ToSnowflakeText(type, value));
     }
 }

@@ -190,7 +190,8 @@ public class TwoFieldStructToTimestampNTZConverterTest extends BaseConverterTest
 
       SFSQLException error = assertThrows(SFSQLException.class, () -> converter.toString(0));
       assertEquals(ErrorCode.INTERNAL_ERROR, error.getErrorCode());
-      assertEquals("INTERNAL_ERROR: [missing timestamp NTZ formatter]", error.getMessage());
+      assertEquals(
+          "JDBC driver internal error: missing timestamp NTZ formatter.", error.getMessage());
     }
   }
 

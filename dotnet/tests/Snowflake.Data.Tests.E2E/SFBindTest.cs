@@ -2,7 +2,6 @@ extern alias OldDriver;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Reflection;
 using System.Text;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
@@ -10,7 +9,6 @@ using Snowflake.Data.Tests.E2E.Fixtures;
 using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
 using OldSFDataType = OldDriver::Snowflake.Data.Core.SFDataType;
 using OldSnowflakeDbException = OldDriver::Snowflake.Data.Client.SnowflakeDbException;
-using OldSnowflakeDbParameter = OldDriver::Snowflake.Data.Client.SnowflakeDbParameter;
 
 namespace Snowflake.Data.Tests.E2E;
 
@@ -20,6 +18,9 @@ public sealed class SFBindTest : LiveE2ETestBase
     private const string TablePrefix = "DOTNET_TEST_SFBIND";
     private const int UnsupportedSnowflakeTypeErrorCode = 270054;
     private const int UnsupportedFeatureErrorCode = 270009;
+    private const int InvalidBindValueErrorCode = 2086;
+    private const int UnsupportedDataTypeErrorCode = 2040;
+    private const int InvalidDataConversionErrorCode = 270003;
     private const string FormatYmd = "yyyy/MM/dd";
     private const string FormatHms = "HH\\:mm\\:ss";
     private const string FormatHmsf = "HH\\:mm\\:ss\\.fff";
@@ -31,12 +32,51 @@ public sealed class SFBindTest : LiveE2ETestBase
     {
     }
 
+    public static TheoryData<string, string, DbType, object, string> BindingCases => new()
+    {
+        { "NUMBER(38,0)", "TO_VARCHAR(c)", DbType.Int64, 9007199254740993L, "9007199254740993" },
+        { "NUMBER(38,0)", "TO_VARCHAR(c)", DbType.Int64, long.MinValue, "-9223372036854775808" },
+        { "NUMBER(38,0)", "TO_VARCHAR(c)", DbType.Int64, long.MaxValue, "9223372036854775807" },
+        { "NUMBER(38,0)", "TO_VARCHAR(c)", DbType.Int32, 0, "0" },
+        { "NUMBER(10,2)", "TO_VARCHAR(c)", DbType.Decimal, -12.34m, "-12.34" },
+        { "NUMBER(10,2)", "TO_VARCHAR(c)", DbType.Decimal, 0m, "0.00" },
+        { "NUMBER(10,2)", "TO_VARCHAR(c)", DbType.Decimal, 12.34m, "12.34" },
+        { "DOUBLE", "TO_VARCHAR(c)", DbType.Double, 2.5d, "2.5" },
+        { "BOOLEAN", "TO_VARCHAR(c)", DbType.Boolean, true, "true" },
+        { "VARCHAR", "c", DbType.String, "zażółć", "zażółć" },
+        { "VARCHAR", "'[' || c || ']'", DbType.String, string.Empty, "[]" },
+        { "BINARY", "TO_VARCHAR(c, 'HEX')", DbType.Binary, new byte[] { 0xAB, 0x01, 0xFF }, "AB01FF" },
+        { "BINARY", "'[' || TO_VARCHAR(c, 'HEX') || ']'", DbType.Binary, Array.Empty<byte>(), "[]" },
+        { "DATE", "TO_VARCHAR(c, 'YYYY-MM-DD')", DbType.Date, new DateTime(2024, 2, 29), "2024-02-29" },
+        { "TIME(9)", "TO_VARCHAR(c, 'HH24:MI:SS.FF9')", DbType.Time, new DateTime(2024, 2, 29, 13, 45, 30).AddTicks(1234567), "13:45:30.123456700" },
+        { "TIMESTAMP_NTZ(9)", "TO_VARCHAR(c, 'YYYY-MM-DD HH24:MI:SS.FF9')", DbType.DateTime, new DateTime(1969, 7, 21, 2, 56, 15).AddTicks(1234567), "1969-07-21 02:56:15.123456700" },
+        { "TIMESTAMP_TZ(9)", "TO_VARCHAR(c, 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')", DbType.DateTimeOffset, new DateTimeOffset(2024, 2, 29, 13, 45, 30, TimeSpan.FromMinutes(345)), "2024-02-29 13:45:30.000000000 +05:45" },
+    };
+
+    public static TheoryData<string, string, DbType, object, string> ServerConvertedTextCases => new()
+    {
+        { "NUMBER(10,0)", "TO_VARCHAR(c)", DbType.Int32, "12", "12" },
+        { "NUMBER(10,2)", "TO_VARCHAR(c)", DbType.Int16, 3.75d, "3.75" },
+        { "BOOLEAN", "TO_VARCHAR(c)", DbType.Boolean, 1, "false" },
+        { "BOOLEAN", "TO_VARCHAR(c)", DbType.Boolean, "yes", "false" },
+        { "DOUBLE", "TO_VARCHAR(c)", DbType.Double, 7, "7" },
+        { "VARCHAR", "c", DbType.String, 42, "42" },
+        { "VARCHAR", "c", DbType.String, true, "True" },
+        { "VARCHAR", "c", DbType.String, new DateTime(1969, 7, 20, 20, 17, 40), "07/20/1969 20:17:40" },
+        { "NUMBER(38,0)", "TO_VARCHAR(c)", DbType.String, 42, "42" },
+        { "DATE", "TO_VARCHAR(c, 'YYYY-MM-DD')", DbType.String, "2024-02-29", "2024-02-29" },
+    };
+
+    public static TheoryData<string, string, string, object, string> SnowflakeTypeOverrideCases => new()
+    {
+        { "TIMESTAMP_LTZ(9)", "TO_VARCHAR(DATE_PART(EPOCH_NANOSECOND, c))", "TIMESTAMP_LTZ", new DateTimeOffset(2024, 2, 29, 13, 45, 30, TimeSpan.FromMinutes(345)), "1709193630000000000" },
+        { "VARCHAR", "c", "TEXT", 42, "42" },
+        { "DATE", "TO_VARCHAR(c, 'YYYY-MM-DD')", "DATE", new DateTime(1969, 7, 20, 20, 17, 40), "1969-07-20" },
+    };
+
     [SnowflakeFact]
     public async Task ShouldInsertRowsUsingArrayBindingAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var tableName = UniqueTableName();
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -61,7 +101,7 @@ public sealed class SFBindTest : LiveE2ETestBase
     [InlineData(false)]
     public async Task ShouldBindNullValueAsync(bool bindDbNull)
     {
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
         Skip.FutureMilestone();
 
         object? nullValue = bindDbNull ? DBNull.Value : null;
@@ -186,7 +226,7 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldBindValueAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
         Skip.FutureMilestone();
 
         var tableName = UniqueTableName();
@@ -324,7 +364,7 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldBindValueWithSFDataTypeAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
         Skip.FutureMilestone();
 
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -451,11 +491,8 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
     public async Task ShouldInsertRowsUsingStageArrayBindingAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var tableName = UniqueTableName();
-        using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync("poolingEnabled=false", TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(
@@ -469,7 +506,9 @@ public sealed class SFBindTest : LiveE2ETestBase
                 "colf TIMESTAMP_TZ");
 
             using var cmd = CreateCommand(conn, $"insert into {tableName} values (?, ?, ?, ?, ?, ?)");
-            const int total = 250000;
+            // 3 * total rows * 6 parameters must reach the stage binding threshold (65280).
+            // Keep it small enough for the CSV to fit in a 32-bit (x86) test host.
+            const int total = 4000;
 
             var arrint = new List<int>();
             for (var i = 0; i < total; i++)
@@ -543,8 +582,10 @@ public sealed class SFBindTest : LiveE2ETestBase
 
             AddParameter(cmd, "6", DbType.DateTimeOffset, arrTz.ToArray());
 
+            Assert.False(BindStageExists(conn));
             var count = await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
             Assert.Equal(total * 3, count);
+            Assert.True(BindStageExists(conn));
 
             cmd.Parameters.Clear();
             cmd.CommandText = $"SELECT * FROM {tableName}";
@@ -560,11 +601,8 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldInsertIntegersUsingStageArrayBindingAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var tableName = UniqueTableName();
-        using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync("poolingEnabled=false", TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola INTEGER");
@@ -578,8 +616,10 @@ public sealed class SFBindTest : LiveE2ETestBase
 
             AddParameter(cmd, "1", DbType.Int16, arrint.ToArray());
 
+            Assert.False(BindStageExists(conn));
             var count = await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
             Assert.Equal(70000, count);
+            Assert.True(BindStageExists(conn));
 
             cmd.CommandText = $"SELECT * FROM {tableName}";
             using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -591,12 +631,204 @@ public sealed class SFBindTest : LiveE2ETestBase
         }
     }
 
+    [SnowflakeTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShouldStoreStageBoundTimestampLtzLikeInlineBoundInEveryTimestampColumnAsync(bool honorSessionTimezone)
+    {
+        if (!honorSessionTimezone)
+            Skip.OnOldDriver("BD#stage-bound-timestamp-ltz-uses-session-time-zone", "by default the old driver stages TIMESTAMP_LTZ values in the machine time zone");
+
+        const int StageBindingThreshold = 65280;
+        const int ColumnCount = 3;
+        DateTimeOffset[] values =
+        [
+            new(2023, 3, 15, 13, 17, 29, 207, TimeSpan.FromHours(5)),
+            new(1969, 12, 31, 23, 0, 0, TimeSpan.FromMinutes(-330)),
+            new(2024, 2, 29, 0, 0, 0, TimeSpan.Zero),
+        ];
+        var stagedRows = Enumerable.Repeat(values, (StageBindingThreshold / (values.Length * ColumnCount)) + 1).SelectMany(rows => rows).ToArray();
+        var inlineTable = UniqueTableName();
+        var stagedTable = UniqueTableName();
+        using var conn = await OpenConnectionAsync($"poolingEnabled=false;HonorSessionTimezone={(honorSessionTimezone ? "true" : "false")}", TestContext.Current.CancellationToken).ConfigureAwait(false);
+        try
+        {
+            ExecuteNonQuery(conn, "alter session set TIMEZONE = 'America/Los_Angeles'");
+            CreateOrReplaceTable(conn, inlineTable, "ntz TIMESTAMP_NTZ", "ltz TIMESTAMP_LTZ", "tz TIMESTAMP_TZ");
+            CreateOrReplaceTable(conn, stagedTable, "ntz TIMESTAMP_NTZ", "ltz TIMESTAMP_LTZ", "tz TIMESTAMP_TZ");
+
+            InsertTimestampLtzIntoEveryColumn(conn, inlineTable, values);
+            Assert.False(BindStageExists(conn));
+            InsertTimestampLtzIntoEveryColumn(conn, stagedTable, stagedRows);
+            Assert.True(BindStageExists(conn));
+
+            var inline = DistinctTimestampTexts(conn, inlineTable);
+            Assert.Equal(values.Length, inline.Count);
+            Assert.Equal(inline, DistinctTimestampTexts(conn, stagedTable));
+        }
+        finally
+        {
+            DropTableIfExists(conn, inlineTable);
+            DropTableIfExists(conn, stagedTable);
+        }
+    }
+
+    [SnowflakeTheory]
+    [MemberData(nameof(BindingCases))]
+    public async Task ShouldStoreBoundScalarValueAsync(string columnType, string selectExpression, DbType dbType, object value, string expected)
+    {
+        await AssertValueIsStoredAsync(columnType, selectExpression, dbType, value, expected, TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldStoreCharArrayAsItsTypeNameAsync()
+    {
+        Skip.OnNewDriver("BD#char-array-parameter-binds-its-characters", "the new driver binds the characters");
+
+        await AssertValueIsStoredAsync("VARCHAR", "c", DbType.StringFixedLength, new[] { 'a', 'b' }, "System.Char[]", TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldStoreCharArrayAsItsCharactersAsync()
+    {
+        Skip.OnOldDriver("BD#char-array-parameter-binds-its-characters", "the old driver binds the type name");
+
+        await AssertValueIsStoredAsync("VARCHAR", "c", DbType.StringFixedLength, new[] { 'a', 'b' }, "ab", TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldStoreValueWithoutTextFormAsItsTypeNameAsync()
+    {
+        Skip.OnNewDriver("BD#text-parameter-rejects-value-without-text-form", "the new driver rejects the value");
+
+        await AssertValueIsStoredAsync("VARCHAR", "c", DbType.String, new byte[] { 1, 2 }, "System.Byte[]", TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldRejectValueWithoutTextFormAsync()
+    {
+        Skip.OnOldDriver("BD#text-parameter-rejects-value-without-text-form", "the old driver binds the type name");
+
+        await AssertInsertIsRejectedAsync("VARCHAR", DbType.String, new byte[] { 1, 2 }, InvalidDataConversionErrorCode, TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldRejectTimeSpanForTimeParameterAsync()
+    {
+        Skip.OnNewDriver("BD#time-parameter-accepts-time-span", "the new driver binds the time of day");
+
+        await AssertInsertIsRejectedAsync("TIME(9)", DbType.Time, new TimeSpan(13, 45, 30), InvalidDataConversionErrorCode, TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldStoreTimeSpanAsTimeOfDayAsync()
+    {
+        Skip.OnOldDriver("BD#time-parameter-accepts-time-span", "the old driver rejects a TimeSpan");
+
+        var timeOfDay = new TimeSpan(13, 45, 30) + TimeSpan.FromTicks(1234567);
+        await AssertValueIsStoredAsync("TIME(9)", "TO_VARCHAR(c, 'HH24:MI:SS.FF9')", DbType.Time, timeOfDay, "13:45:30.123456700", TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeTheory]
+    [MemberData(nameof(BindingCases))]
+    public async Task ShouldStoreEachArrayElementAsARowAsync(string columnType, string selectExpression, DbType dbType, object value, string expected)
+    {
+        await AssertRowsAreStoredAsync(columnType, selectExpression, dbType, new[] { 1, 2 }, new[] { value, null }, [expected, null], TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeTheory]
+    [InlineData("NUMBER(38,0)", DbType.Int64)]
+    [InlineData("NUMBER(10,2)", DbType.Decimal)]
+    [InlineData("DOUBLE", DbType.Double)]
+    [InlineData("BOOLEAN", DbType.Boolean)]
+    [InlineData("VARCHAR", DbType.String)]
+    [InlineData("BINARY", DbType.Binary)]
+    [InlineData("DATE", DbType.Date)]
+    [InlineData("TIME(9)", DbType.Time)]
+    [InlineData("TIMESTAMP_NTZ(9)", DbType.DateTime)]
+    [InlineData("TIMESTAMP_TZ(9)", DbType.DateTimeOffset)]
+    public async Task ShouldStoreBoundNullAndDbNullAsSqlNullAsync(string columnType, DbType dbType)
+    {
+        var tableName = UniqueTableName();
+        using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        try
+        {
+            await CreateOrReplaceTableAsync(conn, tableName, $"c {columnType}", TestContext.Current.CancellationToken).ConfigureAwait(false);
+            using var insert = CreateCommand(conn, $"insert into {tableName} values (?), (?)");
+            AddParameter(insert, "1", dbType, null);
+            AddParameter(insert, "2", dbType, DBNull.Value);
+
+            var count = await insert.ExecuteNonQueryAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+            Assert.Equal(2, count);
+            using var reader = await ExecuteReaderAsync(conn, $"select count(*) from {tableName} where c is null", TestContext.Current.CancellationToken).ConfigureAwait(false);
+            Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
+            Assert.Equal(2, reader.GetInt64(0));
+        }
+        finally
+        {
+            await DropTableIfExistsAsync(conn, tableName, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    [SnowflakeTheory]
+    [MemberData(nameof(ServerConvertedTextCases))]
+    public async Task ShouldLetTheServerConvertAValueOfAnotherClrTypeAsync(string columnType, string selectExpression, DbType dbType, object value, string expected)
+    {
+        await AssertValueIsStoredAsync(columnType, selectExpression, dbType, value, expected, TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldReportTheServerErrorWhenItCannotConvertTheBoundTextAsync()
+    {
+        await AssertInsertIsRejectedAsync("NUMBER(10,0)", DbType.Decimal, "not a number", InvalidBindValueErrorCode, TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeTheory]
+    [MemberData(nameof(SnowflakeTypeOverrideCases))]
+    public async Task ShouldStoreValueAsTheSnowflakeTypeSetOnTheParameterAsync(string columnType, string selectExpression, string sfDataType, object value, string expected)
+    {
+        var tableName = UniqueTableName();
+        using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        try
+        {
+            await CreateOrReplaceTableAsync(conn, tableName, $"c {columnType}", TestContext.Current.CancellationToken).ConfigureAwait(false);
+            using var insert = CreateCommand(conn, $"insert into {tableName} values (?)");
+            var parameter = AddParameter(insert, "1", DbType.String, value);
+            SnowflakeParameterType.Set(parameter, sfDataType);
+
+            var count = await insert.ExecuteNonQueryAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+            Assert.Equal(1, count);
+            using var reader = await ExecuteReaderAsync(conn, $"select {selectExpression} from {tableName}", TestContext.Current.CancellationToken).ConfigureAwait(false);
+            Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
+            Assert.Equal(expected, reader.GetString(0));
+        }
+        finally
+        {
+            await DropTableIfExistsAsync(conn, tableName, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldDescribeQueryWithBoundParametersWithoutReturningRowsAsync()
+    {
+        using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var cmd = CreateCommand(conn, "select ?::NUMBER(10,2) as AMOUNT, ?::VARCHAR as LABEL");
+        AddParameter(cmd, "1", DbType.Decimal, 12.34m);
+        AddParameter(cmd, "2", DbType.String, "text");
+
+        using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly, TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+        var table = reader.GetSchemaTable();
+        Assert.NotNull(table);
+        Assert.Equal(["AMOUNT", "LABEL"], table.Rows.Cast<DataRow>().Select(row => (string)row[SchemaTableColumn.ColumnName]));
+        Assert.False(reader.HasRows);
+    }
+
     [SnowflakeFact]
     public async Task ShouldBindSimpleValueWithoutExplicitDbTypeAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var tableName = UniqueTableName();
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -621,9 +853,6 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldBindArrayValueWithoutExplicitDbTypeAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var tableName = UniqueTableName();
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -646,37 +875,30 @@ public sealed class SFBindTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
-    [InlineData("JSON", "DATE", null, DbType.Date, FormatYmd, null)]
-    [InlineData("JSON", "TIME", null, DbType.Time, FormatHms, null)]
-    [InlineData("JSON", "TIME", 6, DbType.Time, FormatHmsf, null)]
-    [InlineData("JSON", "TIMESTAMP_NTZ", 6, DbType.DateTime, FormatYmdHms, null)]
-    [InlineData("JSON", "TIMESTAMP_TZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
-    [InlineData("JSON", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
-    [InlineData("ARROW", "DATE", null, DbType.Date, FormatYmd, null)]
-    [InlineData("ARROW", "TIME", null, DbType.Time, FormatHms, null)]
-    [InlineData("ARROW", "TIME", 6, DbType.Time, FormatHmsf, null)]
-    [InlineData("ARROW", "TIMESTAMP_NTZ", 6, DbType.DateTime, FormatYmdHms, null)]
-    [InlineData("ARROW", "TIMESTAMP_TZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
-    [InlineData("ARROW", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
-    [InlineData("JSON", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Europe/Warsaw")]
-    [InlineData("JSON", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Asia/Tokyo")]
-    [InlineData("ARROW", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Europe/Warsaw")]
-    [InlineData("ARROW", "TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Asia/Tokyo")]
+    [InlineData(DbType.Int32)]
+    [InlineData(DbType.Object)]
+    public async Task ShouldRejectAnEmptyArrayAsAnUnsupportedDataTypeAsync(DbType dbType)
+    {
+        await AssertInsertIsRejectedAsync("INTEGER", dbType, Array.Empty<int>(), UnsupportedDataTypeErrorCode, TestContext.Current.CancellationToken).ConfigureAwait(false);
+    }
+
+    [SnowflakeTheory]
+    [InlineData("DATE", null, DbType.Date, FormatYmd, null)]
+    [InlineData("TIME", null, DbType.Time, FormatHms, null)]
+    [InlineData("TIME", 6, DbType.Time, FormatHmsf, null)]
+    [InlineData("TIMESTAMP_NTZ", 6, DbType.DateTime, FormatYmdHms, null)]
+    [InlineData("TIMESTAMP_TZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
+    [InlineData("TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, null)]
+    [InlineData("TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Europe/Warsaw")]
+    [InlineData("TIMESTAMP_LTZ", 6, DbType.DateTimeOffset, FormatYmdHmsZ, "Asia/Tokyo")]
     public async Task ShouldBindDateTimeAsync(
-        string resultFormat,
         string columnType,
         int? columnPrecision,
         DbType bindingType,
         string comparisonFormat,
         string? timeZone)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4483010): DATE, TIME and TIMESTAMP result conversion
         Skip.FutureMilestone();
 
         string[] timestamps =
@@ -695,7 +917,7 @@ public sealed class SFBindTest : LiveE2ETestBase
         using var conn = await OpenConnectionAsync("poolingEnabled=false", TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
-            ExecuteNonQuery(conn, $"alter session set DOTNET_QUERY_RESULT_FORMAT = {resultFormat}");
+            ExecuteNonQuery(conn, $"alter session set DOTNET_QUERY_RESULT_FORMAT = {ResultFormat}");
             if (!string.IsNullOrEmpty(timeZone))
                 ExecuteNonQuery(conn, $"alter session set TIMEZONE = '{timeZone}'");
 
@@ -762,8 +984,6 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldRejectParameterOfAnotherProviderAsync()
     {
-        Skip.UntilPublicExceptionsExist();
-
         // Given
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
         using var command = conn.CreateCommand();
@@ -973,10 +1193,11 @@ public sealed class SFBindTest : LiveE2ETestBase
                 AddParameter(insert, ParameterName(i + 2), binding, dateTimes[i]);
         }
 
+        Assert.False(BindStageExists(conn));
         var rowsAffected = insert.ExecuteNonQuery();
 
         Assert.Equal(1, rowsAffected);
-        Assert.Null(GetBindStage(insert));
+        Assert.False(BindStageExists(conn));
     }
 
     private static void InsertMultipleRecords(
@@ -1010,13 +1231,11 @@ public sealed class SFBindTest : LiveE2ETestBase
             }
         }
 
+        Assert.False(BindStageExists(conn));
         var rowsAffected = insert.ExecuteNonQuery();
 
         Assert.Equal(rowsCount, rowsAffected);
-        if (shouldUseBinding)
-            Assert.NotEmpty(GetBindStage(insert)!);
-        else
-            Assert.Null(GetBindStage(insert));
+        Assert.Equal(shouldUseBinding, BindStageExists(conn));
     }
 
     private async Task<ISnowflakeDbConnection> OpenConnectionAsync(
@@ -1042,6 +1261,85 @@ public sealed class SFBindTest : LiveE2ETestBase
     private static void DropTableIfExists(ISnowflakeDbConnection conn, string tableName) =>
         ExecuteNonQuery(conn, $"DROP TABLE IF EXISTS {tableName}");
 
+    private Task AssertValueIsStoredAsync(
+        string columnType,
+        string selectExpression,
+        DbType dbType,
+        object value,
+        string expected,
+        CancellationToken cancellationToken) =>
+        AssertRowsAreStoredAsync(columnType, selectExpression, dbType, 1, value, [expected], cancellationToken);
+
+    private async Task AssertRowsAreStoredAsync(
+        string columnType,
+        string selectExpression,
+        DbType dbType,
+        object ids,
+        object values,
+        IReadOnlyList<string?> expected,
+        CancellationToken cancellationToken)
+    {
+        var tableName = UniqueTableName();
+        using var conn = await OpenConnectionAsync(null, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await CreateOrReplaceTableAsync(conn, tableName, $"id NUMBER, c {columnType}", cancellationToken).ConfigureAwait(false);
+            using var insert = CreateCommand(conn, $"insert into {tableName} values (?, ?)");
+            AddParameter(insert, "1", DbType.Int32, ids);
+            AddParameter(insert, "2", dbType, values);
+
+            var count = await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+            Assert.Equal(expected.Count, count);
+            using var reader = await ExecuteReaderAsync(conn, $"select {selectExpression} from {tableName} order by id", cancellationToken).ConfigureAwait(false);
+            foreach (var row in expected)
+            {
+                Assert.True(await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
+                if (row is null)
+                    Assert.True(reader.IsDBNull(0));
+                else
+                    Assert.Equal(row, reader.GetString(0));
+            }
+
+            Assert.False(await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
+        }
+        finally
+        {
+            await DropTableIfExistsAsync(conn, tableName, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task AssertInsertIsRejectedAsync(
+        string columnType,
+        DbType dbType,
+        object value,
+        int errorCode,
+        CancellationToken cancellationToken)
+    {
+        var tableName = UniqueTableName();
+        using var conn = await OpenConnectionAsync(null, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await CreateOrReplaceTableAsync(conn, tableName, $"c {columnType}", cancellationToken).ConfigureAwait(false);
+            using var insert = CreateCommand(conn, $"insert into {tableName} values (?)");
+            AddParameter(insert, "1", dbType, value);
+
+            var thrown = await Assert.ThrowsAnyAsync<DbException>(() => insert.ExecuteNonQueryAsync(cancellationToken)).ConfigureAwait(false);
+
+            AssertSnowflakeDbException(thrown, errorCode);
+        }
+        finally
+        {
+            await DropTableIfExistsAsync(conn, tableName, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static Task CreateOrReplaceTableAsync(ISnowflakeDbConnection conn, string tableName, string column, CancellationToken cancellationToken) =>
+        ExecuteNonQueryAsync(conn, $"CREATE OR REPLACE TABLE {tableName}({column})", cancellationToken);
+
+    private static Task DropTableIfExistsAsync(ISnowflakeDbConnection conn, string tableName, CancellationToken cancellationToken) =>
+        ExecuteNonQueryAsync(conn, $"DROP TABLE IF EXISTS {tableName}", cancellationToken);
+
     private static DbCommand CreateCommand(ISnowflakeDbConnection connection, string commandText)
     {
         var command = connection.CreateCommand();
@@ -1059,6 +1357,18 @@ public sealed class SFBindTest : LiveE2ETestBase
     {
         var command = CreateCommand(connection, commandText);
         return command.ExecuteReader();
+    }
+
+    private static async Task ExecuteNonQueryAsync(ISnowflakeDbConnection connection, string commandText, CancellationToken cancellationToken)
+    {
+        using var command = CreateCommand(connection, commandText);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static Task<DbDataReader> ExecuteReaderAsync(ISnowflakeDbConnection connection, string commandText, CancellationToken cancellationToken)
+    {
+        var command = CreateCommand(connection, commandText);
+        return command.ExecuteReaderAsync(cancellationToken);
     }
 
     private static DbParameter AddParameter(DbCommand command, string name, DbType dbType, object? value)
@@ -1119,17 +1429,36 @@ public sealed class SFBindTest : LiveE2ETestBase
 
     private static void SetSFDataType(DbParameter parameter, string sfDataType)
     {
-        if (parameter is OldSnowflakeDbParameter oldParameter)
-            oldParameter.SFDataType = (OldSFDataType)Enum.Parse(typeof(OldSFDataType), sfDataType);
+        SnowflakeParameterType.Set(parameter, sfDataType);
     }
 
-    private static string? GetBindStage(DbCommand command)
+    private static bool BindStageExists(ISnowflakeDbConnection conn)
     {
-        var method = command.GetType().GetMethod(
-            "GetBindStage",
-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-        Assert.NotNull(method);
-        return (string?)method.Invoke(command, null);
+        using var reader = ExecuteReader(conn, "show stages like 'SYSTEM$BIND'");
+        return reader.Read();
+    }
+
+    private static void InsertTimestampLtzIntoEveryColumn(ISnowflakeDbConnection conn, string tableName, DateTimeOffset[] rows)
+    {
+        using var insert = CreateCommand(conn, $"insert into {tableName} values (?, ?, ?)");
+        foreach (var name in new[] { "1", "2", "3" })
+            SetSFDataType(AddParameter(insert, name, DbType.DateTimeOffset, rows), "TIMESTAMP_LTZ");
+
+        Assert.Equal(rows.Length, insert.ExecuteNonQuery());
+    }
+
+    private static List<string> DistinctTimestampTexts(ISnowflakeDbConnection conn, string tableName)
+    {
+        const string Format = "YYYY-MM-DD HH24:MI:SS.FF7";
+        const string FormatWithOffset = "YYYY-MM-DD HH24:MI:SS.FF7 TZH:TZM";
+        using var reader = ExecuteReader(
+            conn,
+            $"select distinct to_varchar(ntz, '{Format}'), to_varchar(ltz, '{FormatWithOffset}'), to_varchar(tz, '{FormatWithOffset}') from {tableName} order by 1");
+        var texts = new List<string>();
+        while (reader.Read())
+            texts.Add($"{reader.GetString(0)} | {reader.GetString(1)} | {reader.GetString(2)}");
+
+        return texts;
     }
 
     private static bool IsSnowflakeDbException(Exception exception) =>
@@ -1144,7 +1473,7 @@ public sealed class SFBindTest : LiveE2ETestBase
         }
         else
         {
-            var current = Assert.IsType<NewSnowflakeDbException>(thrown);
+            var current = Assert.IsAssignableFrom<NewSnowflakeDbException>(thrown);
             Assert.Equal(errorCode, current.ErrorCode);
         }
     }

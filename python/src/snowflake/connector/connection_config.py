@@ -54,8 +54,8 @@ class ConnectionConfig(ConnectionConfigMixin):
 
     chunk_download_read_timeout: int | None = None
     """Seconds a result chunk download may receive no data, while waiting for the response or between body reads, before
-    the download is retried. 0 or a negative value disables the timer, and a body that fails is not retried. When unset,
-    an explicit retry_timeout applies, otherwise 30.
+    the download is retried. 0 or a negative value disables the timer. When unset, an explicit retry_timeout applies,
+    otherwise 30.
     """
 
     client_app_id: str | None = None
@@ -315,40 +315,55 @@ class ConnectionConfig(ConnectionConfigMixin):
     """Maximum total attempts for a single PUT/GET file transfer (1 = no retry). Default: 6"""
 
     query_timeout: int | None = 0
-    """Wall-clock timeout in seconds for query execution including retries (0 = no timeout). Default: 0"""
+    """Client-side wall-clock timeout in seconds for query execution, including submission and result polling for an
+    accepted statement. When a positive statement timeout is also provided, the client uses the smaller of query_timeout
+    and the statement timeout plus 60 seconds. Set to 0 for no connection-level query timeout.
+
+    Default: 0
+    """
 
     request_timeout: int | None = 120
     """Wall-clock timeout in seconds for all other operations (close session, heartbeat, etc.) including retries (0 = no
-    timeout).
+    timeout). Retries of a result fetched by query ID may start only within this time; an attempt that has started keeps
+    its full retry_timeout.
 
     Default: 120
     """
 
-    retry_backoff_base_ms: int | None = 250
-    """Initial exponential-backoff delay in milliseconds between retry attempts. Default: 250"""
+    retry_backoff_base_ms: int | None = None
+    """Initial retry delay in milliseconds (absent = 1000 for ordinary HTTP requests, 250 for result chunks and PUT/GET)
+    """
 
-    retry_backoff_cap_ms: int | None = 16000
-    """Maximum exponential-backoff delay in milliseconds between retry attempts. Default: 16000"""
+    retry_backoff_cap_ms: int | None = None
+    """Maximum retry delay in milliseconds (absent = 60000 for ordinary HTTP requests, 16000 for result chunks and
+    PUT/GET)
+    """
 
     retry_backoff_factor: float | None = 2
     """Multiplier applied to the backoff delay after each retry attempt. Default: 2"""
 
-    retry_backoff_jitter: str | None = "decorrelated"
-    """Backoff jitter strategy: 'none', 'full', or 'decorrelated'. Default: 'decorrelated'"""
+    retry_backoff_jitter: str | None = None
+    """Retry jitter: 'symmetric' (plus or minus 50%), 'none', 'full', or 'decorrelated' (absent = symmetric for ordinary
+    HTTP, decorrelated for result chunks and PUT/GET)
+    """
 
     retry_extra_status_codes: str | None = None
     """Additional HTTP status codes (comma-separated) to retry on general HTTP and PUT/GET calls, beyond the built-in
     408/429/307/308/5xx set
     """
 
-    retry_max_attempts: int | None = 6
-    """Maximum total attempts for general HTTP calls (login, query, logout) and result chunk downloads. 1 = no retry.
-
-    Default: 6
+    retry_max_attempts: int | None = None
+    """Maximum total attempts for general HTTP calls, query submission, and result chunk downloads. Defaults to 16 per
+    300 seconds of retry window for HTTP and 6 for chunks. Without a retry window, as in Python by default, statement
+    submission and login have no attempt limit and other HTTP calls default to 16. Set to 1 for a single attempt. Values
+    below 1 keep the default. Polls of an accepted query retry until query_timeout, a statement timeout, or
+    cancellation. Logout has its own attempt limit
     """
 
     retry_timeout: int | None = None
-    """Per-request timeout in seconds for a single HTTP attempt within a retry loop (0 = no timeout, absent = 300)"""
+    """Per-attempt HTTP wall-clock timeout in seconds. Set to 0 to disable it. Query requests use this limit only when
+    explicitly set, alongside the inactivity timeout. Other ordinary HTTP attempts default to 300 seconds
+    """
 
     secondary_roles: str | None = None
     """Secondary-roles activation mode sent at login (e.g. ALL or NONE)"""

@@ -9,7 +9,9 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sf_core::xp_backend::ffi::{SfCoreFfiError, XP_BACKEND_ABI_VERSION, XpBackendCallbacks};
+use sf_core::xp_backend::ffi::{
+    RESERVED_CALLBACK_SLOTS, SfCoreFfiError, XP_BACKEND_ABI_VERSION, XpBackendCallbacks,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
@@ -34,6 +36,12 @@ pub struct HostState {
     calls: Mutex<Vec<Call>>,
     /// Body returned by `execute_query` and `get_query_result`.
     query_response: Mutex<Option<String>>,
+    /// `execute_query` bodies for SQL starting with a prefix, checked before
+    /// `query_response`.
+    query_responses_by_prefix: Mutex<Vec<(String, String)>>,
+    /// The next `execute_query` for SQL starting with a prefix fails with the
+    /// code and message.
+    query_failures_by_prefix: Mutex<Vec<(String, i32, String)>>,
     /// Body returned by `authenticate`.
     session_info: Mutex<Option<String>>,
     /// Body returned by `get_session_parameters` and `get_query_status`.
@@ -57,6 +65,8 @@ pub struct HostState {
     upload_in_flight: AtomicUsize,
     max_concurrent_uploads: AtomicUsize,
     aborted_uploads: AtomicUsize,
+    /// Bytes `download_stream` reports, keyed by source location.
+    stream_bodies: Mutex<HashMap<String, Vec<u8>>>,
     /// Bytes `download_query_chunk` reports, keyed by chunk URL.
     chunk_bodies: Mutex<HashMap<String, Vec<u8>>>,
     /// `headers_json` observed by the most recent `download_query_chunk` call
@@ -73,6 +83,23 @@ impl HostState {
 
     pub fn set_query_response(&self, body: impl Into<String>) {
         *self.query_response.lock().unwrap() = Some(body.into());
+    }
+
+    /// Body `execute_query` returns for SQL starting with `prefix`.
+    pub fn set_query_response_for(&self, prefix: impl Into<String>, body: impl Into<String>) {
+        self.query_responses_by_prefix
+            .lock()
+            .unwrap()
+            .push((prefix.into(), body.into()));
+    }
+
+    /// The next `execute_query` for SQL starting with `prefix` fails.
+    pub fn fail_next_query_for(&self, prefix: impl Into<String>, code: i32, message: &str) {
+        self.query_failures_by_prefix.lock().unwrap().push((
+            prefix.into(),
+            code,
+            message.to_string(),
+        ));
     }
 
     pub fn set_session_info(&self, body: impl Into<String>) {
@@ -93,6 +120,14 @@ impl HostState {
     /// success; the adapter then substitutes its PROTOCOL code.
     pub fn fail_next(&self, code: i32, message: Option<&str>) {
         *self.scripted_failure.lock().unwrap() = Some((code, message.map(str::to_string)));
+    }
+
+    /// Body `download_stream` returns for `source`.
+    pub fn set_stream_body(&self, source: impl Into<String>, bytes: impl Into<Vec<u8>>) {
+        self.stream_bodies
+            .lock()
+            .unwrap()
+            .insert(source.into(), bytes.into());
     }
 
     /// Body `download_query_chunk` returns for `url`.
@@ -208,10 +243,10 @@ pub fn callbacks_for(state: &'static HostState) -> XpBackendCallbacks {
         upload_stream_write: Some(upload_stream_write),
         upload_stream_finish: Some(upload_stream_finish),
         upload_stream_abort: Some(upload_stream_abort),
-        // Null on purpose: the trait's "unsupported" defaults must answer.
-        download_stream: None,
+        download_stream: Some(download_stream),
         list_stage_files: Some(list_stage_files),
         download_query_chunk: Some(download_query_chunk),
+        reserved: [None; RESERVED_CALLBACK_SLOTS],
     }
 }
 
@@ -304,11 +339,32 @@ unsafe extern "C" fn execute_query(
     // Same for every callback below.
     unsafe {
         let host = state(host_state);
-        host.record("execute_query", borrow_str(sql), borrow_str(params_json));
+        let sql_text = borrow_str(sql);
+        host.record("execute_query", sql_text.clone(), borrow_str(params_json));
         if let Some(code) = maybe_fail(host, error_out) {
             return code;
         }
-        let body = host.query_response.lock().unwrap().clone();
+        let failure = sql_text.as_deref().and_then(|sql| {
+            let mut failures = host.query_failures_by_prefix.lock().unwrap();
+            let index = failures
+                .iter()
+                .position(|(prefix, _, _)| sql.starts_with(prefix.as_str()))?;
+            Some(failures.remove(index))
+        });
+        if let Some((_, code, message)) = failure {
+            (*error_out).code = code;
+            (*error_out).message = host_strdup(&message);
+            return code;
+        }
+        let scripted = sql_text.and_then(|sql| {
+            host.query_responses_by_prefix
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(prefix, _)| sql.starts_with(prefix.as_str()))
+                .map(|(_, body)| body.clone())
+        });
+        let body = scripted.or_else(|| host.query_response.lock().unwrap().clone());
         serve(body, "query response", result_out, error_out)
     }
 }
@@ -434,6 +490,43 @@ unsafe extern "C" fn download_query_chunk(
                 (*error_out).code = 999;
                 (*error_out).message =
                     host_strdup(&format!("test did not script a chunk body for {url_str}"));
+                999
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn download_stream(
+    host_state: *mut c_void,
+    source: *const c_char,
+    metadata_json: *const c_char,
+    data_out: *mut *mut u8,
+    data_len_out: *mut usize,
+    error_out: *mut SfCoreFfiError,
+) -> i32 {
+    unsafe {
+        let host = state(host_state);
+        let source = borrow_str(source).unwrap_or_default();
+        host.record(
+            "download_stream",
+            Some(source.clone()),
+            borrow_str(metadata_json),
+        );
+        if let Some(code) = maybe_fail(host, error_out) {
+            return code;
+        }
+        match host.stream_bodies.lock().unwrap().get(&source).cloned() {
+            Some(bytes) => {
+                let (ptr, len) = host_buffer(&bytes);
+                *data_out = ptr;
+                *data_len_out = len;
+                0
+            }
+            None => {
+                (*error_out).code = 999;
+                (*error_out).message = host_strdup(&format!(
+                    "test did not script a download_stream body for {source}"
+                ));
                 999
             }
         }

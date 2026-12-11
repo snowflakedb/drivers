@@ -48,7 +48,7 @@ class LogicalConnection implements Connection {
     // recycle a dead connection on its later close().
     try {
       if (physicalConnection.isClosed()) {
-        throw new SFSQLException(CONNECTION_CLOSED, "Connection is closed");
+        throw SFSQLException.fromErrorCode(CONNECTION_CLOSED);
       }
     } catch (SQLException e) {
       throw new SFSQLException("Failed to check whether the physical connection is closed", e);
@@ -563,7 +563,7 @@ class LogicalConnection implements Connection {
 
   private void throwExceptionIfClosed() {
     if (closed.get()) {
-      throw new SFSQLException(CONNECTION_CLOSED, "Connection is closed");
+      throw SFSQLException.fromErrorCode(CONNECTION_CLOSED);
     }
   }
 

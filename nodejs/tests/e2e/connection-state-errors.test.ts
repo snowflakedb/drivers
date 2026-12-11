@@ -1,11 +1,18 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { createConnection, createLiveConnection } from './utils/fixtures.js';
-import { connectAsyncWithErrorBD, destroyConnectionAsync, executeAsync } from './utils/index.js';
 import {
-  delayedLoginFailure,
-  delayedLoginSuccess,
+  connectAsyncWithErrorBD,
+  destroyConnectionAsync,
+  executeAsync,
+  isRunningNewDriverWithBD,
+} from './utils/index.js';
+import {
+  LOGIN_REQUEST_PATH,
+  loginRequestFail,
+  loginSuccess,
   logoutSuccess,
   WiremockServer,
+  withResponse,
 } from './utils/wiremock/index.js';
 
 describe('Connection State Errors', () => {
@@ -29,6 +36,7 @@ describe('Connection State Errors', () => {
       code: 405503,
       sqlState: '08003',
       message: 'Connection already terminated. Cannot connect again.',
+      ...(isRunningNewDriverWithBD('BD#184') ? { isFatal: true } : {}),
     });
   });
 
@@ -43,6 +51,7 @@ describe('Connection State Errors', () => {
       code: 405503,
       sqlState: '08003',
       message: 'Connection already terminated. Cannot connect again.',
+      ...(isRunningNewDriverWithBD('BD#184') ? { isFatal: true } : {}),
     });
   });
 
@@ -120,9 +129,6 @@ describe('Connection State Errors', () => {
   });
 });
 
-const LOGIN_IN_FLIGHT_DELAY_MS = 1000;
-const LOGIN_REQUEST_PATH = '/session/v1/login-request.*';
-
 describe('Connection State Errors with a delayed login', () => {
   let wiremock: WiremockServer;
 
@@ -137,8 +143,10 @@ describe('Connection State Errors with a delayed login', () => {
   describe('that succeeds', () => {
     beforeEach(async () => {
       await wiremock.reset();
-      await wiremock.stub(delayedLoginSuccess(LOGIN_IN_FLIGHT_DELAY_MS));
-      await wiremock.stub(logoutSuccess());
+      await wiremock.stub([
+        withResponse(loginSuccess(), { fixedDelayMilliseconds: 1000 }),
+        logoutSuccess(),
+      ]);
     });
 
     it('should refuse a second connect while login is in progress', async () => {
@@ -191,7 +199,7 @@ describe('Connection State Errors with a delayed login', () => {
   describe('that fails', () => {
     beforeEach(async () => {
       await wiremock.reset();
-      await wiremock.stub(delayedLoginFailure(LOGIN_IN_FLIGHT_DELAY_MS));
+      await wiremock.stub(withResponse(loginRequestFail(), { fixedDelayMilliseconds: 1000 }));
     });
 
     it('should refuse to destroy a connection whose login in flight failed', async () => {

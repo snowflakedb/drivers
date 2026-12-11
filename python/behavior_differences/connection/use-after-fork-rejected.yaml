@@ -1,0 +1,29 @@
+name: "The connector cannot be used in a process forked after it was first used"
+description: |
+  The native core belongs to the process that first used it. A forked child
+  cannot reuse it. fork() has to happen before the first connector call, for
+  example by connecting inside each gunicorn worker (`post_fork`) rather than
+  while the app is preloaded. A child forked from a parent that only imported
+  the connector builds its own native runtime on its first call.
+status: allowed
+type: api_incompatibility
+reviewed: true
+is_breaking_change: true
+impact: low
+status_rationale: |
+  A native runtime cannot be shared across fork(), so the new driver
+  rejects its use in a forked child instead of letting it hang. Applications
+  that used the connector before forking have to connect after the fork.
+old_driver_behavior: |
+  The old driver had no fork handling. A forked child could open its own
+  connections even when the parent had already used the connector, and could
+  use connections inherited from the parent.
+new_driver_behavior: |
+  After the parent has made its first connector call (for example
+  `connect()`), every connector call in a forked child raises
+  `ProgrammingError`, including fetching rows from a cursor inherited from the
+  parent. The message names the process that first used the connector and says
+  fork() has to happen before the first use. An inherited connection reports
+  itself closed in the child, and closing it there sends nothing to Snowflake.
+  A parent that only imported the connector can fork freely, and its children
+  can connect.

@@ -222,20 +222,22 @@ public class SnowflakeStatementImplTest {
     // The public JDBC getConnection() still enforces the closed check.
     Statement decorated = new DecoratedSnowflakeStatementImpl(stmt, Telemetry.NOOP);
     SQLException ex = assertThrows(SQLException.class, decorated::getConnection);
-    assertEquals("Statement is closed", ex.getMessage());
+    assertEquals("Statement is closed.", ex.getMessage());
+    assertEquals(200024, ex.getErrorCode());
+    assertNull(ex.getSQLState());
   }
 
   @Test
-  void shouldReportConnectionClosedWhenBothConnectionAndStatementAreClosed() throws Exception {
+  void shouldReportStatementClosedWhenBothConnectionAndStatementAreClosed() throws Exception {
     when(mockConnection.isClosed()).thenReturn(true);
     Statement stmt = createDecoratedStatement();
     stmt.close();
 
     SQLException ex = assertThrows(SQLException.class, () -> stmt.execute("SELECT 1"));
 
-    assertEquals("Connection is closed", ex.getMessage());
-    assertEquals(ErrorCode.CONNECTION_CLOSED.getSqlState(), ex.getSQLState());
-    assertEquals(ErrorCode.CONNECTION_CLOSED.getMessageCode(), ex.getErrorCode());
+    assertEquals("Statement is closed.", ex.getMessage());
+    assertEquals(ErrorCode.STATEMENT_CLOSED.getSqlState(), ex.getSQLState());
+    assertEquals(ErrorCode.STATEMENT_CLOSED.getMessageCode(), ex.getErrorCode());
   }
 
   @Test
@@ -246,7 +248,7 @@ public class SnowflakeStatementImplTest {
 
     SQLException ex = assertThrows(SQLException.class, () -> stmt.execute("SELECT 1"));
 
-    assertEquals("Connection is closed", ex.getMessage());
+    assertEquals("Connection has been closed.", ex.getMessage());
     assertEquals(ErrorCode.CONNECTION_CLOSED.getSqlState(), ex.getSQLState());
     assertEquals(ErrorCode.CONNECTION_CLOSED.getMessageCode(), ex.getErrorCode());
   }
@@ -718,7 +720,7 @@ public class SnowflakeStatementImplTest {
 
     SFSQLException ex = assertThrows(SFSQLException.class, () -> stmt.setMaxRows(10));
 
-    assertEquals("Statement is closed", ex.getMessage());
+    assertEquals("Statement is closed.", ex.getMessage());
     verify(mockCoreApi, never()).statementSetOptions(any(), any());
   }
 
@@ -748,8 +750,11 @@ public class SnowflakeStatementImplTest {
     SnowflakeStatementImpl raw =
         new SnowflakeStatementImpl(mockConnection, mockCoreApi) {
           @Override
-          protected boolean executeWithBindings(
-              String sql, PreparedStatementBindingSerializer.NativeBindings bindings) {
+          boolean executeWithBindings(
+              String sql,
+              PreparedStatementBindingSerializer.NativeBindings bindings,
+              CallingMethod caller) {
+            assertEquals(CallingMethod.EXECUTE_UPDATE, caller);
             this.queryId = "qid-select";
             return true;
           }
@@ -761,8 +766,7 @@ public class SnowflakeStatementImplTest {
               SnowflakeSQLException.class,
               assertThrows(SQLException.class, () -> decorated.executeUpdate("SELECT 1")));
       assertEquals(
-          "executeUpdate() cannot be used for statements that produce a ResultSet",
-          updateEx.getMessage());
+          "Statement 'SELECT 1' cannot be executed using current API.", updateEx.getMessage());
       assertEquals("qid-select", updateEx.getQueryId());
       assertEquals("0A000", updateEx.getSQLState());
       assertEquals(200042, updateEx.getErrorCode());
@@ -772,8 +776,7 @@ public class SnowflakeStatementImplTest {
               SnowflakeSQLException.class,
               assertThrows(SQLException.class, () -> decorated.executeLargeUpdate("SELECT 1")));
       assertEquals(
-          "executeLargeUpdate() cannot be used for statements that produce a ResultSet",
-          largeUpdateEx.getMessage());
+          "Statement 'SELECT 1' cannot be executed using current API.", largeUpdateEx.getMessage());
       assertEquals("qid-select", largeUpdateEx.getQueryId());
       assertEquals("0A000", largeUpdateEx.getSQLState());
       assertEquals(200042, largeUpdateEx.getErrorCode());
@@ -898,6 +901,142 @@ public class SnowflakeStatementImplTest {
   }
 
   @Test
+  void shouldRejectNullAndEmptySqlBeforeCallingCore() throws Exception {
+    try (Statement stmt = createDecoratedStatement()) {
+      for (String sql : new String[] {null, ""}) {
+        for (SqlCall call :
+            new SqlCall[] {
+              () -> stmt.executeQuery(sql),
+              () -> stmt.execute(sql),
+              () -> stmt.executeUpdate(sql),
+              () -> stmt.executeLargeUpdate(sql),
+              () -> ((SnowflakeStatement) stmt).executeAsyncQuery(sql),
+            }) {
+          SQLException thrown = assertThrows(SQLException.class, call::run);
+          assertEquals(200021, thrown.getErrorCode());
+          assertEquals("03000", thrown.getSQLState());
+          assertEquals("Invalid SQL text: " + sql, thrown.getMessage());
+        }
+      }
+    }
+    verify(mockCoreApi, never()).statementSetSqlQuery(any(), any());
+  }
+
+  @Test
+  void shouldRejectMultiStatementWhoseFirstResultDoesNotMatchTheCallingMethod() throws Exception {
+    long insertTypeId = 0x3000L + 0x100L;
+    long selectTypeId = 0x1000L;
+    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+        .thenReturn(completedFuture(multiOf(insertTypeId)))
+        .thenReturn(completedFuture(multiOf(selectTypeId)))
+        .thenReturn(completedFuture(multiOf(insertTypeId)));
+
+    try (Statement stmt = createDecoratedStatement()) {
+      SnowflakeSQLException queryEx =
+          assertInstanceOf(
+              SnowflakeSQLException.class,
+              assertThrows(
+                  SQLException.class,
+                  () -> stmt.executeQuery("INSERT INTO t VALUES (1); SELECT 1")));
+      assertEquals(200048, queryEx.getErrorCode());
+      assertEquals("01000", queryEx.getSQLState());
+      assertEquals("qid-parent", queryEx.getQueryId());
+
+      SnowflakeSQLException updateEx =
+          assertInstanceOf(
+              SnowflakeSQLException.class,
+              assertThrows(
+                  SQLException.class,
+                  () -> stmt.executeUpdate("SELECT 1; INSERT INTO t VALUES (1)")));
+      assertEquals(200049, updateEx.getErrorCode());
+      assertEquals("01000", updateEx.getSQLState());
+      assertEquals("qid-parent", updateEx.getQueryId());
+      verify(mockCoreApi, never()).connectionGetResultSet(any(), any());
+    }
+
+    when(mockCoreApi.connectionGetResultSet(connHandle, "qid-c1"))
+        .thenReturn(insertResponse(1L, "qid-c1").getSingle());
+    try (Statement stmt = createDecoratedStatement()) {
+      assertEquals(1, stmt.executeUpdate("INSERT INTO t VALUES (1); SELECT 1"));
+      assertEquals("qid-parent", stmt.unwrap(SnowflakeStatement.class).getQueryID());
+    }
+  }
+
+  @Test
+  void shouldClearPreviousResultAfterRejectingMultiStatementWhoseFirstResultDoesNotMatch()
+      throws Exception {
+    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+        .thenReturn(completedFuture(insertResponse(1L)))
+        .thenReturn(completedFuture(multiOf(0x3000L + 0x100L)));
+    SnowflakeResultSetMetaDataImpl metaData = mock(SnowflakeResultSetMetaDataImpl.class);
+    when(metaData.getColumnNames()).thenReturn(Collections.emptyList());
+    SnowflakeStatementImpl impl = new SnowflakeStatementImpl(mockConnection, mockCoreApi);
+    try (Statement stmt = new DecoratedSnowflakeStatementImpl(impl, Telemetry.NOOP)) {
+      assertEquals(1, stmt.executeUpdate("INSERT INTO t VALUES (1)"));
+      installCurrentResultSet(impl, metaData);
+      assertNotNull(stmt.getResultSet());
+      assertEquals(1, stmt.getUpdateCount());
+      assertEquals("qid-1", stmt.unwrap(SnowflakeStatement.class).getQueryID());
+
+      assertThrows(
+          SQLException.class, () -> stmt.executeQuery("INSERT INTO t VALUES (1); SELECT 1"));
+
+      assertNull(stmt.getResultSet());
+      assertEquals(-1, stmt.getUpdateCount());
+      assertEquals("qid-parent", stmt.unwrap(SnowflakeStatement.class).getQueryID());
+    }
+  }
+
+  @Test
+  void shouldAcceptKnownStatementParameterAfterRejectingTheThousandAndFirstName() throws Exception {
+    try (Statement stmt = createDecoratedStatement()) {
+      SnowflakeStatement snowflakeStmt = (SnowflakeStatement) stmt;
+      for (int i = 0; i < 1000; i++) {
+        snowflakeStmt.setParameter("PARAM_" + i, i);
+      }
+      assertThrows(SQLException.class, () -> snowflakeStmt.setParameter("PARAM_1000", 1));
+      assertThrows(SQLException.class, () -> snowflakeStmt.setParameter("PARAM_1001", 1));
+
+      snowflakeStmt.setParameter("PARAM_999", 2);
+    }
+  }
+
+  @Test
+  void shouldRejectMoreThanOneThousandDistinctStatementParameters() throws Exception {
+    try (Statement stmt = createDecoratedStatement()) {
+      SnowflakeStatement snowflakeStmt = (SnowflakeStatement) stmt;
+      for (int i = 0; i < 1000; i++) {
+        snowflakeStmt.setParameter("PARAM_" + i, i);
+      }
+      snowflakeStmt.setParameter("PARAM_0", 1);
+
+      SQLException thrown =
+          assertThrows(SQLException.class, () -> snowflakeStmt.setParameter("PARAM_1000", 1));
+      assertEquals(200031, thrown.getErrorCode());
+      assertEquals("0A000", thrown.getSQLState());
+      assertEquals(
+          "Number of statement parameters has exceeded the supported limit: (1,000).",
+          thrown.getMessage());
+    }
+  }
+
+  private static ExecuteQueryResponse multiOf(long firstStatementTypeId) {
+    return ExecuteQueryResponse.newBuilder()
+        .setMulti(
+            MultiStatementResult.newBuilder()
+                .setParent(ResultSetDescriptor.newBuilder().setQueryId("qid-parent"))
+                .addQueryIds("qid-c1")
+                .addStatementTypeIds(firstStatementTypeId)
+                .build())
+        .build();
+  }
+
+  @FunctionalInterface
+  private interface SqlCall {
+    void run() throws SQLException;
+  }
+
+  @Test
   void shouldRejectNullBatchSqlAndUnsupportedStatementOperations() throws Exception {
     try (Statement stmt = createDecoratedStatement()) {
       SQLException nullBatchEx = assertThrows(SQLException.class, () -> stmt.addBatch(null));
@@ -956,7 +1095,7 @@ public class SnowflakeStatementImplTest {
 
     SFSQLException ex = assertThrows(SFSQLException.class, () -> stmt.setAsyncQueryTimeout(30));
 
-    assertEquals("Statement is closed", ex.getMessage());
+    assertEquals("Statement is closed.", ex.getMessage());
   }
 
   @Test
@@ -1016,7 +1155,7 @@ public class SnowflakeStatementImplTest {
 
     SFSQLException ex = assertThrows(SFSQLException.class, stmt::cancel);
 
-    assertEquals("Statement is closed", ex.getMessage());
+    assertEquals("Statement is closed.", ex.getMessage());
   }
 
   @Test

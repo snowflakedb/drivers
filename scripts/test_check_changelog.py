@@ -1,4 +1,4 @@
-"""Unit tests for the behavior-difference and PR-link checks in scripts/check_changelog.py.
+"""Unit tests for scripts/check_changelog.py: fragment parsing, behavior-difference citations, PR links, and the release overrides.
 
 Run with:
     python3 -m unittest scripts/test_check_changelog.py -v
@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts" / "check_changelog.py"
+INTERNAL_REPO = "snowflake-eng" + "/drivers"
 UPCOMING = "# Changelog\n\n## Upcoming Release\n\nIn-progress notes are files under `changelog/unreleased/`.\n"
 
 
@@ -35,7 +36,7 @@ def _fragment(*, bd_line: str | None = None, category: str = "breaking") -> str:
     header = [f"category: {category}"]
     if bd_line is not None:
         header.append(bd_line)
-    return "---\n" + "\n".join(header) + "\n---\n\n- Changed X. (snowflakedb/drivers#1)\n"
+    return "---\n" + "\n".join(header) + f"\n---\n\n- Changed X. ({INTERNAL_REPO}#1)\n"
 
 
 def _entry(status: str) -> str:
@@ -144,7 +145,7 @@ class ValidateBdCitationsTests(unittest.TestCase):
         )
         self._write(
             "dotnet/CHANGELOG.md",
-            UPCOMING + "\n## v1.0.0\n\nBreaking changes:\n\n- Changed X. (snowflakedb/drivers#1)\n",
+            UPCOMING + f"\n## v1.0.0\n\nBreaking changes:\n\n- Changed X. ({INTERNAL_REPO}#1)\n",
         )
 
         self.assertEqual(self._errors(), [])
@@ -223,7 +224,7 @@ class ValidateBdCitationsTests(unittest.TestCase):
 
         self.assertEqual(
             (self.root / "dotnet" / "CHANGELOG.md").read_text(encoding="utf-8"),
-            UPCOMING + "\n## v1.0.0\n\nBreaking changes:\n\n- Changed X. (snowflakedb/drivers#1)\n",
+            UPCOMING + f"\n## v1.0.0\n\nBreaking changes:\n\n- Changed X. ({INTERNAL_REPO}#1)\n",
         )
 
 
@@ -243,7 +244,7 @@ class CheckBulletLinksTests(unittest.TestCase):
         return findings.errors, findings.warnings
 
     def test_well_formed_bullet_passes_in_every_mode(self) -> None:
-        text = _bugfix("- Fixed X. (snowflakedb/drivers#7)")
+        text = _bugfix(f"- Fixed X. ({INTERNAL_REPO}#7)")
         for pr_number, strict in ((None, False), (None, True), (7, False)):
             with self.subTest(pr_number=pr_number, strict=strict):
                 self.assertEqual(self._check(text, pr_number=pr_number, strict=strict), ([], []))
@@ -251,11 +252,11 @@ class CheckBulletLinksTests(unittest.TestCase):
     def test_missing_link_warns_locally(self) -> None:
         self.assertEqual(
             self._check(_bugfix("- Fixed X.")),
-            ([], ["c/changelog/unreleased/x.md:5: bullet has no (snowflakedb/drivers#N) link at the end; CI rejects it"]),
+            ([], [f"c/changelog/unreleased/x.md:5: bullet has no ({INTERNAL_REPO}#N) link at the end; CI rejects it"]),
         )
 
     def test_tbd_warns_locally_and_fails_when_strict(self) -> None:
-        text = _bugfix("- Fixed X. (snowflakedb/drivers#TBD)")
+        text = _bugfix(f"- Fixed X. ({INTERNAL_REPO}#TBD)")
         message = "c/changelog/unreleased/x.md:5: bullet cites #TBD instead of a pull request number"
 
         self.assertEqual(self._check(text), ([], [f"{message}; CI rejects it"]))
@@ -268,7 +269,7 @@ class CheckBulletLinksTests(unittest.TestCase):
             (
                 [
                     "c/changelog/unreleased/x.md:5: cites snowflakedb/drivers#7; cite "
-                    "snowflakedb/drivers#N, the pull request number in this repository"
+                    f"{INTERNAL_REPO}#N, the pull request number in this repository"
                 ],
                 [],
             ),
@@ -276,32 +277,32 @@ class CheckBulletLinksTests(unittest.TestCase):
 
     def test_text_after_the_link_is_an_error(self) -> None:
         self.assertEqual(
-            self._check(_bugfix("- Fixed X (snowflakedb/drivers#7).")),
-            (["c/changelog/unreleased/x.md:5: bullet must end with its (snowflakedb/drivers#N) link"], []),
+            self._check(_bugfix(f"- Fixed X ({INTERNAL_REPO}#7).")),
+            ([f"c/changelog/unreleased/x.md:5: bullet must end with its ({INTERNAL_REPO}#N) link"], []),
         )
 
     def test_added_fragment_must_cite_this_pull_request(self) -> None:
-        text = _bugfix("- Fixed X. (snowflakedb/drivers#7)")
+        text = _bugfix(f"- Fixed X. ({INTERNAL_REPO}#7)")
 
         self.assertEqual(
             self._check(text, pr_number=8),
-            (["c/changelog/unreleased/x.md:5: cites snowflakedb/drivers#7, but this pull request is #8"], []),
+            ([f"c/changelog/unreleased/x.md:5: cites {INTERNAL_REPO}#7, but this pull request is #8"], []),
         )
         self.assertEqual(self._check(text, added=False, pr_number=8), ([], []))
 
     def test_link_on_a_wrapped_line_counts_but_not_on_a_sub_bullet(self) -> None:
-        wrapped = _bugfix("- Fixed X when the session", "  expires. (snowflakedb/drivers#7)")
-        sub_bullet = _bugfix("- Fixed X:", "  - in Y. (snowflakedb/drivers#7)")
+        wrapped = _bugfix("- Fixed X when the session", f"  expires. ({INTERNAL_REPO}#7)")
+        sub_bullet = _bugfix("- Fixed X:", f"  - in Y. ({INTERNAL_REPO}#7)")
 
         self.assertEqual(self._check(wrapped, strict=True), ([], []))
         self.assertEqual(
             self._check(sub_bullet, strict=True),
-            (["c/changelog/unreleased/x.md:5: bullet has no (snowflakedb/drivers#N) link at the end"], []),
+            ([f"c/changelog/unreleased/x.md:5: bullet has no ({INTERNAL_REPO}#N) link at the end"], []),
         )
 
     def test_bullet_without_a_past_tense_verb_only_warns(self) -> None:
         self.assertEqual(
-            self._check(_bugfix("- `Execute` now retries. (snowflakedb/drivers#7)"), strict=True),
+            self._check(_bugfix(f"- `Execute` now retries. ({INTERNAL_REPO}#7)"), strict=True),
             (
                 [],
                 [
@@ -313,11 +314,13 @@ class CheckBulletLinksTests(unittest.TestCase):
         for verb in ("Bumped", "Kept", "Built", "Rewrote"):
             with self.subTest(verb=verb):
                 self.assertEqual(
-                    self._check(_bugfix(f"- {verb} X. (snowflakedb/drivers#7)")), ([], [])
+                    self._check(_bugfix(f"- {verb} X. ({INTERNAL_REPO}#7)")), ([], [])
                 )
 
 
-class ValidatePrLinksTests(unittest.TestCase):
+class _GitRepoTestCase(unittest.TestCase):
+    """A temporary git repository with a ``main`` branch, isolated from the caller's git and changelog settings."""
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.mod = _load()
@@ -326,14 +329,291 @@ class ValidatePrLinksTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("GIT_", "CHANGELOG_"))
+        }
         env["GIT_CONFIG_GLOBAL"] = os.devnull
         env_patch = unittest.mock.patch.dict(os.environ, env, clear=True)
         env_patch.start()
         self.addCleanup(env_patch.stop)
         self._git("init", "-q", "-b", "main")
+
+    def _git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def _write(self, rel: str, text: str) -> None:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def _commit_base(self) -> None:
+        self._git("add", "-A")
+        self._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
+
+    def _main(self, *args: str) -> tuple[int, str]:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = self.mod.main(["--root", str(self.root), *args])
+        return code, stderr.getvalue()
+
+
+class ValidatePrLinksTests(_GitRepoTestCase):
+    def setUp(self) -> None:
+        super().setUp()
         self._write("python/changelog/unreleased/old.md", _bugfix("- Fixed old. (snowflakedb/drivers#1)"))
-        self._write("python/changelog/unreleased/edited.md", _bugfix("- Fixed edited. (snowflakedb/drivers#2)"))
+        self._write("python/changelog/unreleased/edited.md", _bugfix(f"- Fixed edited. ({INTERNAL_REPO}#2)"))
+        self._commit_base()
+
+    def test_checks_only_added_and_modified_fragments(self) -> None:
+        self._write("python/changelog/unreleased/new.md", _bugfix(f"- Fixed new. ({INTERNAL_REPO}#5)"))
+        self._write(
+            "python/changelog/unreleased/edited.md",
+            _bugfix(f"- Fixed edited wording. ({INTERNAL_REPO}#2)", "- Fixed more."),
+        )
+
+        findings = self.mod.validate_pr_links(self.root, "main", pr_number=6, strict=False)
+
+        self.assertEqual(
+            sorted(findings.errors),
+            [
+                f"python/changelog/unreleased/edited.md:6: bullet has no ({INTERNAL_REPO}#N) link at the end",
+                f"python/changelog/unreleased/new.md:5: cites {INTERNAL_REPO}#5, but this pull request is #6",
+            ],
+        )
+        self.assertEqual(findings.warnings, [])
+
+    def _stack_on_parent_branch(self) -> None:
+        self._git("checkout", "-q", "-b", "parent")
+        self._write("python/CHANGELOG.md", UPCOMING)
+        self._write("python/changelog/unreleased/parent.md", _bugfix(f"- Fixed parent. ({INTERNAL_REPO}#5)"))
+        self._git("add", "-A")
+        self._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "parent")
+        self._write("python/changelog/unreleased/child.md", _bugfix(f"- Fixed child. ({INTERNAL_REPO}#6)"))
+
+    def test_pr_base_limits_link_checks_to_the_stacked_pull_request(self) -> None:
+        self._stack_on_parent_branch()
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = self.mod.main(
+                ["--root", str(self.root), "--base", "main", "--pr-number", "6", "--pr-base", "parent"]
+            )
+
+        self.assertEqual((code, stderr.getvalue()), (0, ""))
+
+    def test_without_pr_base_a_parent_branch_fragment_fails_the_link_check(self) -> None:
+        self._stack_on_parent_branch()
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = self.mod.main(["--root", str(self.root), "--base", "main", "--pr-number", "6"])
+
+        self.assertEqual(
+            (code, stderr.getvalue()),
+            (1, f"python/changelog/unreleased/parent.md:5: cites {INTERNAL_REPO}#5, but this pull request is #6\n"),
+        )
+
+    def test_rejects_a_non_numeric_pr_number(self) -> None:
+        self.assertEqual(
+            self._main("--base", "main", "--pr-number", "abc"),
+            (2, "--pr-number must be a number, got 'abc'\n"),
+        )
+
+
+RELEASED_FOLDER_ERROR = (
+    "python/changelog/v1.0.0 is already released and cannot change. "
+    "Add notes under python/changelog/unreleased/."
+)
+RELEASED_SECTION_ERROR = (
+    "python/CHANGELOG.md: ## v1.0.0 is already released and cannot change. "
+    "Add notes under python/changelog/unreleased/."
+)
+RELEASED_FOLDER_WARNING = (
+    "python/changelog/v1.0.0 is already released; "
+    "changelog:edit-released-versions allows changing it."
+)
+RELEASED_SECTION_WARNING = (
+    "python/CHANGELOG.md: ## v1.0.0 is already released; "
+    "changelog:edit-released-versions allows changing it."
+)
+
+
+class ReleasedEditsOverrideTests(_GitRepoTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self._write("python/CHANGELOG.md", UPCOMING)
+        self._write("python/changelog/v1.0.0/shipped.md", _bugfix(f"- Fixed shipped. ({INTERNAL_REPO}#1)"))
+        self._write("python/changelog/v1.0.0/other.md", _bugfix(f"- Fixed other. ({INTERNAL_REPO}#5)"))
+        self._write("python/changelog/unreleased/pending.md", _bugfix("- Fixed pending without a link."))
+        self.mod.render_changelogs(self.root)
+        self._commit_base()
+
+    def _edit_released_version(self) -> None:
+        self._git("mv", "python/changelog/unreleased/pending.md", "python/changelog/v1.0.0/pending.md")
+        self.mod.render_changelogs(self.root)
+
+    def _validate(self, **kwargs: bool):
+        return self.mod.validate_against_base(self.root, "main", **kwargs)
+
+    def test_released_version_edit_fails_by_default(self) -> None:
+        self._edit_released_version()
+
+        self.assertEqual(
+            self.mod.validate(self.root, base="main"),
+            [RELEASED_FOLDER_ERROR, RELEASED_SECTION_ERROR],
+        )
+
+    def test_allow_released_edits_reports_a_released_version_edit_as_a_warning(self) -> None:
+        self._edit_released_version()
+
+        findings = self._validate(allow_released_edits=True)
+
+        self.assertEqual(
+            (findings.errors, findings.warnings),
+            ([], [RELEASED_FOLDER_WARNING, RELEASED_SECTION_WARNING]),
+        )
+
+    def test_allow_released_edits_accepts_deleting_a_released_version_once(self) -> None:
+        self._git("rm", "-q", "-r", "python/changelog/v1.0.0")
+        self._write("python/CHANGELOG.md", UPCOMING)
+
+        self.assertEqual(
+            self.mod.validate(self.root, base="main"),
+            [RELEASED_FOLDER_ERROR, RELEASED_SECTION_ERROR],
+        )
+        findings = self._validate(allow_released_edits=True)
+        self.assertEqual(
+            (findings.errors, findings.warnings),
+            ([], [RELEASED_FOLDER_WARNING, RELEASED_SECTION_WARNING]),
+        )
+
+    def test_deleting_a_component_is_a_released_edit(self) -> None:
+        self._git("rm", "-q", "-r", "python")
+
+        self.assertEqual(self.mod.validate(self.root, base="main"), [RELEASED_FOLDER_ERROR])
+        self.assertEqual(self.mod.validate(self.root, base="main", allow_released_edits=True), [])
+
+    def test_allow_released_edits_keeps_the_new_section_check(self) -> None:
+        changelog = self.root / "python/CHANGELOG.md"
+        changelog.write_text(
+            changelog.read_text(encoding="utf-8").replace("## v1.0.0", "## v9.9.9\n\n## v1.0.0", 1),
+            encoding="utf-8",
+        )
+
+        self.assertEqual(
+            self.mod.validate(self.root, base="main", allow_released_edits=True),
+            [
+                "python/CHANGELOG.md: ## v9.9.9 is new and needs a "
+                "python/changelog/v9.9.9/ folder moved from unreleased/."
+            ],
+        )
+
+    def test_allow_released_edits_keeps_the_new_version_folder_check(self) -> None:
+        (self.root / "python/changelog/v1.1.0").mkdir(parents=True)
+        self._git("mv", "python/changelog/unreleased/pending.md", "python/changelog/v1.1.0/renamed.md")
+        self.mod.render_changelogs(self.root)
+
+        self.assertEqual(
+            self.mod.validate(self.root, base="main", allow_released_edits=True),
+            [
+                "python/changelog/v1.1.0/renamed.md: a new release folder holds fragment files "
+                "that are added or moved unchanged from python/changelog/unreleased/."
+            ],
+        )
+
+    def test_environment_variable_and_flag_turn_on_the_override(self) -> None:
+        self._edit_released_version()
+        expected = (
+            0,
+            f"warning: {RELEASED_FOLDER_WARNING}\nwarning: {RELEASED_SECTION_WARNING}\n",
+        )
+        cases = {
+            "CHANGELOG_ALLOW_RELEASED_EDITS": ({"CHANGELOG_ALLOW_RELEASED_EDITS": "1"}, []),
+            "--allow-released-edits": ({}, ["--allow-released-edits"]),
+        }
+        for name, (env, flags) in cases.items():
+            with self.subTest(name), unittest.mock.patch.dict(os.environ, env):
+                self.assertEqual(self._main("--base", "main", *flags), expected)
+
+    def test_removed_flag_is_rejected(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.mod.main(["--root", str(self.root), "--allow-new-release-fragments"])
+
+    def test_released_version_fragments_need_a_link_under_the_override(self) -> None:
+        self._write("python/changelog/v1.0.0/added.md", _bugfix("- Fixed added."))
+        self._write(
+            "python/changelog/v1.0.0/other.md",
+            _bugfix(f"- Fixed other. ({INTERNAL_REPO}#5)", "- Fixed more."),
+        )
+        self._git("mv", "python/changelog/unreleased/pending.md", "python/changelog/v1.0.0/pending.md")
+        self.mod.render_changelogs(self.root)
+
+        self.assertEqual(
+            self._main("--base", "main", "--pr-number", "9", "--allow-released-edits"),
+            (
+                1,
+                f"warning: {RELEASED_FOLDER_WARNING}\n"
+                f"warning: {RELEASED_SECTION_WARNING}\n"
+                f"python/changelog/v1.0.0/other.md:6: bullet has no ({INTERNAL_REPO}#N) link at the end\n"
+                f"python/changelog/v1.0.0/added.md:5: bullet has no ({INTERNAL_REPO}#N) link at the end\n",
+            ),
+        )
+
+
+class ValidateNewVersionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load()
+
+    def _validate(self, *entries) -> list[str]:
+        diff = [self.mod.DiffEntry(*entry) for entry in entries]
+        return self.mod._validate_new_version("python", "5.3.0", diff)
+
+    def test_moved_and_added_fragments_pass(self) -> None:
+        self.assertEqual(
+            self._validate(
+                ("R100", "python/changelog/5.3.0/moved.md", "python/changelog/unreleased/moved.md"),
+                ("A", "python/changelog/5.3.0/added.md", None),
+                ("A", "python/changelog/5.3.0/.release", None),
+            ),
+            [],
+        )
+
+    def test_edited_or_renamed_fragments_are_errors(self) -> None:
+        errors = self._validate(
+            ("R90", "python/changelog/5.3.0/edited.md", "python/changelog/unreleased/edited.md"),
+            ("R100", "python/changelog/5.3.0/other.md", "python/changelog/unreleased/different.md"),
+            ("M", "python/changelog/5.3.0/modified.md", None),
+        )
+
+        self.assertEqual(len(errors), 3)
+
+
+class FreezeIgnoreTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load()
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("GIT_", "CHANGELOG_"))
+        }
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env_patch = unittest.mock.patch.dict(os.environ, env, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        self._git("init", "-q", "-b", "main")
+        self._write("python/changelog/5.3.0/shipped.md", _bugfix(f"- Fixed shipped. ({INTERNAL_REPO}#1)"))
+        self._write("python/changelog/unreleased/late.md", _bugfix(f"- Fixed late. ({INTERNAL_REPO}#2)"))
+        self._write("python/CHANGELOG.md", UPCOMING)
+        self.mod.render_changelogs(self.root)
         self._git("add", "-A")
         self._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
 
@@ -345,30 +625,45 @@ class ValidatePrLinksTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def test_checks_only_added_and_modified_fragments(self) -> None:
-        self._write("python/changelog/unreleased/new.md", _bugfix("- Fixed new. (snowflakedb/drivers#5)"))
-        self._write(
-            "python/changelog/unreleased/edited.md",
-            _bugfix("- Fixed edited wording. (snowflakedb/drivers#2)", "- Fixed more."),
+    def _move_late_note_into_release(self) -> None:
+        self._git("mv", "python/changelog/unreleased/late.md", "python/changelog/5.3.0/late.md")
+        self.mod.render_changelogs(self.root)
+
+    def test_moving_a_note_into_a_released_folder_is_an_error_by_default(self) -> None:
+        self._move_late_note_into_release()
+
+        errors = self.mod.validate(self.root, base="main")
+
+        self.assertIn(
+            "python/changelog/5.3.0 is already released and cannot change. "
+            "Add notes under python/changelog/unreleased/.",
+            errors,
         )
+        self.assertTrue(any("## 5.3.0 is already released" in error for error in errors))
 
-        findings = self.mod.validate_pr_links(self.root, "main", pr_number=6, strict=False)
+    def test_listed_release_accepts_a_moved_note(self) -> None:
+        self._write("scripts/changelog_freeze_ignore.txt", "python/5.3.0\n")
+        self._move_late_note_into_release()
 
-        self.assertEqual(
-            sorted(findings.errors),
-            [
-                "python/changelog/unreleased/edited.md:6: bullet has no (snowflakedb/drivers#N) link at the end",
-                "python/changelog/unreleased/new.md:5: cites snowflakedb/drivers#5, but this pull request is #6",
-            ],
-        )
-        self.assertEqual(findings.warnings, [])
+        self.assertEqual(self.mod.validate(self.root, base="main"), [])
 
-    def test_rejects_a_non_numeric_pr_number(self) -> None:
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            code = self.mod.main(["--root", str(self.root), "--base", "main", "--pr-number", "abc"])
+    def test_listed_release_still_rejects_editing_a_shipped_note(self) -> None:
+        self._write("scripts/changelog_freeze_ignore.txt", "python/5.3.0  # until tagged\n")
+        self._write("python/changelog/5.3.0/shipped.md", _bugfix(f"- Fixed shipped again. ({INTERNAL_REPO}#1)"))
+        self.mod.render_changelogs(self.root)
 
-        self.assertEqual((code, stderr.getvalue()), (2, "--pr-number must be a number, got 'abc'\n"))
+        errors = self.mod.validate(self.root, base="main")
+
+        self.assertEqual(len(errors), 1)
+        self.assertIn("python/changelog/5.3.0/shipped.md", errors[0])
+
+    def test_listing_one_release_leaves_others_frozen(self) -> None:
+        self._write("scripts/changelog_freeze_ignore.txt", "python/5.4.0\n")
+        self._move_late_note_into_release()
+
+        errors = self.mod.validate(self.root, base="main")
+
+        self.assertTrue(any("python/changelog/5.3.0 is already released" in error for error in errors))
 
 
 if __name__ == "__main__":

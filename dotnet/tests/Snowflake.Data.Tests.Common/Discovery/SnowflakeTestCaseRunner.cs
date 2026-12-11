@@ -1,12 +1,12 @@
 using Microsoft.Extensions.Logging;
-using Snowflake.Data.Core;
+using Snowflake.Data.Logging;
 using Xunit.Sdk;
 
 namespace Snowflake.Data.Tests.Discovery;
 
 public class SnowflakeTestCaseRunner : XunitTestCaseRunnerBase<SnowflakeCaseRunnerContext, IXunitTestCase, IXunitTest>
 {
-    private static readonly ILogger Logger = LoggerAndTelemetryStubs.GetLogger<SnowflakeTestCaseRunner>();
+    private static readonly ILogger Logger = LoggerProvider.GetLogger<SnowflakeTestCaseRunner>();
 
     public static SnowflakeTestCaseRunner Instance { get; } = new();
 

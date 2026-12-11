@@ -914,11 +914,14 @@ class TestLegacyNetworkAndSocketTimeout:
         assert config.query_timeout == 45
         assert config.request_timeout == 45
 
-    def test_socket_timeout_fans_out_with_warning(self):
-        with pytest.warns(DeprecationWarning, match="socket_timeout"):
-            config = ConnectionConfig.from_kwargs(socket_timeout=30)
-        assert config.connect_timeout == 30
-        assert config.retry_timeout == 30
+    def test_socket_timeout_maps_only_to_connect_timeout_with_warning(self):
+        with pytest.warns(
+            DeprecationWarning, match=r"^'socket_timeout' is deprecated; use 'connect_timeout' instead\.$"
+        ):
+            config = ConnectionConfig.from_kwargs(socket_timeout=120)
+        assert config.connect_timeout == 120
+        assert config.retry_timeout is None
+        assert "retry_timeout" not in config.to_proto_options()
 
     def test_explicit_new_param_wins_over_network_timeout(self):
         with pytest.warns(DeprecationWarning, match="network_timeout"):
@@ -926,11 +929,21 @@ class TestLegacyNetworkAndSocketTimeout:
         assert config.query_timeout == 45
         assert config.request_timeout == 60
 
+    @pytest.mark.parametrize("network_timeout", [600, "600"])
+    def test_longer_network_timeout_sets_query_and_request_timeouts(self, network_timeout):
+        with pytest.warns(
+            DeprecationWarning,
+            match="'network_timeout' is deprecated; use 'query_timeout' and 'request_timeout' instead.",
+        ):
+            config = ConnectionConfig.from_kwargs(network_timeout=network_timeout)
+        assert config.query_timeout == 600
+        assert config.request_timeout == 600
+
     def test_explicit_new_param_wins_over_socket_timeout(self):
         with pytest.warns(DeprecationWarning, match="socket_timeout"):
             config = ConnectionConfig.from_kwargs(socket_timeout=30, connect_timeout=10)
         assert config.connect_timeout == 10
-        assert config.retry_timeout == 30
+        assert config.retry_timeout is None
 
     def test_network_timeout_not_forwarded_to_extra(self):
         with pytest.warns(DeprecationWarning, match="network_timeout"):
@@ -951,10 +964,53 @@ class TestLegacyNetworkAndSocketTimeout:
         assert config.query_timeout == 45
         assert config.request_timeout == 45
         assert config.connect_timeout == 30
-        assert config.retry_timeout == 30
+        assert config.retry_timeout is None
 
     def test_network_timeout_explicit_query_timeout_wins(self):
         with pytest.warns(DeprecationWarning, match="network_timeout"):
             config = ConnectionConfig.from_kwargs(network_timeout=45, query_timeout=60)
         assert config.query_timeout == 60
         assert config.request_timeout == 45
+
+
+@pytest.mark.parametrize(
+    "legacy_kwargs, target, explicit_value",
+    [
+        ({"crl_cache_validity_hours": 1}, "CRL_VALIDITY_TIME", 120),
+        ({"external_browser_timeout": 90}, "Authentication_Timeout", 30),
+        ({"skip_file_permissions_check": True}, "Unsafe_Skip_Config_File_Permissions_Check", False),
+        ({"unsafe_skip_file_permissions_check": True}, "CRL_UNSAFE_SKIP_FILE_PERMISSIONS_CHECK", False),
+        ({"network_timeout": 600}, "Query_Timeout", 30),
+        ({"network_timeout": 600}, "REQUEST_TIMEOUT", 60),
+        ({"socket_timeout": 30}, "CONNECT_TIMEOUT", 10),
+    ],
+)
+def test_legacy_rewrites_preserve_explicit_mixed_case_kwargs(legacy_kwargs, target, explicit_value):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        config = ConnectionConfig.from_kwargs(**legacy_kwargs, **{target: explicit_value})
+    assert getattr(config, target.lower()) == explicit_value
+
+
+@pytest.mark.parametrize(
+    "older_name, older_value",
+    [("skip_file_permissions_check", True), ("Skip_File_Permissions_Check", False)],
+)
+def test_chained_file_permissions_rewrite_consumes_mixed_case_sources(older_name, older_value):
+    with pytest.warns(DeprecationWarning, match="unsafe_skip_file_permissions_check"):
+        config = ConnectionConfig.from_kwargs(
+            **{older_name: older_value},
+            UNSAFE_SKIP_FILE_PERMISSIONS_CHECK=True,
+        )
+    options = config.to_options()
+    assert options["unsafe_skip_config_file_permissions_check"] is True
+    assert options["crl_unsafe_skip_file_permissions_check"] is True
+    assert "UNSAFE_SKIP_FILE_PERMISSIONS_CHECK" not in options
+
+
+@pytest.mark.parametrize("network_timeout", ["600", 600])
+def test_uppercase_network_timeout_sets_query_and_request_timeouts(network_timeout):
+    with pytest.warns(DeprecationWarning, match="network_timeout"):
+        config = ConnectionConfig.from_kwargs(NETWORK_TIMEOUT=network_timeout)
+    assert config.query_timeout == 600
+    assert config.request_timeout == 600

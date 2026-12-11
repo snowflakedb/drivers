@@ -1,18 +1,19 @@
-name: "maxHttpRetries maps to retry_max_attempts with different default and zero semantics"
-status: unknown
-type: enhancement
-reviewed: false
+name: "maxHttpRetries counts total attempts, defaults to 6, and no longer treats 0 as unlimited"
+status: allowed
+type: api_incompatibility
+reviewed: true
 is_breaking_change: true
 impact: low
 old_driver_behavior: |
-  `maxHttpRetries` (default 7) caps HTTP retries for all requests, including login
-  and result chunk downloads. The value counts retries after the first attempt.
-  `0` retries indefinitely.
+  `maxHttpRetries` (default 7) is the number of retries after the first attempt. `0` or a negative
+  value removes the count limit.
 new_driver_behavior: |
-  `maxHttpRetries` is accepted and sets `retry_max_attempts` (default 6). The value
-  counts total attempts (1 means no retry). `0` is treated as unset and falls back
-  to 6. Result chunk downloads now use this cap as well.
+  `maxHttpRetries` (default 6) is the total number of attempts; `1` means no retry. `0` or a
+  negative value is ignored and the default applies. It applies to all requests except PUT/GET,
+  which use `putGetMaxRetries`, and logout.
 description: |
-  JDBC keeps the `maxHttpRetries` spelling so existing URLs still set a retry cap.
-  The shared `retry_max_attempts` contract does not reproduce the old default of 7,
-  retry-versus-attempt counting, or 0-means-infinite.
+  `maxHttpRetries=N` gave N+1 attempts and now gives N, so set N+1 to match an old setting. There is
+  no unlimited setting.
+status_rationale: |
+  Accepted. The name is kept so existing URLs still set a retry cap, with the total-attempts
+  meaning shared by all new drivers. Every request is bounded by its attempt count.

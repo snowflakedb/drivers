@@ -1,0 +1,24 @@
+name: "A failed Commit or Rollback leaves the transaction active"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  After a failed COMMIT or ROLLBACK the server-side state of the transaction is unknown, so
+  the wrapper keeps the transaction active and lets `Dispose` or `Close` retry the rollback
+  instead of returning the session with a possibly open transaction.
+old_driver_behavior: |
+  `Commit` and `Rollback` mark the transaction finished before sending the statement. When
+  the statement fails, `Dispose` does not roll back and the transaction no longer counts as
+  active.
+new_driver_behavior: |
+  When `Commit` or `Rollback` fails, the transaction stays active. `Dispose` of the
+  transaction and `Close` of the connection then send ROLLBACK, and `BeginTransaction`
+  throws error code 270077 until the transaction is finished. `Dispose` and `Close` make one
+  rollback attempt; when it fails the transaction is abandoned, so a later `BeginTransaction`
+  is not blocked by it.
+  A canceled `Commit` or `Rollback` also leaves the transaction active, although the server may
+  already have applied the statement: a canceled commit has an unknown outcome, and the caller
+  cannot tell from the exception whether the data was committed.
+  After the transaction is abandoned, `Commit` and `Rollback` throw `InvalidOperationException`.

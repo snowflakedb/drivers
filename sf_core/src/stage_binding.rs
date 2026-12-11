@@ -219,8 +219,12 @@ pub async fn upload_csv_bindings(
     }
 
     ensure_stage(stage_binding_ctx, flags).await?;
-    let put_response = issue_put_query(stage_binding_ctx, request_id).await?;
-    upload_blob(stage_binding_ctx, csv_bytes, &put_response.data).await?;
+    if let Some(backend) = stage_binding_ctx.xp_backend.as_deref() {
+        upload_blob_through_backend(stage_binding_ctx, backend, request_id, csv_bytes).await?;
+    } else {
+        let put_response = issue_put_query(stage_binding_ctx, request_id).await?;
+        upload_blob(stage_binding_ctx, csv_bytes, &put_response.data).await?;
+    }
 
     Ok(format!(
         "@{}/{request_id}",
@@ -307,32 +311,10 @@ async fn upload_blob(
     csv_bytes: &[u8],
     data: &Data,
 ) -> Result<(), StageBindingError> {
-    if stage_binding_ctx.xp_backend.is_some() {
-        return Err(RestError::from(
-            crate::xp_backend::BackendError::unsupported("upload_stream"),
-        ))
-        .context(PutQuerySnafu);
-    }
     // This path builds `StageInfo` outside `perform_put_get_transfer`, so the
     // connection's TLS, proxy, and CRL settings are threaded here via
     // `StageTransport` — the same three the file-path path threads.
-    let transport = file_manager::StageTransport {
-        tls_config: stage_binding_ctx
-            .query_parameters
-            .client_info
-            .tls_config
-            .clone(),
-        proxy_config: stage_binding_ctx
-            .query_parameters
-            .client_info
-            .proxy_config
-            .clone(),
-        crl_manager: stage_binding_ctx.crl_manager.clone(),
-        root_store_provider: stage_binding_ctx.root_store_provider.clone(),
-        transfer: stage_binding_ctx
-            .governor
-            .register_command(data.resolved_command_parallel()),
-    };
+    let transport = stage_transport(stage_binding_ctx, data.resolved_command_parallel());
     let single = data
         .to_bind_stage_upload_data(
             stage_binding_ctx.use_s3_regional_url_session_param,
@@ -350,15 +332,83 @@ async fn upload_blob(
     // connection's narrowed one (see
     // adr/tls_version_enforcement_implementation_notes.md, "Known gaps"); only
     // the proxy settings are threaded here.
+    upload_bind_csv(
+        stage_binding_ctx,
+        csv_bytes,
+        single,
+        file_manager::TransferCtx::new(None, stage_binding_ctx.cleanup),
+    )
+    .await
+}
+
+async fn upload_bind_csv(
+    stage_binding_ctx: &StageBindingContext<'_>,
+    csv_bytes: &[u8],
+    single: file_manager::SingleUploadData,
+    transfer_ctx: file_manager::TransferCtx<'_>,
+) -> Result<(), StageBindingError> {
     upload_in_memory_file(
         csv_bytes.to_vec(),
         single,
         stage_binding_ctx.put_get_policy,
-        file_manager::TransferCtx::new(None, stage_binding_ctx.cleanup),
+        transfer_ctx,
     )
     .await
     .context(UploadSnafu)?;
     Ok(())
+}
+
+fn stage_transport(
+    stage_binding_ctx: &StageBindingContext<'_>,
+    command_parallel: usize,
+) -> file_manager::StageTransport {
+    file_manager::StageTransport {
+        tls_config: stage_binding_ctx
+            .query_parameters
+            .client_info
+            .tls_config
+            .clone(),
+        proxy_config: stage_binding_ctx
+            .query_parameters
+            .client_info
+            .proxy_config
+            .clone(),
+        crl_manager: stage_binding_ctx.crl_manager.clone(),
+        root_store_provider: stage_binding_ctx.root_store_provider.clone(),
+        transfer: stage_binding_ctx
+            .governor
+            .register_command(command_parallel),
+    }
+}
+
+/// The XP-mode counterpart of [`issue_put_query`] + [`upload_blob`]: the same
+/// in-memory upload (gzip, `0.gz` under the request's bind directory), sent
+/// through the backend's `upload_stream`.
+async fn upload_blob_through_backend(
+    stage_binding_ctx: &StageBindingContext<'_>,
+    backend: &dyn crate::xp_backend::SnowflakeBackend,
+    request_id: Uuid,
+    csv_bytes: &[u8],
+) -> Result<(), StageBindingError> {
+    let transport = stage_transport(stage_binding_ctx, 1);
+    let stage_info = file_manager::StageInfo::for_xp_backend(
+        &format!("@{}/{request_id}", stage_binding_ctx.bind_stage_name()),
+        &transport,
+    );
+    let single = file_manager::SingleUploadData::bind_stage_csv(
+        stage_info,
+        None,
+        true,
+        file_manager::MultipartParams::default(),
+        transport.transfer,
+    );
+    upload_bind_csv(
+        stage_binding_ctx,
+        csv_bytes,
+        single,
+        file_manager::TransferCtx::new(None, stage_binding_ctx.cleanup).with_backend(backend),
+    )
+    .await
 }
 
 #[cfg(test)]

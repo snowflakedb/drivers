@@ -9,6 +9,7 @@ import static java.util.Collections.emptySet;
 import static java.util.Collections.singleton;
 import static net.snowflake.client.api.exception.ErrorCode.CONNECTION_CLOSED;
 import static net.snowflake.client.api.exception.ErrorCode.FEATURE_UNSUPPORTED;
+import static net.snowflake.client.api.exception.ErrorCode.INTERNAL_ERROR;
 import static net.snowflake.client.api.exception.ErrorCode.INVALID_PARAMETER_VALUE;
 
 import java.io.File;
@@ -91,7 +92,6 @@ import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.Conne
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.DatabaseHandle;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.DownloadStreamHandle;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.DriverException;
-import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ErrorKind;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ExecuteQueryResponse;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ResultSetResponse;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.UploadStreamHandle;
@@ -101,6 +101,7 @@ import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.Wrapp
 import net.snowflake.client.internal.util.DelegatingWrapper;
 import net.snowflake.client.internal.util.NotImplementedException;
 import net.snowflake.client.internal.util.StageRefQuoting;
+import net.snowflake.client.internal.util.StringUtil;
 
 @JdbcBoundary
 public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, DelegatingWrapper {
@@ -805,7 +806,7 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
 
   public void checkClosed() {
     if (isClosed()) {
-      throw new SFSQLException(CONNECTION_CLOSED, "Connection is closed");
+      throw SFSQLException.fromErrorCode(CONNECTION_CLOSED);
     }
   }
 
@@ -819,6 +820,12 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
       String stageName, String destFileName, InputStream inputStream, UploadStreamConfig config) {
     checkClosed();
     logger.info("uploadStream: entry");
+    if (stageName == null) {
+      throw SFSQLException.fromErrorCode(INTERNAL_ERROR, "stage name is null");
+    }
+    if (destFileName == null) {
+      throw SFSQLException.fromErrorCode(INTERNAL_ERROR, "destination file name is null");
+    }
     try {
       String destPrefix = config != null ? config.getDestPrefix() : null;
       boolean compressData = config == null || config.isCompressData();
@@ -913,6 +920,12 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
       String stageName, String sourceFileName, DownloadStreamConfig config) {
     checkClosed();
     logger.info("downloadStream: entry");
+    if (StringUtil.isNullOrEmpty(stageName)) {
+      throw SFSQLException.fromErrorCode(INTERNAL_ERROR, "stage name is null or empty");
+    }
+    if (StringUtil.isNullOrEmpty(sourceFileName)) {
+      throw SFSQLException.fromErrorCode(INTERNAL_ERROR, "source file name is null or empty");
+    }
     try {
       boolean decompress = config != null && config.isDecompress();
       DownloadStreamHandle downloadHandle;
@@ -926,7 +939,7 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
                     decompress)
                 .getDownloadHandle();
       } catch (CoreException e) {
-        throw remapMissingRemoteFile(e, sourceFileName);
+        throw remapRemoteFileSelection(e, sourceFileName);
       }
       ChunkedDownloadInputStream stream =
           new ChunkedDownloadInputStream(coreDriverApi, downloadHandle, STREAM_CHUNK_SIZE, this);
@@ -937,14 +950,22 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
     }
   }
 
-  // A missing remote file is remapped to legacy downloadStream's NO_DATA shape (see
-  // SFSQLException.remoteFileNotFound); every other core failure propagates unchanged.
-  private static RuntimeException remapMissingRemoteFile(CoreException e, String sourceFileName) {
+  // A missing or ambiguous remote file is remapped to legacy downloadStream's NO_DATA shape (see
+  // SFSQLException.remoteFileNotFound and SFSQLException.tooManyFilesToDownloadAsStream); every
+  // other core failure propagates unchanged.
+  private static RuntimeException remapRemoteFileSelection(CoreException e, String sourceFileName) {
     DriverException payload = e.getError();
-    if (payload == null || payload.getKind() != ErrorKind.ERROR_KIND_REMOTE_FILE_NOT_FOUND) {
+    if (payload == null) {
       return e;
     }
-    return SFSQLException.remoteFileNotFound(sourceFileName, e);
+    switch (payload.getKind()) {
+      case ERROR_KIND_REMOTE_FILE_NOT_FOUND:
+        return SFSQLException.remoteFileNotFound(sourceFileName, e);
+      case ERROR_KIND_AMBIGUOUS_REMOTE_FILE:
+        return SFSQLException.tooManyFilesToDownloadAsStream(e);
+      default:
+        return e;
+    }
   }
 
   @Override

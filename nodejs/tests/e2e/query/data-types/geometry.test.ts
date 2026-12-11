@@ -6,7 +6,6 @@ import {
   executeAsync,
   getStatementColumn,
   isRunningNewDriverWithBD,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
 } from '../../utils/index.js';
 import { createLiveNullPreservingConnection } from '../utils.js';
 
@@ -150,31 +149,28 @@ describe('GEOMETRY data type', () => {
       expect(rows.map((row) => row.GEO)).toEqual([POINT_GEOJSON, null]);
     });
 
-    it.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)(
-      'should download geometry data in multiple chunks',
-      async () => {
-        const rowCount = 20_000;
+    it('should download geometry data in multiple chunks', async () => {
+      const rowCount = 20_000;
 
-        // Given Snowflake client is logged in
-        void connection;
+      // Given Snowflake client is logged in
+      void connection;
 
-        // When Query generating 20000 geometry points is executed
-        const { rows } = await executeAsync(
-          connection,
-          `SELECT ID, TO_GEOMETRY('POINT(' || ID || ' ' || ID || ')') AS GEO
+      // When Query generating 20000 geometry points is executed
+      const { rows } = await executeAsync(
+        connection,
+        `SELECT ID, TO_GEOMETRY('POINT(' || ID || ' ' || ID || ')') AS GEO
            FROM (SELECT (ROW_NUMBER() OVER (ORDER BY seq8()) - 1) AS ID
                  FROM TABLE(GENERATOR(ROWCOUNT => ${rowCount})))
            ORDER BY ID`,
-        );
+      );
 
-        // Then All 20000 rows should be fetched with valid GeoJSON Point values
-        expect(rows).toHaveLength(rowCount);
-        expect(rows.map((row) => row.ID)).toEqual(Array.from({ length: rowCount }, (_, id) => id));
-        expect(rows.map((row) => row.GEO)).toEqual(
-          Array.from({ length: rowCount }, (_, id) => ({ type: 'Point', coordinates: [id, id] })),
-        );
-      },
-    );
+      // Then All 20000 rows should be fetched with valid GeoJSON Point values
+      expect(rows).toHaveLength(rowCount);
+      expect(rows.map((row) => row.ID)).toEqual(Array.from({ length: rowCount }, (_, id) => id));
+      expect(rows.map((row) => row.GEO)).toEqual(
+        Array.from({ length: rowCount }, (_, id) => ({ type: 'Point', coordinates: [id, id] })),
+      );
+    });
 
     describe('parameter binding', () => {
       it.each([

@@ -7,6 +7,8 @@ import java.sql.Time;
 import java.sql.Timestamp;
 import java.util.TimeZone;
 import lombok.RequiredArgsConstructor;
+import net.snowflake.client.api.exception.ErrorCode;
+import net.snowflake.client.internal.api.implementation.exception.SFSQLException;
 import net.snowflake.client.internal.core.arrow.converters.DataConversionContext;
 
 /**
@@ -326,7 +328,7 @@ class ConvertingRowReader implements RowReader {
       throw new IllegalStateException("No row found.");
     }
     if (columnIndex < 1 || columnIndex > currentRow.length) {
-      throw new IllegalArgumentException("Invalid column index: " + columnIndex);
+      throw SFSQLException.fromErrorCode(ErrorCode.COLUMN_DOES_NOT_EXIST, columnIndex);
     }
     Object value = currentRow[columnIndex - 1];
     wasNull = (value == null);

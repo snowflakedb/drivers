@@ -1,0 +1,13 @@
+name: "execute() warns on unknown keyword arguments instead of raising TypeError"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  `execute()` has no `**kwargs`, so an unknown keyword argument such as `execute("SELECT 1", no_such_option=True)` raises `TypeError`.
+new_driver_behavior: |
+  `execute()` accepts and ignores unknown keyword arguments, and emits a `UserWarning` listing the public names, for example
+  `execute() ignored unsupported keyword arguments ['no_such_option']; they have no effect. Remove them from the call.`
+  The query still runs. Names starting with `_` (such as Snowpark's `_dataframe_ast`) are ignored without a warning.
+  The warning is an error when warnings are escalated, for example under `-W error` or pytest `filterwarnings = error`.

@@ -4,7 +4,7 @@
 # same tests/auth/run_wif.sh Jenkins runs, against the same three WIF VMs.
 #
 # Usage:
-#   ./tests/auth/run_wif_local.sh <sf_core|nodejs> [--skip-build] [--reference] [wrapper args...]
+#   ./tests/auth/run_wif_local.sh <sf_core|nodejs|dotnet> [--skip-build] [--reference] [wrapper args...]
 #
 # Arguments, in order:
 #   * lane (required) selects which artifact is built and run.
@@ -20,6 +20,8 @@
 #   ./tests/auth/run_wif_local.sh nodejs -t "should authenticate"
 #   ./tests/auth/run_wif_local.sh nodejs --skip-build -t "should authenticate"
 #   ./tests/auth/run_wif_local.sh nodejs --provider AWS                         # that VM only
+#   ./tests/auth/run_wif_local.sh dotnet                                      # new driver, builds
+#   ./tests/auth/run_wif_local.sh dotnet --skip-build --reference             # old driver, same build
 #
 # Prerequisites:
 #   * "./scripts/decode_secrets.sh wif" has decoded tests/auth/wif/parameters/
@@ -27,7 +29,7 @@
 #   * Do not use parameters_preprod.json.
 #
 # Each lane has a builder image: tests/docker/wif-sf-core (rockylinux:8, the
-# sf_core runtime base) and tests/docker/wif-nodejs. Named volumes keep cargo,
+# sf_core runtime base), tests/docker/wif-nodejs and tests/docker/wif-dotnet. Named volumes keep cargo,
 # npm, rustup, and one Cargo target dir per lane across runs.
 
 set -euo pipefail
@@ -43,11 +45,11 @@ PLATFORM=linux/amd64
 
 LANE="${1:-}"
 case "$LANE" in
-  sf_core|nodejs)
+  sf_core|nodejs|dotnet)
     shift
     ;;
   *)
-    echo "Usage: $0 <sf_core|nodejs> [--skip-build] [--reference] [wrapper args...]" >&2
+    echo "Usage: $0 <sf_core|nodejs|dotnet> [--skip-build] [--reference] [wrapper args...]" >&2
     exit 1
     ;;
 esac
@@ -87,6 +89,7 @@ run_builder() {
     --volume universal-driver-wif-cargo-registry:/root/.cargo/registry \
     --volume universal-driver-wif-cargo-git:/root/.cargo/git \
     --volume universal-driver-wif-npm-cache:/root/.npm \
+    --volume universal-driver-wif-nuget-cache:/root/.nuget \
     --volume universal-driver-wif-rustup:/root/.rustup \
     --volume "$target_volume:/cargo-target" \
     "$image" \
@@ -134,9 +137,26 @@ build_nodejs() {
   write_nodejs_sidecar "$IMAGE_ID" "$PLATFORM"
 }
 
+build_dotnet() {
+  local image="${DOTNET_BUILD_IMAGE:-ud-wif-dotnet-local:latest}"
+  if [[ "$SKIP_BUILD" -eq 1 ]]; then
+    log "Reusing $ARTIFACT_DIR/dotnet_wif.tar.gz"
+    return
+  fi
+
+  log "Building $image"
+  PLATFORM="$PLATFORM" IMAGE_TAG="$image" \
+    "$REPO_ROOT/tests/docker/wif-dotnet/build.sh"
+
+  log "Building the linux/amd64 artifact in $image"
+  run_builder "$image" universal-driver-wif-dotnet-cargo-target \
+    /source/tests/docker/wif-dotnet/build_in_container.sh
+}
+
 case "$LANE" in
   sf_core) build_sf_core ;;
   nodejs) build_nodejs ;;
+  dotnet) build_dotnet ;;
 esac
 
 log "Handing over to run_wif.sh $LANE"

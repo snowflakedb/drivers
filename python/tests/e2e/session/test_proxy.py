@@ -47,6 +47,7 @@ def _build_connection(connector_adapter, **overrides):
         "port": parsed.port,
         "authenticator": "SNOWFLAKE_JWT",
         "private_key_file": get_test_private_key_path(),
+        "login_timeout": 2,
         # Match other Wiremock session tests: avoid async-query probing on close.
         "enable_server_session_keep_alive_auto_detection": False,
     }

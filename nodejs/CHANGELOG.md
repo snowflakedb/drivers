@@ -6,12 +6,29 @@
 
 > Differences from 3.x that are new in this release or were missing from earlier beta notes. Read them together with the notes of earlier 4.0.0 beta releases.
 
+#### Breaking Changes
+
+- Changed errors to follow one contract, which the JSDoc of the `SnowflakeError` type documents field by field. In 3.x, the error fields were not documented, and different parts of the driver set them differently. The changes are:
+  - Removed `LargeResultSetError`. A large query result download that cloud storage answers with an HTTP error status fails with `RequestFailedError`, with the same `code` `402002` and message. Check `error.code === 402002` instead of the name.
+  - Changed `InvalidParameterError` to never have a `code`, because one error can name several invalid values. Check `error.name` instead of the code.
+  - Removed the `snowflake.ErrorCode` members for errors that the driver never returns. The 13 codes that are left keep their 3.x names and values.
+  - Changed `isFatal` to be `true` only when the connection can't be used anymore and you have to create a new one.
+  - Changed `response` to a plain object with only `statusCode` and `statusText`, set only on `RequestFailedError`. It has no body or headers, so secrets in them can't end up in logs.
+  - Changed `cause` to a plain `Error` with only a `message`, instead of the original error object.
+  - Removed `data`, `responseBody`, `externalize()` and the `SnowflakeErrorExternal` type. The message, `code` and `sqlState` from Snowflake are on the error itself.
+
 #### New Features
 
 - Added support for the `MANAGED_IDENTITY_CLIENT_ID` environment variable in Azure workload identity login. When `workloadIdentityAzureClientId` is not set, the driver selects the managed identity from `MANAGED_IDENTITY_CLIENT_ID`, then `AZURE_CLIENT_ID`. On Azure ML, it then uses `DEFAULT_IDENTITY_CLIENT_ID`.
+- Added the `sessionParameters` connection option, which sets the session parameters that the connection starts with, for example `sessionParameters: { TIMEZONE: 'UTC', QUERY_TAG: 'nightly-load' }`. Keys are session parameter names in any letter case. A value set there replaces the value that another connection option sets for the same parameter, such as `queryTag`. To set a parameter for one query only, use the `parameters` option of `connection.execute()`, as before. ([#756](https://github.com/snowflakedb/snowflake-connector-nodejs/issues/756))
+
+#### Changes
+
+- Deprecated the `jsTreatIntegerAsBigInt`, `arrayBindingThreshold` and `resultPrefetch` connection options. They still work as before. Use `sessionParameters` with the `JS_TREAT_INTEGER_AS_BIGINT`, `CLIENT_STAGE_ARRAY_BINDING_THRESHOLD` and `CLIENT_PREFETCH_THREADS` session parameters instead. When an option and its session parameter are both set, the value in `sessionParameters` is used.
 
 #### Bugfixes
 
+- Fixed the `additionalLogToConsole` option of `snowflake.configure()` being typed as `boolean | null`. `null` worked the same as the default `true`, so the option is now typed as `boolean`. If your TypeScript code passes `null`, pass `true` or leave the option out.
 - Fixed the `Query result precision loss detected` warning being logged for large `NUMBER` values when `fetchAsString` includes `'Number'`. These values are returned as exact strings, so no precision is lost. The warning is still logged when such a value is returned as a JavaScript `Number`.
 
 ### Beta Changes
@@ -20,6 +37,7 @@
 
 #### Bugfixes
 
+- Fixed requests that Snowflake answers with an HTTP error status rejecting with a plain `Error` without a `code`. A login, query or query status request that fails this way now rejects with `RequestFailedError` and code `401002`, as in 3.x. For a status that the driver retries, such as `500` or `429`, this happens after the last retry.
 - Fixed Azure workload identity login on Azure ML, where the driver sent its token request to `MSI_ENDPOINT` in the App Service format instead of the Azure ML format, and didn't use `DEFAULT_IDENTITY_CLIENT_ID`.
 - Fixed Azure workload identity login ignoring `AZURE_CLIENT_ID` when selecting the managed identity. `MANAGED_IDENTITY_CLIENT_ID` still takes precedence.
 
@@ -158,13 +176,13 @@ You may need to adjust your setup if you:
   - Added the `CustomCredentialManager` type. The `customCredentialManager` option of `snowflake.configure()` is now typed as `CustomCredentialManager` instead of `object`. It declares the `read`, `write` and `remove` methods that the driver already required, so TypeScript reports a manager without them when you compile, instead of `configure()` throwing at runtime.
 - Added `snowflake.getFipsStatus()` and the `FipsStatus` type. The method is typed as `getFipsStatus(): FipsStatus`, where `FipsStatus` is `{ isFips: boolean }`, and tells whether the driver's native library is compiled for FIPS.
 - Added support for all `fast-xml-parser` options in the `xmlParserConfig` option of `snowflake.configure()`. Before, the driver used only `ignoreAttributes`, `alwaysCreateTextNode`, `attributeNamePrefix` and `attributesGroupName`, and ignored any other option.
-- Added multipart uploads to `PUT` and downloads in parts to `GET` on Amazon S3 and Azure stages. Large files now transfer faster, and when a request fails, the driver repeats only that part instead of the whole file. This is always on, so the experimental `enableExperimentalMultipartUploads` option of `snowflake.configure()` was removed (see Breaking Changes). How it works:
+- Added multipart uploads to `PUT` on Amazon S3 and Azure stages, and downloads in parts to `GET` on Amazon S3, Azure and Google Cloud Storage stages. Large files now transfer faster, and when a request fails, the driver repeats only that part instead of the whole file. This is always on, so the experimental `enableExperimentalMultipartUploads` option of `snowflake.configure()` was removed (see Breaking Changes). How it works:
   - A file is split into parts when its size, after compression and encryption, is at least the limit that Snowflake sends for each `PUT` and `GET` command. This limit is 200 MiB today. Smaller files are still sent in one request.
-  - Each part is 8 MiB. For very large files, the parts are bigger, so the file stays within the limit on the number of parts: 10,000 on S3 and 50,000 on Azure.
+  - Each `PUT` part is 64 MiB and each `GET` part is 8 MiB. For very large files, the parts are bigger, so the file stays within the limit on the number of parts: 10,000 on S3 and 50,000 on Azure.
   - Parts are sent in parallel. The `PARALLEL` option of `PUT` and `GET` sets how many requests run at once for the whole command. A single file uses at most 16 at once. The driver reads the file one part at a time, so it never holds the whole file in memory.
   - When an upload part fails, for example because the stage credentials expired, the driver retries only that part. If an S3 upload still fails, the driver cancels it, which deletes the parts already sent.
-  - On Google Cloud Storage, `PUT` sends each file in one request on purpose. On GCS, one request is much faster than an upload in parts.
-  - In version 3.x, with `enableExperimentalMultipartUploads` turned on, uploads were split from 64 MiB, parts were sent one at a time, and Google Cloud Storage uploads were split into parts too.
+  - On Google Cloud Storage, `PUT` sends each file in one request on purpose. On GCS, one request is much faster than an upload in parts. `GET` downloads in parts when the stage uses an access token, and in one request when it uses a presigned URL.
+  - In version 3.x, with `enableExperimentalMultipartUploads` turned on, uploads larger than 64 MiB were split into 8 MiB parts, parts were sent one at a time, and Google Cloud Storage uploads were split into parts too.
 
 ### Changes
 

@@ -1,9 +1,7 @@
-import type { ConnectionTokenInfo } from './core/binary-types.generated.js';
-import ErrorCode from './constants/ErrorCode.js';
-import ErrorMessage from './constants/ErrorMessage.js';
+import type { CoreConnectionTokenInfo } from './core/index.js';
 import { invalidParameterError } from './error.js';
 
-export function serializeTokenInfo(info: ConnectionTokenInfo | null): string {
+export function serializeTokenInfo(info: CoreConnectionTokenInfo | null): string {
   return JSON.stringify({
     services: {
       sf: {
@@ -20,8 +18,8 @@ export function serializeTokenInfo(info: ConnectionTokenInfo | null): string {
   });
 }
 
-// TODO: a follow-up PR will remove expiration times from ConnectionTokenInfo
-export function deserializeTokenInfo(serializedConnection: string): ConnectionTokenInfo {
+// TODO(SNOW-4710804): remove expiration times from CoreConnectionTokenInfo
+export function deserializeTokenInfo(serializedConnection: string): CoreConnectionTokenInfo {
   let sessionToken: unknown;
   let masterToken: unknown;
   let sessionTokenExpirationTime: unknown;
@@ -60,7 +58,7 @@ function isOptionalNumber(value: unknown): value is number | undefined {
 }
 
 function throwDeserializeError(): never {
-  // TODO: We don't want InvalidParameterError to have error codes.
-  const code = ErrorCode.ERR_CONN_DESERIALIZE_INVALID_CONFIG_FORM;
-  throw invalidParameterError(ErrorMessage[code], code);
+  throw invalidParameterError(
+    "Invalid serializedConnection. The value must be a string obtained by calling another connection's serialize() method.",
+  );
 }

@@ -2,9 +2,14 @@
 # queue, nightly). Copybara publishes this file to snowflakedb/drivers; that
 # is not a second source of truth. Public-main runs are Copybara replays, and
 # Copybara preserves authorship, so an unguarded alert looks like eng `main`
-# is red. Sync health is already posted from mirror.yml. Public contributor
-# PRs are announced by mirror-notify-pr.yml. Leave Pre-commit itself running
-# on the public repo so external PRs still get lint.
+# is red. Every alert names `owner/repo`, so on snowflakedb/drivers the
+# workflow alerts only for push runs on `main`: a commit that passed in eng
+# and fails after being mirrored. Copybara pushes one commit at a time, so
+# there only the first failing run of a streak per workflow alerts. Driver CI
+# is a no-op on the public repo.
+# Sync health is already posted from mirror.yml. Public contributor PRs are
+# announced by mirror-notify-pr.yml. Leave Pre-commit itself running on the
+# public repo so external PRs still get lint.
 #
 # Fires when any of the listed workflows complete with a failure conclusion,
 # but only when they were triggered by a push to `main` or a merge_group event
@@ -35,6 +40,10 @@ on:
       - "Driver CI"
       - "Pre-commit"
       - "Validate generated data"
+      # Run only on snowflakedb/drivers (their jobs are gated on the owner).
+      - "Mirror - Python unit tests"
+      - "Mirror - Rust Core unit tests"
+      - "Mirror - ODBC unit tests"
     types: [completed]
   # For manual testing only — remove before merging to main.
   workflow_dispatch:
@@ -56,18 +65,20 @@ concurrency:
 
 jobs:
   notify:
-    # Only alert on failures caused by a push to main, a merge-queue check, or a nightly schedule run.
-    # Skip the public Copybara mirror (same owner gate as Driver CI).
+    # Push-to-main failures alert on both repos. Merge-queue and nightly
+    # failures alert only on snowflake-eng; the listed workflows do no work on
+    # the public Copybara mirror for those events.
     # workflow_dispatch is allowed unconditionally for manual testing.
     if: |
       github.event_name == 'workflow_dispatch' ||
       (
-        github.repository_owner != 'snowflakedb' &&
         github.event.workflow_run.conclusion == 'failure' &&
         (
           (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main') ||
-          github.event.workflow_run.event == 'merge_group' ||
-          github.event.workflow_run.event == 'schedule'
+          (
+            github.repository_owner != 'snowflakedb' &&
+            (github.event.workflow_run.event == 'merge_group' || github.event.workflow_run.event == 'schedule')
+          )
         )
       )
     runs-on: ubuntu-slim
@@ -112,9 +123,38 @@ jobs:
             core.setOutput('author_email',   run.head_commit?.author?.email || '');
             core.setOutput('author_name',    run.head_commit?.author?.name  || '');
 
+            // Copybara pushes one commit at a time, so a broken mirrored
+            // commit fails every later push run too. Only the first run of a
+            // red streak alerts; an in-progress predecessor does not count as red.
+            let suppress = false;
+            if (context.repo.owner === 'snowflakedb' && run.event === 'push') {
+              try {
+                const { data } = await github.rest.actions.listWorkflowRuns({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  workflow_id: run.workflow_id,
+                  branch: run.head_branch,
+                  event: 'push',
+                  per_page: 100,
+                });
+                const previous = data.workflow_runs
+                  .filter(r => r.run_number < run.run_number
+                    && r.conclusion !== 'cancelled' && r.conclusion !== 'skipped')
+                  .sort((a, b) => b.run_number - a.run_number)[0];
+                suppress = previous?.conclusion === 'failure';
+                if (suppress) {
+                  core.info(`Run #${previous.run_number} of "${run.name}" already failed; not alerting again.`);
+                }
+              } catch (e) {
+                core.warning(`Could not look up the previous run; alerting anyway: ${e.message}`);
+              }
+            }
+            core.setOutput('suppress', suppress);
+
       # ── 2. Resolve commit author to a Slack mention (best-effort) ─────────
       - name: Resolve author Slack ID
         id: slack_user
+        if: steps.run_info.outputs.suppress != 'true'
         continue-on-error: true
         uses: actions/github-script@v9
         env:
@@ -139,6 +179,7 @@ jobs:
 
       # ── 3. Download test artifacts (best-effort; no artifacts = no test summary) ──
       - name: Download test artifacts
+        if: steps.run_info.outputs.suppress != 'true'
         uses: actions/download-artifact@v8
         with:
           run-id: ${{ steps.run_info.outputs.run_id }}
@@ -148,6 +189,7 @@ jobs:
 
       # ── 4. Parse JUnit XML artifacts + build and post Slack payload ───────
       - name: Build and post Slack notification
+        if: steps.run_info.outputs.suppress != 'true'
         env:
           WORKFLOW_NAME: ${{ steps.run_info.outputs.workflow_name }}
           RUN_URL:       ${{ steps.run_info.outputs.run_url }}
@@ -274,6 +316,7 @@ jobs:
           PYEOF
 
       - name: Post to Slack
+        if: steps.run_info.outputs.suppress != 'true'
         uses: slackapi/slack-github-action@v4
         with:
           method: chat.postMessage

@@ -1,5 +1,6 @@
 package net.snowflake.client.internal.api.implementation.resultset.metadata;
 
+import java.net.InetAddress;
 import java.sql.ResultSetMetaData;
 import java.sql.Types;
 import java.util.ArrayList;
@@ -8,6 +9,7 @@ import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import net.snowflake.client.api.resultset.FieldMetadata;
 import net.snowflake.client.api.resultset.SnowflakeResultSetMetaData;
+import net.snowflake.client.api.resultset.SnowflakeType;
 import net.snowflake.client.internal.codegen.JdbcBoundary;
 import net.snowflake.client.internal.codegen.NoTelemetry;
 import net.snowflake.client.internal.core.arrow.converters.DataConversionContext;
@@ -25,6 +27,8 @@ public class SnowflakeResultSetMetaDataImpl
     ASYNC,
     SYNC
   }
+
+  private static final String IPADDRESS_TYPE_NAME = SnowflakeType.IPADDRESS.name();
 
   private final SFResultSetMetaData resultSetMetaData;
   private final String queryId;
@@ -223,6 +227,9 @@ public class SnowflakeResultSetMetaDataImpl
   @Override
   public String getColumnClassName(int column) {
     int type = this.getColumnType(column);
+    if (type == Types.OTHER && IPADDRESS_TYPE_NAME.equals(getColumnTypeName(column))) {
+      return InetAddress.class.getName();
+    }
 
     return SnowflakeUtil.javaTypeToClassName(type);
   }

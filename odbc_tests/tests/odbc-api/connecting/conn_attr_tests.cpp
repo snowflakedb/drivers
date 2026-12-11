@@ -10,7 +10,10 @@
 
 #include "Connection.hpp"
 #include "ODBCFixtures.hpp"
+#include "ReadOnlyDbFixture.hpp"
 #include "compatibility.hpp"
+#include "database_cleanup.hpp"
+#include "get_data.hpp"
 #include "get_diag_rec.hpp"
 #include "odbc_cast.hpp"
 #include "sf_odbc.h"
@@ -278,12 +281,7 @@ TEST_CASE("should set SQL_ATTR_CURRENT_CATALOG to current value successfully",
   REQUIRE(SQL_SUCCEEDED(ret));
   REQUIRE(initial_len > 0);
 
-  // When SQL_ATTR_CURRENT_CATALOG is set to the same catalog (no-op round-trip smoke test).
-  // Note: this test verifies that SET succeeds and GET remains consistent after the call,
-  // but it does NOT verify that USE DATABASE switches to a different catalog — a regression
-  // where the driver skips execution when names match would still pass. A full switch test
-  // requires a second known-valid catalog in the environment (see 3D000 test for proof
-  // that the driver actually communicates with the server on SET).
+  // When SQL_ATTR_CURRENT_CATALOG is set to the catalog the connection already uses
   ret = SQLSetConnectAttr(conn.handleWrapper().getHandle(), SQL_ATTR_CURRENT_CATALOG,
                           reinterpret_cast<SQLPOINTER>(initial_catalog), SQL_NTS);
 
@@ -296,8 +294,7 @@ TEST_CASE("should set SQL_ATTR_CURRENT_CATALOG to current value successfully",
   REQUIRE(SQL_SUCCEEDED(ret));
   CHECK(std::string(result_catalog) == std::string(initial_catalog));
 
-  // And the SET round-trips to the server, so SELECT CURRENT_DATABASE() reports
-  //   the same catalog
+  // And the server reports the same catalog
   char db_from_server[256];
   std::memset(db_from_server, 0xFF, sizeof(db_from_server));
   SQLLEN cb = 0;
@@ -329,6 +326,182 @@ TEST_CASE("should return 3D000 when setting SQL_ATTR_CURRENT_CATALOG to nonexist
   // And the driver round-trips the set to the server, the server rejects
   //   the nonexistent catalog, and the driver maps that to SQLSTATE 3D000
   REQUIRE_EXPECTED_ERROR(ret, "3D000", conn.handleWrapper().getHandle(), SQL_HANDLE_DBC);
+}
+#endif  // !defined(_WIN32)
+
+#if !defined(_WIN32)
+// The Windows Driver Manager stores SQL_ATTR_CURRENT_CATALOG without calling the driver, so these
+// tests only exercise the driver on platforms where the call is passed through.
+namespace {
+
+constexpr auto kNullValue = "<NULL>";
+
+std::string session_value(Connection& conn, const std::string& sql) {
+  auto stmt = conn.execute_fetch(sql);
+  return get_data_optional<SQL_C_CHAR>(stmt, 1).value_or(kNullValue);
+}
+
+std::string current_database(Connection& conn) { return session_value(conn, "SELECT CURRENT_DATABASE()"); }
+
+std::string current_schema(Connection& conn) { return session_value(conn, "SELECT CURRENT_SCHEMA()"); }
+
+SQLRETURN set_current_catalog(Connection& conn, const std::string& catalog) {
+  return SQLSetConnectAttr(conn.handleWrapper().getHandle(), SQL_ATTR_CURRENT_CATALOG, sqlchar(catalog.c_str()),
+                           SQL_NTS);
+}
+
+std::string execute_sqlstate(Connection& conn, const std::string& sql) {
+  auto stmt = conn.createStatement();
+  SQLRETURN ret = SQLExecDirect(stmt.getHandle(), sqlchar(sql.c_str()), SQL_NTS);
+  return SQL_SUCCEEDED(ret) ? std::string() : get_sqlstate(stmt);
+}
+
+void require_readonly_db_ready(Connection& conn) {
+  auto stmt = conn.createStatement();
+  require_readonly_db_provisioned(stmt.getHandle());
+}
+
+std::string create_transient_database(Connection& admin) {
+  const std::string database = unique_ident("ODBC_SCHEMA_RETENTION_");
+  const std::string create_state =
+      execute_sqlstate(admin, "CREATE TRANSIENT DATABASE " + database + " DATA_RETENTION_TIME_IN_DAYS = 0");
+  if (create_state == "42501") {
+    SKIP("CREATE DATABASE is not permitted for this role");
+  }
+  REQUIRE(create_state == "");
+  return database;
+}
+
+std::string quoted_or_empty(const std::string& name) { return name == kNullValue ? std::string() : "\"" + name + "\""; }
+
+}  // namespace
+
+TEST_CASE("should keep the login schema when SQL_ATTR_CURRENT_CATALOG is set to the connection database",
+          "[odbc-api][conn_attr][current_catalog][schema_retention][connecting]") {
+  // Given A connection whose DSN selects a non-default database and schema
+  Connection conn(get_readonly_db_connection_string());
+  require_readonly_db_ready(conn);
+  REQUIRE(current_schema(conn) == READONLY_SCHEMA_NAME);
+
+  // When SQL_ATTR_CURRENT_CATALOG is set to the database the connection logged in to
+  SQLRETURN ret = set_current_catalog(conn, READONLY_DB_NAME);
+
+  // Then The database and the login schema are unchanged
+  REQUIRE_ODBC(ret, conn.handleWrapper());
+  CHECK(current_database(conn) == READONLY_DB_NAME);
+  CHECK(current_schema(conn) == READONLY_SCHEMA_NAME);
+}
+
+TEST_CASE("should not carry the schema over when SQL_ATTR_CURRENT_CATALOG is set to a different database",
+          "[odbc-api][conn_attr][current_catalog][schema_retention][connecting]") {
+  // Given A connection whose DSN selects a non-default database and schema
+  Connection conn(get_readonly_db_connection_string());
+  require_readonly_db_ready(conn);
+
+  // When SQL_ATTR_CURRENT_CATALOG is set to another database
+  SQLRETURN ret = set_current_catalog(conn, SCRATCH_DB_NAME);
+
+  // Then The session moves to that database and its default schema
+  REQUIRE_ODBC(ret, conn.handleWrapper());
+  REQUIRE(current_database(conn) == SCRATCH_DB_NAME);
+  CHECK(current_schema(conn) == "PUBLIC");
+}
+
+TEST_CASE("should restore the login schema when SQL_ATTR_CURRENT_CATALOG is set back to the connection database",
+          "[odbc-api][conn_attr][current_catalog][schema_retention][connecting]") {
+  // Given A connection that switched to another database
+  Connection conn(get_readonly_db_connection_string());
+  require_readonly_db_ready(conn);
+  REQUIRE_ODBC(set_current_catalog(conn, SCRATCH_DB_NAME), conn.handleWrapper());
+  REQUIRE(current_database(conn) == SCRATCH_DB_NAME);
+
+  // When SQL_ATTR_CURRENT_CATALOG is set back to the database the connection logged in to
+  SQLRETURN ret = set_current_catalog(conn, READONLY_DB_NAME);
+
+  // Then The login schema is selected again
+  REQUIRE_ODBC(ret, conn.handleWrapper());
+  CHECK(current_database(conn) == READONLY_DB_NAME);
+  CHECK(current_schema(conn) == READONLY_SCHEMA_NAME);
+}
+
+TEST_CASE(
+    "should keep the DSN schema on a database without a PUBLIC schema when SQL_ATTR_CURRENT_CATALOG is set to the "
+    "connection database",
+    "[odbc-api][conn_attr][current_catalog][schema_retention][connecting]") {
+  // Given A database whose only schema is DBO
+  Connection admin;
+  const std::string original = current_database(admin);
+  const std::string database = create_transient_database(admin);
+  DropDatabase drop{admin, quoted_or_empty(original), database};
+  REQUIRE(execute_sqlstate(admin, "DROP SCHEMA " + database + ".PUBLIC") == "");
+  REQUIRE(execute_sqlstate(admin, "CREATE SCHEMA " + database + ".DBO") == "");
+  REQUIRE(execute_sqlstate(admin, "CREATE TABLE " + database + ".DBO.SEIKYUU (ID INT)") == "");
+
+  // And A connection whose DSN selects that database and schema
+  Connection conn(get_db_connection_string(database.c_str(), "DBO"));
+  REQUIRE(current_schema(conn) == "DBO");
+
+  // When SQL_ATTR_CURRENT_CATALOG is set to that database
+  SQLRETURN ret = set_current_catalog(conn, database);
+
+  // Then The DSN schema is still selected and unqualified names resolve in it
+  REQUIRE_ODBC(ret, conn.handleWrapper());
+  CHECK(current_database(conn) == database);
+  CHECK(current_schema(conn) == "DBO");
+  CHECK(session_value(conn, "SELECT COUNT(*) FROM SEIKYUU") == "0");
+}
+
+TEST_CASE("should fall back to the default schema when the login schema no longer exists",
+          "[odbc-api][conn_attr][current_catalog][schema_retention][connecting]") {
+  // Given A connection whose DSN schema was dropped after login
+  Connection admin;
+  const std::string original = current_database(admin);
+  const std::string database = create_transient_database(admin);
+  DropDatabase drop{admin, quoted_or_empty(original), database};
+  REQUIRE(execute_sqlstate(admin, "CREATE SCHEMA " + database + ".DBO") == "");
+  Connection conn(get_db_connection_string(database.c_str(), "DBO"));
+  REQUIRE(current_schema(conn) == "DBO");
+  REQUIRE(execute_sqlstate(admin, "DROP SCHEMA " + database + ".DBO") == "");
+
+  // When SQL_ATTR_CURRENT_CATALOG is set to the database the connection logged in to
+  SQLRETURN ret = set_current_catalog(conn, database);
+
+  // Then The old driver fails with the server SQLSTATE 02000, and the new driver selects the database with its
+  //   default schema
+  OLD_DRIVER_ONLY("BD#current-catalog-ignores-missing-login-schema") {
+    REQUIRE_EXPECTED_ERROR(ret, "02000", conn.handleWrapper().getHandle(), SQL_HANDLE_DBC);
+  }
+  NEW_DRIVER_ONLY("BD#current-catalog-ignores-missing-login-schema") {
+    REQUIRE_ODBC(ret, conn.handleWrapper());
+    CHECK(current_database(conn) == database);
+    CHECK(current_schema(conn) == "PUBLIC");
+  }
+}
+
+TEST_CASE("should fail when the login database no longer exists",
+          "[odbc-api][conn_attr][current_catalog][schema_retention][error][connecting]") {
+  // Given A connection whose DSN database was dropped after login
+  Connection admin;
+  const std::string original = current_database(admin);
+  const std::string database = create_transient_database(admin);
+  DropDatabase drop{admin, quoted_or_empty(original), database};
+  REQUIRE(execute_sqlstate(admin, "CREATE SCHEMA " + database + ".DBO") == "");
+  Connection conn(get_db_connection_string(database.c_str(), "DBO"));
+  REQUIRE(current_schema(conn) == "DBO");
+  REQUIRE(execute_sqlstate(admin, "DROP DATABASE " + database) == "");
+
+  // When SQL_ATTR_CURRENT_CATALOG is set to the database the connection logged in to
+  SQLRETURN ret = set_current_catalog(conn, database);
+
+  // Then It fails
+  OLD_DRIVER_ONLY("BD#current-catalog-missing-database-reports-3d000") {
+    // And the SQLSTATE is the server's 02000
+    REQUIRE_EXPECTED_ERROR(ret, "02000", conn.handleWrapper().getHandle(), SQL_HANDLE_DBC);
+  }
+  NEW_DRIVER_ONLY("BD#current-catalog-missing-database-reports-3d000") {
+    // And the SQLSTATE is 3D000, the ODBC state for an invalid catalog name
+    REQUIRE_EXPECTED_ERROR(ret, "3D000", conn.handleWrapper().getHandle(), SQL_HANDLE_DBC);
+  }
 }
 #endif  // !defined(_WIN32)
 

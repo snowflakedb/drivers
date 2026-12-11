@@ -11,8 +11,58 @@ use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use wiremock::matchers::{method, path_regex};
+use std::time::{Duration, Instant};
+use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, Respond, ResponseTemplate};
+
+#[test]
+fn should_observe_query_completion_before_its_timeout_with_custom_poll_backoff() {
+    // Given a query that completes after four seconds
+    let fixture = RetryReasonFixture::new();
+    fixture.mount_login();
+    let running = ResponseTemplate::new(200).set_body_json(json!({
+        "success": true, "code": "333334",
+        "data": {"queryId": "qid-poll", "getResultUrl": "/queries/qid-poll/result"}
+    }));
+    let submitted = std::sync::Arc::new(std::sync::OnceLock::new());
+    let submitted_at = submitted.clone();
+    let submit_response = running.clone();
+    fixture.mock.mount(
+        Mock::given(method("POST"))
+            .and(path("/queries/v1/query-request"))
+            .respond_with(move |_: &wiremock::Request| {
+                submitted_at.get_or_init(Instant::now);
+                submit_response.clone()
+            }),
+    );
+    fixture.mock.mount(
+        Mock::given(method("GET"))
+            .and(path("/queries/qid-poll/result"))
+            .respond_with(move |_: &wiremock::Request| {
+                if submitted.get().unwrap().elapsed() >= Duration::from_secs(4) {
+                    query_success_response()
+                } else {
+                    running.clone()
+                }
+            }),
+    );
+
+    // And a five-second query timeout with polling backoff between 50 and 100 milliseconds
+    fixture.client.set_connection_option("query_timeout", "5");
+    fixture
+        .client
+        .set_connection_option("retry_backoff_base_ms", "50");
+    fixture
+        .client
+        .set_connection_option("retry_backoff_cap_ms", "100");
+
+    // When the client executes the query
+    fixture.client.connect().unwrap();
+    let result = fixture.client.execute_query_no_unwrap("SELECT 1");
+
+    // Then the result arrives before the query timeout
+    result.expect("custom polling backoff should observe completion before the timeout");
+}
 
 // ---------------------------------------------------------------------------
 // Scenario: should include retryReason with HTTP status code on server error retry

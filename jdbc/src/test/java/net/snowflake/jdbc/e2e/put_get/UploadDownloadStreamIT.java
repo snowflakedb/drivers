@@ -104,6 +104,118 @@ public class UploadDownloadStreamIT extends SnowflakeIntegrationTestBase impleme
         "Unexpected message: " + thrown.getMessage());
   }
 
+  @Test
+  public void shouldDownloadExactlyTheRequestedFileAmongPrefixSiblings() throws Exception {
+    Connection connection = getDefaultConnection();
+    SnowflakeConnection sf = connection.unwrap(SnowflakeConnection.class);
+
+    // Given A temporary stage holding test_file, test_file.csv, test_file.gz and test_file.csv.gz
+    String stageRef = "@" + createTemporaryStage(connection, "TEST_STREAM_EXACT");
+    uploadText(sf, stageRef, "test_file", "I am a file without extension", false);
+    uploadText(sf, stageRef, "test_file.csv", "I am a file with extension", false);
+    uploadText(sf, stageRef, "test_file", "I am a gzip file without extension", true);
+    uploadText(sf, stageRef, "test_file.csv", "I am a gzip file with extension", true);
+
+    // When Each file is downloaded via downloadStream by its exact name
+    // Then Each download returns the content of that file
+    assertDownloadedText(sf, stageRef, "dir/test_file", false, "I am a file without extension");
+    assertDownloadedText(sf, stageRef, "dir/test_file.csv", false, "I am a file with extension");
+    assertDownloadedText(
+        sf, stageRef, "dir/test_file.gz", true, "I am a gzip file without extension");
+    assertDownloadedText(
+        sf, stageRef, "dir/test_file.csv.gz", true, "I am a gzip file with extension");
+  }
+
+  @Test
+  public void shouldThrowFileNotFoundWhenOnlyPrefixSiblingsOfTheRequestedFileExist()
+      throws Exception {
+    Connection connection = getDefaultConnection();
+    SnowflakeConnection sf = connection.unwrap(SnowflakeConnection.class);
+
+    // Given A temporary stage holding only dir/data.csv.gz
+    String stageRef = "@" + createTemporaryStage(connection, "TEST_STREAM_SIBLING");
+    uploadText(sf, stageRef, "data.csv", "compressed sibling", true);
+
+    // When downloadStream is called for dir/data.csv
+    SQLException thrown =
+        assertThrows(SQLException.class, () -> sf.downloadStream(stageRef, "dir/data.csv"));
+
+    // Then it fails with vendor FILE_NOT_FOUND (200008) and SQLSTATE 02000
+    assertEquals(200008, thrown.getErrorCode());
+    assertEquals("02000", thrown.getSQLState(), "Unexpected SQLSTATE");
+  }
+
+  @Test
+  public void shouldThrowTooManyFilesWhenMoreThanOneStageFileHasTheRequestedName()
+      throws Exception {
+    Connection connection = getDefaultConnection();
+    SnowflakeConnection sf = connection.unwrap(SnowflakeConnection.class);
+
+    // Given A temporary stage holding dir/data.csv and dir/data.csv/data.csv
+    String stageRef = "@" + createTemporaryStage(connection, "TEST_STREAM_AMBIGUOUS");
+    uploadText(sf, stageRef, "dir", "data.csv", "outer", false);
+    uploadText(sf, stageRef, "dir/data.csv", "data.csv", "inner", false);
+
+    // When downloadStream is called for dir/data.csv
+    SQLException thrown =
+        assertThrows(SQLException.class, () -> sf.downloadStream(stageRef, "dir/data.csv"));
+
+    // Then it fails with vendor TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM (200065) and SQLSTATE 02000
+    assertEquals(200065, thrown.getErrorCode());
+    assertEquals("02000", thrown.getSQLState(), "Unexpected SQLSTATE");
+    assertTrue(
+        thrown.getMessage().contains("Too many files to download as stream"),
+        "Unexpected message: " + thrown.getMessage());
+  }
+
+  @Test
+  public void shouldFindLowercasedStageFileWhenQuotedIdentifiersIgnoreCaseIsEnabled()
+      throws Exception {
+    // Given A connection with QUOTED_IDENTIFIERS_IGNORE_CASE enabled and a lowercase staged file
+    try (Connection connection = openConnection("QUOTED_IDENTIFIERS_IGNORE_CASE", "true")) {
+      SnowflakeConnection sf = connection.unwrap(SnowflakeConnection.class);
+      String stageRef = "@" + createTemporaryStage(connection, "TEST_STREAM_IGNORE_CASE");
+      uploadText(sf, stageRef, "PREFIX", "testfile.csv", "some text", false);
+
+      // When downloadStream is called for PREFIX/testfile.csv
+      // Then it returns the staged content
+      assertDownloadedText(sf, stageRef, "PREFIX/testfile.csv", false, "some text");
+    }
+  }
+
+  private static void uploadText(
+      SnowflakeConnection sf, String stageRef, String fileName, String text, boolean compress)
+      throws SQLException, IOException {
+    uploadText(sf, stageRef, "dir", fileName, text, compress);
+  }
+
+  private static void uploadText(
+      SnowflakeConnection sf,
+      String stageRef,
+      String destPrefix,
+      String fileName,
+      String text,
+      boolean compress)
+      throws SQLException, IOException {
+    UploadStreamConfig config =
+        UploadStreamConfig.builder().setDestPrefix(destPrefix).setCompressData(compress).build();
+    try (InputStream in = new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8))) {
+      sf.uploadStream(stageRef, fileName, in, config);
+    }
+  }
+
+  private static void assertDownloadedText(
+      SnowflakeConnection sf, String stageRef, String fileName, boolean decompress, String expected)
+      throws SQLException, IOException {
+    DownloadStreamConfig config = DownloadStreamConfig.builder().setDecompress(decompress).build();
+    try (InputStream out = sf.downloadStream(stageRef, fileName, config)) {
+      assertEquals(
+          expected,
+          new String(readAllBytes(out), StandardCharsets.UTF_8),
+          "content of " + fileName);
+    }
+  }
+
   private static void assertGzipOf(byte[] expectedPlaintext, byte[] actual) throws IOException {
     assertTrue(actual.length >= 2, "decompress=false should return gzip-compressed bytes");
     assertEquals(GZIP_MAGIC_0, actual[0], "expected gzip magic byte 0x1f");

@@ -9,8 +9,8 @@ name: Build JDBC JARs
 #     assemble_fips, assemble_thin_fips). FIPS and standard natives never share a jar; the
 #     standard assemble jobs download only jdbc-native-{linux,darwin,windows}-*.
 #
-# windows-aarch64 omitted: no CI runner yet. FIPS has no musl build: aws-lc-fips-sys is only
-# built and validated against glibc.
+# FIPS has no musl and no windows-aarch64 build: aws-lc-fips-sys is only built and validated
+# against glibc, and its CMake build does not pick up the ARM64 MSVC environment.
 
 on:
   workflow_call:
@@ -43,6 +43,7 @@ jobs:
           - { name: darwin-x86_64,      os: macos-15-intel,   os_token: darwin,  arch: x86_64,  dir: darwin-x86_64,      lib: libjdbc_bridge.dylib, container: "",                                    cargo_extra_args: "", macos_deployment_target: "10.14" }
           - { name: darwin-aarch64,     os: macos-latest,     os_token: darwin,  arch: aarch64, dir: darwin-aarch64,     lib: libjdbc_bridge.dylib, container: "",                                    cargo_extra_args: "", macos_deployment_target: "11.0" }
           - { name: windows-x86_64,     os: windows-latest,   os_token: windows, arch: x86_64,  dir: windows-x86_64,     lib: jdbc_bridge.dll,      container: "",                                    cargo_extra_args: "--config profile.release.strip=false" }
+          - { name: windows-aarch64,    os: windows-11-arm,   os_token: windows, arch: aarch64, dir: windows-aarch64,    lib: jdbc_bridge.dll,      container: "",                                    cargo_extra_args: "--config profile.release.strip=false" }
     runs-on: ${{ matrix.os }}
     name: build_native (${{ matrix.name }})
     timeout-minutes: 45

@@ -45,7 +45,7 @@ describe('Session Expiry', () => {
             sqlState: '08001',
             isFatal: true,
             message:
-              'Failed to refresh session: Master token can never be renewed - full re-authentication required (GS code 390114)',
+              'Master token can never be renewed - full re-authentication required (GS code 390114)',
           }
         : {
             name: 'OperationFailedError',

@@ -1,5 +1,9 @@
 using Snowflake.Data.Client;
+using Snowflake.Data.Core;
+using Snowflake.Data.Core.Dsn;
+using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Core.Session;
+using Snowflake.Data.Tests.Compatibility;
 
 namespace Snowflake.Data.Tests.Session;
 
@@ -12,41 +16,39 @@ public sealed class SnowflakeDbConnectionPoolStaticsTest : IDisposable
     public void Dispose() => SnowflakeDbConnectionPool.ClearAllPools();
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void GetPoolingStaysTrueWhenAPartitionDisablesPooling()
+    public void GetPoolingStaysTrueWhenPartitionDisablesPooling()
     {
         SnowflakeDbConnectionPool.Default.GetOrCreate(
             PoolKeyFactory.From("account=pooling-off"),
-            ConnectionPoolConfig.Default with { PoolingEnabled = false });
+            ConnectionPoolConfigParser.Default with { PoolingEnabled = false });
 
         Assert.False(SnowflakeDbConnectionPool.GetPooling("account=pooling-off"));
         Assert.True(SnowflakeDbConnectionPool.GetPooling());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void EmptyRegistryReportsTheDefaultMaxPoolSizeTimeoutAndZeroCurrentSize()
+    public void EmptyRegistryReportsDefaultMaxPoolSizeTimeoutAndZeroCurrentSize()
     {
-        Assert.Equal(ConnectionPoolConfig.Default.MaxPoolSize, SnowflakeDbConnectionPool.GetMaxPoolSize());
+        Assert.Equal(ConnectionPoolConfigParser.Default.MaxPoolSize, SnowflakeDbConnectionPool.GetMaxPoolSize());
         Assert.Equal(
-            PoolTimeout.ToWholeSeconds(ConnectionPoolConfig.Default.ExpirationTimeout, mapInfiniteToMinusOne: true),
+            PoolTimeout.ToWholeSeconds(ConnectionPoolConfigParser.Default.ExpirationTimeout, mapInfiniteToMinusOne: true),
             SnowflakeDbConnectionPool.GetTimeout());
         Assert.Equal(0, SnowflakeDbConnectionPool.GetCurrentPoolSize());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void PerKeyStaticsForwardToThePartitionOnTheDefaultRegistry()
+    public void PerKeyStaticsForwardToPartitionOnDefaultRegistry()
     {
         const string connectionString = "account=forward";
         using var password = TestSecureString.From("alpha");
-        var config = new ConnectionPoolConfig
-        {
-            MaxPoolSize = 7,
-            MinPoolSize = 3,
-            ChangedSession = ChangedSessionBehavior.OriginalPool,
-            WaitingForIdleSessionTimeout = TimeSpan.FromSeconds(9),
-            ExpirationTimeout = TimeSpan.FromMinutes(2),
-            PoolingEnabled = false,
-            ConnectionTimeout = TimeSpan.FromSeconds(12),
-        };
+        var config = new ConnectionPoolConfig(
+            MaxPoolSize: 7,
+            MinPoolSize: 3,
+            ChangedSession: ChangedSessionBehavior.OriginalPool,
+            WaitingForIdleSessionTimeout: TimeSpan.FromSeconds(9),
+            ExpirationTimeout: TimeSpan.FromMinutes(2),
+            PoolingEnabled: false,
+            ConnectionTimeout: TimeSpan.FromSeconds(12));
         var partition = SnowflakeDbConnectionPool.Default.GetOrCreate(
             PoolKeyFactory.From(connectionString, password),
             config);
@@ -98,8 +100,43 @@ public sealed class SnowflakeDbConnectionPoolStaticsTest : IDisposable
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void GetPoolPartitionReadsMaxPoolSizeFromConnectionString()
+    {
+        const string connectionString = "account=parsed;maxPoolSize=7";
+
+        var partition = SnowflakeDbConnectionPool.GetPoolPartition(connectionString);
+
+        Assert.Equal(7, partition.MaxPoolSize);
+#pragma warning disable CS0618
+        Assert.Equal(7, SnowflakeDbConnectionPool.GetPool(connectionString).GetMaxPoolSize());
+#pragma warning restore CS0618
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void InvalidPoolSettingLeavesDefaultRegistryEmpty()
+    {
+        Skip.OnOldDriver("BD#pool-invalid-setting-exception-type", "pins the new driver's behavior");
+        const string connectionString = "account=bad;maxPoolSize=nope";
+
+        var fromPartition = Assert.Throws<SnowflakeConfigurationException>(() =>
+            SnowflakeDbConnectionPool.GetPoolPartition(connectionString));
+#pragma warning disable CS0618
+        var fromPool = Assert.Throws<SnowflakeConfigurationException>(() => SnowflakeDbConnectionPool.GetPool(connectionString));
+#pragma warning restore CS0618
+        var fromStatic = Assert.Throws<SnowflakeConfigurationException>(() =>
+            SnowflakeDbConnectionPool.GetMaxPoolSize(connectionString));
+
+        Assert.All([fromPartition, fromPool, fromStatic], exception =>
+            Assert.Equal(SFError.INVALID_CONNECTION_STRING.GetErrorCode(), exception.ErrorCode));
+        Assert.Equal(0, SnowflakeDbConnectionPool.GetCurrentPoolSize());
+        Assert.Equal(ConnectionPoolConfigParser.Default.MaxPoolSize, SnowflakeDbConnectionPool.GetMaxPoolSize());
+        Assert.Equal(0, SnowflakeDbConnectionPool.Default.RegisteredKeyCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void NullConnectionStringThrowsArgumentNullException()
     {
+        Skip.OnOldDriver("BD#pool-lookup-connection-string-not-validated", "pins the new driver's behavior");
         AssertNullConnectionString(() => SnowflakeDbConnectionPool.GetPoolPartition(null!));
         AssertNullConnectionString(() => SnowflakeDbConnectionPool.GetPoolPartition(null!, null, null, null));
         AssertNullConnectionString(() => SnowflakeDbConnectionPool.GetPooling(null!));
@@ -118,7 +155,7 @@ public sealed class SnowflakeDbConnectionPoolStaticsTest : IDisposable
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void ClearAllPoolsDetachesPartitionsFromTheDefaultRegistry()
+    public void ClearAllPoolsDetachesPartitionsFromDefaultRegistry()
     {
         const string connectionString = "account=detach";
         var first = SnowflakeDbConnectionPool.GetPoolPartition(connectionString);
@@ -130,19 +167,18 @@ public sealed class SnowflakeDbConnectionPoolStaticsTest : IDisposable
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void DifferingPartitionsThrowFromThePublicAggregate()
+    public void DifferingPartitionsThrowFromPublicAggregate()
     {
-        // ToPublicException builds a SnowflakeDbException, and that constructor throws NotImplementedException.
         SnowflakeDbConnectionPool.Default.GetOrCreate(
             PoolKeyFactory.From("account=max-a"),
-            ConnectionPoolConfig.Default with { MaxPoolSize = 3 });
+            ConnectionPoolConfigParser.Default with { MaxPoolSize = 3 });
         SnowflakeDbConnectionPool.Default.GetOrCreate(
             PoolKeyFactory.From("account=max-b"),
-            ConnectionPoolConfig.Default with { MaxPoolSize = 4 });
+            ConnectionPoolConfigParser.Default with { MaxPoolSize = 4 });
 
-        var exception = Assert.Throws<NotImplementedException>(() => SnowflakeDbConnectionPool.GetMaxPoolSize());
+        var exception = Assert.Throws<SnowflakeDbException>(() => SnowflakeDbConnectionPool.GetMaxPoolSize());
 
-        Assert.Equal("TODO next milestone", exception.Message);
+        Assert.Equal(SFError.INCONSISTENT_RESULT_ERROR.GetErrorCode(), exception.ErrorCode);
     }
 
     private static void AssertNullConnectionString(Action call)

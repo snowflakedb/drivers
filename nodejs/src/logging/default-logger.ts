@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { SnowflakeLogger } from './logger.js';
+import type { SnowflakeLogger } from '../public-types/index.js';
 import { GlobalConfig } from '../global-config.js';
 
 type LevelName = 'ERROR' | 'WARN' | 'INFO' | 'DEBUG';

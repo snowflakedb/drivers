@@ -1,0 +1,17 @@
+name: "Any https:// authenticator selects native Okta login"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  Native Okta login is selected only when `authenticator` starts with the lowercase
+  `https://` and contains `okta`. Any other URL, such as an Okta vanity domain without
+  `okta` in it, fails Open() with SnowflakeDbException 270011 "Unknown authenticator".
+new_driver_behavior: |
+  Any `authenticator` that starts with `https://`, in any letter case, selects native Okta
+  login. The new driver then asks Snowflake for the SSO and token URLs and fails when they
+  do not match the authenticator's host.
+rationale: |
+  sf_core selects native Okta from the URL scheme for every wrapper, so an IdP URL without
+  `okta` in its host can be used.

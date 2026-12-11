@@ -12,24 +12,21 @@ using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
 using OldSFDataType = OldDriver::Snowflake.Data.Core.SFDataType;
 using OldSnowflakeDbDataReader = OldDriver::Snowflake.Data.Client.SnowflakeDbDataReader;
 using OldSnowflakeDbException = OldDriver::Snowflake.Data.Client.SnowflakeDbException;
-using OldSnowflakeDbParameter = OldDriver::Snowflake.Data.Client.SnowflakeDbParameter;
 
 namespace Snowflake.Data.Tests.E2E;
 
 public sealed class SFDbDataReaderTest : LiveE2ETestBase
 {
-    private static readonly string[] s_resultFormats = { "JSON", "ARROW" };
-
     public SFDbDataReaderTest(E2EITFixture fixture, ITestOutputHelper output)
         : base(fixture, output)
     {
     }
 
-    public static TheoryData<string, string> HighScaleNumberCases =>
-        Cross("NUMBER(18,10)", "NUMBER(18,12)", "NUMBER(38,20)", "NUMBER(38,28)");
+    public static TheoryData<string> HighScaleNumberCases =>
+        Cases("NUMBER(18,10)", "NUMBER(18,12)", "NUMBER(38,20)", "NUMBER(38,28)");
 
-    public static TheoryData<string, string?> DateCases =>
-        Cross<string?>(
+    public static TheoryData<string?> DateCases =>
+        Cases<string?>(
             null,
             "9999-12-31 00:00:00.0000000",
             "9999-12-30 00:00:00.0000000",
@@ -37,8 +34,8 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             "1969-07-21 00:00:00.0000000",
             "1900-09-03 00:00:00.0000000");
 
-    public static TheoryData<string, string?, int?> TimeCases =>
-        CrossPairs<string?, int?>(
+    public static TheoryData<string?, int?> TimeCases =>
+        Pairs<string?, int?>(
             (null, null),
             (null, 3),
             ("9999-12-31 23:59:59.9999999", null),
@@ -50,8 +47,8 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             ("1900-09-03 12:12:12.1212121", null),
             ("1900-09-03 12:12:12.1212121", 1));
 
-    public static TheoryData<string, string> TimeSpanCases =>
-        Cross(
+    public static TheoryData<string> TimeSpanCases =>
+        Cases(
             "11:22:33.4455667",
             "23:59:59.9999999",
             "16:20:00.6666666",
@@ -67,8 +64,8 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             "23:59:59.12345678",
             "23:59:59.123456789");
 
-    public static TheoryData<string, string?, int?> TimestampNtzCases =>
-        CrossPairs<string?, int?>(
+    public static TheoryData<string?, int?> TimestampNtzCases =>
+        Pairs<string?, int?>(
             (null, null),
             (null, 3),
             ("2100-12-31 23:59:59.9999999", null),
@@ -84,12 +81,12 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             ("1900-09-03 12:12:12.1212121", null),
             ("1900-09-03 12:12:12.0000000", 1));
 
-    public static TheoryData<string, int> TimestampTzOffsetCases => Cross(0, 5, -5, 14, -14);
+    public static TheoryData<int> TimestampTzOffsetCases => Cases(0, 5, -5, 14, -14);
 
-    public static TheoryData<string, bool> BooleanCases => Cross(false, true);
+    public static TheoryData<bool> BooleanCases => Cases(false, true);
 
-    public static TheoryData<string, string> NumericValueCases =>
-        Cross(
+    public static TheoryData<string> NumericValueCases =>
+        Cases(
             "99",
             "9.9",
             "999",
@@ -101,8 +98,8 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             "999999999999999999999999999",
             "9999999999999999999999999.99");
 
-    public static TheoryData<string, string, int> TimestampTzCases =>
-        CrossPairs(
+    public static TheoryData<string, int> TimestampTzCases =>
+        Pairs(
             ("2019-01-01 12:12:12.1234567 +0500", 7),
             ("2019-01-01 12:12:12.1234567 -0500", 7),
             ("2019-01-01 12:12:12.1234567 +1400", 7),
@@ -110,7 +107,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             ("0001-01-01 00:00:00.0000000 +0000", 9),
             ("9999-12-31 23:59:59.9999999 +0000", 9));
 
-    public static TheoryData<string, string, int, string> TimestampLtzCases
+    public static TheoryData<string, int, string> TimestampLtzCases
     {
         get
         {
@@ -123,38 +120,27 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
                 ("9999-12-31 23:59:59.9999999 +0000", 9, "9999-12-31 15:59:59.9999999 -08:00"),
                 ("2019-01-01 12:12:12.1234567", 7, "2019-01-01 12:12:12.1234567 -08:00"),
             };
-            var data = new TheoryData<string, string, int, string>();
-            foreach (var resultFormat in s_resultFormats)
-            {
-                foreach (var (testValue, scale, expectedValue) in cases)
-                    data.Add(resultFormat, testValue, scale, expectedValue);
-            }
+            var data = new TheoryData<string, int, string>();
+            foreach (var (testValue, scale, expectedValue) in cases)
+                data.Add(testValue, scale, expectedValue);
 
             return data;
         }
     }
 
-    public static TheoryData<string, string, int> TimestampNtzValueCases =>
-        CrossPairs(
+    public static TheoryData<string, int> TimestampNtzValueCases =>
+        Pairs(
             ("2019-01-01 12:12:12.1234567", 7),
             ("0001-01-01 00:00:00.0000000", 9),
             ("9999-12-31 23:59:59.9999999", 9));
 
-    public static TheoryData<string, string> SemiStructuredTypeCases => Cross("array", "object", "variant");
+    public static TheoryData<string> SemiStructuredTypeCases => Cases("array", "object", "variant");
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReportRecordsAffectedAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReportRecordsAffectedAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola NUMBER");
@@ -180,22 +166,12 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadInsertedIntegersAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadInsertedIntegersAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola NUMBER");
@@ -216,7 +192,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
             Assert.Equal(numInt, reader.GetInt32(0));
@@ -237,20 +213,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(HighScaleNumberCases))]
-    public async Task ShouldReadHighScaleNumberAsDecimalAsync(string resultFormat, string columnType)
+    public async Task ShouldReadHighScaleNumberAsDecimalAsync(string columnType)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382582): SnowflakeDbDataReader.GetDataTypeName/GetFieldType for FIXED
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, $"cola {columnType}");
@@ -261,7 +232,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"SELECT cola FROM {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
             Assert.Equal("FIXED", reader.GetDataTypeName(0));
             Assert.Equal(typeof(decimal), reader.GetFieldType(0));
             Assert.True(reader.Read());
@@ -277,26 +248,19 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadHighPrecisionDecfloatAsStringAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadHighPrecisionDecfloatAsStringAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382582): SnowflakeDbDataReader.GetDataTypeName/GetFieldType for DECFLOAT
         Skip.FutureMilestone();
 
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT 12345678901234567890.123456789::DECFLOAT";
         using var reader = cmd.ExecuteReader();
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
         Assert.Equal("DECFLOAT", reader.GetDataTypeName(0));
         Assert.Equal(typeof(string), reader.GetFieldType(0));
         Assert.True(reader.Read());
@@ -307,22 +271,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         Assert.False(reader.Read());
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadInsertedFloatingPointValuesAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadInsertedFloatingPointValuesAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4483010): DOUBLE GetFloat conversion
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola DOUBLE");
@@ -341,13 +298,13 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
             Assert.Equal(numFloat, reader.GetFloat(0));
             // JSON results carry the DOUBLE as the text "1.23"; ARROW carries the binary DOUBLE, whose
             // conversion to decimal is exact from .NET 11 on (1.2299999999999999822364316060).
-            var expectedDecimal = resultFormat == "JSON" ? 1.23m : (decimal)1.23d;
+            var expectedDecimal = ResultFormat == "JSON" ? 1.23m : (decimal)1.23d;
             Assert.Equal(expectedDecimal, reader.GetDecimal(0));
 
             Assert.True(reader.Read());
@@ -363,25 +320,17 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(DateCases))]
-    public async Task ShouldReadDateValuesAsync(string resultFormat, string? inputTimeStr)
+    public async Task ShouldReadDateValuesAsync(string? inputTimeStr)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
-        await AssertGetDateAndOrTimeAsync(resultFormat, inputTimeStr, null, "DATE", TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await AssertGetDateAndOrTimeAsync(ResultFormat, inputTimeStr, null, "DATE", TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldApplyDateOutputFormatAsync()
     {
-        // TODO(SNOW-4483010): DATE_OUTPUT_FORMAT applied to DATE values read as string
+        // TODO(SNOW-4636723): DATE_OUTPUT_FORMAT applied to DATE values read as string
         Skip.FutureMilestone();
 
         using var conn = Fixture.Factory.Create(Output);
@@ -410,36 +359,20 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(TimeCases))]
-    public async Task ShouldReadTimeValuesAsync(string resultFormat, string? inputTimeStr, int? precision)
+    public async Task ShouldReadTimeValuesAsync(string? inputTimeStr, int? precision)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
-        await AssertGetDateAndOrTimeAsync(resultFormat, inputTimeStr, precision, "TIME", TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await AssertGetDateAndOrTimeAsync(ResultFormat, inputTimeStr, precision, "TIME", TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeTheory]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(TimeSpanCases))]
-    public async Task ShouldReadTimeAsTimeSpanAsync(string resultFormat, string inputTimeStr)
+    public async Task ShouldReadTimeAsTimeSpanAsync(string inputTimeStr)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382582): SnowflakeDbDataReader.GetTimeSpan
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             var fractionalPartIndex = inputTimeStr.IndexOf('.');
@@ -453,7 +386,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"SELECT cola FROM {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
 
@@ -478,22 +411,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldThrowWhenReadingNonTimeColumnAsTimeSpanAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldThrowWhenReadingNonTimeColumnAsTimeSpanAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382582): SnowflakeDbDataReader.GetTimeSpan
+        // TODO(SNOW-4483010): FLOAT, BINARY, timestamp and semi-structured columns have no converter yet
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(
@@ -530,7 +456,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"SELECT * FROM {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
 
@@ -554,36 +480,26 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(TimestampNtzCases))]
-    public async Task ShouldReadInsertedTimestampNtzValuesAsync(string resultFormat, string? inputTimeStr, int? precision)
+    public async Task ShouldReadInsertedTimestampNtzValuesAsync(string? inputTimeStr, int? precision)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4483010): TIMESTAMP_NTZ conversion
         Skip.FutureMilestone();
 
-        await AssertGetDateAndOrTimeAsync(resultFormat, inputTimeStr, precision, "TIMESTAMP_NTZ", TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await AssertGetDateAndOrTimeAsync(ResultFormat, inputTimeStr, precision, "TIMESTAMP_NTZ", TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeTheory]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(TimestampTzOffsetCases))]
-    public async Task ShouldPreserveTimestampTzOffsetAsync(string resultFormat, int timezoneOffsetInHours)
+    public async Task ShouldPreserveTimestampTzOffsetAsync(int timezoneOffsetInHours)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4483010): TIMESTAMP_TZ conversion
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola TIMESTAMP_TZ");
@@ -599,7 +515,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
             var dtOffset = (DateTimeOffset)reader.GetValue(0);
@@ -614,22 +530,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldPreserveTimestampLtzInstantAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldPreserveTimestampLtzInstantAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4483010): TIMESTAMP_LTZ conversion
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             ExecuteNonQuery(conn, "ALTER SESSION SET TIMEZONE = 'America/Los_Angeles'");
@@ -642,14 +551,14 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             cmd.CommandText = $"insert into {tableName} values (?)";
 
             var p1 = AddParameter(cmd, "1", DbType.DateTimeOffset, insertValue);
-            MarkOldParameterAsTimestampLtz(p1);
+            MarkParameterAsTimestampLtz(p1);
 
             var count = cmd.ExecuteNonQuery();
             Assert.Equal(1, count);
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
             var dtOffset = (DateTimeOffset)reader.GetValue(0);
@@ -664,20 +573,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(BooleanCases))]
-    public async Task ShouldReadBooleanValuesAsync(string resultFormat, bool value)
+    public async Task ShouldReadBooleanValuesAsync(bool value)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4483010): BOOLEAN conversion
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola BOOLEAN");
@@ -691,7 +595,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
             Assert.Equal(value, reader.GetBoolean(0));
@@ -706,9 +610,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReadByteValuesAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
         using var conn = Fixture.Factory.Create(Output);
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -735,22 +636,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadBytesFromColumnsAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadBytesFromColumnsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4483010): BINARY and VARCHAR GetValue conversion
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "col1 BINARY", "col2 VARCHAR(50)", "col3 DOUBLE");
@@ -768,7 +662,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
             Assert.Equal(testBytes, (byte[])reader.GetValue(0));
@@ -868,22 +762,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadCharactersFromColumnsAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadCharactersFromColumnsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4483010): BINARY and VARCHAR GetValue conversion
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "col1 VARCHAR(50)", "col2 BINARY", "col3 DOUBLE");
@@ -901,7 +788,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
             Assert.Equal(testChars, reader.GetValue(0));
@@ -975,9 +862,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReportSnowflakeDataTypeNamesAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
         using var conn = Fixture.Factory.Create(Output);
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -1008,22 +892,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadColumnsAsStreamsAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadColumnsAsStreamsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4483010): BINARY and VARCHAR GetValue conversion
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         // The old driver converts Arrow REAL values to text with the current culture.
         var originalCulture = CultureInfo.CurrentCulture;
@@ -1045,7 +922,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
 
@@ -1091,26 +968,18 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldThrowWhenOrdinalIsOutOfRangeAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldThrowWhenOrdinalIsOutOfRangeAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382591): SnowflakeDbException with vendor code for an out-of-range ordinal
         Skip.FutureMilestone();
 
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "select 1";
         using var reader = cmd.ExecuteReader();
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.True(reader.Read());
 
@@ -1120,26 +989,19 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         reader.Close();
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldExposeBasicReaderMetadataAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldExposeBasicReaderMetadataAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382582): SnowflakeDbDataReader RecordsAffected/GetOrdinal/closed-reader errors
         Skip.FutureMilestone();
 
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "select 1 as colone, 2 as coltwo";
         using var reader = cmd.ExecuteReader();
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
         Assert.Equal(2, reader.FieldCount);
         Assert.Equal(0, reader.Depth);
         Assert.True(reader.HasRows);
@@ -1166,19 +1028,12 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         AssertSnowflakeDbError(270010, () => reader.GetInt16(0));
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadNullValuesAsDbNullAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadNullValuesAsDbNullAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "a INTEGER", "b STRING");
@@ -1189,7 +1044,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
             reader.Read();
             var nullVal = reader.GetValue(0);
             Assert.Equal(DBNull.Value, nullVal);
@@ -1204,22 +1059,12 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadGuidFromStringColumnAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadGuidFromStringColumnAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola STRING");
@@ -1235,7 +1080,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
             Assert.Equal(val, reader.GetGuid(0));
@@ -1255,10 +1100,8 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReturnLoadedRowCountForCopyIntoTableAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReturnLoadedRowCountForCopyIntoTableAsync()
     {
         Skip.OnNewDriver(
             "BD#copy-into-table-rows-affected-counts-status-rows",
@@ -1266,7 +1109,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
         var tableName = UniqueName();
         var stageName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola STRING");
@@ -1293,23 +1136,16 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReturnStatusRowCountForCopyIntoTableAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReturnStatusRowCountForCopyIntoTableAsync()
     {
         Skip.OnOldDriver(
             "BD#copy-into-table-rows-affected-counts-status-rows",
             "The old driver returns the number of loaded rows, not the number of COPY status rows");
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         var tableName = UniqueName();
         var stageName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola STRING");
@@ -1336,20 +1172,12 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReturnResultSetForCopyCommandsAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReturnResultSetForCopyCommandsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         var tableName = UniqueName();
         var stageName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola STRING");
@@ -1377,22 +1205,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadSemiStructuredValuesAsStringsAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadSemiStructuredValuesAsStringsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4382584): VARIANT, ARRAY and OBJECT column conversion
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             ExecuteNonQuery(
@@ -1403,7 +1224,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             using var cmd = conn.CreateCommand();
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
             Assert.True(reader.Read());
             Assert.Equal("[\n  \"1\",\n  \"2\"\n]", reader.GetString(0));
             Assert.Equal("[\n  \"1\",\n  \"2\"\n]", reader.GetString(1));
@@ -1415,22 +1236,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadVariantInsertedFromJsonParameterAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadVariantInsertedFromJsonParameterAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4483010): VARIANT GetString conversion
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "cola VARIANT");
@@ -1443,7 +1257,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             var p1 = cmd.CreateParameter();
             p1.ParameterName = "1";
-            MarkOldParameterAsText(p1);
+            MarkParameterAsText(p1);
             p1.Value = val;
             cmd.Parameters.Add(p1);
 
@@ -1452,7 +1266,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
 
             Assert.True(reader.Read());
             Assert.Equal(expectedVal, reader.GetString(0));
@@ -1465,19 +1279,12 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReturnSchemaTableMetadataAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReturnSchemaTableMetadataAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(
@@ -1493,7 +1300,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             using var cmd = conn.CreateCommand();
             cmd.CommandText = $"select * from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
             var dataTable = reader.GetSchemaTable()!;
             dataTable.DefaultView.Sort = SchemaTableColumn.ColumnName;
             dataTable = dataTable.DefaultView.ToTable();
@@ -1545,44 +1352,28 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReportNoRowsForEmptyResultAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReportNoRowsForEmptyResultAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "select 1 where 1=2";
 
         using var reader = cmd.ExecuteReader();
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.False(reader.HasRows);
         reader.Close();
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReportHasRowsForEachStatementResultAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReportHasRowsForEachStatementResultAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
-        // TODO(SNOW-4382583): parameter bindings
+        // TODO(SNOW-4429197): multi-statement execution
         Skip.FutureMilestone();
 
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         ExecuteNonQuery(conn, "ALTER SESSION SET ENABLE_FIX_1758055_ADD_ARROW_SUPPORT_FOR_MULTI_STMTS = TRUE");
 
@@ -1594,7 +1385,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 4);
 
         using var reader = cmd.ExecuteReader();
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
 
         Assert.True(reader.HasRows);
         reader.Read();
@@ -1617,24 +1408,19 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.Thrice)]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(NumericValueCases))]
-    public async Task ShouldReadNumericValuesAsync(string resultFormat, string testValue)
+    public async Task ShouldReadNumericValuesAsync(string testValue)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): FIXED to double/float/byte conversion
         Skip.FutureMilestone();
 
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "select " + testValue;
         using var reader = cmd.ExecuteReader();
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
         while (reader.Read())
         {
             Assert.Equal(Convert.ToDecimal(testValue, CultureInfo.InvariantCulture), reader.GetDecimal(0));
@@ -1664,24 +1450,19 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(TimestampTzCases))]
-    public async Task ShouldReadTimestampTzAsync(string resultFormat, string testValue, int scale)
+    public async Task ShouldReadTimestampTzAsync(string testValue, int scale)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): TIMESTAMP_TZ conversion
         Skip.FutureMilestone();
 
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"select '{testValue}'::TIMESTAMP_TZ({scale})";
         using var reader = cmd.ExecuteReader();
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
         reader.Read();
 
         var expectedValue = DateTimeOffset.Parse(testValue, CultureInfo.InvariantCulture);
@@ -1690,26 +1471,21 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.Once)]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(TimestampLtzCases))]
-    public async Task ShouldReadTimestampLtzAsync(string resultFormat, string testValue, int scale, string expectedValue)
+    public async Task ShouldReadTimestampLtzAsync(string testValue, int scale, string expectedValue)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): TIMESTAMP_LTZ conversion
         Skip.FutureMilestone();
 
-        using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         ExecuteNonQuery(conn, "ALTER SESSION SET TIMEZONE = 'America/Los_Angeles'");
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"select '{testValue}'::TIMESTAMP_LTZ({scale})";
         using var reader = cmd.ExecuteReader();
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
         reader.Read();
 
         var expected = DateTimeOffset.Parse(expectedValue, CultureInfo.InvariantCulture);
@@ -1718,24 +1494,19 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(TimestampNtzValueCases))]
-    public async Task ShouldReadTimestampNtzAsync(string resultFormat, string testValue, int scale)
+    public async Task ShouldReadTimestampNtzAsync(string testValue, int scale)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): TIMESTAMP_NTZ conversion
         Skip.FutureMilestone();
 
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"select '{testValue}'::TIMESTAMP_NTZ({scale})";
         using var reader = cmd.ExecuteReader();
-        ValidateResultFormat(reader, resultFormat);
+        ValidateResultFormat(reader, ResultFormat);
         reader.Read();
 
         var expectedValue = DateTime.Parse(testValue, CultureInfo.InvariantCulture);
@@ -1744,20 +1515,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.Thrice)]
+    [Trait("Category", "Conversion")]
     [MemberData(nameof(SemiStructuredTypeCases))]
-    public async Task ShouldLoadDataTableOnSemiStructuredColumnAsync(string resultFormat, string type)
+    public async Task ShouldLoadDataTableOnSemiStructuredColumnAsync(string type)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4478021): SnowflakeDbDataReader.GetSchemaTable
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             var colName = "c1";
@@ -1772,7 +1538,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
 
             cmd.CommandText = $"select {colName} from {tableName}";
             using var reader = cmd.ExecuteReader();
-            ValidateResultFormat(reader, resultFormat);
+            ValidateResultFormat(reader, ResultFormat);
             using var dt = new DataTable();
             dt.Locale = CultureInfo.InvariantCulture;
             dt.Load(reader);
@@ -1784,22 +1550,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldConvertTimestampLtzToSessionTimezoneAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldConvertTimestampLtzToSessionTimezoneAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): TIMESTAMP_LTZ conversion honoring HonorSessionTimezone
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "val TIMESTAMP_LTZ");
@@ -1850,22 +1609,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadTimestampLtzWithMultipleSessionTimezonesAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldReadTimestampLtzWithMultipleSessionTimezonesAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): TIMESTAMP_LTZ conversion honoring HonorSessionTimezone
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "val TIMESTAMP_LTZ");
@@ -1901,22 +1653,15 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldConvertTimestampLtzToLocalTimezoneByDefaultAsync(string resultFormat)
+    [SnowflakeFact]
+    [Trait("Category", "Conversion")]
+    public async Task ShouldConvertTimestampLtzToLocalTimezoneByDefaultAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
-
         // TODO(SNOW-4483010): TIMESTAMP_LTZ conversion to local time zone
         Skip.FutureMilestone();
 
         var tableName = UniqueName();
-        using var conn = await OpenConnectionAsync(resultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
         {
             CreateOrReplaceTable(conn, tableName, "val TIMESTAMP_LTZ");
@@ -1953,26 +1698,20 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         }
     }
 
-    private static TheoryData<string, T> Cross<T>(params T[] values)
+    private static TheoryData<T> Cases<T>(params T[] values)
     {
-        var data = new TheoryData<string, T>();
-        foreach (var resultFormat in s_resultFormats)
-        {
-            foreach (var value in values)
-                data.Add(resultFormat, value);
-        }
+        var data = new TheoryData<T>();
+        foreach (var value in values)
+            data.Add(value);
 
         return data;
     }
 
-    private static TheoryData<string, T1, T2> CrossPairs<T1, T2>(params (T1, T2)[] values)
+    private static TheoryData<T1, T2> Pairs<T1, T2>(params (T1, T2)[] values)
     {
-        var data = new TheoryData<string, T1, T2>();
-        foreach (var resultFormat in s_resultFormats)
-        {
-            foreach (var (first, second) in values)
-                data.Add(resultFormat, first, second);
-        }
+        var data = new TheoryData<T1, T2>();
+        foreach (var (first, second) in values)
+            data.Add(first, second);
 
         return data;
     }
@@ -2089,7 +1828,7 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     private static TimeSpan GetTimeSpan(DbDataReader reader, int ordinal) =>
         reader is OldSnowflakeDbDataReader oldReader
             ? oldReader.GetTimeSpan(ordinal)
-            : throw new NotImplementedException("SnowflakeDbDataReader.GetTimeSpan");
+            : ((Snowflake.Data.Client.SnowflakeDbDataReader)reader).GetTimeSpan(ordinal);
 
     private static void AssertSnowflakeDbError(int expectedVendorCode, Action action)
     {
@@ -2105,19 +1844,17 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
             return ((OldSnowflakeDbException)exception).ErrorCode;
         }
 
-        return Assert.IsType<NewSnowflakeDbException>(exception).ErrorCode;
+        return Assert.IsAssignableFrom<NewSnowflakeDbException>(exception).ErrorCode;
     }
 
-    private static void MarkOldParameterAsTimestampLtz(DbParameter parameter)
+    private static void MarkParameterAsTimestampLtz(DbParameter parameter)
     {
-        if (parameter is OldSnowflakeDbParameter oldParameter)
-            oldParameter.SFDataType = OldSFDataType.TIMESTAMP_LTZ;
+        SnowflakeParameterType.Set(parameter, "TIMESTAMP_LTZ");
     }
 
-    private static void MarkOldParameterAsText(DbParameter parameter)
+    private static void MarkParameterAsText(DbParameter parameter)
     {
-        if (parameter is OldSnowflakeDbParameter oldParameter)
-            oldParameter.SFDataType = OldSFDataType.TEXT;
+        SnowflakeParameterType.Set(parameter, "TEXT");
     }
 
     private static string GetFirstRowValue(DataTable dt, string colName)

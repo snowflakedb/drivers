@@ -117,6 +117,26 @@ Subcommands
     ``workflow_dispatch`` runs bypass the guard so on-call folks can
     always trigger a digest.
 
+``remind-mirror``
+    Same digest idea for the public mirror repository (``MIRROR_REPO``,
+    default ``snowflakedb/drivers``). Mirror PRs get their assignee
+    from a separate job, so the digest keys off *assignees* rather
+    than requested reviewers: it lists open non-draft PRs that have a
+    human assignee and no review (``APPROVED``, ``CHANGES_REQUESTED``
+    or ``COMMENTED``) from an assignee or a roster member. Waiting time
+    counts from the earliest ``assigned`` event for a current assignee
+    (reset by a draft conversion) and is subject to
+    :data:`MIN_WAITING_HOURS`.
+
+    Assignees are public ``sfc-gh-*`` logins. They are mapped back to
+    roster logins in ``.github/reviewers.yml`` (see
+    :func:`derive_public_login`) so the Slack mention lookup uses the
+    internal commit email and ``remind: false`` is honoured; assignees
+    outside the roster are shown as ``@login`` text. Assignees with an
+    OOO Slack status are hidden when another assignee is available.
+    The pass only reads from the mirror repository and never changes
+    assignments. Quiet hours and message chunking match ``remind``.
+
 Required environment variables
 ------------------------------
 ``GH_TOKEN`` (or ``GITHUB_TOKEN``)
@@ -130,6 +150,12 @@ Required environment variables
 ``SLACK_CHANNEL``
     Channel name (e.g. ``drivers-review``) or channel ID written into
     the generated Slack payload's ``channel`` field.
+
+``MIRROR_REPO`` (optional, ``remind-mirror`` only)
+    ``owner/name`` of the public mirror repository to scan. Defaults
+    to ``snowflakedb/drivers``. ``GH_REPO`` stays the repository that
+    holds ``.github/reviewers.yml`` and the commit history used to
+    resolve Slack users.
 
 ``SLACK_PAYLOAD_FILE``
     Path where a single generated ``chat.postMessage`` JSON payload
@@ -207,7 +233,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -458,21 +484,60 @@ def first_review_request_time(repo: str, pr_number: int) -> datetime | None:
     (pending requests from before the draft became active again at that
     point).
     """
-    events = (
+    return _earliest_actionable_event_time(
+        _pr_timeline(repo, pr_number), "review_requested"
+    )
+
+
+def first_assignment_time(
+    repo: str, pr_number: int, assignees: Iterable[str]
+) -> datetime | None:
+    """Earliest actionable ``assigned`` event for any of *assignees*.
+
+    Same draft-conversion reset as :func:`first_review_request_time`,
+    applied to ``assigned`` timeline events whose assignee is one of
+    the currently assigned logins (compared case-insensitively).
+    """
+    wanted = {a.lower() for a in assignees}
+    return _earliest_actionable_event_time(
+        _pr_timeline(repo, pr_number),
+        "assigned",
+        accept=lambda ev: ((ev.get("assignee") or {}).get("login") or "").lower()
+        in wanted,
+    )
+
+
+def _pr_timeline(repo: str, pr_number: int) -> list[dict]:
+    return (
         gh_api_json(
             f"/repos/{repo}/issues/{pr_number}/timeline?per_page=100",
             paginate=True,
         )
         or []
     )
-    events.sort(key=lambda ev: ev.get("created_at") or "", reverse=True)
+
+
+def _earliest_actionable_event_time(
+    events: list[dict],
+    wanted_event: str,
+    accept: Callable[[dict], bool] | None = None,
+) -> datetime | None:
+    """Earliest *wanted_event* timestamp after the last ``convert_to_draft``.
+
+    *accept* filters *wanted_event* entries. When none survive the
+    filter but the PR became ready after a draft phase, the
+    ``ready_for_review`` timestamp is returned instead.
+    """
+    events = sorted(events, key=lambda ev: ev.get("created_at") or "", reverse=True)
 
     earliest: datetime | None = None
     ready_after_draft: datetime | None = None
 
     for ev in events:
         event_type = ev.get("event")
-        if event_type not in ("convert_to_draft", "ready_for_review", "review_requested"):
+        if event_type not in ("convert_to_draft", "ready_for_review", wanted_event):
+            continue
+        if event_type == wanted_event and accept is not None and not accept(ev):
             continue
         created = ev.get("created_at")
         if not created:
@@ -488,7 +553,7 @@ def first_review_request_time(repo: str, pr_number: int) -> datetime | None:
             break
         elif event_type == "ready_for_review":
             ready_after_draft = ts
-        elif event_type == "review_requested":
+        else:
             earliest = ts
 
     return earliest or ready_after_draft
@@ -1073,9 +1138,13 @@ class ReviewerDisplay:
         self,
         repo: str | None,
         slack_token: str | None = None,
+        login_aliases: dict[str, str] | None = None,
     ) -> None:
         self._repo = repo
         self._slack_token = slack_token
+        # Lowercased login -> login whose commits in *repo* identify the
+        # same person (e.g. a public-mirror login -> internal login).
+        self._aliases = {k.lower(): v for k, v in (login_aliases or {}).items()}
         # login -> {"mention": str, "ooo": bool, "ooo_emoji": str | None}
         self._cache: dict[str, dict] = {}
 
@@ -1089,7 +1158,9 @@ class ReviewerDisplay:
         commit_name: str | None = None
         commit_email: str | None = None
         if self._repo:
-            commit_name, commit_email = github_commit_author(self._repo, login)
+            commit_name, commit_email = github_commit_author(
+                self._repo, self._aliases.get(login.lower(), login)
+            )
 
         mention: str | None = None
         ooo = False
@@ -1118,9 +1189,16 @@ class ReviewerDisplay:
 
         if mention is None:
             if commit_name:
+                reason = (
+                    "no Slack lookup match"
+                    if self._slack_token
+                    else "SLACK_BOT_TOKEN not set"
+                )
                 log.info(
-                    "No Slack lookup match for %s; using commit author name %r.",
+                    "Slack mention unavailable for %s (%s); using commit "
+                    "author name %r.",
                     login,
+                    reason,
                     commit_name,
                 )
                 mention = commit_name
@@ -1697,9 +1775,15 @@ def _format_waiting_compact(entry: dict) -> str:
     return "<1h"
 
 
-def _reminder_fallback_text(awaiting: list[dict]) -> str:
+REVIEWER_REMINDER_LABEL = "PR(s) waiting on a reviewer"
+MIRROR_REMINDER_LABEL = "public mirror PR(s) waiting on an assignee"
+
+
+def _reminder_fallback_text(
+    awaiting: list[dict], label: str = REVIEWER_REMINDER_LABEL
+) -> str:
     """Plain-text summary used as the Slack notification fallback."""
-    return f"{len(awaiting)} PR(s) waiting on a reviewer"
+    return f"{len(awaiting)} {label}"
 
 
 def _is_warsaw_quiet_hours(now: datetime | None = None) -> bool:
@@ -1968,15 +2052,19 @@ def _chunk_text_lines(
     return chunks
 
 
-def _reminder_heading(total: int, part: int, parts: int) -> str:
-    heading = f":alarm_clock: *{total} PR(s) waiting on a reviewer*"
+def _reminder_heading(
+    total: int, part: int, parts: int, label: str = REVIEWER_REMINDER_LABEL
+) -> str:
+    heading = f":alarm_clock: *{total} {label}*"
     if parts > 1:
         heading += f" ({part}/{parts})"
     return heading
 
 
 def _reminder_messages(
-    awaiting: list[dict], names: ReviewerDisplay
+    awaiting: list[dict],
+    names: ReviewerDisplay,
+    label: str = REVIEWER_REMINDER_LABEL,
 ) -> list[tuple[str, list[dict]]]:
     """Split *awaiting* into Slack messages that fit Block Kit limits.
 
@@ -1988,7 +2076,7 @@ def _reminder_messages(
     parts = len(chunks) or 1
     messages: list[tuple[str, list[dict]]] = []
     for i, chunk in enumerate(chunks, start=1):
-        heading = _reminder_heading(total, i, parts)
+        heading = _reminder_heading(total, i, parts, label)
         blocks = [
             {
                 "type": "section",
@@ -1999,7 +2087,7 @@ def _reminder_messages(
                 "text": {"type": "mrkdwn", "text": "\n".join(chunk)},
             },
         ]
-        fallback = _reminder_fallback_text(awaiting)
+        fallback = _reminder_fallback_text(awaiting, label)
         if parts > 1:
             fallback = f"{fallback} ({i}/{parts})"
         messages.append((fallback, blocks))
@@ -2011,6 +2099,7 @@ def write_reminder_payloads(
     channel: str,
     awaiting: list[dict],
     names: ReviewerDisplay,
+    label: str = REVIEWER_REMINDER_LABEL,
 ) -> list[str]:
     """Write one ``chat.postMessage`` JSON file per digest chunk.
 
@@ -2020,7 +2109,7 @@ def write_reminder_payloads(
     directory.mkdir(parents=True, exist_ok=True)
     for old in directory.glob("*.json"):
         old.unlink()
-    messages = _reminder_messages(awaiting, names)
+    messages = _reminder_messages(awaiting, names, label)
     written: list[str] = []
     for i, (text, blocks) in enumerate(messages):
         name = f"{i:02d}.json"
@@ -2190,6 +2279,258 @@ def cmd_remind(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Subcommand: remind-mirror
+# ---------------------------------------------------------------------------
+
+DEFAULT_MIRROR_REPO = "snowflakedb/drivers"
+
+# Internal EMU logins carry the ``_snow`` suffix; the matching public
+# login is ``sfc-gh-<first initial><last name>``. Entries here cover
+# people whose public login does not follow that pattern. The mirror
+# assignment job applies the same derivation, so the two must agree.
+_EMU_SUFFIX = "_snow"
+PUBLIC_LOGIN_OVERRIDES: dict[str, str] = {}
+
+
+def derive_public_login(internal: str) -> str | None:
+    """Map an internal ``first-last_snow`` login to its public login."""
+    override = PUBLIC_LOGIN_OVERRIDES.get(internal.lower())
+    if override:
+        return override
+    if not internal.lower().endswith(_EMU_SUFFIX):
+        return None
+    parts = [
+        p for p in internal[: -len(_EMU_SUFFIX)].lower().split("-") if p
+    ]
+    if len(parts) < 2:
+        return None
+    return f"sfc-gh-{parts[0][0]}{parts[-1]}"
+
+
+def public_login_aliases(rules: ReviewerRules) -> dict[str, str]:
+    """Return ``{public login (lowercase): internal login}`` for the roster."""
+    aliases: dict[str, str] = {}
+    for internal in all_reviewers(rules):
+        public = derive_public_login(internal)
+        if public:
+            aliases[public.lower()] = internal
+    return aliases
+
+
+def _human_assignees(pr: dict) -> list[str]:
+    """Sorted non-bot, non-author assignee logins of a PR payload."""
+    author = ((pr.get("user") or {}).get("login") or "").lower()
+    return sorted(
+        {
+            u["login"]
+            for u in pr.get("assignees") or []
+            if isinstance(u, dict)
+            and u.get("login")
+            and not _is_bot_user(u)
+            and u["login"].lower() != author
+        }
+    )
+
+
+def _classify_mirror_pr_for_reminder(
+    pr: dict,
+    reviews: list[dict],
+    assigned_time_fn: Callable[[list[str]], datetime | None],
+    roster_logins: Iterable[str],
+    now: datetime | None = None,
+) -> dict | None:
+    """Return a digest entry for a public PR whose assignees have not acted.
+
+    A review counts as engagement only when it comes from an assignee or
+    from someone on the roster (*roster_logins*, lowercased public
+    logins): contributors reviewing each other's PRs do not clear the
+    reminder. ``assigned_time_fn`` is called with the assignee logins
+    only for PRs that still need a reminder, so PRs that already have
+    an action skip the timeline request.
+    """
+    assignees = _human_assignees(pr)
+    if not assignees:
+        return None
+
+    author_login = ((pr.get("user") or {}).get("login") or "").lower()
+    actors = {a.lower() for a in assignees} | {r.lower() for r in roster_logins}
+    states = _latest_review_state_per_user(
+        reviews, ignore_logins=(author_login,)
+    )
+    if any(
+        user.lower() in actors and state in ACTIONED_STATES
+        for user, state in states.items()
+    ):
+        return None
+
+    if now is None:
+        now = datetime.now(timezone.utc)
+
+    waiting_since = assigned_time_fn(assignees)
+    waiting_source = "assigned"
+    if waiting_since is None:
+        created = pr.get("created_at")
+        if created:
+            try:
+                waiting_since = datetime.strptime(
+                    created, "%Y-%m-%dT%H:%M:%SZ"
+                ).replace(tzinfo=timezone.utc)
+                waiting_source = "pr_created"
+            except ValueError:
+                waiting_since = None
+
+    waiting_hours: float | None = None
+    if waiting_since is not None:
+        waiting_hours = max(
+            0.0, (now - waiting_since).total_seconds() / 3600.0
+        )
+    if waiting_hours is not None and waiting_hours < MIN_WAITING_HOURS:
+        return None
+
+    return {
+        "number": pr["number"],
+        "title": pr["title"],
+        "author": pr["user"]["login"],
+        "url": pr["html_url"],
+        "updated_at": pr.get("updated_at", ""),
+        "requested": assignees,
+        "waiting_hours": waiting_hours,
+        "waiting_source": waiting_source if waiting_hours is not None else None,
+    }
+
+
+def _hide_ooo_assignees(entry: dict, names: ReviewerDisplay) -> None:
+    """Drop OOO assignees from *entry* when someone else is still available.
+
+    When every assignee is OOO the entry is left untouched so the
+    digest shows them with their OOO marker. The mirror reminder holds
+    no write access to the public repository, so it cannot reassign.
+    """
+    requested = list(entry.get("requested") or [])
+    available = [u for u in requested if not names.is_ooo(u)]
+    if available and len(available) < len(requested):
+        log.info(
+            "PR #%d: hiding OOO assignee(s) %s; %s still on the hook.",
+            entry["number"],
+            ", ".join(u for u in requested if u not in available),
+            ", ".join(available),
+        )
+        entry["requested"] = available
+
+
+def cmd_remind_mirror(args: argparse.Namespace) -> int:
+    repo = os.environ["GH_REPO"]
+    mirror_repo = (
+        os.environ.get("MIRROR_REPO", "").strip() or DEFAULT_MIRROR_REPO
+    )
+    channel = os.environ.get("SLACK_CHANNEL", "").strip() or None
+    payload_dir = _remind_payload_dir()
+    if not (channel and payload_dir):
+        log.error(
+            "SLACK_CHANNEL and SLACK_PAYLOAD_DIR (or SLACK_PAYLOAD_FILE) "
+            "are required for remind-mirror mode"
+        )
+        return 2
+
+    event_name = os.environ.get("GH_EVENT_NAME", "").strip()
+    if event_name == "schedule" and _is_warsaw_quiet_hours():
+        return _skip_remind(
+            "Current Warsaw time is in the quiet window "
+            f"({QUIET_HOURS_START}:00–{QUIET_HOURS_END}:00); "
+            "skipping scheduled reminder."
+        )
+
+    reviewers_path = Path(
+        os.environ.get("REVIEWERS_PATH") or DEFAULT_REVIEWERS_PATH
+    )
+    try:
+        rules, prefs = parse_reviewers(reviewers_path)
+    except FileNotFoundError:
+        log.warning(
+            "Reviewers file not found at %s; assignees cannot be mapped to "
+            "Slack users.",
+            reviewers_path,
+        )
+        rules, prefs = [], {}
+    aliases = public_login_aliases(rules)
+
+    log.info("Listing open PRs in %s ...", mirror_repo)
+    prs = list_open_prs(mirror_repo)
+    log.info("Found %d open PR(s).", len(prs))
+
+    now = datetime.now(timezone.utc)
+    awaiting: list[dict] = []
+    for pr in prs:
+        if pr.get("draft") or not _human_assignees(pr):
+            continue
+        number = pr["number"]
+        entry = _classify_mirror_pr_for_reminder(
+            pr,
+            list_pr_reviews(mirror_repo, number),
+            lambda assignees, n=number: first_assignment_time(
+                mirror_repo, n, assignees
+            ),
+            aliases.keys(),
+            now=now,
+        )
+        if entry is not None:
+            awaiting.append(entry)
+
+    if not awaiting:
+        return _skip_remind("No mirror PRs need a reminder; not writing Slack payload.")
+
+    awaiting.sort(
+        key=lambda p: (p.get("waiting_hours") is None, -(p.get("waiting_hours") or 0.0))
+    )
+    names = ReviewerDisplay(
+        repo=repo,
+        slack_token=os.environ.get("SLACK_BOT_TOKEN") or None,
+        login_aliases=aliases,
+    )
+
+    for entry in awaiting:
+        _hide_ooo_assignees(entry, names)
+
+    # ``remind: false`` is keyed by internal login; assignees without a
+    # roster entry have no preference and stay visible.
+    for entry in awaiting:
+        visible = [
+            u
+            for u in entry["requested"]
+            if u.lower() not in aliases
+            or get_pref(prefs, aliases[u.lower()], "remind")
+        ]
+        hidden = [u for u in entry["requested"] if u not in visible]
+        if hidden:
+            log.info(
+                "PR #%d: hiding %d assignee(s) opted out of digest pings: %s",
+                entry["number"],
+                len(hidden),
+                ", ".join(hidden),
+            )
+        entry["requested"] = visible
+    awaiting = [e for e in awaiting if e["requested"]]
+    if not awaiting:
+        return _skip_remind(
+            "Every mirror PR's assignees have opted out of digest pings; "
+            "not writing Slack payload."
+        )
+
+    payload_files = write_reminder_payloads(
+        payload_dir, channel, awaiting, names, label=MIRROR_REMINDER_LABEL
+    )
+    log.info(
+        "Wrote mirror reminder digest for %d PR(s) as %d Slack message(s) under %s",
+        len(awaiting),
+        len(payload_files),
+        payload_dir,
+    )
+    set_gh_output("skip", "false")
+    set_gh_output("payloads", json.dumps(payload_files))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # CLI plumbing
 # ---------------------------------------------------------------------------
 
@@ -2199,12 +2540,18 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("assign", help="Assign a random reviewer to one PR")
     sub.add_parser("remind", help="Build a reminder digest payload")
+    sub.add_parser(
+        "remind-mirror",
+        help="Build a reminder digest for assignees of public mirror PRs",
+    )
     args = parser.parse_args(argv)
 
     if args.cmd == "assign":
         return cmd_assign(args)
     if args.cmd == "remind":
         return cmd_remind(args)
+    if args.cmd == "remind-mirror":
+        return cmd_remind_mirror(args)
     parser.error(f"Unknown command: {args.cmd}")
     return 2
 

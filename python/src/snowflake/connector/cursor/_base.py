@@ -20,6 +20,7 @@ from .._internal.arrow_stream_utils import (
     create_table_iterator_from_result_set,
 )
 from .._internal.binding_converters import ParamStyle
+from .._internal.connection.decorators import raise_if_inherited_through_fork
 from .._internal.converting_iterator import wrap_row_iterator
 from .._internal.cursor import (
     Args,
@@ -183,6 +184,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         statement_parameters: dict[str, Any] | None = None,
         _statement_params: dict[str, Any] | None = None,
         file_stream: BinaryIO | None = None,
+        timeout: float | None = None,
         **kwargs: Any,
     ) -> Self:
         """
@@ -196,6 +198,10 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
                 For pyformat/format paramstyle: sequence (%s) or dict (%(name)s)
                 For format paramstyle: sequence (%s)
             num_statements (int, optional): Number of statements in a multistatement query.
+            timeout: Seconds this query may run, rounded up to a whole second and sent as
+                ``STATEMENT_TIMEOUT_IN_SECONDS`` for this query only. Snowflake cancels the
+                query when it runs longer and the call raises the server's timeout error.
+                ``None``, NaN or a value <= 0 keeps the session's statement timeout.
             _skip_upload_on_content_match (bool, optional): On PUT, skip
                 re-upload when the remote stored digest metadata (S3
                 ``x-amz-meta-sfc-digest`` / Azure ``x-ms-meta-sfcdigest`` / GCS
@@ -222,6 +228,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
                 ``operation`` raises ProgrammingError.
         """
         parameters = _resolve_alias(parameters, params, "parameters", "params")  # type: ignore[assignment]
+        self._warn_ignored_execute_kwargs(kwargs)
 
         # Per-call params: this execute() only, never persisted on the cursor.
         statement_parameters = self._collect_statement_params(
@@ -238,6 +245,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
             statement_parameters=statement_parameters,
             _force_qmark_paramstyle=_force_qmark_paramstyle,
             file_stream=file_stream,
+            timeout_seconds=self._query_timeout_seconds(timeout),
             **kwargs,
         )
 
@@ -250,6 +258,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         statement_parameters: dict[str, Any] | None = None,
         _force_qmark_paramstyle: bool = False,
         file_stream: BinaryIO | None = None,
+        timeout_seconds: int | None = None,
         **kwargs: Any,
     ) -> Self:
         """Execute query logic."""
@@ -276,12 +285,12 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
 
             bindings = self._build_query_bindings(binding_params, query) if binding_params is not None else None
             try:
-                response = self._execute_query(stmt_handle, bindings, query)
+                response = self._execute_query(stmt_handle, bindings, query, timeout_seconds)
             except OperationalError as exc:
                 if not self._should_retry_with_inline_json(bindings, exc):
                     raise
                 bindings = self._build_query_bindings(cast(Sequence[Any], binding_params), query, force_json=True)
-                response = self._execute_query(stmt_handle, bindings, query)
+                response = self._execute_query(stmt_handle, bindings, query, timeout_seconds)
             request_id = response.request_id or None
 
             if response.HasField("multi"):
@@ -357,7 +366,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         _do_reset: bool = True,
     ) -> None:
         """Upload what ``session.file.put`` names; the core driver decides how the PUT is carried out."""
-        from .._internal.snowpark_backcompat_helpers import stage_upload_options
+        from .._internal.snowpark_backcompat_helpers import stage_transfer_options
 
         if _do_reset:
             self.reset()
@@ -365,7 +374,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
             conn_handle=self._connection.conn_handle,  # type: ignore[arg-type]
             local_file_name=local_file_name,
             stage_location=stage_location,
-            options=stage_upload_options(options),
+            options=stage_transfer_options(options),
         )
         self._apply_result_set(response, None)  # type: ignore[arg-type]
         self._rownumber = -1
@@ -380,11 +389,19 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         options: dict[str, Any],
         _do_reset: bool = True,
     ) -> None:
-        """Synthesize and run the GET that ``session.file.get`` would otherwise issue as SQL."""
-        from .._internal.snowpark_backcompat_helpers import file_uri, put_get_options, stage_ref
+        """Download what ``session.file.get`` names; the core driver decides how the GET is carried out."""
+        from .._internal.snowpark_backcompat_helpers import stage_transfer_options
 
-        sql = f"GET {stage_ref(stage_location)} {file_uri(target_directory)} {put_get_options(options)}"
-        self._execute_file_transfer(sql.rstrip(), _do_reset=_do_reset)
+        if _do_reset:
+            self.reset()
+        response = core_driver.stage_download(
+            conn_handle=self._connection.conn_handle,  # type: ignore[arg-type]
+            stage_location=stage_location,
+            target_directory=target_directory,
+            options=stage_transfer_options(options),
+        )
+        self._apply_result_set(response, None)  # type: ignore[arg-type]
+        self._rownumber = -1
 
     @snowpark_compat
     @backward_compatibility
@@ -397,7 +414,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         _do_reset: bool = True,
     ) -> None:
         """Stream-upload to the file named by *stage_location* (a file, not a directory)."""
-        from .._internal.snowpark_backcompat_helpers import stage_upload_options
+        from .._internal.snowpark_backcompat_helpers import stage_transfer_options
 
         if _do_reset:
             self.reset()
@@ -405,7 +422,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         upload_handle = core_driver.upload_stream_begin(
             conn_handle=self._connection.conn_handle,  # type: ignore[arg-type]
             stage_location=stage_location,
-            options=stage_upload_options(options),
+            options=stage_transfer_options(options),
         ).upload_handle
         self._send_upload_stream(upload_handle, input_stream, None)
         self._rownumber = -1
@@ -430,25 +447,18 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
 
         return self.download_stream(unquoted_stage_ref(stage_location), decompress)
 
-    def _execute_file_transfer(
-        self,
-        sql: str,
-        *,
-        _do_reset: bool,
-        file_stream: BinaryIO | None = None,
-    ) -> None:
-        """Run a synthesized PUT/GET, resetting the cursor first unless told not to."""
-        if _do_reset:
-            self.execute(sql, file_stream=file_stream)
-        else:
-            self._execute(sql, file_stream=file_stream)
-
     def _execute_query(
-        self, stmt_handle: StatementHandle, bindings: QueryBindings | None, query: str
+        self,
+        stmt_handle: StatementHandle,
+        bindings: QueryBindings | None,
+        query: str,
+        timeout_seconds: int | None = None,
     ) -> ExecuteQueryResponse:
         """Execute query and return ExecuteQueryResponse (single or multi)."""
         try:
-            return core_driver.statement_execute_query(stmt_handle=stmt_handle, bindings=bindings)
+            return core_driver.statement_execute_query(
+                stmt_handle=stmt_handle, bindings=bindings, timeout_seconds=timeout_seconds
+            )
         except ProgrammingError as exc:
             _attach_query(exc, query)
             self._query_result = QueryResult.from_programming_error(exc)
@@ -743,6 +753,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         # Consciously skip @requires_open_cursor_not_connection and
         # @with_prefetch_hook on fetch hot paths - both checks live here.
         # fetchone carries an inline copy of these checks.
+        raise_if_inherited_through_fork(self._owner_pid)
         if self._closed:
             raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
         if self._prefetch_hook is not None:
@@ -760,6 +771,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         """
         # Per-row hot path: keeps _prepare_fetch inline.
         try:
+            raise_if_inherited_through_fork(self._owner_pid)
             if self._closed:
                 raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
             if self._prefetch_hook is not None:

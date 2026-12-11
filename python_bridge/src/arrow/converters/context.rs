@@ -14,6 +14,7 @@ use super::boolean;
 use super::date;
 use super::decfloat;
 use super::interval;
+use super::ipaddress;
 use super::map;
 use super::number;
 use super::numpy::NumpyProvider;
@@ -133,6 +134,7 @@ impl ConversionContext {
                 real::from_column(array, field_type, Arc::clone(&self.numpy), self.use_numpy)
             }
             SnowflakeFieldType::Varchar { .. } => text::from_column(array, field_type),
+            SnowflakeFieldType::IpAddress => ipaddress::from_column(array, field_type),
             SnowflakeFieldType::Binary { .. } => binary::from_column(array, field_type),
             SnowflakeFieldType::Decfloat => {
                 decfloat::from_column(array, field_type, Arc::clone(&self.numpy), self.use_numpy)

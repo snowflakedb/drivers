@@ -88,7 +88,7 @@ export declare class Statement {
   getColumn(identifier: string | number, renameDuplicates: boolean): Column | null
   close(): void
   hasNext(): boolean
-  isMultiStatement(): boolean
+  getMultiStatementIndex(): number | null
   nextResult(): Promise<boolean>
   cancel(): void
 }
@@ -209,6 +209,8 @@ export interface LogEvent {
   level: number
   message: string
 }
+
+export declare function normalizeConnectionOptionKey(key: string): string
 
 export declare enum QueryBindingFormat {
   Json = 0,

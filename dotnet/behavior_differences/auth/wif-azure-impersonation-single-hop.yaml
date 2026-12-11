@@ -1,0 +1,17 @@
+name: "An Azure workload_identity_impersonation_path naming one service principal is accepted instead of rejected"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  `authenticator=WORKLOAD_IDENTITY` with `workload_identity_provider=AZURE` and any non-empty
+  impersonation path fails with "Impersonation is not supported for Azure workload identity
+  provider".
+new_driver_behavior: |
+  Outside AKS, an impersonation path with exactly one service principal client id is accepted:
+  the driver acquires a managed identity token and exchanges it for a token of that service
+  principal. A path with several entries fails. On AKS any path fails.
+rationale: |
+  The shared core supports one-hop Azure impersonation for every wrapper. No configuration that
+  connected on the old driver changes behavior.

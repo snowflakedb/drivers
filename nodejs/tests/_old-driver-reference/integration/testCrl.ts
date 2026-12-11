@@ -4,7 +4,6 @@ import { WIP_ConnectionOptions } from '../../lib/connection/types';
 import ErrorCode from '../../lib/error_code';
 import { CertificateRevokedError, CRL_VALIDATOR_INTERNAL } from '../../lib/agent/crl_validator';
 import { createConnection, connectAsync, destroyConnectionAsync } from './testUtil';
-import { httpsAgentCache } from '../../lib/http/node';
 import axiosInstance from '../../lib/http/axios_instance';
 import { startProxyServer, ProxyServer } from '../proxy_server';
 
@@ -17,20 +16,23 @@ async function testCrlConnection(connectionOptions?: Partial<WIP_ConnectionOptio
   await destroyConnectionAsync(connection);
 }
 
+// since-snapshot: changed in 0496fa28
 describe('connection with CRL validation', () => {
   const certificateRevokedError = new CertificateRevokedError('Certificate is revoked');
   const regularError = new Error('CRL validation failed');
 
   afterEach(() => {
-    httpsAgentCache.clear();
     sinon.restore();
   });
 
+  // since-snapshot: changed in 54db92d2
   it('allows connection for valid certificate and includes CRL value in the login request', async () => {
     const axiosRequestSpy = sinon.spy(axiosInstance, 'request');
     const validateCrlSpy = sinon.spy(CRL_VALIDATOR_INTERNAL, 'validateCrl');
     await assert.doesNotReject(testCrlConnection());
-    assert.strictEqual(validateCrlSpy.callCount, 1);
+    // TODO(SNOW-3548350)
+    // Revert back to 1 once telemetry event on login is removed
+    assert.strictEqual(validateCrlSpy.callCount, 2);
     const loginRequestData = axiosRequestSpy.getCall(0).args[0].data as any;
     assert.strictEqual(
       loginRequestData.data.CLIENT_ENVIRONMENT.CERT_REVOCATION_CHECK_MODE,
@@ -49,6 +51,7 @@ describe('connection with CRL validation', () => {
       await proxyServer.shutdown();
     });
 
+    // since-snapshot: changed in 54db92d2
     it('goes through crl validation', async () => {
       const validateCrlSpy = sinon.spy(CRL_VALIDATOR_INTERNAL, 'validateCrl');
       await assert.doesNotReject(
@@ -57,7 +60,9 @@ describe('connection with CRL validation', () => {
           proxyPort: proxyServer.port,
         }),
       );
-      assert.strictEqual(validateCrlSpy.callCount, 1);
+      // TODO(SNOW-3548350)
+      // Revert back to 1 once telemetry event on login is removed
+      assert.strictEqual(validateCrlSpy.callCount, 2);
     });
   });
 

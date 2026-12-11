@@ -1176,6 +1176,16 @@ fn is_file_external_type(field: &Field) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("FILE"))
 }
 
+fn is_geo_object_column(field: &Field) -> bool {
+    if !is_geography_or_geometry(field) {
+        return false;
+    }
+    match field.metadata().get("extTypeUnderlyingType") {
+        Some(underlying) => underlying.eq_ignore_ascii_case("object"),
+        None => !is_binary_column(field),
+    }
+}
+
 fn is_binary_column(field: &Field) -> bool {
     matches!(
         field.data_type(),
@@ -1216,10 +1226,7 @@ fn sql_type_override(
     field: &Field,
     numeric_settings: &NumericSettings,
 ) -> Option<odbc_sys::SqlDataType> {
-    if numeric_settings.use_custom_sql_data_types
-        && is_geography_or_geometry(field)
-        && !is_binary_column(field)
-    {
+    if numeric_settings.use_custom_sql_data_types && is_geo_object_column(field) {
         return Some(SQL_SF_OBJECT);
     }
     // Catalog result schemas may override the concise type (e.g. WVARCHAR for
@@ -2135,10 +2142,16 @@ mod unknown_logical_type_tests {
     }
 
     #[test]
-    fn custom_sql_data_types_text_geography_reports_2004_and_keeps_type_name() {
+    fn custom_sql_data_types_geojson_geography_reports_2004_and_keeps_type_name() {
         let settings = custom_sql_data_types();
-        for ext_name in ["GEOGRAPHY", "geography"] {
-            let field = field_with_logical_type("TEXT", &[("extTypeName", ext_name)]);
+        for (ext_name, underlying) in [("GEOGRAPHY", "object"), ("geography", "OBJECT")] {
+            let field = field_with_logical_type(
+                "TEXT",
+                &[
+                    ("extTypeName", ext_name),
+                    ("extTypeUnderlyingType", underlying),
+                ],
+            );
             assert_eq!(
                 sql_type_from_field(&field, &settings).unwrap(),
                 sql::SqlDataType(2004),
@@ -2152,6 +2165,89 @@ mod unknown_logical_type_tests {
             assert_eq!(
                 type_name_from_field(&field, &settings).unwrap(),
                 "GEOGRAPHY",
+                "{ext_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_sql_data_types_wkt_geography_and_geometry_stay_sql_varchar() {
+        let settings = custom_sql_data_types();
+        for ext_name in ["GEOGRAPHY", "GEOMETRY"] {
+            let field = field_with_logical_type(
+                "TEXT",
+                &[("extTypeName", ext_name), ("extTypeUnderlyingType", "text")],
+            );
+            assert_eq!(
+                sql_type_from_field(&field, &settings).unwrap(),
+                sql::SqlDataType::VARCHAR,
+                "{ext_name}"
+            );
+            assert_eq!(
+                verbose_sql_type_from_field(&field, &settings).unwrap(),
+                sql::SqlDataType::VARCHAR,
+                "{ext_name}"
+            );
+            assert_eq!(
+                type_name_from_field(&field, &settings).unwrap(),
+                ext_name,
+                "{ext_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_sql_data_types_ignores_underlying_object_on_non_geo_columns() {
+        let settings = custom_sql_data_types();
+        for ext_name in ["FILE", "UNKNOWN"] {
+            let field = field_with_logical_type(
+                "TEXT",
+                &[
+                    ("extTypeName", ext_name),
+                    ("extTypeUnderlyingType", "object"),
+                ],
+            );
+            assert_eq!(
+                sql_type_from_field(&field, &settings).unwrap(),
+                sql::SqlDataType::VARCHAR,
+                "{ext_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn geo_underlying_object_stays_varchar_when_custom_sql_data_types_is_off() {
+        let field = field_with_logical_type(
+            "TEXT",
+            &[
+                ("extTypeName", "GEOGRAPHY"),
+                ("extTypeUnderlyingType", "object"),
+            ],
+        );
+        let settings = NumericSettings::default();
+        assert_eq!(
+            sql_type_from_field(&field, &settings).unwrap(),
+            sql::SqlDataType::VARCHAR
+        );
+        assert_eq!(
+            type_name_from_field(&field, &settings).unwrap(),
+            "GEOGRAPHY"
+        );
+    }
+
+    #[test]
+    fn custom_sql_data_types_geo_without_underlying_type_falls_back_to_2004() {
+        let settings = custom_sql_data_types();
+        for ext_name in ["GEOGRAPHY", "GEOMETRY"] {
+            let field = field_with_logical_type("TEXT", &[("extTypeName", ext_name)]);
+            assert_eq!(
+                sql_type_from_field(&field, &settings).unwrap(),
+                sql::SqlDataType(2004),
+                "{ext_name}"
+            );
+            assert_eq!(
+                type_name_from_field(&field, &settings).unwrap(),
+                ext_name,
                 "{ext_name}"
             );
         }
@@ -2185,6 +2281,23 @@ mod unknown_logical_type_tests {
     }
 
     #[test]
+    fn custom_sql_data_types_binary_geo_without_underlying_type_stays_sql_binary() {
+        let settings = custom_sql_data_types();
+        for ext_name in ["GEOGRAPHY", "GEOMETRY"] {
+            let md = HashMap::from([
+                ("logicalType".to_string(), "BINARY".to_string()),
+                ("extTypeName".to_string(), ext_name.to_string()),
+            ]);
+            let field = Field::new("col", DataType::Binary, true).with_metadata(md);
+            assert_eq!(
+                sql_type_from_field(&field, &settings).unwrap(),
+                sql::SqlDataType::EXT_BINARY,
+                "{ext_name}"
+            );
+        }
+    }
+
+    #[test]
     fn custom_sql_data_types_logical_type_geography_and_geometry_report_2004() {
         let settings = custom_sql_data_types();
         for logical_type in ["GEOGRAPHY", "geometry"] {
@@ -2203,11 +2316,12 @@ mod unknown_logical_type_tests {
     }
 
     #[test]
-    fn custom_sql_data_types_keeps_text_geography_at_2004_and_binary_at_sql_binary() {
+    fn custom_sql_data_types_keeps_geojson_geography_at_2004_and_wkb_at_sql_binary() {
         let settings = custom_sql_data_types();
         let text_md = HashMap::from([
             ("logicalType".to_string(), "TEXT".to_string()),
             ("extTypeName".to_string(), "GEOGRAPHY".to_string()),
+            ("extTypeUnderlyingType".to_string(), "object".to_string()),
             (
                 "conciseSqlType".to_string(),
                 sql::SqlDataType::VARCHAR.0.to_string(),
@@ -2221,6 +2335,7 @@ mod unknown_logical_type_tests {
         let binary_md = HashMap::from([
             ("logicalType".to_string(), "BINARY".to_string()),
             ("extTypeName".to_string(), "GEOGRAPHY".to_string()),
+            ("extTypeUnderlyingType".to_string(), "binary".to_string()),
             (
                 "conciseSqlType".to_string(),
                 sql::SqlDataType::EXT_BINARY.0.to_string(),

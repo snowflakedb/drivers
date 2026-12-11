@@ -1,0 +1,19 @@
+name: "AWS workload identity falls back to us-east-1 when no region can be found"
+status: unknown
+type: bug
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  The region comes from the AWS SDK fallback chain, which includes the shared AWS config
+  profile (`AWS_PROFILE`). When the chain finds no region, the AWS attestation fails with
+  "Could not find AWS region".
+new_driver_behavior: |
+  The region comes from `AWS_REGION`, `AWS_DEFAULT_REGION`, or EC2 instance metadata. The
+  shared AWS config profile is not read. When none of the three provides a region, the driver
+  continues with `us-east-1` and signs the attestation for that region. A host that sets the
+  region only in its profile gets the correct region on the old driver and `us-east-1` on the
+  new driver.
+rationale: |
+  The shared core falls back to `us-east-1` for every wrapper.
+  SNOW-4356822 makes the core fail authentication when region discovery finds nothing.

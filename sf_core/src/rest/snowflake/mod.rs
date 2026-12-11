@@ -34,6 +34,7 @@ pub mod telemetry;
 use std::collections::HashMap;
 
 use crate::auth::{AuthError, Credentials, create_credentials, load_key_pair_jwt};
+use crate::config::param_store::ParamStore;
 use crate::config::rest_parameters::ClientInfo;
 use crate::config::rest_parameters::{LoginMethod, LoginParameters, QueryParameters};
 use crate::config::retry::RetryPolicy;
@@ -65,7 +66,7 @@ use reqwest::{self, Method, StatusCode, header};
 use serde::de::Deserialize as _;
 use serde_json;
 use serde_json::value::RawValue;
-use snafu::{Location, OptionExt, ResultExt, Snafu};
+use snafu::{IntoError, Location, OptionExt, ResultExt, Snafu};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing;
 use url::Url;
@@ -106,6 +107,12 @@ async fn request_text_with_retry(
 /// `odbc/src/api/error.rs`. Matches the reference driver's
 /// `Statement::S_QUERY_CANCELED`.
 pub const QUERY_CANCELED: i32 = 604;
+/// GS error code returned for a missing or unauthorized object.
+pub const OBJECT_NOT_FOUND: i32 = 2003;
+/// GS error code returned when a SHOW command has no matching object.
+pub const SHOW_NO_MATCH: i32 = 2043;
+/// GS error code returned when a shared database is no longer available.
+pub const SHARED_DATABASE_UNAVAILABLE: i32 = 3030;
 /// GS error code returned when a session no longer exists on the server.
 /// Logout callers treat this as success — the goal (an invalidated session) is achieved.
 pub const SESSION_GONE: i32 = 390111;
@@ -345,9 +352,8 @@ struct RefreshSessionData {
     master_validity: Option<std::time::Duration>,
 }
 
-/// Response from the token request endpoint (ISSUE/RENEW).
-/// Unlike `RefreshSessionResponse`, fields like `masterToken` and `sessionId`
-/// may be absent depending on the request type.
+/// Response from the token request endpoint for an ISSUE request.
+/// Unlike `RefreshSessionResponse`, it carries no `masterToken` or `sessionId`.
 #[derive(Debug, serde::Deserialize)]
 struct TokenRequestResponse {
     data: Option<TokenRequestData>,
@@ -410,9 +416,9 @@ fn get_retry_params(
 /// the paths that submit a query they may later have to abort, which pre-register
 /// the `requestId` (and select async execution) with struct-update syntax:
 /// `QueryOptions { request_id: Some(id), ..Default::default() }`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct QueryOptions {
-    /// HTTP-level retry policy. Defaults to [`RetryPolicy::default`].
+    /// HTTP-level retry policy. Defaults to [`RetryPolicy::query`].
     pub retry_policy: RetryPolicy,
     /// Sync (blocking) vs. async execution. Defaults to
     /// [`QueryExecutionMode::Blocking`].
@@ -423,6 +429,16 @@ pub struct QueryOptions {
     /// afterwards: the abort-request it fires on cancellation or on a client-side
     /// timeout is keyed on the `requestId` the query was sent with.
     pub request_id: Option<uuid::Uuid>,
+}
+
+impl Default for QueryOptions {
+    fn default() -> Self {
+        Self {
+            retry_policy: RetryPolicy::query(&ParamStore::new()),
+            execution_mode: QueryExecutionMode::Blocking,
+            request_id: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1376,7 +1392,7 @@ pub async fn snowflake_login(
     )
     .await?;
     let aws_sdk_http = aws_wif_sdk_http_client(login_parameters, crl_manager, roots).await?;
-    let policy = RetryPolicy::default();
+    let policy = RetryPolicy::login(&ParamStore::new());
     snowflake_login_with_client(
         &LoginClients::with_aws_sdk_http(&client, aws_sdk_http.as_ref()),
         login_parameters,
@@ -1413,6 +1429,15 @@ pub async fn snowflake_login_with_client(
     xp_backend: Option<&dyn crate::xp_backend::SnowflakeBackend>,
     login_deadline: Option<Instant>,
 ) -> Result<LoginResult, RestError> {
+    let mut policy = retry_policy.clone();
+    if let Some(deadline) = login_deadline.map(tokio::time::Instant::from_std) {
+        policy.operation_deadline = Some(
+            policy
+                .operation_deadline
+                .map_or(deadline, |existing| existing.min(deadline)),
+        );
+    }
+    let retry_policy = &policy;
     let client = clients.client;
     tracing::info!("Starting Snowflake login process");
 
@@ -1952,7 +1977,6 @@ fn master_token_for_authenticated_request<'a>(
 /// to obtain new tokens without requiring a full re-authentication. A session with no
 /// master token returns [`RestError::MissingMasterToken`] before any request is built.
 /// A session bound to `dpop_key` proves possession with `ath` over the master token.
-#[tracing::instrument(skip(client, client_info, tokens, dpop_key))]
 pub async fn refresh_session(
     client: &reqwest::Client,
     server_url: &str,
@@ -1960,6 +1984,28 @@ pub async fn refresh_session(
     tokens: &SessionTokens,
     dpop_key: Option<&DPoPSessionKey>,
 ) -> Result<SessionTokens, RestError> {
+    renew_session(client, server_url, client_info, tokens, dpop_key)
+        .await
+        .map(|renewed| renewed.tokens)
+}
+
+/// Tokens from a successful RENEW and the session-token validity the server
+/// reported for them (`validityInSecondsST`).
+#[derive(Debug, Clone)]
+pub struct RenewedSession {
+    pub tokens: SessionTokens,
+    pub session_validity: Option<Duration>,
+}
+
+/// [`refresh_session`], also returning the session validity the server reported.
+#[tracing::instrument(skip(client, client_info, tokens, dpop_key))]
+pub async fn renew_session(
+    client: &reqwest::Client,
+    server_url: &str,
+    client_info: &ClientInfo,
+    tokens: &SessionTokens,
+    dpop_key: Option<&DPoPSessionKey>,
+) -> Result<RenewedSession, RestError> {
     let master_token = master_token_for_authenticated_request(tokens, "session refresh")?;
     tracing::info!(session_id = tokens.session_id, "Refreshing session token");
 
@@ -2046,13 +2092,16 @@ pub async fn refresh_session(
         "Session refreshed successfully"
     );
 
-    Ok(SessionTokens {
-        session_token: data.session_token,
-        master_token: data.master_token,
-        session_id: Some(data.session_id),
-        session_expires_at,
-        master_expires_at,
-        master_validity: data.master_validity,
+    Ok(RenewedSession {
+        tokens: SessionTokens {
+            session_token: data.session_token,
+            master_token: data.master_token,
+            session_id: Some(data.session_id),
+            session_expires_at,
+            master_expires_at,
+            master_validity: data.master_validity,
+        },
+        session_validity: data.validity,
     })
 }
 
@@ -2064,6 +2113,15 @@ pub struct TokenRequestResult {
     pub validity_in_seconds: Option<i64>,
 }
 
+impl TokenRequestResult {
+    pub(crate) fn new(session_token: SensitiveString, validity: Option<Duration>) -> Self {
+        Self {
+            session_token,
+            validity_in_seconds: validity.and_then(|d| i64::try_from(d.as_secs()).ok()),
+        }
+    }
+}
+
 impl std::fmt::Debug for TokenRequestResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TokenRequestResult")
@@ -2073,21 +2131,21 @@ impl std::fmt::Debug for TokenRequestResult {
     }
 }
 
-/// Send a token request (ISSUE or RENEW) to the Snowflake server.
+/// Sends an ISSUE token request, which returns a new session token and leaves
+/// the session's own tokens unchanged. RENEW goes through [`renew_session`].
 ///
-/// This reuses the same endpoint and authentication as `refresh_session`
-/// but allows specifying the request type and returns minimal structured data.
+/// This uses the same endpoint and authentication as [`renew_session`].
 /// A session with no master token returns [`RestError::MissingMasterToken`]
 /// before any request is built. A session bound to `dpop_key` proves possession
 /// with `ath` over the master token.
-pub async fn token_request(
+pub async fn issue_token(
     client: &reqwest::Client,
     server_url: &str,
     client_info: &ClientInfo,
     tokens: &SessionTokens,
-    request_type: &str,
     dpop_key: Option<&DPoPSessionKey>,
 ) -> Result<TokenRequestResult, RestError> {
+    let request_type = "ISSUE";
     let master_token = master_token_for_authenticated_request(tokens, "token request")?;
     let token_url = Url::parse(server_url)
         .and_then(|base| base.join(TOKEN_REQUEST_PATH))
@@ -2159,10 +2217,7 @@ pub async fn token_request(
         field: "token request data",
     })?;
 
-    Ok(TokenRequestResult {
-        session_token: data.session_token,
-        validity_in_seconds: data.validity.and_then(|d| i64::try_from(d.as_secs()).ok()),
-    })
+    Ok(TokenRequestResult::new(data.session_token, data.validity))
 }
 
 #[tracing::instrument(
@@ -2481,8 +2536,6 @@ async fn execute_sync_query<'a>(
     request_id: uuid::Uuid,
     retry_policy: &RetryPolicy,
 ) -> Result<DetachableQueryOutcome, RestError> {
-    use crate::http::retry::HttpContext;
-
     // guarded with: log_query_text, log_query_parameters
     let (sql, bindings) = query_log_fields(query_parameters, query_input);
     tracing::info!(
@@ -2541,16 +2594,13 @@ async fn execute_sync_query<'a>(
         .json(&query_request)
     };
 
-    let http_ctx = HttpContext::new(Method::POST, QUERY_REQUEST_PATH)
+    let http_ctx = async_exec::query_http_context(Method::POST, QUERY_REQUEST_PATH, retry_policy)
         .allow_post_retry()
         .with_dpop(query_parameters.dpop_binding(session_token));
 
-    let response = execute_with_retry_state(
-        build_request,
-        &http_ctx,
-        retry_policy,
-        |r| async move { Ok(r) },
-    )
+    let response = execute_with_retry_state(build_request, &http_ctx, retry_policy, |response| {
+        async_exec::read_query_http_response(response, retry_policy.query_read_timeout)
+    })
     .await
     .context(HttpRetrySnafu {
         context: "query request",
@@ -2560,7 +2610,7 @@ async fn execute_sync_query<'a>(
         },
     })?;
 
-    let query_response = read_response_json::<query_response::Data>(response).await?;
+    let query_response = response.parse()?;
 
     let elapsed_ms = send_start.elapsed().as_secs_f64() * 1000.0;
     tracing::debug!(
@@ -3159,31 +3209,37 @@ pub(crate) async fn read_response_json<T>(
 where
     T: serde::de::DeserializeOwned + Default,
 {
-    let response_status = response.status();
-    let response_text = response.text().await;
-
-    if !response_status.is_success() {
-        // Return SessionExpired so caller can refresh and retry
-        if response_status == reqwest::StatusCode::UNAUTHORIZED {
-            return SessionExpiredSnafu.fail();
-        }
-        // Do not embed the raw body in the error message, as this JSON may contain sensitive data.
-        let body = response_text.unwrap_or("Unknown error".to_string());
-        let message = format!("Unexpected response, body length {}.", body.len());
-        return ResponseStatusSnafu {
-            status: response_status,
-            message,
-        }
-        .fail()
-        .context(InvalidSnowflakeResponseSnafu);
+    let status = response.status();
+    let text = response.text().await;
+    if !status.is_success() {
+        let body_len = text.as_ref().map_or("Unknown error".len(), String::len) as u64;
+        return Err(response_status_error(status, Some(body_len)));
     }
 
-    let response_text = response_text
+    let text = text
         .context(ResponseTextSnafu)
         .context(InvalidSnowflakeResponseSnafu)?;
+    parse_response_json(text.as_bytes())
+}
 
-    tracing::debug!(response_len = response_text.len(), "Received HTTP response");
-    let parsed: SnowflakeResponse<T> = serde_json::from_str(&response_text)
+fn response_status_error(status: StatusCode, body_len: Option<u64>) -> RestError {
+    if status == StatusCode::UNAUTHORIZED {
+        return SessionExpiredSnafu.build();
+    }
+
+    let message = match body_len {
+        Some(body_len) => format!("Unexpected response, body length {body_len}."),
+        None => "Unexpected response.".to_owned(),
+    };
+    InvalidSnowflakeResponseSnafu.into_error(ResponseStatusSnafu { status, message }.build())
+}
+
+fn parse_response_json<T>(body: &[u8]) -> Result<SnowflakeResponse<T>, RestError>
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    tracing::debug!(response_len = body.len(), "Received HTTP response");
+    let parsed: SnowflakeResponse<T> = serde_json::from_slice(body)
         .context(ResponseFormatSnafu)
         .context(InvalidSnowflakeResponseSnafu)?;
 
@@ -3610,6 +3666,25 @@ pub enum RestError {
     },
 }
 
+impl RestError {
+    /// Whether the external browser or OAuth authorization code flow ran past
+    /// `authentication_timeout`.
+    pub(crate) fn is_browser_flow_timeout(&self) -> bool {
+        match self {
+            RestError::ExternalBrowser { source, .. } => matches!(
+                source,
+                external_browser::ExternalBrowserError::AuthenticationTimeout { .. }
+            ),
+            RestError::OAuthFlow { source, .. } => matches!(
+                source,
+                oauth::OAuthError::BrowserTimeout { .. }
+                    | oauth::OAuthError::AuthenticationTimeout { .. }
+            ),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Snafu, error_trace::ErrorTrace)]
 pub enum SnowflakeResponseError {
     #[snafu(display("Failed to parse Snowflake response {source}"))]
@@ -3662,6 +3737,46 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn login_past_browser_flow_budget_names_authentication_timeout() {
+        let loc = snafu::location!();
+        let login = |source| crate::apis::database_driver_v1::ApiError::Login {
+            source: Box::new(source),
+            location: loc,
+        };
+        let browser = login(RestError::ExternalBrowser {
+            source: external_browser::ExternalBrowserError::AuthenticationTimeout {
+                budget: std::time::Duration::from_secs(1),
+                location: loc,
+            },
+            location: loc,
+        });
+        let oauth_browser = login(RestError::OAuthFlow {
+            source: oauth::OAuthError::BrowserTimeout { location: loc },
+            location: loc,
+        });
+        let oauth_budget = login(RestError::OAuthFlow {
+            source: oauth::OAuthError::AuthenticationTimeout {
+                elapsed_secs: 1,
+                location: loc,
+            },
+            location: loc,
+        });
+        let okta = login(RestError::NativeOkta {
+            source: native_okta::NativeOktaError::AuthenticationTimeout {
+                budget: std::time::Duration::from_secs(1),
+                location: loc,
+            },
+            location: loc,
+        });
+
+        let authentication_timeout = Some("authentication_timeout".to_owned());
+        assert_eq!(browser.parameter(), authentication_timeout);
+        assert_eq!(oauth_browser.parameter(), authentication_timeout);
+        assert_eq!(oauth_budget.parameter(), authentication_timeout);
+        assert_eq!(okta.parameter(), None);
+    }
 
     #[test]
     fn try_parse_gs_code_accepts_a_decimal_integer_and_rejects_missing_or_non_numeric_values() {
@@ -3775,13 +3890,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn token_request_rejects_absent_master_token_before_http() {
-        let err = token_request(
+    async fn issue_token_rejects_absent_master_token_before_http() {
+        let err = issue_token(
             &reqwest::Client::new(),
             "http://127.0.0.1:1",
             &test_client_info(),
             &session_without_master_token(),
-            "RENEW",
             None,
         )
         .await
@@ -5310,7 +5424,10 @@ mod tests {
                 &reqwest::Client::new(),
                 &params,
                 &auth_req,
-                &RetryPolicy::default(),
+                &RetryPolicy {
+                    max_elapsed: None,
+                    ..RetryPolicy::default()
+                },
                 LoginHttpOptions {
                     timeout: Some(Duration::from_millis(1100)),
                     allow_post_retry: true,

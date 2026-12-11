@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Core.Handles;
 using Snowflake.Data.Proto;
@@ -19,6 +20,7 @@ public sealed class NativeResultSetHandleTest
 
     public NativeResultSetHandleTest()
     {
+        _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
         _resultSet = new NativeResultSetHandle(_driver, Handle, _logger);
     }
 
@@ -48,8 +50,10 @@ public sealed class NativeResultSetHandleTest
 
         _resultSet.Dispose();
 
-        _logger.Received(1).Log(LogLevel.Critical, Arg.Any<EventId>(), Arg.Any<Arg.AnyType>(), Arg.Any<ServiceException>(), Arg.Any<Func<Arg.AnyType, Exception?, string>>());
-        Assert.Equal("Failed to release the result set handle", Assert.Single(_logger.ReceivedCalls()).GetArguments()[2]?.ToString());
+        _logger.Received(1).Log(LogLevel.Warning, Arg.Any<EventId>(), Arg.Any<Arg.AnyType>(), Arg.Any<SnowflakeException>(), Arg.Any<Func<Arg.AnyType, Exception?, string>>());
+        var arguments = Assert.Single(_logger.ReceivedCalls(), call => call.GetMethodInfo().Name == nameof(ILogger.Log)).GetArguments();
+        Assert.Equal(1001, Assert.IsType<EventId>(arguments[1]).Id);
+        Assert.Equal("Failed to release the result set handle", arguments[2]?.ToString());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -59,7 +63,7 @@ public sealed class NativeResultSetHandleTest
 
         _resultSet.Dispose();
 
-        _logger.Received(1).Log(LogLevel.Critical, Arg.Any<EventId>(), Arg.Any<Arg.AnyType>(), Arg.Any<TransportException>(), Arg.Any<Func<Arg.AnyType, Exception?, string>>());
+        _logger.Received(1).Log(LogLevel.Warning, Arg.Any<EventId>(), Arg.Any<Arg.AnyType>(), Arg.Any<SnowflakeException>(), Arg.Any<Func<Arg.AnyType, Exception?, string>>());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]

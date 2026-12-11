@@ -19,14 +19,20 @@ internal sealed class NotImplementedColumnConverter : ColumnConverter
     private const string Message = "Future milestone, not yet implemented";
 
     /// <param name="snowflakeType">The column's Snowflake type in upper case.</param>
-    internal NotImplementedColumnConverter(string snowflakeType)
-        : base(snowflakeType)
+    internal NotImplementedColumnConverter(string snowflakeType, ConversionOptions options)
+        : base(snowflakeType, options)
     {
     }
 
     internal override Type FieldType => throw new NotImplementedException(Message);
 
     internal override object GetValue(int row) => throw new NotImplementedException(Message);
+
+    internal override long GetBytes(int row, long dataOffset, byte[]? buffer, int bufferOffset, int length) =>
+        throw new NotImplementedException(Message);
+
+    internal override long GetChars(int row, long dataOffset, char[]? buffer, int bufferOffset, int length) =>
+        throw new NotImplementedException(Message);
 
     protected override void OnBind(IArrowArray array)
     {

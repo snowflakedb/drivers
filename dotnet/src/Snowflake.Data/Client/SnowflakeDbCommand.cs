@@ -4,8 +4,10 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.DataConversion.ParameterConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Interfaces;
+using Snowflake.Data.Logging;
 using Snowflake.Data.Telemetry;
 
 namespace Snowflake.Data.Client;
@@ -25,11 +27,12 @@ public sealed class SnowflakeDbCommand : DbCommand
     private const int CommandTimeoutDefaultValue = 0;
 
     private readonly ISnowflakeStatement? _overrideStatement;
+    private readonly Func<DbParameterCollection, ParameterBindings> _resolveBindings;
     private readonly ILogger<SnowflakeDbCommand> _logger;
 
     private volatile ISnowflakeStatement? _statement;
 
-    public SnowflakeDbCommand() : this(null, LoggerAndTelemetryStubs.GetLogger<SnowflakeDbCommand>())
+    public SnowflakeDbCommand() : this(null, LoggerProvider.GetLogger<SnowflakeDbCommand>())
     {
     }
 
@@ -43,10 +46,14 @@ public sealed class SnowflakeDbCommand : DbCommand
         CommandText = cmdText;
     }
 
-    internal SnowflakeDbCommand(ISnowflakeStatement? statement, ILogger<SnowflakeDbCommand> logger)
+    internal SnowflakeDbCommand(
+        ISnowflakeStatement? statement,
+        ILogger<SnowflakeDbCommand> logger,
+        Func<DbParameterCollection, ParameterBindings>? resolveBindings = null)
     {
         logger.LogDebug("Constructing {DbCommandClass} class", nameof(SnowflakeDbCommand));
         _overrideStatement = statement;
+        _resolveBindings = resolveBindings ?? ParameterBindings.Resolve;
         _logger = logger;
     }
 
@@ -76,7 +83,7 @@ public sealed class SnowflakeDbCommand : DbCommand
         set
         {
             if (value != CommandType.Text)
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
         }
     }
 
@@ -86,7 +93,7 @@ public sealed class SnowflakeDbCommand : DbCommand
         set
         {
             if (value)
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
         }
     }
 
@@ -97,7 +104,7 @@ public sealed class SnowflakeDbCommand : DbCommand
         set
         {
             if (value != UpdateRowSource.None)
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
         }
     }
 
@@ -113,16 +120,16 @@ public sealed class SnowflakeDbCommand : DbCommand
                     return;
 
                 // Unsetting connection not supported.
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
             }
 
             // Must be of type SnowflakeDbConnection.
             if (value is not SnowflakeDbConnection sfc)
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
 
             // Resetting connection not supported.
             if (field != null && field != sfc)
-                throw new SnowflakeDbException(SFError.UNSUPPORTED_FEATURE);
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
 
             field = sfc;
         }
@@ -141,7 +148,7 @@ public sealed class SnowflakeDbCommand : DbCommand
     public override void Cancel()
     {
         _logger.LogDebug("Executing {Method}", nameof(Cancel));
-        using var activity = LoggerAndTelemetryStubs.StartActivity(TelemetryActivities.CommandCancel);
+        using var activity = TelemetryStub.StartActivity(TelemetryActivities.CommandCancel);
 
         // Doesn't create a statement: there is nothing to cancel before the first execution.
         _statement?.Cancel();
@@ -322,7 +329,7 @@ public sealed class SnowflakeDbCommand : DbCommand
     private T Run<T>(string method, string activityName, Func<Activity?, T> operation)
     {
         _logger.LogDebug("Executing {Method}", method);
-        using var activity = LoggerAndTelemetryStubs.StartActivity(activityName);
+        using var activity = TelemetryStub.StartActivity(activityName);
         try
         {
             var result = operation(activity);
@@ -344,7 +351,7 @@ public sealed class SnowflakeDbCommand : DbCommand
     private async Task<T> RunAsync<T>(string method, string activityName, Func<Activity?, CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
     {
         _logger.LogDebug("Executing {Method}", method);
-        using var activity = LoggerAndTelemetryStubs.StartActivity(activityName);
+        using var activity = TelemetryStub.StartActivity(activityName);
         try
         {
             var result = await operation(activity, cancellationToken).ConfigureAwait(false);
@@ -368,8 +375,6 @@ public sealed class SnowflakeDbCommand : DbCommand
     private Exception ToPublicException(SnowflakeException carrier, string method, Activity? activity)
     {
         _logger.LogError(carrier, "The command {Method} failed to execute.", method);
-        // TODO SNOW-4382591 next milestone: every SnowflakeDbException constructor throws NotImplementedException until
-        // the public exception gets its real implementation, so today this line throws instead of returning.
         var exception = carrier.ToPublicException();
         activity?.SetException(exception);
         return exception;
@@ -380,10 +385,8 @@ public sealed class SnowflakeDbCommand : DbCommand
         if (string.IsNullOrEmpty(CommandText))
             throw new SnowflakeDriverException(SFError.COMMAND_TEXT_NOT_SET, null);
 
-        if (DbParameterCollection.Count > 0)
-            throw new NotImplementedException("Future milestone (SNOW-4382583), not yet implemented");
-
-        return new SnowflakeStatementCtx(CommandText, QueryTag, GetTimeout(), describeOnly);
+        var bindings = _resolveBindings(DbParameterCollection);
+        return new SnowflakeStatementCtx(CommandText, QueryTag, GetTimeout(), describeOnly, bindings);
     }
 
     private TimeSpan? GetTimeout() => CommandTimeout > 0 ? TimeSpan.FromSeconds(CommandTimeout) : null;

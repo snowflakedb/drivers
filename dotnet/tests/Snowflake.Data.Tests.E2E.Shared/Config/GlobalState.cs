@@ -1,3 +1,5 @@
+using Snowflake.Data.Tests.Compatibility;
+
 namespace Snowflake.Data.Tests.E2E.Config;
 
 public static class GlobalState
@@ -10,6 +12,7 @@ public static class GlobalState
 
         public DatabaseFixture()
         {
+            OldConversionsFlag.Clear();
             UseOldDriver = Environment.GetEnvironmentVariable("SNOWFLAKE_DOTNET_USE_OLD_DRIVER") == "1";
             TestDriver.OverriddenFactory = new Snowflake.Data.Tests.E2E.TestConnectionFactory();
             if (UseOldDriver)

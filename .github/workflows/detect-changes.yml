@@ -2,6 +2,22 @@ name: Detect Changes
 
 on:
   workflow_call:
+    inputs:
+      base:
+        description: "Pull request base (commit SHA or branch) for a Buildkite dispatch; empty for every other event"
+        type: string
+        required: false
+        default: ''
+      bk_receipt_id:
+        description: "Route receipt id of the Buildkite build that dispatched this run; echoed into detected-scope.json"
+        type: string
+        required: false
+        default: ''
+      bk_build_id:
+        description: "Buildkite build ID that dispatched this run; echoed into detected-scope.json"
+        type: string
+        required: false
+        default: ''
     outputs:
       # Raw detection outputs
       core:
@@ -39,7 +55,6 @@ on:
         value: ${{ jobs.detect.outputs.no_build_impact }}
       # "Should run" outputs — GHA always runs ALL unit tests; these flags
       # control whether to run at all (skip when only unrelated files changed).
-      # Per-feature test selection is handled by Buildkite via ci/select_tests.py.
       run_dotnet:
         description: "True if dotnet tests should run"
         value: ${{ jobs.detect.outputs.run_dotnet }}
@@ -154,6 +169,31 @@ jobs:
         with:
           fetch-depth: 0  # Needed for comparing commits
 
+      # A Buildkite dispatch names the PR base. pull_request lists the PR's
+      # files, which is the diff from the merge base. A base commit SHA is
+      # usually the base branch tip, so a two-dot diff against it would also
+      # pick up everything merged since the branch point; narrow it to the
+      # merge base. A branch name is left to paths-filter, which already
+      # diffs from the merge base.
+      - name: Resolve dispatch base
+        id: base
+        if: inputs.base != ''
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]; then
+            if mb=$(git merge-base "$BASE" HEAD 2>/dev/null); then
+              echo "Merge base of $BASE and HEAD: $mb"
+              BASE="$mb"
+            else
+              echo "::warning::No merge base of $BASE and HEAD; diffing against $BASE may select more suites than the PR's pull_request run."
+            fi
+          elif [[ "$BASE" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            # Looks like a short or upper-case SHA: not narrowed to the merge base.
+            echo "::warning::Base $BASE is not a full lower-case commit SHA; it is passed to paths-filter as is and may select more suites than the PR's pull_request run."
+          fi
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+
       - name: Detect changed files
         id: filter
         uses: dorny/paths-filter@v3
@@ -167,7 +207,8 @@ jobs:
           # pull request already stacked ahead of this one. A commit SHA
           # selects a two-dot diff against that parent, which is only the
           # files this group introduces. pull_request ignores `base`.
-          base: ${{ github.event_name == 'push' && github.ref || github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
+          # Buildkite dispatch: the resolved PR base from the step above.
+          base: ${{ steps.base.outputs.base || github.event_name == 'push' && github.ref || github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
           # `list-files: json` makes each filter expose `<filter>_files` as
           # a JSON array of matching paths. The computed step below uses
           # `all_files` (from the catch-all `all` filter) to verify every
@@ -202,6 +243,7 @@ jobs:
               - '.github/actions/setup-fips-build-env/**'
               - '.github/actions/setup-msvc/**'
               - '.github/actions/setup-windows-openssl/**'
+              - '.github/actions/vcpkg-cache-relocate/**'
               - 'ci/test_matrix/models/core.py'
               - 'ci/test_matrix/models/core_fips.py'
               - 'ci/test_matrix/mappings/core.py'
@@ -254,6 +296,7 @@ jobs:
               - '.github/workflows/_test-odbc-reference.yml'
               - '.github/actions/setup-msvc/**'
               - '.github/actions/setup-windows-openssl/**'
+              - '.github/actions/vcpkg-cache-relocate/**'
               - '.github/actions/vcpkg-version/**'
               - 'ci/test_matrix/models/odbc.py'
               - 'ci/test_matrix/mappings/odbc.py'
@@ -297,6 +340,7 @@ jobs:
               - '.github/workflows/test-python.yml'
               - '.github/workflows/_build-python-wheels.yml'
               - '.github/actions/setup-windows-openssl/**'
+              - '.github/actions/vcpkg-cache-relocate/**'
               - 'ci/test_matrix/models/python.py'
               - 'ci/test_matrix/mappings/python.py'
               - 'ci/test_matrix/python_coverage_plan.py'
@@ -367,7 +411,6 @@ jobs:
               - 'ci/select_tests.py'
               - 'ci/test-matrix.yml'
               - 'ci/test_revocation.sh'
-              - 'ci/upload_test_results.sh'
               - 'ci/test_matrix/generate_matrix.py'
               - 'ci/test_matrix/test_generate_matrix.py'
               - 'ci/test_matrix/mappings/__init__.py'
@@ -388,7 +431,8 @@ jobs:
 
           # no_build_impact is true when every modified file is one that no
           # driver job compiles, packages or tests against:
-          #   - any `**/*.md`, plus `LICENSE` and `.github/CODEOWNERS`
+          #   - any `**/*.md`, plus `LICENSE`, `.github/CODEOWNERS` and
+          #     `.github/CODEOWNERS.public`
           #   - `.ai/`, `.claude/` and `.cursor/` — agent guidance and Arctic
           #     Owl review rules. These are linted by pre-commit and by the
           #     `universal-driver--skills` Buildkite pipeline, both of which
@@ -405,6 +449,7 @@ jobs:
               test("\\.md$")
               or . == "LICENSE"
               or . == ".github/CODEOWNERS"
+              or . == ".github/CODEOWNERS.public"
               or startswith(".ai/")
               or startswith(".claude/")
               or startswith(".cursor/")
@@ -624,13 +669,22 @@ jobs:
           echo "| gosnowflake | ${{ steps.computed.outputs.gosnowflake_wanted }} |" >> $GITHUB_STEP_SUMMARY
 
       - name: Write detected-scope artifact
+        env:
+          BK_RECEIPT_ID: ${{ inputs.bk_receipt_id }}
+          BK_BUILD_ID: ${{ inputs.bk_build_id }}
         run: |
           mkdir -p scope-artifact
+          # JSON string when the value has the expected shape, else null.
+          bk_receipt_id=null bk_build_id=null
+          if [[ "$BK_RECEIPT_ID" =~ ^[0-9a-f]{64}$ ]]; then bk_receipt_id="\"$BK_RECEIPT_ID\""; fi
+          if [[ "$BK_BUILD_ID" =~ ^[0-9a-f-]{36}$ ]]; then bk_build_id="\"$BK_BUILD_ID\""; fi
           cat > scope-artifact/detected-scope.json <<EOF
           {
             "run_id": "${{ github.run_id }}",
             "run_attempt": ${{ github.run_attempt }},
             "event_name": "${{ github.event_name }}",
+            "bk_receipt_id": ${bk_receipt_id},
+            "bk_build_id": ${bk_build_id},
             "core": ${{ steps.filter.outputs.core }},
             "dotnet": ${{ steps.filter.outputs.dotnet }},
             "gosnowflake": ${{ steps.filter.outputs.gosnowflake }},

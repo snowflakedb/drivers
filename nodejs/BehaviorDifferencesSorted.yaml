@@ -26,61 +26,6 @@ behavior_differences:
       `PUT file:///data/link.csv @stage` the stage has `real.csv`, and
       `GET @stage/link.csv file:///out/` fails because the file does not exist.
 
-  46:
-    name: 'RequestFailedError is not implemented'
-    status: unknown
-    type: api_incompatibility
-    reviewed: false
-    is_breaking_change: true
-    impact: medium
-    old_driver_behavior: |
-      Any request to Snowflake (login, query, query status, abort, and others) that gets
-      an HTTP status other than 200 rejects with RequestFailedError, code 401002, and
-      message `Request to Snowflake failed.` Retryable statuses (5xx, 429) are retried
-      first. err.response holds the HTTP response, so callers can read
-      err.response.statusCode.
-      A 401 whose body has code 390104 uses code 401004 and message
-      `Request to Snowflake failed.  Invalid token`.
-      No HTTP response at all is NetworkError 401001. A 200 with `success: false` is
-      OperationFailedError.
-    new_driver_behavior: |
-      The same failures reject with a plain Error. code is undefined and there is no
-      response field:
-      - A retryable status (5xx, 408, 429, 307, 308), after the last retry: message
-        `HTTP request failed after retries: <operation>`, for example
-        `... query status`. cause.message is
-        `max attempts (N) reached; last status 500 Internal Server Error`.
-      - Any other 4xx: message `Invalid Snowflake response`. cause.message is
-        `Snowflake responded with error status: 400 Bad Request, message: ...`.
-      - A 401 refreshes the session and retries the request. If the refresh fails,
-        the error comes from the session refresh. No test checks this case yet.
-      The HTTP status appears only in the cause text. NetworkError 401001 is the same
-      as in the old driver. ErrorCode.ERR_SF_RESPONSE_FAILURE is still exported, but
-      nothing throws it.
-    description: |
-      Status is unknown: this needs more investigation before a decision.
-      Without RequestFailedError, a failed request looks the same as other errors with
-      no name or code (invalid argument, row decode), so callers can only match the
-      message text. They also cannot write "retry on 5xx or 429" logic, because the
-      status is not a field.
-      The first reason given for this difference, fewer custom error types, does not
-      fit well. The bridge already keeps NetworkError 401001 and LargeResultSetError
-      402002, and RequestFailedError is an existing type that callers check for.
-      To check before deciding:
-      - Map the core errors that carry a Snowflake HTTP status to RequestFailedError
-        401002 in nodejs_bridge/src/error.rs: RestError::HttpRetry with
-        HttpError::MaxAttempts, InvalidSnowflakeResponse with
-        SnowflakeResponseError::ResponseStatus, SessionRefresh, and TokenRequestHttp.
-        InvalidSnowflakeResponse also wraps bodies the core cannot parse. Those are
-        not failed requests and stay out.
-      - Decide what err.response holds. The old driver attaches the whole response.
-        The body can contain sensitive data, so { statusCode } may be enough.
-      - Decide what to do with retries that end on time (HttpError::DeadlineExceeded,
-        RetryAfterExceeded). These carry no status.
-      - Check what a failed session refresh after a 401 shows, and whether 401004 is
-        needed.
-      A server that rejects an abort is covered by BD#116, not by this entry.
-
   59:
     name: 'browserActionTimeout still accepted (ms) but bounds core authentication_timeout'
     status: allowed
@@ -116,7 +61,7 @@ behavior_differences:
       Authentication timeout exceeded (budget <n>s)". No error.code.
 
   71:
-    name: 'deserializeConnection either restores the session or throws 408003'
+    name: 'deserializeConnection either restores the session or throws InvalidParameterError'
     status: allowed
     type: bugfix
     reviewed: false
@@ -138,7 +83,9 @@ behavior_differences:
       - When all four are present, the connection starts connected, even if the tokens are
         empty strings or numbers. The first request then fails with a server error.
     new_driver_behavior: |
-      Every payload that cannot restore a session throws InvalidParameterError 408003.
+      Every payload that cannot restore a session throws InvalidParameterError with no `code`
+      and the message "Invalid serializedConnection. The value must be a string obtained by
+      calling another connection's serialize() method.".
       The payload must have a tokenInfo object with `sessionToken` and `masterToken` as
       non-empty strings. The expiration times are optional, but must be numbers when present.
       A payload with both tokens and no expiration times is restored (BD#84 writes such
@@ -151,11 +98,9 @@ behavior_differences:
       at once instead of on the first request.
 
       The TypeScript signature only accepts a string. The driver does not check the type at
-      runtime and reports every payload it cannot read with one error code.
+      runtime and reports every payload it cannot read with one error.
 
-      We probably want to remove error code completely and throw a plain Error instead.
-
-      InvalidParameterError probably should never have error codes.
+      The error has no code (BD#134).
 
   72:
     name: 'First use of a logged-out serialized session returns GS 390111'
@@ -273,7 +218,7 @@ behavior_differences:
       a configurable login-retry count must use the new driver's timeout model instead.
 
   91:
-    name: 'retryTimeout maps to login_timeout with a different default, scope, and invalid-value error'
+    name: 'retryTimeout limits login and later HTTP retries, with a different default and invalid-value error'
     status: unknown
     type: unknown
     reviewed: false
@@ -290,11 +235,18 @@ behavior_differences:
       The thrown error is InvalidParameterError, its message is the string
       "undefined", and it has no code.
     new_driver_behavior: |
-      Omitted, login gives up after 120 seconds. 0 and any negative value, e.g. -1,
-      mean login has no deadline. A positive integer is used as the number of
-      seconds given, so 2 stays 2 and 400 stays 400. A non-integer fails configuration
-      validation: "Expected type Int for parameter 'retryTimeout'". The deadline
-      covers the whole login, including retries, rather than one request.
+      Omitted, it is 120 seconds. A positive integer is used as the number of seconds
+      given, so 2 stays 2 and 400 stays 400. A non-integer fails configuration
+      validation: "Expected type Int for parameter 'retryTimeout'". It limits:
+      - the whole login, including retries, rather than one request.
+      - after login, the retries of other HTTP requests, such as getQueryStatus and
+        getResultsFromQueryId (BD#195).
+      0 and any negative value, e.g. -1, remove the limit. The driver then stops
+      starting new retries after 300 seconds.
+      Query submission keeps its own 300-second retry window. A larger retryTimeout
+      makes that window longer, a smaller one does not shorten it. Result chunk
+      downloads and file transfers don't use retryTimeout. timeout still limits each
+      single attempt.
 
   106:
     name: 'WIF validation and OIDC-impersonation error messages use snake_case core wording'
@@ -408,33 +360,6 @@ behavior_differences:
          "Expected type Int for parameter 'timeout'".
       It applies to each attempt of login, query, and other requests.
 
-  130:
-    name: 'LargeResultSetError has the HTTP status on cause instead of the raw response object'
-    status: allowed
-    type: api_incompatibility
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      When cloud storage answers a result chunk download with an error status after retries,
-      the query fails with LargeResultSetError 402002 "Request to S3/Blob failed." and the
-      axios response object on `response` (status, headers, body). There is no `cause`.
-    new_driver_behavior: |
-      The query fails with LargeResultSetError 402002 "Request to S3/Blob failed." without a
-      `response` property. The HTTP status, for example "HTTP status 404 Not Found", is on
-      `cause`. Name, code and message match the old driver.
-    description: |
-      Chunks are downloaded by the Rust core, which does not hand the HTTP response to Node.
-      The status is the part of that response that tells the application what went wrong.
-
-      The public types changed too, for every error, not only this one:
-      - The old `index.d.ts` declares `data`, `response`, `responseBody` and `externalize()` on
-        `SnowflakeError`. The new `SnowflakeError` type declares only `code`, `sqlState` and
-        `isFatal`.
-      - The `SnowflakeErrorExternal` type, returned by `externalize()`, no longer exists.
-      - TypeScript code that reads `err.response` or calls `err.externalize()` no longer
-        compiles.
-
   131:
     name: 'An expired result chunk URL fails the query instead of being refreshed'
     status: todo
@@ -449,7 +374,7 @@ behavior_differences:
       continues reading. It does this up to 3 times per result stream
       (resultStreamInterrupts).
     new_driver_behavior: |
-      The query fails at once with LargeResultSetError 402002 "Request to S3/Blob failed.",
+      The query fails at once with RequestFailedError 402002 "Request to S3/Blob failed.",
       with "HTTP status 403 Forbidden" on `cause`. Chunk URLs are not refreshed.
     status_rationale: |
       Needs a core change: on 403 from a chunk URL, fetch the query result again for fresh
@@ -474,7 +399,7 @@ behavior_differences:
       waits up to its request timeout.
 
   137:
-    name: 'HTTP attempts time out after 300 seconds by default'
+    name: 'Query responses retry after 60 seconds of inactivity'
     status: unknown
     type: enhancement
     reviewed: false
@@ -484,14 +409,14 @@ behavior_differences:
       Each HTTP request uses axios timeout (default 360000 ms, or the timeout option)
       as an idle socket timer covering the whole request.
     new_driver_behavior: |
-      retry_timeout defaults to 300 seconds and bounds each HTTP attempt from start
-      until the response body finishes. 0 removes the per-attempt limit. Result chunk
-      downloads do not use this policy.
-    description: |
-      The new driver applies a 300-second wall-clock cap per HTTP attempt, matching
-      the old JDBC socket default. A request that stays active longer than 300 seconds
-      fails here; the old driver waited up to its 360-second request timeout. The Node
-      timeout option still maps to retry_timeout.
+      Query submission and result polling retry interrupted response bodies and
+      retry after 60 seconds without headers or body data. A positive `timeout`
+      adds a limit on the total time of each attempt. Login and other ordinary
+      HTTP attempts default to a 300-second total limit. With no explicit
+      `timeout`, active query responses can continue past 300 seconds. Result chunk
+      downloads retry for up to six total attempts and use a separate inactivity
+      timer, which defaults to 30 seconds. An explicit `timeout` sets that timer,
+      and `0` disables it and the per-attempt limit.
 
   139:
     name: 'AWS WIF defaults to us-east-1 when region discovery fails'

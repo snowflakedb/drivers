@@ -1,0 +1,27 @@
+name: "Many snowflake-jdbc error codes are never raised"
+status: allowed
+type: api_incompatibility
+reviewed: true
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  Failures in login, connection properties, PUT/GET, server responses, interrupts and result
+  handling throw dedicated `ErrorCode`s, for example `CONNECTION_ERROR`,
+  `MISSING_CONNECTION_PROPERTY`, `FILE_IS_DIRECTORY`, `BAD_RESPONSE`, `INTERRUPTED` (SQLSTATE
+  `57014`), `STATEMENT_ALREADY_RUNNING_QUERY`, `MAX_RESULT_LIMIT_EXCEEDED` and `NO_VALID_DATA`.
+new_driver_behavior: |
+  The constants exist but those failures do not raise them. Login, connection-property and
+  response failures have vendor code `0` and no SQLSTATE unless Snowflake or the core sets one
+  (for example `HYT00` for timeouts); a login Snowflake rejects still reports `08001`. A missing
+  `user` or `password` raises `MISSING_USERNAME` or `MISSING_PASSWORD`. PUT/GET I/O failures raise
+  `FILE_OPERATION_UPLOAD_ERROR`, `FILE_OPERATION_DOWNLOAD_ERROR` or `IO_ERROR`.
+  `Thread.interrupt()` does not end a result wait, a second execution on a running statement waits
+  and runs, and truncated results, client-side sorting and structured-type accessors are not
+  supported.
+description: |
+  Code that matches on the vendor codes above no longer matches. A failure that still occurs is
+  reported with the underlying message. Truncated results, malformed multi-statement metadata and
+  a second execution on a running statement succeed.
+status_rationale: |
+  Accepted. The native layer reports a coarser failure kind than the Java wrapper maps, and the
+  result checks belong to features the driver does not implement.

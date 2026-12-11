@@ -12,7 +12,8 @@
 #include "odbc_cast.hpp"
 #include "odbc_matchers.hpp"
 
-TEST_CASE("Replay: excel msquery navigate_and_load", "[replay][excel][msquery]") {
+// TODO(SNOW-4731925): Restore merge-gating coverage once the replay fits the CI time budget.
+TEST_CASE("Replay: excel msquery navigate_and_load", "[replay][excel][msquery][long_running]") {
   SKIP_IODBC("Excel MS Query replays use the Windows ODBC Driver Manager");
   auto config = DataSourceConfig::Snowflake().install();
 

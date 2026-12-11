@@ -1,6 +1,13 @@
+// Users get the native `Column` objects from `nodejs_bridge`, typed as this interface.
+// napi could generate the same type and docs from the Rust code.
+// The type lives here like the rest of `public-types/`, so one folder shows
+// everything type exported to users.
 export interface Column {
   /**
    * Returns the name of this column.
+   *
+   * With `rowMode` set to `object_with_renamed_duplicated_columns`, a repeated name
+   * has the same `_2`, `_3`, ... suffix as the row keys.
    */
   getName(): string;
 
@@ -13,21 +20,6 @@ export interface Column {
    * Returns the id of this column. It is the same value as {@link Column.getIndex}.
    */
   getId(): number;
-
-  /**
-   * Returns true if this column is nullable.
-   */
-  isNullable(): boolean;
-
-  /**
-   * Returns the scale of this column, or `null` when the column type has no scale.
-   */
-  getScale(): number | null;
-
-  /**
-   * Returns the precision of this column, or `null` when the column type has no precision.
-   */
-  getPrecision(): number | null;
 
   /**
    * Returns the type of this column in lower case, as reported by the server.
@@ -47,6 +39,33 @@ export interface Column {
   getType(): string;
 
   /**
+   * Returns the scale of this column, or `null` when the column type has no scale.
+   *
+   * - `NUMBER`: the number of digits after the decimal point, for example `2` for
+   *   `NUMBER(30, 2)` and `0` for `INT`.
+   * - `TIME` and `TIMESTAMP_*`: the number of digits for fractions of a second, for
+   *   example `3` for `TIME(3)` and `9` for `TIME`.
+   */
+  getScale(): number | null;
+
+  /**
+   * Returns the precision of this column, or `null` when the column type has no
+   * precision.
+   *
+   * - `NUMBER`: the total number of digits, for example `30` for `NUMBER(30, 2)` and
+   *   `38` for `INT`.
+   * - `DECFLOAT`: `38`, the number of significant digits.
+   * - `TIME` and `TIMESTAMP_*`: `0`. Their digits for fractions of a second are the
+   *   scale, see {@link Column.getScale}.
+   */
+  getPrecision(): number | null;
+
+  /**
+   * Returns true if this column is nullable.
+   */
+  isNullable(): boolean;
+
+  /**
    * Returns true if this column is type STRING.
    */
   isString(): boolean;
@@ -57,7 +76,7 @@ export interface Column {
   isBinary(): boolean;
 
   /**
-   * Returns true if this column is type NUMBER.
+   * Returns true if this column is type NUMBER or FLOAT.
    */
   isNumber(): boolean;
 
@@ -65,16 +84,6 @@ export interface Column {
    * Returns true if this column is type DECFLOAT.
    */
   isDecfloat(): boolean;
-
-  /**
-   * Returns true if this column is type INTERVAL YEAR TO MONTH.
-   */
-  isIntervalYearMonth(): boolean;
-
-  /**
-   * Returns true if this column is type INTERVAL DAY TO SECOND.
-   */
-  isIntervalDayTime(): boolean;
 
   /**
    * Returns true if this column is type BOOLEAN.
@@ -127,9 +136,22 @@ export interface Column {
   isArray(): boolean;
 
   /**
-   * Returns true if this column is type MAP.
+   * Returns true if this column is reported as type `map`. MAP columns are reported
+   * as `object` today (see {@link Column.getType}), so this is false for them.
    */
   isMap(): boolean;
+
+  /**
+   * Returns true if this column is type INTERVAL YEAR TO MONTH, INTERVAL YEAR or
+   * INTERVAL MONTH.
+   */
+  isIntervalYearMonth(): boolean;
+
+  /**
+   * Returns true if this column is a day-time INTERVAL type, such as
+   * INTERVAL DAY TO SECOND, INTERVAL HOUR or INTERVAL MINUTE TO SECOND.
+   */
+  isIntervalDayTime(): boolean;
 
   /**
    * Returns true if this column is type VECTOR.

@@ -31,6 +31,9 @@ public enum SkipCondition
 
     // Process bitness
     SkipOn32Bit = 1 << 8,
+
+    // Auth-browser test container (headless browser, Playwright, shared MFA pool)
+    RunOnlyInAuthBrowserContainer = 1 << 9,
 }
 
 internal static class SkipConditionEvaluator
@@ -65,6 +68,10 @@ internal static class SkipConditionEvaluator
 
         if (condition.HasFlag(SkipCondition.SkipOn32Bit) && !Environment.Is64BitProcess)
             return "Test is skipped in a 32-bit process.";
+
+        if (condition.HasFlag(SkipCondition.RunOnlyInAuthBrowserContainer)
+            && !string.Equals(Environment.GetEnvironmentVariable("SF_TEST_HEADLESS_BROWSER"), "true", StringComparison.Ordinal))
+            return "Test runs only in the auth-browser test container (SF_TEST_HEADLESS_BROWSER=true).";
 
         // Cloud provider checks
         var cloudEnv = Environment.GetEnvironmentVariable("snowflake_cloud_env");

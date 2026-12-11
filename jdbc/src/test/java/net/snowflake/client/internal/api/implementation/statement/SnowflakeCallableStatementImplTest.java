@@ -78,7 +78,7 @@ class SnowflakeCallableStatementImplTest {
 
     SQLException ex = assertThrows(SQLException.class, () -> cs.execute());
 
-    assertEquals("Connection is closed", ex.getMessage());
+    assertEquals("Connection has been closed.", ex.getMessage());
     assertEquals(ErrorCode.CONNECTION_CLOSED.getSqlState(), ex.getSQLState());
     assertEquals(ErrorCode.CONNECTION_CLOSED.getMessageCode(), ex.getErrorCode());
   }

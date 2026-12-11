@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use tokio::sync::Mutex;
@@ -17,13 +17,15 @@ use crate::crl::CrlManager;
 use crate::fs_adapter::{FsAdapter, RealFs};
 use crate::governor::{Governor, process_governor};
 use crate::handle_manager::{Handle, HandleManager};
-use crate::logging::{LogManager, TraceEncoding};
+use crate::logging::LogManager;
 use crate::rest::snowflake::prompt_lock::PromptLockMap;
 use crate::telemetry::platform_detection::{DetectionConfig, PlatformDetector};
 use crate::telemetry::session_telemetry::SessionTelemetry;
 use crate::telemetry::snowflake_exporter::SessionRegistry;
 use crate::tls::RootStoreProvider;
+use crate::tls::client_slot::ClientSlot;
 use crate::token_cache::{KeyringTokenCache, TokenCache, TokenCacheError};
+use crate::utils::sync::RwLockRecoverExt;
 use crate::xp_backend::{SnowflakeBackend, XpSlot};
 
 /// Telemetry context of a logged-in connection. Recording through it takes no lock, so
@@ -55,6 +57,7 @@ pub enum PutGetResultsetFlavor {
     Odbc,
     Jdbc,
     NodeJs,
+    DotNet,
 }
 
 /// Immutable behavioural presets declared by each wrapper (Python, ODBC, JDBC,
@@ -83,7 +86,7 @@ pub struct WrapperPresets {
     /// outside 0–9.
     pub put_compress_level_default: u32,
     /// When true, GET of a staged path that matches no object returns an empty
-    /// result set (legacy snowflake-jdbc and ODBC). When false, it errors with
+    /// result set (legacy snowflake-jdbc, ODBC and .NET). When false, it errors with
     /// `RemoteFileNotFound` (Python and core).
     pub legacy_empty_get_on_missing: bool,
     /// When true, the client `enablePutGet` property and the server
@@ -122,10 +125,7 @@ pub struct WrapperPresets {
     /// `retry_timeout` overrides it; when `None`, chunk downloads have no
     /// inactivity timer and `retry_timeout` does not apply to them.
     pub chunk_download_read_timeout_default: Option<Duration>,
-    /// TRACE encoding for the log callback installed at init.
-    /// [`Self::dotnet`] uses [`TraceEncoding::Distinct`]; the other constructors
-    /// fold TRACE into DEBUG.
-    pub trace_encoding: TraceEncoding,
+    pub log_in_without_unavailable_token_cache: bool,
 }
 
 impl Default for WrapperPresets {
@@ -154,7 +154,7 @@ impl Default for WrapperPresets {
             validate_session_token: true,
             use_proxy_env_default: false,
             chunk_download_read_timeout_default: None,
-            trace_encoding: TraceEncoding::FoldIntoDebug,
+            log_in_without_unavailable_token_cache: false,
         }
     }
 }
@@ -192,7 +192,7 @@ impl WrapperPresets {
             chunk_download_read_timeout_default: Some(Duration::from_secs(
                 DEFAULT_CHUNK_DOWNLOAD_READ_TIMEOUT_SECS,
             )),
-            trace_encoding: TraceEncoding::FoldIntoDebug,
+            log_in_without_unavailable_token_cache: false,
         }
     }
 
@@ -223,6 +223,7 @@ impl WrapperPresets {
             chunk_download_read_timeout_default: Some(Duration::from_secs(
                 DEFAULT_CHUNK_DOWNLOAD_READ_TIMEOUT_SECS,
             )),
+            log_in_without_unavailable_token_cache: true,
             ..Self::default()
         }
     }
@@ -231,7 +232,8 @@ impl WrapperPresets {
     pub fn dotnet() -> Self {
         Self {
             configuration_flavor: Wrapper::DotNet,
-            trace_encoding: TraceEncoding::Distinct,
+            put_get_resultset_flavor: PutGetResultsetFlavor::DotNet,
+            legacy_empty_get_on_missing: true,
             ..Self::default()
         }
     }
@@ -269,6 +271,9 @@ pub struct DriverProviders {
     /// When `None`, [`DatabaseDriverV1::with_providers`] reads
     /// [`crate::env_vars::SNOWFLAKE_RUNNING_INSIDE_XP`].
     pub running_inside_xp: Option<bool>,
+    /// When `None`, [`DatabaseDriverV1::with_providers`] reads
+    /// [`crate::env_vars::SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE`].
+    pub disable_rest_client_cache: Option<bool>,
     /// Inject a token cache so a wrapper can store tokens outside the default
     /// keyring. Production code uses `None` and lazily constructs
     /// [`KeyringTokenCache`] on first [`DatabaseDriverV1::token_cache`] call.
@@ -296,6 +301,7 @@ pub struct DatabaseDriverV1 {
     /// `download_stream_chunk`, `download_stream_close`).
     pub(super) download_streams: HandleManager<DownloadStream>,
     token_cache: once_cell::sync::OnceCell<Arc<dyn TokenCache>>,
+    token_cache_override: RwLock<Option<Arc<dyn TokenCache>>>,
     fs: Arc<dyn FsAdapter>,
     pub(super) platform_detector: PlatformDetector,
     log_manager: Option<LogManager>,
@@ -307,6 +313,9 @@ pub struct DatabaseDriverV1 {
     /// CRL manager shared across all connections on this driver instance.
     pub(crate) crl_manager: CrlManager,
     pub(crate) root_store_provider: RootStoreProvider,
+    /// The REST client most recently built by a login without diagnostics,
+    /// reused by a later login whose settings resolve to an equal spec.
+    pub(crate) rest_client_slot: ClientSlot,
     pub(crate) xp_slot: Arc<XpSlot>,
     /// Process-wide (or test-injected) transfer admission scheduler. Default
     /// construction shares [`process_governor`] across all driver roots.
@@ -317,6 +326,12 @@ impl Default for DatabaseDriverV1 {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn http_client_cache_disabled(override_setting: Option<bool>) -> bool {
+    override_setting.unwrap_or_else(|| {
+        crate::utils::env_flag(crate::env_vars::SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE)
+    })
 }
 
 impl DatabaseDriverV1 {
@@ -337,6 +352,13 @@ impl DatabaseDriverV1 {
         });
         crate::xp_backend::registry::install_c_registration_target(Arc::clone(&xp_slot));
         let root_store_provider = providers.root_store_provider.unwrap_or_default();
+        let disable_http_client_cache =
+            http_client_cache_disabled(providers.disable_rest_client_cache);
+        if disable_http_client_cache {
+            tracing::warn!("HTTP client cache disabled");
+        } else {
+            tracing::debug!(disabled = false, "resolved the HTTP client cache setting");
+        }
         Self {
             databases: HandleManager::new(),
             connections: HandleManager::new(),
@@ -348,6 +370,7 @@ impl DatabaseDriverV1 {
                 .token_cache
                 .map(once_cell::sync::OnceCell::from)
                 .unwrap_or_default(),
+            token_cache_override: RwLock::new(None),
             fs: providers.fs.unwrap_or_else(|| Arc::new(RealFs)),
             platform_detector: PlatformDetector::new(DetectionConfig::new(
                 root_store_provider.clone(),
@@ -359,6 +382,7 @@ impl DatabaseDriverV1 {
                 .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(HashMap::new()))),
             crl_manager: providers.crl_manager.unwrap_or_default(),
             root_store_provider,
+            rest_client_slot: ClientSlot::new(disable_http_client_cache),
             xp_slot,
             governor: providers.governor.unwrap_or_else(process_governor),
         }
@@ -477,11 +501,19 @@ impl DatabaseDriverV1 {
     }
 
     pub fn token_cache(&self) -> Result<Arc<dyn TokenCache>, TokenCacheError> {
+        let override_cache = self.token_cache_override.read_recover().clone();
+        if let Some(cache) = override_cache {
+            return Ok(cache);
+        }
         self.token_cache
             .get_or_try_init(|| {
                 KeyringTokenCache::new().map(|c| Arc::new(c) as Arc<dyn TokenCache>)
             })
             .map(Arc::clone)
+    }
+
+    pub fn set_token_cache_override(&self, cache: Option<Arc<dyn TokenCache>>) {
+        let _previous = std::mem::replace(&mut *self.token_cache_override.write_recover(), cache);
     }
 
     pub fn fs_adapter(&self) -> Arc<dyn FsAdapter> {
@@ -527,9 +559,27 @@ impl DatabaseDriverV1 {
     }
 }
 
+pub(super) fn login_token_cache(
+    cache: Result<Arc<dyn TokenCache>, TokenCacheError>,
+    log_in_without_unavailable_cache: bool,
+) -> Result<Option<Arc<dyn TokenCache>>, TokenCacheError> {
+    match cache {
+        Ok(cache) => Ok(Some(cache)),
+        Err(error) if log_in_without_unavailable_cache => {
+            tracing::warn!(error = %error, "Token cache is unavailable; logging in without it");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{OnceLock, Weak};
+
     use super::*;
+    use crate::token_cache::{CacheKey, UnsupportedPlatformSnafu};
     use crate::xp_backend::TestBackend;
 
     #[test]
@@ -547,6 +597,19 @@ mod tests {
             roots.ptr_eq(driver.platform_detector.root_store_provider()),
             "platform detection uses the driver's root-store provider"
         );
+    }
+
+    #[test]
+    fn environment_variable_disables_the_rest_client_cache_only_without_an_override() {
+        let var = crate::env_vars::SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE;
+        temp_env::with_var(var, Some("true"), || {
+            assert!(http_client_cache_disabled(None));
+            assert!(!http_client_cache_disabled(Some(false)));
+        });
+        temp_env::with_var_unset(var, || {
+            assert!(!http_client_cache_disabled(None));
+            assert!(http_client_cache_disabled(Some(true)));
+        });
     }
 
     #[tokio::test]
@@ -805,23 +868,6 @@ mod tests {
     }
 
     #[test]
-    fn only_dotnet_reports_trace_separately() {
-        assert_eq!(
-            WrapperPresets::dotnet().trace_encoding,
-            TraceEncoding::Distinct
-        );
-        for presets in [
-            WrapperPresets::python(),
-            WrapperPresets::jdbc(),
-            WrapperPresets::odbc(),
-            WrapperPresets::nodejs(),
-            WrapperPresets::default(),
-        ] {
-            assert_eq!(presets.trace_encoding, TraceEncoding::FoldIntoDebug);
-        }
-    }
-
-    #[test]
     fn use_proxy_env_default_follows_wrapper() {
         assert!(WrapperPresets::python().use_proxy_env_default);
         assert!(WrapperPresets::nodejs().use_proxy_env_default);
@@ -840,9 +886,10 @@ mod tests {
     }
 
     #[test]
-    fn odbc_and_jdbc_return_empty_get_on_missing() {
+    fn odbc_jdbc_and_dotnet_return_empty_get_on_missing() {
         assert!(WrapperPresets::jdbc().legacy_empty_get_on_missing);
         assert!(WrapperPresets::odbc().legacy_empty_get_on_missing);
+        assert!(WrapperPresets::dotnet().legacy_empty_get_on_missing);
         assert!(!WrapperPresets::python().legacy_empty_get_on_missing);
         assert!(!WrapperPresets::default().legacy_empty_get_on_missing);
     }
@@ -971,5 +1018,125 @@ mod tests {
         assert!(Governor::ptr_eq(&a.governor, &governor));
         assert!(Governor::ptr_eq(&a.governor, &b.governor));
         assert_eq!(a.governor.capacity(), Some(3));
+    }
+
+    struct EmptyTokenCache;
+
+    impl TokenCache for EmptyTokenCache {
+        fn add_token(&self, _key: &CacheKey, _token_value: &str) -> Result<(), TokenCacheError> {
+            Ok(())
+        }
+
+        fn remove_token(&self, _key: &CacheKey) -> Result<(), TokenCacheError> {
+            Ok(())
+        }
+
+        fn get_token(&self, _key: &CacheKey) -> Result<Option<String>, TokenCacheError> {
+            Ok(None)
+        }
+    }
+
+    fn driver_with_default_cache(default: &Arc<dyn TokenCache>) -> DatabaseDriverV1 {
+        DatabaseDriverV1::with_providers(DriverProviders {
+            token_cache: Some(Arc::clone(default)),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn should_return_override_instead_of_default_token_cache() {
+        let default: Arc<dyn TokenCache> = Arc::new(EmptyTokenCache);
+        let custom: Arc<dyn TokenCache> = Arc::new(EmptyTokenCache);
+        let driver = driver_with_default_cache(&default);
+
+        driver.set_token_cache_override(Some(Arc::clone(&custom)));
+
+        let cache = driver.token_cache().unwrap();
+        assert!(Arc::ptr_eq(&cache, &custom));
+    }
+
+    #[test]
+    fn should_return_default_token_cache_after_override_is_cleared() {
+        let default: Arc<dyn TokenCache> = Arc::new(EmptyTokenCache);
+        let driver = driver_with_default_cache(&default);
+        driver.set_token_cache_override(Some(Arc::new(EmptyTokenCache)));
+
+        driver.set_token_cache_override(None);
+
+        let cache = driver.token_cache().unwrap();
+        assert!(Arc::ptr_eq(&cache, &default));
+    }
+
+    struct DropProbe {
+        driver: Arc<OnceLock<Weak<DatabaseDriverV1>>>,
+        lock_free_on_drop: Arc<AtomicBool>,
+    }
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            let free = self
+                .driver
+                .get()
+                .and_then(Weak::upgrade)
+                .is_some_and(|driver| driver.token_cache_override.try_write().is_ok());
+            self.lock_free_on_drop.store(free, Ordering::Relaxed);
+        }
+    }
+
+    impl TokenCache for DropProbe {
+        fn add_token(&self, _key: &CacheKey, _token_value: &str) -> Result<(), TokenCacheError> {
+            Ok(())
+        }
+
+        fn remove_token(&self, _key: &CacheKey) -> Result<(), TokenCacheError> {
+            Ok(())
+        }
+
+        fn get_token(&self, _key: &CacheKey) -> Result<Option<String>, TokenCacheError> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn should_drop_replaced_override_after_releasing_the_lock() {
+        let slot = Arc::new(OnceLock::new());
+        let freed = Arc::new(AtomicBool::new(false));
+        let driver = Arc::new(DatabaseDriverV1::new());
+        assert!(slot.set(Arc::downgrade(&driver)).is_ok());
+        driver.set_token_cache_override(Some(Arc::new(DropProbe {
+            driver: Arc::clone(&slot),
+            lock_free_on_drop: Arc::clone(&freed),
+        })));
+
+        driver.set_token_cache_override(None);
+
+        assert!(freed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn should_fail_login_when_default_token_cache_is_unavailable() {
+        let result = login_token_cache(UnsupportedPlatformSnafu.fail(), false);
+
+        assert!(matches!(
+            result,
+            Err(TokenCacheError::UnsupportedPlatform { .. })
+        ));
+    }
+
+    #[test]
+    fn should_log_in_without_token_cache_when_preset_allows_it() {
+        let result = login_token_cache(UnsupportedPlatformSnafu.fail(), true);
+
+        assert!(matches!(result, Ok(None)));
+    }
+
+    #[test]
+    fn should_log_in_without_unavailable_token_cache_only_for_nodejs() {
+        assert!(WrapperPresets::nodejs().log_in_without_unavailable_token_cache);
+        assert!(!WrapperPresets::python().log_in_without_unavailable_token_cache);
+        assert!(!WrapperPresets::default().log_in_without_unavailable_token_cache);
+        assert!(!WrapperPresets::odbc().log_in_without_unavailable_token_cache);
+        assert!(!WrapperPresets::jdbc().log_in_without_unavailable_token_cache);
+        assert!(!WrapperPresets::dotnet().log_in_without_unavailable_token_cache);
     }
 }

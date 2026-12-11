@@ -1,0 +1,17 @@
+name: "OAuth flows do not require a scope or a role"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  `oauth_authorization_code` and `oauth_client_credentials` require `oauthscope` or `role`.
+  Without either, Open() fails before any network call with SnowflakeDbException 270006
+  "Required property OAUTHSCOPE or ROLE is not provided."
+new_driver_behavior: |
+  Without `oauth_scope` and `role`, the new driver sends the token request with no `scope`
+  parameter and lets the identity provider apply its default scope. With a role and no
+  scope, it sends `session:role:<role>`, as the old driver does.
+rationale: |
+  sf_core treats the scope as optional for every wrapper, because external identity
+  providers define their own default scopes.

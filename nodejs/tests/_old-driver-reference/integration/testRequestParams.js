@@ -24,6 +24,7 @@ describe('SF service tests', function () {
     });
   });
 
+  // since-snapshot: changed in 54db92d2
   it('GUID called for all', async function () {
     let guidAddedWhenExpected = true;
     let totalCallsWithGUIDCount = 0;
@@ -32,6 +33,7 @@ describe('SF service tests', function () {
       'session?delete=true&requestId',
       'queries/v1/query-request',
       'session/v1/login-request',
+      'telemetry/send',
     ];
 
     function countCallsWithGuid(requestOptions) {

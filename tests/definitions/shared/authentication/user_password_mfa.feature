@@ -1,4 +1,4 @@
-@core @python @odbc @jdbc @nodejs
+@core @python @odbc @jdbc @nodejs @dotnet
 Feature: Username Password MFA Authentication
 
   @core_e2e @python_e2e @jdbc_e2e @nodejs_e2e
@@ -7,13 +7,13 @@ Feature: Username Password MFA Authentication
     When Trying to Connect
     Then Login is successful and simple query can be executed
 
-  @core_e2e @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e
+  @core_e2e @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e
   Scenario: should authenticate using username password and TOTP passcode
     Given Authentication is set to username_password_mfa and user, password and passcode are provided
     When Trying to Connect
     Then Login is successful and simple query can be executed
 
-  @core_e2e @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e
+  @core_e2e @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e
   Scenario: should authenticate using username password with appended TOTP passcode
     Given Authentication is set to username_password_mfa and user, password with appended passcode are provided and passcodeInPassword is set
     When Trying to Connect
@@ -25,7 +25,7 @@ Feature: Username Password MFA Authentication
     When Trying to Connect
     Then There is error returned
 
-  @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e
+  @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e
   Scenario: should reuse cached MFA token without passcode
     Given Authentication is set to username_password_mfa and MFA token has been cached from a previous connection
     When Trying to Connect without passcode

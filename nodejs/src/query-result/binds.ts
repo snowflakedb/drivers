@@ -60,15 +60,10 @@ export function buildBindsMap(binds: Binds): Record<string, ServerBind> {
   return bindMap;
 }
 
-export function countBoundValues(binds?: Binds): number {
-  if (!Array.isArray(binds)) return 0;
-  let total = 0;
-  // Scalar (single-row) binds contribute 0, which keeps them off the stage path;
-  // only bulk array binds can exceed the threshold.
-  for (const row of binds) {
-    if (Array.isArray(row)) total += row.length;
-  }
-  return total;
+// A bound value is one value that fills one `?` placeholder in one row. The stage threshold
+// counts these values across all rows, not the rows themselves.
+function countBoundValues(binds: InsertBinds): number {
+  return binds.reduce((total, row) => total + row.length, 0);
 }
 
 const CSV_CHARS_REQUIRING_QUOTES = /["\\,\n\t]/;
@@ -88,12 +83,28 @@ export function buildBindsCsv(binds: InsertBinds): string {
   return lines.join('\n') + '\n';
 }
 
-export function selectBindPayload(
-  binds: Binds | undefined,
-  threshold: number,
-): CoreQueryBindings | null {
-  if (!binds || binds.length === 0) return null;
-  return countBoundValues(binds) > threshold
-    ? { format: CoreQueryBindingFormat.Csv, data: buildBindsCsv(binds as InsertBinds) }
-    : { format: CoreQueryBindingFormat.Json, data: JSON.stringify(buildBindsMap(binds)) };
+interface PreparedBindings {
+  bindings?: CoreQueryBindings;
+  buildFallbackInlineBindings?: () => string;
+}
+
+// Binds are serialized here in JS, not in the bridge. This needs two workarounds:
+// - `getThreshold` is a function, because reading the threshold blocks the JS thread
+//   (`block_on` in the bridge), and only multi-row binds need it.
+// - The retry with inline binds after a failed stage upload runs in the bridge, so the bridge
+//   calls `buildFallbackInlineBindings` for the JSON payload.
+// In the future we might pass the raw binds to `#core.execute` and let the bridge or sf_core
+// build the CSV or JSON payload, so both workarounds go away.
+export function prepareBindings(getThreshold: () => number, binds?: Binds): PreparedBindings {
+  if (!binds?.length) return {};
+
+  if (isMultiRowBinding(binds) && countBoundValues(binds) > getThreshold()) {
+    return {
+      bindings: { format: CoreQueryBindingFormat.Csv, data: buildBindsCsv(binds) },
+      buildFallbackInlineBindings: () => JSON.stringify(buildBindsMap(binds)),
+    };
+  }
+  return {
+    bindings: { format: CoreQueryBindingFormat.Json, data: JSON.stringify(buildBindsMap(binds)) },
+  };
 }

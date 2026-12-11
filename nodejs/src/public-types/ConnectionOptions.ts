@@ -197,35 +197,46 @@ export type ConnectionOptions = {
    * Default shape of the rows returned by statements on this connection:
    * * `object` - each row is an object keyed by column name
    * * `array` - each row is an array of values in column order
-   * * `object_with_renamed_duplicated_columns` - like `object`, but a repeated column name gets
-   *   a `_2`, `_3`, ... suffix so no value is overwritten
+   * * `object_with_renamed_duplicated_columns` - like `object`, but a repeated
+   *   column name gets a `_2`, `_3`, ... suffix so no value is overwritten
    *
-   * A statement can override it with {@link StatementOption.rowMode}.
+   * Applies to `execute()`, `fetchResult()` and `getResultsFromQueryId()`, which
+   * also take their own `rowMode`.
    *
    * @default "object"
    */
   rowMode?: RowMode;
 
   /**
-   * Data types returned as strings instead of their native JavaScript type for every statement
-   * on this connection.
+   * Data types returned as strings instead of their native JavaScript type, for
+   * every statement on this connection. Each value covers these Snowflake types:
+   * * `Number` - `NUMBER`, `FLOAT` and `VECTOR`
+   * * `Boolean` - `BOOLEAN`
+   * * `Date` - `DATE` and the `TIMESTAMP_*` types
+   * * `Buffer` - `BINARY`, as a hex string
+   * * `JSON` - `VARIANT`, `OBJECT`, `ARRAY` and `MAP`, which are otherwise parsed
+   *   into JavaScript objects and arrays. The JSON text from Snowflake is returned.
+   * * `String` - `TEXT`, `TIME`, `DECFLOAT` and `INTERVAL`. These are already
+   *   strings, so only NULL changes (see `representNullAsStringNull`).
    *
-   * A statement can override it with {@link StatementOption.fetchAsString}.
+   * Applies to `execute()`, `fetchResult()` and `getResultsFromQueryId()`, which
+   * also take their own `fetchAsString`.
    *
-   * @see https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-consume
    * @default []
+   * @see https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-consume
    */
   fetchAsString?: DataType[];
 
   /**
-   * When `true`, the `complete` callback of every statement on this connection gets no rows.
-   * Read the rows with `statement.streamRows()` instead. This keeps a large result out of memory.
+   * When `true`, the `complete` callback of every statement on this connection gets
+   * no rows. Read the rows with `statement.streamRows()` instead. This keeps a large
+   * result out of memory.
    *
-   * Applies to `execute()`, `fetchResult()` and `getResultsFromQueryId()`. A call can override it
-   * with its own `streamResult`.
+   * Applies to `execute()`, `fetchResult()` and `getResultsFromQueryId()`, which
+   * also take their own `streamResult`.
    *
-   * @see https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-consume
    * @default false
+   * @see https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-consume
    */
   streamResult?: boolean;
 
@@ -236,21 +247,20 @@ export type ConnectionOptions = {
    * When set, the connection starts with this value as its `JS_TREAT_INTEGER_AS_BIGINT` session
    * parameter.
    *
+   * @deprecated Use {@link ConnectionOptions.sessionParameters} with
+   * `JS_TREAT_INTEGER_AS_BIGINT` instead. When both are set, the value in
+   * `sessionParameters` is used.
    * @default User's JS_TREAT_INTEGER_AS_BIGINT value
    */
   jsTreatIntegerAsBigInt?: boolean;
 
   /**
-   * Controls how a SQL NULL is rendered for columns that {@link fetchAsString}
+   * Controls how a SQL NULL is rendered for columns that {@link ConnectionOptions.fetchAsString}
    * returns as strings. A column returned as its native JavaScript type is
    * unaffected — its NULL is always `null`.
    *
    * When `true`, a NULL in a string-rendered column comes back as the string
    * `'NULL'`; when `false`, it stays `null`.
-   *
-   * TODO(BD#18): some data types do not route their NULL through this option yet
-   * (see `nodejs/BehaviorDifferences.yaml`). Document the per-type behavior here
-   * once every data type is implemented.
    *
    * @default true
    */
@@ -268,8 +278,8 @@ export type ConnectionOptions = {
   rowStreamHighWaterMark?: number;
 
   /**
-   * Decides when large bulk {@link StatementOption.binds} are uploaded to a temporary stage instead
-   * of being sent with the request.
+   * Decides when large bulk `StatementOption.binds` are uploaded to a temporary
+   * stage instead of being sent with the request.
    *
    * The driver counts the total number of bound values (rows * columns). If the count is greater
    * than this number, the driver uploads the values to a stage as a CSV file, and the query reads
@@ -280,6 +290,9 @@ export type ConnectionOptions = {
    * When set, the connection starts with this value as its custom
    * `CLIENT_STAGE_ARRAY_BINDING_THRESHOLD` session parameter.
    *
+   * @deprecated Use {@link ConnectionOptions.sessionParameters} with
+   * `CLIENT_STAGE_ARRAY_BINDING_THRESHOLD` instead. When both are set, the value in
+   * `sessionParameters` is used.
    * @default User's CLIENT_STAGE_ARRAY_BINDING_THRESHOLD value
    */
   arrayBindingThreshold?: number;
@@ -296,10 +309,34 @@ export type ConnectionOptions = {
    * parameter. A later `ALTER SESSION SET CLIENT_PREFETCH_THREADS` replaces it for the queries
    * that follow.
    *
+   * @deprecated Use {@link ConnectionOptions.sessionParameters} with
+   * `CLIENT_PREFETCH_THREADS` instead. When both are set, the value in
+   * `sessionParameters` is used.
    * @see https://docs.snowflake.com/en/sql-reference/parameters#client-prefetch-threads
    * @default User's CLIENT_PREFETCH_THREADS value
    */
   resultPrefetch?: number;
+
+  /**
+   * Session parameters that the connection starts with. Keys are Snowflake session
+   * parameter names, in any letter case, for example `TIMEZONE` or `QUERY_TAG`. A
+   * value can be a string, a number or a boolean.
+   *
+   * A value set here replaces the value that another connection option sets for the
+   * same parameter, for example `queryTag` for `QUERY_TAG`, or
+   * `jsTreatIntegerAsBigInt` for `JS_TREAT_INTEGER_AS_BIGINT`.
+   *
+   * To set a parameter for one statement only, use the `parameters` option of
+   * `connection.execute()`.
+   *
+   * @example
+   * sessionParameters: {
+   *   TIMEZONE: 'UTC',
+   *   JS_TREAT_INTEGER_AS_BIGINT: true,
+   * }
+   * @see https://docs.snowflake.com/en/sql-reference/parameters#label-session-parameters
+   */
+  sessionParameters?: Record<string, unknown>;
 
   /**
    * Name of the connection profile to use from `connections.toml` or `config.toml`.
@@ -428,7 +465,12 @@ export type ConnectionOptions = {
    * chunk downloads, in milliseconds. The value is rounded down to whole seconds; a positive
    * value under 1000 becomes 1 second. 0 and negative values disable the timeout.
    *
-   * @default 300000 for HTTP requests; 30000 (inactivity) for result chunk downloads
+   * Query submission and polling also retry after 60 seconds without response
+   * headers or body data. A positive timeout adds a wall-clock limit to each
+   * query attempt.
+   *
+   * @default 300000 for login and other HTTP requests, and 30000 for result chunk
+   * inactivity.
    */
   timeout?: number;
 

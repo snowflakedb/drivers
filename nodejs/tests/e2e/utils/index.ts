@@ -39,6 +39,12 @@ export function isRunningNewDriverWithBD(bdRef: `BD#${number}`): boolean {
   return !IS_RUNNING_FOR_OLD_DRIVER;
 }
 
+// For a login that cannot reach Snowflake. Otherwise the old driver retries it 7 times
+// with backoff, and the new driver retries it until retryTimeout (120 s by default).
+export const FAIL_FAST_LOGIN_OPTIONS = isRunningNewDriverWithBD('BD#90')
+  ? { retryTimeout: 1 }
+  : { sfRetryMaxLoginRetries: 0 };
+
 export const snowflake = IS_RUNNING_FOR_OLD_DRIVER ? oldSnowflakeSDK : newSnowflakeSDK;
 
 export const baseConnectionOptions = {

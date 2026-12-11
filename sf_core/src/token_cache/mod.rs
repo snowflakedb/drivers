@@ -26,6 +26,7 @@
 //! to disable token caching entirely.
 //!
 //! See also: `docs/design/token-cache-platform-security.md`.
+mod backend;
 pub(crate) mod file_cache;
 mod keyring_cache;
 
@@ -33,7 +34,8 @@ use aws_lc_rs::digest;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub use keyring_cache::KeyringTokenCache;
+pub use backend::{BackendCallError, BackendTokenCache, TokenCacheBackend};
+pub use keyring_cache::{KEYRING_SERVICE_NAME, KeyringTokenCache};
 use snafu::{Location, Snafu};
 
 const KEY_VERSION: u32 = 2;

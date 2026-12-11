@@ -218,7 +218,7 @@ fn unsupported_aws_external_id(settings: &ParamStore, key: &str) -> bool {
 /// plus `.`, `-`, and `_` (underscores are normalized to hyphens in the derived
 /// host). Used by `validate_settings` to reject account values carrying
 /// URL-significant characters before any host is derived (SNOW-3663586).
-fn is_allowed_account_char(c: char) -> bool {
+pub(crate) fn is_allowed_account_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
 }
 
@@ -416,6 +416,7 @@ fn build_auth_config(settings: &ParamStore) -> Result<AuthConfig, ConfigError> {
                 okta_url,
                 disable_saml_url_check: settings.get_bool(DISABLE_SAML_URL_CHECK).unwrap_or(false),
                 authentication_timeout_secs: parse_authentication_timeout(settings),
+                saml_max_attempts: NativeOktaConfig::saml_max_attempts_from_settings(settings),
             }))
         }
         "EXTERNALBROWSER" => Ok(AuthConfig::ExternalBrowser {
@@ -570,6 +571,7 @@ fn login_method_from_auth_config(auth: &AuthConfig) -> LoginMethod {
             okta_url: okta.okta_url.clone(),
             disable_saml_url_check: okta.disable_saml_url_check,
             authentication_timeout_secs: okta.authentication_timeout_secs,
+            saml_max_attempts: okta.saml_max_attempts,
         }),
         AuthConfig::ExternalBrowser {
             user,
@@ -2668,7 +2670,17 @@ mod tests {
     #[test]
     fn validate_account_with_url_metacharacters_reports_issue() {
         let invalid_account_names = [
-            "acct/x", "acct?x", "acct#x", r"acct\x", "acct@x", "acct:x", "acct x", "acct%x",
+            "acct/x",
+            "acct?x",
+            "acct#x",
+            r"acct\x",
+            "acct@x",
+            "acct:x",
+            "acct x",
+            "acct%x",
+            "acct.attacker.com/x",
+            "acct.attacker.com?x",
+            "acct.attacker.com#x",
         ];
         for account in invalid_account_names {
             let settings = settings_from(&[

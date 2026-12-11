@@ -1,0 +1,22 @@
+name: "GetChar, GetBytes, GetChars, and GetStream on NULL throw error code 270003"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  On a NULL value of a column that is not BINARY, the result format decides.
+  For a JSON result, `GetBytes`, `GetChars`, and `GetStream` throw `InvalidCastException`,
+  and `GetChar` throws `NullReferenceException`.
+  For an Arrow result, `GetBytes` and `GetChars` return 0, an offset past 0 throws
+  `ArgumentException`, `GetStream` returns an empty stream, and `GetChar` throws
+  `InvalidCastException`.
+new_driver_behavior: |
+  On a NULL value of a column that is not BINARY, `GetChar`, `GetBytes`, `GetChars`,
+  and `GetStream` throw `SnowflakeDbException` with error code 270003, for both result
+  shapes. With `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1`, `GetBytes` and `GetChars` on an
+  Arrow result return 0 for NULL, as the old driver does; `GetChar` and every JSON result
+  still throw error code 270003.
+rationale: |
+  NULL is not an empty value. Returning 0 hides the NULL, and the same getter fails
+  the same way for a JSON result and an Arrow result.

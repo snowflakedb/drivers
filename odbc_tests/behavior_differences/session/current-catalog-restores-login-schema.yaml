@@ -1,0 +1,10 @@
+name: "SQL_ATTR_CURRENT_CATALOG restores the schema selected at login"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  Setting SQL_ATTR_CURRENT_CATALOG to the database named in the DSN or connection string re-applies the schema named there. The user DEFAULT_NAMESPACE is not consulted: when the DSN names no database or no schema, no schema is re-applied and the session lands in the default schema of the database.
+new_driver_behavior: |
+  Setting SQL_ATTR_CURRENT_CATALOG to the database the connection logged in to re-applies the schema the server reported for the session at login. This includes a schema that comes from the user DEFAULT_NAMESPACE when the DSN has no schema or no database.

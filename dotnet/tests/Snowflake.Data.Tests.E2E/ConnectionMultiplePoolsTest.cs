@@ -312,12 +312,12 @@ public sealed class ConnectionMultiplePoolsTest : LiveE2ETestBase
     private static int SnowflakeDbErrorCode(Exception? exception) =>
         TestDriver.Current == TestDriver.Kind.Old
             ? Assert.IsType<OldSnowflakeDbException>(exception).ErrorCode
-            : Assert.IsType<NewSnowflakeDbException>(exception).ErrorCode;
+            : Assert.IsAssignableFrom<NewSnowflakeDbException>(exception).ErrorCode;
 
-    private static string SnowflakeDbSqlState(Exception exception) =>
+    private static string? SnowflakeDbSqlState(Exception exception) =>
         TestDriver.Current == TestDriver.Kind.Old
             ? Assert.IsType<OldSnowflakeDbException>(exception).SqlState
-            : Assert.IsType<NewSnowflakeDbException>(exception).SqlState;
+            : Assert.IsAssignableFrom<NewSnowflakeDbException>(exception).SqlState;
 
     private static void SetPoolingDisabled()
     {

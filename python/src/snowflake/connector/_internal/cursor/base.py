@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import abc
 import ctypes
+import math
+import os
 import re
+import sys
 import uuid
 import warnings
 
 from collections.abc import Sequence
+from types import FrameType
 from typing import TYPE_CHECKING, Any, cast
 
 from ..._common.extras import check_dependency, pandas, pyarrow
@@ -23,6 +27,7 @@ from ...errors import (
     StructuredErrorHandler,
 )
 from ..api_client.client_api import core_driver
+from ..arrow_context import serialize_parameters
 from ..binding_converters import (
     BindingConverterBase,
     ClientSideBindingConverter,
@@ -49,6 +54,27 @@ if TYPE_CHECKING:
     from .result_metadata import ResultMetadataV2
 
 
+_UINT32_MAX = 2**32 - 1
+_CONNECTOR_PACKAGE = "snowflake.connector"
+
+
+def _external_caller_stacklevel() -> int:
+    """``warnings.warn`` stacklevel of the first frame outside ``snowflake.connector``.
+
+    The number of driver frames between a public method and the user's call varies
+    with the decorators wrapped around it, so the level is found by walking the stack.
+    """
+    level = 1
+    frame: FrameType | None = sys._getframe(1)
+    while frame is not None:
+        module = frame.f_globals.get("__name__") or ""
+        if module != _CONNECTOR_PACKAGE and not module.startswith(_CONNECTOR_PACKAGE + "."):
+            break
+        frame = frame.f_back
+        level += 1
+    return level
+
+
 class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
     """Zero-I/O cursor members shared by sync and async base cursor classes."""
 
@@ -59,6 +85,7 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
     # Set by subclass ``__init__`` before ``super().__init__()``.
     _connection: Connection | AsyncConnection
     _closed: bool
+    _owner_pid: int
     _messages: list[tuple[type[Error], ErrorDetails]]
     _errorhandler: StructuredErrorHandler
     _arraysize: int
@@ -70,6 +97,7 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
 
     def __init__(self) -> None:
         self._closed = False
+        self._owner_pid = os.getpid()
         self._messages = []
         self._errorhandler = Error.default_errorhandler
 
@@ -380,6 +408,7 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
         if parameters is None:
             return operation, None
 
+        parameters = serialize_parameters(self._connection, parameters)
         paramstyle = ParamStyle.QMARK if _force_qmark_paramstyle else self._connection.paramstyle
 
         if paramstyle.is_client_side():
@@ -504,7 +533,10 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
                 errno=ER_FAILED_TO_REWRITE_MULTI_ROW_INSERT,
             )
 
-        values = [ClientSideBindingConverter.interpolate_query(fmt, params) for params in seq_of_parameters]
+        values = [
+            ClientSideBindingConverter.interpolate_query(fmt, serialize_parameters(self._connection, params))
+            for params in seq_of_parameters
+        ]
         return stripped.replace(fmt, ",".join(values), 1)
 
     def _collect_statement_params(
@@ -531,6 +563,32 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
         if num_statements is not None:
             params[StatementParameterName.MULTI_STATEMENT_COUNT] = num_statements
         return params
+
+    @staticmethod
+    def _query_timeout_seconds(timeout: float | None) -> int | None:
+        """Map execute(timeout=...) to the core's per-query timeout.
+
+        ``None``, NaN and values <= 0 send no override. Values at or above the
+        protocol maximum, including ``inf``, are clamped to it.
+        """
+        if timeout is None or not timeout > 0:
+            return None
+        if timeout >= _UINT32_MAX:
+            return _UINT32_MAX
+        return math.ceil(timeout)
+
+    @staticmethod
+    def _warn_ignored_execute_kwargs(kwargs: dict[str, Any]) -> None:
+        # Underscore-prefixed legacy kwargs (e.g. Snowpark's `_dataframe_ast`) arrive on
+        # every call from integrations, so only public names warn.
+        ignored = sorted(name for name in kwargs if not name.startswith("_"))
+        if ignored:
+            warnings.warn(
+                f"execute() ignored unsupported keyword arguments {ignored}; they have no effect. "
+                "Remove them from the call.",
+                UserWarning,
+                stacklevel=_external_caller_stacklevel(),
+            )
 
     def _build_statement_parameters_options(
         self, statement_parameters: dict[str, Any] | None = None

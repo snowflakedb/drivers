@@ -11,7 +11,7 @@ namespace Snowflake.Data.Tests.Core.Conversion;
 [Trait("Category", "Unit")]
 public sealed class FixedColumnConverterTest
 {
-    private readonly FixedColumnConverter _converter = new();
+    private readonly FixedColumnConverter _converter = new(ConversionOptions.Default);
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("Int8")]

@@ -979,6 +979,52 @@ describe('ConnectionConfig: basic', function () {
         account: 'account',
       },
     },
+    // since-snapshot: added in 954ee70c
+    {
+      name: 'global url with cn TLD strips org prefix',
+      input: {
+        username: 'username',
+        password: 'password',
+        account: 'myorg-myaccount.cn-northwest-1.global',
+      },
+      options: {
+        accessUrl: 'https://myorg-myaccount.cn-northwest-1.global.snowflakecomputing.cn',
+        username: 'username',
+        password: 'password',
+        account: 'myorg',
+      },
+    },
+    // since-snapshot: added in 954ee70c
+    {
+      name: 'account name ending with global does not trigger global URL stripping',
+      input: {
+        username: 'username',
+        password: 'password',
+        account: 'myorg-global',
+      },
+      options: {
+        accessUrl: 'https://myorg-global.snowflakecomputing.com',
+        username: 'username',
+        password: 'password',
+        account: 'myorg-global',
+      },
+    },
+    // since-snapshot: added in 954ee70c
+    {
+      name: 'account name ending with global and explicit accessUrl does not trigger global URL stripping',
+      input: {
+        username: 'username',
+        password: 'password',
+        account: 'myorg-global',
+        accessUrl: 'https://myorg-global.snowflakecomputing.com',
+      },
+      options: {
+        accessUrl: 'https://myorg-global.snowflakecomputing.com',
+        username: 'username',
+        password: 'password',
+        account: 'myorg-global',
+      },
+    },
     {
       name: 'china url with account and cn region',
       input: {
@@ -1578,7 +1624,78 @@ describe('ConnectionConfig: basic', function () {
         account: 'myorg-myaccount',
       },
     },
+    // since-snapshot: added in dcf1de58
+    {
+      name: 'serverSessionKeepAlive true',
+      input: {
+        account: 'account',
+        username: 'username',
+        password: 'password',
+        serverSessionKeepAlive: true,
+      },
+      options: {
+        accessUrl: 'https://account.snowflakecomputing.com',
+        username: 'username',
+        password: 'password',
+        account: 'account',
+        serverSessionKeepAlive: true,
+      },
+    },
+    // since-snapshot: added in dcf1de58
+    {
+      name: 'serverSessionKeepAlive false',
+      input: {
+        account: 'account',
+        username: 'username',
+        password: 'password',
+        serverSessionKeepAlive: false,
+      },
+      options: {
+        accessUrl: 'https://account.snowflakecomputing.com',
+        username: 'username',
+        password: 'password',
+        account: 'account',
+        serverSessionKeepAlive: false,
+      },
+    },
+    // since-snapshot: added in dcf1de58
+    {
+      name: 'serverSessionKeepAlive defaults to false',
+      input: {
+        account: 'account',
+        username: 'username',
+        password: 'password',
+      },
+      options: {
+        accessUrl: 'https://account.snowflakecomputing.com',
+        username: 'username',
+        password: 'password',
+        account: 'account',
+        serverSessionKeepAlive: false,
+      },
+    },
   ];
+
+  // since-snapshot: added in d603662c
+  // pragma: allowlist nextline secret
+  const encryptedInlinePrivateKey =
+    '-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIF...\n-----END ENCRYPTED PRIVATE KEY-----';
+
+  // since-snapshot: added in d603662c
+  testCases.push({
+    name: 'inline encrypted private key with passphrase',
+    input: {
+      username: 'username',
+      account: 'account',
+      authenticator: 'SNOWFLAKE_JWT',
+      privateKey: encryptedInlinePrivateKey,
+      privateKeyPass: 'passphrase',
+    },
+    options: {
+      privateKey: (options) => options.getPrivateKey() === encryptedInlinePrivateKey,
+      privateKeyPass: (options) => options.getPrivateKeyPass() === 'passphrase',
+    },
+  });
 
   const createItCallback = function (testCase) {
     return function () {

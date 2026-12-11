@@ -1,0 +1,19 @@
+name: "DISABLE_CONSOLE_LOGIN=false does not select the console login flow"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  The shared core implements only the flow in which external browser
+  authentication asks Snowflake for the identity provider's login URL. The .NET
+  wrapper does not send DISABLE_CONSOLE_LOGIN and logs a warning when it is false.
+old_driver_behavior: |
+  With AUTHENTICATOR=externalbrowser, DISABLE_CONSOLE_LOGIN=true (the default)
+  asks Snowflake for the identity provider's login URL and opens it.
+  DISABLE_CONSOLE_LOGIN=false generates the proof key locally and opens the
+  Snowflake console login URL instead.
+new_driver_behavior: |
+  DISABLE_CONSOLE_LOGIN is ignored. External browser authentication always asks
+  Snowflake for the identity provider's login URL, and DISABLE_CONSOLE_LOGIN=false
+  logs a warning.

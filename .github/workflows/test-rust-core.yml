@@ -10,6 +10,16 @@ on:
         type: boolean
         required: false
         default: false
+      ci_event:
+        description: "Event the matrix and event gates resolve for. Driver CI sets pull_request for a Buildkite PR dispatch; empty means this run's own event."
+        type: string
+        required: false
+        default: ''
+      ci_labels:
+        description: "Comma-separated PR labels for a Buildkite PR dispatch; empty means the pull_request payload's labels."
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   # Group by PR number for PRs; fall back to run ID for push-to-main and
@@ -19,10 +29,16 @@ concurrency:
   # the github context belongs to the caller, so github.workflow would resolve
   # to "Driver CI" and put this run in the orchestrator's own group. GitHub
   # reads that as a deadlock and fails the call before any job starts.
-  group: rust-core-ci-${{ github.event.pull_request.number || github.run_id }}
+  # A label event this workflow does not act on gets its own group: a newly
+  # queued run replaces the group's pending run even without
+  # cancel-in-progress (C3a).
+  group: rust-core-ci-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && !contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly"]'), github.event.label.name) && !(github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) && format('-noop-{0}', github.run_id) || '' }}
   # Cancel only in-flight PR runs. Unrelated labels must not replace the
-  # matrix; push-to-main must never cancel a sibling run.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly"]'), github.event.label.name)) }}
+  # matrix; push-to-main and dispatch must never cancel a sibling run.
+  # ci:buildkite (added or removed) is relevant only on a same-repo PR on
+  # the private repo: fork and mirror PRs never route to Buildkite, so there
+  # it is an irrelevant label event (unique group, no cancel; R12, C3a).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || contains(fromJSON('["ci:scope-merge-queue","ci:scope-merge","ci:scope-nightly"]'), github.event.label.name) || (github.event.label.name == 'ci:buildkite' && github.event.pull_request.head.repo.full_name == github.repository && github.repository_owner != 'snowflakedb')) }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -59,10 +75,11 @@ jobs:
       - uses: actions/checkout@v7
       - id: read
         env:
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          CI_EVENT: ${{ inputs.ci_event || github.event_name }}
+          LABELS: ${{ inputs.ci_labels || join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           python ci/test_matrix/generate_matrix.py \
-            --driver core --event "$GITHUB_EVENT_NAME" --labels "$LABELS" --emit-active \
+            --driver core --event "$CI_EVENT" --labels "$LABELS" --emit-active \
             >> "$GITHUB_OUTPUT"
       - id: split
         env:
@@ -114,10 +131,11 @@ jobs:
       - uses: actions/checkout@v7
       - id: read
         env:
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          CI_EVENT: ${{ inputs.ci_event || github.event_name }}
+          LABELS: ${{ inputs.ci_labels || join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           python ci/test_matrix/generate_matrix.py \
-            --driver core_fips --event "$GITHUB_EVENT_NAME" --labels "$LABELS" --emit-active \
+            --driver core_fips --event "$CI_EVENT" --labels "$LABELS" --emit-active \
             >> "$GITHUB_OUTPUT"
 
   # Format job intentionally has no Rust target cache: `cargo fmt --check` does not
@@ -544,28 +562,29 @@ jobs:
       # workflow runs this job:
       # https://github.com/snowflakedb/self-serve-snowflakedb/blob/26ecbd5af4827db3e40fe9cdbad9777d7abd3e35/configs/snowflakedb/default/default_actions.yml
       # These statements bind the unstripped CI library. RelEng signing changes
-      # ODBC installer bytes after this job.
+      # ODBC installer bytes after this job. A Buildkite PR dispatch counts as
+      # pull_request (ci_event): it must not mint release attestations.
       - name: Attest ODBC candidate provenance
-        if: github.event_name != 'pull_request'
+        if: (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.ODBC_ARTIFACT }}
 
       - name: Attest ODBC candidate SBOM
-        if: github.event_name != 'pull_request'
+        if: (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.ODBC_ARTIFACT }}
           sbom-path: fips-evidence/odbc/sbom.cdx.json
 
       - name: Attest Node.js candidate provenance
-        if: github.event_name != 'pull_request'
+        if: (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.NODE_ARTIFACT }}
 
       - name: Attest Node.js candidate SBOM
-        if: github.event_name != 'pull_request'
+        if: (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.NODE_ARTIFACT }}
@@ -606,7 +625,7 @@ jobs:
   # sf_output_format e2e parity (real cloud session formats). Not part of the
   # sf_core llvm-cov matrix; `--features e2e` is the only path that pulls sf_core in.
   date_output_format_parity:
-    if: inputs.run_rust_core && github.event_name == 'schedule'
+    if: inputs.run_rust_core && (inputs.ci_event || github.event_name) == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -793,6 +812,7 @@ jobs:
           retention-days: 14
 
       - name: Run flaky tests (non-blocking)
+        if: (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         run: |
           export PARAMETER_PATH=$(pwd)/parameters.json
@@ -846,7 +866,7 @@ jobs:
       # No per-cloud test code either way.
       # Step-level timeout caps blast radius against the job's 45-min budget.
       - name: Run long-running tests (nightly, aws + azure + gcp)
-        if: github.event_name == 'schedule' && (matrix.cloud_provider == 'aws' || matrix.cloud_provider == 'azure' || matrix.cloud_provider == 'gcp')
+        if: (inputs.ci_event || github.event_name) == 'schedule' && (matrix.cloud_provider == 'aws' || matrix.cloud_provider == 'azure' || matrix.cloud_provider == 'gcp')
         timeout-minutes: 25
         env:
           TEST_CLOUD_PROVIDER: ${{ matrix.cloud_provider }}
@@ -1053,6 +1073,7 @@ jobs:
           cargo nextest run --locked --profile ci --package sf_core --target aarch64-pc-windows-msvc --no-fail-fast
 
       - name: Run flaky tests (non-blocking)
+        if: (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         shell: cmd
         env:
@@ -1070,7 +1091,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload flaky test results
-        if: always()
+        if: always() && (inputs.ci_event || github.event_name) != 'schedule'
         uses: actions/upload-artifact@v7
         with:
           name: rust-core-flaky-tests-windows-arm64
@@ -1121,14 +1142,22 @@ jobs:
           path: C:\vcpkg\installed\arm64-windows-static-md
           key: windows-11-arm-vcpkg-openssl-static-md-${{ env.VCPKG_VER }}
 
+      - name: Relocate a restored static OpenSSL to C:\vcpkg
+        id: vcpkg-static-relocate
+        if: always() && steps.vcpkg-static-cache.outputs.cache-hit == 'true'
+        uses: ./.github/actions/vcpkg-cache-relocate
+        with:
+          triplet: arm64-windows-static-md
+          cache-key: windows-11-arm-vcpkg-openssl-static-md-${{ env.VCPKG_VER }}
+
       - name: Setup MSVC environment (ARM64, for vcpkg static OpenSSL build)
-        if: always() && steps.vcpkg-static-cache.outputs.cache-hit != 'true'
+        if: always() && (steps.vcpkg-static-cache.outputs.cache-hit != 'true' || steps.vcpkg-static-relocate.outputs.ok != 'true')
         uses: ./.github/actions/setup-msvc
         with:
           arch: arm64
 
       - name: Install ARM64 static OpenSSL via vcpkg (cache miss)
-        if: always() && steps.vcpkg-static-cache.outputs.cache-hit != 'true'
+        if: always() && (steps.vcpkg-static-cache.outputs.cache-hit != 'true' || steps.vcpkg-static-relocate.outputs.ok != 'true')
         shell: cmd
         run: vcpkg install openssl:arm64-windows-static-md
 
@@ -1288,6 +1317,7 @@ jobs:
           cargo nextest run --locked --profile ci --package sf_core --no-default-features --features protobuf --target i686-pc-windows-msvc --no-fail-fast
 
       - name: Run flaky tests (non-blocking)
+        if: (inputs.ci_event || github.event_name) != 'schedule'
         continue-on-error: true
         shell: cmd
         env:
@@ -1305,7 +1335,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload flaky test results
-        if: always()
+        if: always() && (inputs.ci_event || github.event_name) != 'schedule'
         uses: actions/upload-artifact@v7
         with:
           name: rust-core-flaky-tests-windows-x86

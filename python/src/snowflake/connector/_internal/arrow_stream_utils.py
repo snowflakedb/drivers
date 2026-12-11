@@ -7,11 +7,20 @@ from snowflake.connector._core import sf_core_python
 from snowflake.connector.errors import InternalError
 
 from .._common.extras import pyarrow
+from ..constants import (
+    DATE,
+    FIXED,
+    INTERVAL_DAY_TIME,
+    INTERVAL_YEAR_MONTH,
+    TIME,
+    TIMESTAMP_LTZ,
+    TIMESTAMP_NTZ,
+    TIMESTAMP_TZ,
+)
 from .arrow_context import ArrowConverterContext
 from .arrow_stream_iterator import ArrowStreamIterator as CythonArrowStreamIterator
 from .arrow_stream_iterator import ArrowStreamTableIterator as CythonArrowStreamTableIterator
 from .native_blocking import offload_row_iterator, offload_table_iterator, run_native_blocking
-from .type_codes import FIXED
 
 
 if TYPE_CHECKING:
@@ -20,6 +29,18 @@ if TYPE_CHECKING:
     from .arrow import ArrowRowIterator, ArrowTableIterator
     from .cursor.result_metadata import ResultMetadata
     from .protobuf_gen.database_driver_v1_pb2 import ResultSetHandle
+
+
+_EMPTY_RESULT_ARROW_TYPES = {
+    FIXED: lambda: pyarrow.int64(),
+    TIMESTAMP_LTZ: lambda: pyarrow.timestamp("ns"),
+    TIMESTAMP_TZ: lambda: pyarrow.timestamp("ns"),
+    TIMESTAMP_NTZ: lambda: pyarrow.timestamp("ns"),
+    DATE: lambda: pyarrow.date64(),
+    TIME: lambda: pyarrow.time64("ns"),
+    INTERVAL_YEAR_MONTH: lambda: pyarrow.int64(),
+    INTERVAL_DAY_TIME: lambda: pyarrow.int64(),
+}
 
 
 def _missing_native_class(name: str) -> InternalError:
@@ -185,21 +206,26 @@ def create_table_iterator(
     )
 
 
-def normalize_fixed_column_types(
+def normalize_empty_schema(
     schema: Schema,
     description: Sequence[ResultMetadata],
 ) -> Schema:
-    """Rewrite FIXED columns in an Arrow schema to int64 for backward compatibility.
+    """Rewrite an empty result's Arrow schema to the types snowflake-connector-python uses.
 
-    When the result set has zero rows, sf-core may choose a narrower integer
-    type (e.g. int8) for NUMBER columns.  The old driver always exposed int64,
-    so we normalize here to keep behavior consistent.
+    With zero rows, sf-core may choose a narrower integer type (e.g. int8) for
+    NUMBER columns, TIMESTAMP_LTZ / TIMESTAMP_TZ columns carry the session
+    time zone, and DATE / TIME use narrower types. The old driver built an empty
+    table from column metadata alone, exposing every FIXED and INTERVAL column as
+    int64, every timestamp column as a naive ``timestamp[ns]``, DATE as date64
+    and TIME as time64[ns], so ``to_pandas()`` yields ``datetime64[ns]``.
     """
     new_fields = []
     changed = False
     for field, metadata in zip(schema, description, strict=False):
-        if metadata.type_code == FIXED and field.type != pyarrow.int64():
-            new_fields.append(field.with_type(pyarrow.int64()))
+        make_legacy_type = _EMPTY_RESULT_ARROW_TYPES.get(metadata.type_code)
+        legacy_type = make_legacy_type() if make_legacy_type is not None else None
+        if legacy_type is not None and field.type != legacy_type:
+            new_fields.append(field.with_type(legacy_type))
             changed = True
         else:
             new_fields.append(field)
@@ -218,7 +244,7 @@ def collect_arrow_table(
     set returns ``None``.
 
     When *columns_metadata* is provided the empty-table schema is normalized via
-    :func:`normalize_fixed_column_types` so that FIXED columns are int64.
+    :func:`normalize_empty_schema`.
     """
     batches = list(table_iterator)
     if batches:
@@ -229,5 +255,5 @@ def collect_arrow_table(
 
     schema = table_iterator.get_converted_schema()
     if columns_metadata:
-        schema = normalize_fixed_column_types(schema, columns_metadata)
+        schema = normalize_empty_schema(schema, columns_metadata)
     return schema.empty_table()

@@ -13,7 +13,9 @@
 // SNOW-4160000: retry HYT00 on this replay's 15s login timeout (Windows CI).
 #define SQLDriverConnect sql_driver_connect_retry_hyt00
 
-TEST_CASE("Replay: excel powerquery navigator simultaneous_refresh", "[replay][excel][powerquery][navigator]") {
+// TODO(SNOW-4731925): Restore merge-gating coverage once the replay fits the CI time budget.
+TEST_CASE("Replay: excel powerquery navigator simultaneous_refresh",
+          "[replay][excel][powerquery][navigator][long_running]") {
   // clang-format off
   auto config = DataSourceConfig::Snowflake().install();
 

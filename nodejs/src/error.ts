@@ -1,10 +1,5 @@
+import type { SnowflakeError } from './public-types/index.js';
 import { logger } from './logging/index.js';
-
-export interface SnowflakeError extends Error {
-  code?: string | number;
-  sqlState?: string;
-  isFatal?: boolean;
-}
 
 interface ErrorReporter {
   sendErrorTelemetryEvent(exceptionType: string, errorSource: string): void;
@@ -30,9 +25,10 @@ export function tryWithErrorReporter<T>(
   }
 }
 
-export function invalidParameterError(message: string, code?: number): SnowflakeError {
-  return Object.assign(new Error(message), {
+export function invalidParameterError(message: string): SnowflakeError {
+  return Object.assign(new Error(message) as SnowflakeError, {
     name: 'InvalidParameterError',
-    code,
+    // Every driver error has a `code` key, even when it has no code, as in 3.x.
+    code: undefined,
   });
 }

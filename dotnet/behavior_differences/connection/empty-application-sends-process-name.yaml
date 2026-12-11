@@ -1,0 +1,15 @@
+name: "An empty APPLICATION reports the process name"
+status: unknown
+type: bug
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The .NET wrapper treats an empty value of a parameter with a default as not
+  set, so an empty APPLICATION gets the same default as an absent one.
+old_driver_behavior: |
+  APPLICATION set to an empty value sends an empty application name in the login
+  request. An absent APPLICATION sends the name of the running process.
+new_driver_behavior: |
+  APPLICATION set to an empty value sends the name of the running process, the
+  same as an absent APPLICATION.

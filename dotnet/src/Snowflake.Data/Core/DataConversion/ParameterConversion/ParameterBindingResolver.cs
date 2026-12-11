@@ -10,8 +10,11 @@ namespace Snowflake.Data.Core.DataConversion.ParameterConversion;
 /// <remarks>
 /// A <see cref="SnowflakeDbParameter.SFDataType"/> other than <see cref="SFDataType.None"/> takes precedence over
 /// <see cref="DbParameter.DbType"/>, which <see cref="SnowflakeDbParameter"/> infers with <see cref="InferDbType"/>
-/// until it is set. A value that is an array other than <c>byte[]</c> or <c>char[]</c> is an array binding with one
-/// row per element; <c>byte[]</c> is a BINARY value and <c>char[]</c> a text value.
+/// until it is set. An array whose elements are neither <see cref="byte"/> nor <see cref="char"/> is an array binding
+/// with one row per element, in the order <c>foreach</c> visits them, so a multi-dimensional array is flattened.
+/// <c>byte[]</c> is a BINARY value, <c>char[]</c> a text value, and any other array of bytes or characters a single
+/// value. An empty array binding has no type, and neither <see cref="DbParameter.DbType"/> nor
+/// <see cref="SnowflakeDbParameter.SFDataType"/> is checked for it.
 /// </remarks>
 internal static class ParameterBindingResolver
 {
@@ -48,23 +51,47 @@ internal static class ParameterBindingResolver
     /// </summary>
     internal static DbType InferDbType(object value)
     {
-        var type = IsArrayBinding(value) ? value.GetType().GetElementType()! : value.GetType();
+        var type = AsArrayBinding(value) is { } values ? values.GetType().GetElementType()! : value.GetType();
         return ClrTypeDbTypes.TryGetValue(type, out var dbType) ? dbType : DbType.Object;
     }
 
-    /// <exception cref="Errors.SnowflakeDriverException">The value of <paramref name="parameter"/> cannot be bound as its type.</exception>
-    /// <exception cref="NotImplementedException">The value of <paramref name="parameter"/> is an array binding.</exception>
-    internal static (SFDataType Type, string? Text) Resolve(DbParameter parameter)
+    /// <exception cref="Errors.SnowflakeDriverException">
+    /// The value of <paramref name="parameter"/>, or an element of it, cannot be bound as its type.
+    /// </exception>
+    internal static ParameterBinding Resolve(DbParameter parameter)
     {
-        var value = parameter.Value;
-        if (IsArrayBinding(value))
-            throw new NotImplementedException("Array binding: future milestone (SNOW-4382600), not yet implemented");
+        if (AsArrayBinding(parameter.Value) is { } values)
+            return ResolveArray(parameter, values);
 
-        if (parameter is SnowflakeDbParameter { SFDataType: not SFDataType.None } snowflakeParameter)
-            return (snowflakeParameter.SFDataType, ParameterValueConverter.ToSnowflakeText(snowflakeParameter.SFDataType, value));
-
-        return ParameterValueConverter.Convert(parameter.DbType, value);
+        var type = ResolveType(parameter);
+        return new ParameterBinding(type, ParameterValueConverter.ToSnowflakeText(type, parameter.Value), ArrayTexts: null);
     }
 
-    private static bool IsArrayBinding(object? value) => value is Array and not (byte[] or char[]);
+    private static ParameterBinding ResolveArray(DbParameter parameter, Array values)
+    {
+        if (values.Length == 0)
+            return new ParameterBinding(Type: null, Text: null, ArrayTexts: []);
+
+        var type = ResolveType(parameter);
+        var texts = new string?[values.Length];
+        var row = 0;
+        foreach (var element in values)
+            texts[row++] = ParameterValueConverter.ToSnowflakeText(type, element);
+
+        return new ParameterBinding(type, Text: null, texts);
+    }
+
+    private static SFDataType ResolveType(DbParameter parameter) =>
+        parameter is SnowflakeDbParameter { SFDataType: not SFDataType.None } snowflakeParameter
+            ? snowflakeParameter.SFDataType
+            : ParameterValueConverter.ToSnowflakeType(parameter.DbType);
+
+    private static Array? AsArrayBinding(object? value)
+    {
+        if (value is not Array values)
+            return null;
+
+        var elementType = values.GetType().GetElementType();
+        return elementType == typeof(byte) || elementType == typeof(char) ? null : values;
+    }
 }

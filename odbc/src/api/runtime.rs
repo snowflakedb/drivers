@@ -1,6 +1,7 @@
 use std::ops::Deref;
 use std::sync::{Arc, RwLock};
 
+#[cfg(target_os = "windows")]
 use parking_lot::Mutex;
 use sf_core::protobuf::apis::database_driver_v1::{
     DatabaseDriverClient, DriverProviders, WrapperPresets, database_driver_client_with,
@@ -20,8 +21,8 @@ use tracing::instrument::WithSubscriber;
 /// **Lock order:** [`env_allocated`] must take this mutex **before** any `STATE` write lock.
 /// [`env_freed`] takes `STATE` first, then this mutex only on the last-env path—so the slow path
 /// of `env_allocated` must never do `STATE` → release → `GLOBALS_TEARDOWN_LOCK`, which would
-/// invert the order relative to `env_freed` and can deadlock (seen as ODBC CI failures under
-/// parallel load, e.g. macOS matrix).
+/// invert the order relative to `env_freed` and can deadlock.
+#[cfg(target_os = "windows")]
 static GLOBALS_TEARDOWN_LOCK: Mutex<()> = Mutex::new(());
 
 /// Holds the shared tokio runtime and driver client used by all ODBC
@@ -30,11 +31,17 @@ static GLOBALS_TEARDOWN_LOCK: Mutex<()> = Mutex::new(());
 /// ODBC requires an Environment handle before any Connection or Statement can
 /// be created. An application may allocate multiple Environments (e.g. for
 /// different global settings), but they all share the same underlying driver
-/// state. We therefore keep a single `OdbcGlobals` instance behind a
-/// reference-counted latch (`env_count`): the first `SQLAllocHandle(SQL_HANDLE_ENV)`
-/// creates it, and the last `SQLFreeHandle(SQL_HANDLE_ENV)` tears it down.
+/// state.
+///
 /// On Windows the ODBC Driver Manager unloads the driver DLL after the last
-/// environment is freed, so we must shut down before that happens.
+/// environment is freed, so `OdbcGlobals` is reference-counted by `env_count`
+/// and torn down when the last `SQLFreeHandle(SQL_HANDLE_ENV)` runs.
+///
+/// On Unix, Driver Managers (unixODBC, iODBC) free the driver's `SQLHENV` as
+/// soon as the last active connection disconnects even while the application
+/// keeps its own environment handle alive. Keeping `OdbcGlobals` alive for the
+/// lifetime of the process lets sequential connections reuse cached HTTP
+/// clients, pooled sockets, root certificates, and the in-memory CRL cache.
 ///
 /// The `client` is held behind an `Arc` so callers that want to invoke
 /// protobuf RPCs (foreground SQL via [`block_on`](Self::block_on),
@@ -51,10 +58,6 @@ static GLOBALS_TEARDOWN_LOCK: Mutex<()> = Mutex::new(());
 /// `DatabaseDriverClient` + request/response messages. The one exception
 /// is result fetching, which takes the core `RecordBatchReader` from the
 /// client's in-process transport to skip the Arrow C stream round trip.
-///
-/// At `env_freed` time all user-facing SQL handles have already been
-/// freed, so the runtime is quiescent and `Runtime::drop` does not block
-/// process exit.
 pub struct OdbcGlobals {
     runtime: tokio::runtime::Runtime,
     client: Arc<DatabaseDriverClient>,
@@ -91,11 +94,13 @@ impl OdbcGlobals {
 }
 
 struct GlobalState {
+    #[cfg(target_os = "windows")]
     env_count: usize,
     globals: Option<Arc<OdbcGlobals>>,
 }
 
 static STATE: RwLock<GlobalState> = RwLock::new(GlobalState {
+    #[cfg(target_os = "windows")]
     env_count: 0,
     globals: None,
 });
@@ -147,17 +152,23 @@ pub fn global() -> Result<GlobalsGuard, OdbcRuntimeError> {
 /// duration of the returned guard. Returns `None` when globals are not yet
 /// initialized (e.g. during the very first `SQLAllocHandle(SQL_HANDLE_ENV)`).
 pub fn dispatch_guard() -> Option<tracing::dispatcher::DefaultGuard> {
+    #[cfg(test)]
+    if crate::api::tracing_capture::is_capturing() {
+        return None;
+    }
     let g = global().ok()?;
     Some(tracing::dispatcher::set_default(&g.dispatch))
 }
 
 pub fn env_allocated() -> Result<(), OdbcRuntimeError> {
-    // Take the teardown mutex before `STATE`'s write lock so we never invert lock order relative
-    // to `env_freed` (which does `STATE` then teardown on the last-env path).
+    #[cfg(target_os = "windows")]
     let _teardown = GLOBALS_TEARDOWN_LOCK.lock();
     let mut guard = STATE.write().map_err(|_| LockPoisonedSnafu.build())?;
     if guard.globals.is_some() {
-        guard.env_count += 1;
+        #[cfg(target_os = "windows")]
+        {
+            guard.env_count += 1;
+        }
         return Ok(());
     }
     load_ini_config();
@@ -208,28 +219,34 @@ pub fn env_allocated() -> Result<(), OdbcRuntimeError> {
     if windows_utf32_ignored {
         crate::api::encoding::warn_windows_utf32_ignored();
     }
-    guard.env_count += 1;
+    #[cfg(target_os = "windows")]
+    {
+        guard.env_count += 1;
+    }
     Ok(())
 }
 
 pub fn env_freed() -> Result<(), OdbcRuntimeError> {
-    let mut guard = STATE.write().map_err(|_| LockPoisonedSnafu.build())?;
-    guard.env_count = guard.env_count.saturating_sub(1);
-    if guard.env_count == 0 {
-        let dispatch = guard.globals.as_ref().map(|g| g.dispatch.clone());
-        let _log_guard = dispatch.as_ref().map(tracing::dispatcher::set_default);
-        tracing::info!("Last ODBC environment freed, tearing down global state");
-        let globals = guard.globals.take();
-        drop(guard);
-        if let Some(arc) = globals {
-            let _teardown = GLOBALS_TEARDOWN_LOCK.lock();
-            while Arc::strong_count(&arc) > 1 {
-                std::thread::yield_now();
+    #[cfg(target_os = "windows")]
+    {
+        let mut guard = STATE.write().map_err(|_| LockPoisonedSnafu.build())?;
+        guard.env_count = guard.env_count.saturating_sub(1);
+        if guard.env_count == 0 {
+            let dispatch = guard.globals.as_ref().map(|g| g.dispatch.clone());
+            let _log_guard = dispatch.as_ref().map(tracing::dispatcher::set_default);
+            tracing::info!("Last ODBC environment freed, tearing down global state");
+            let globals = guard.globals.take();
+            drop(guard);
+            if let Some(arc) = globals {
+                let _teardown = GLOBALS_TEARDOWN_LOCK.lock();
+                while Arc::strong_count(&arc) > 1 {
+                    std::thread::yield_now();
+                }
+                // Dropping the globals drops the driver. Its CRL manager joins the
+                // worker and refresher before we return; the Driver Manager may
+                // unload the DLL as soon as we do.
+                drop(arc);
             }
-            // Dropping the globals drops the driver. Its CRL manager joins the
-            // worker and refresher before we return; the Driver Manager may
-            // unload the DLL as soon as we do.
-            drop(arc);
         }
     }
     Ok(())
@@ -340,5 +357,34 @@ mod tests {
             return;
         }
         panic!("could not force a tokio worker hop in 40 attempts");
+    }
+
+    #[test]
+    fn env_freed_globals_lifecycle() {
+        let _guard = crate::api::HANDLE_ALLOC_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        super::env_allocated().expect("first env_allocated");
+        let first = super::global().expect("globals after first alloc").client();
+        super::env_freed().expect("first env_freed");
+
+        #[cfg(not(target_os = "windows"))]
+        assert!(Arc::ptr_eq(
+            &first,
+            &super::global().expect("still alive").client()
+        ));
+        #[cfg(target_os = "windows")]
+        assert!(matches!(
+            super::global(),
+            Err(super::OdbcRuntimeError::NotInitialized { .. })
+        ));
+
+        super::env_allocated().expect("second env_allocated");
+        let second = super::global()
+            .expect("globals after second alloc")
+            .client();
+        assert_eq!(Arc::ptr_eq(&first, &second), !cfg!(target_os = "windows"));
+        super::env_freed().expect("second env_freed");
     }
 }

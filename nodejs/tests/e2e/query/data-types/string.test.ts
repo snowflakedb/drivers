@@ -1,12 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Connection } from '../../../types/sdk-types.js';
 import { createLiveConnection, createTemporaryTable } from '../../utils/fixtures.js';
-import {
-  destroyConnectionAsync,
-  executeAsync,
-  getStatementColumn,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
-} from '../../utils/index.js';
+import { destroyConnectionAsync, executeAsync, getStatementColumn } from '../../utils/index.js';
 import { createLiveNullPreservingConnection } from '../utils.js';
 
 // Snowflake resolves backslash escapes such as `\t` and `\u26c4` inside single-quoted
@@ -205,7 +200,7 @@ describe('STRING data type', () => {
       });
     });
 
-    describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+    describe('multiple chunks', () => {
       it('should download string data in multiple chunks', async () => {
         // 10k rows is past the size at which the server splits a result into more than one chunk.
         const rowCount = 10_000;

@@ -1,20 +1,17 @@
-name: "Loader API local staging directory stays under the staging base for '.', '..' and, on Windows, '/' in table names"
-status: unknown
+name: "Loader API local staging directory always stays under <java.io.tmpdir>/snowflake/stage/"
+status: allowed
 type: bugfix
-reviewed: false
+reviewed: true
 is_breaking_change: false
 impact: low
 old_driver_behavior: |
-  CSV files are staged under `<java.io.tmpdir>/snowflake/stage/<table>/<operation>/`. Only the
-  platform file separator in the table name is replaced. For a table named `.` or `..`, or on
-  Windows one containing `/`, the batch directory is elsewhere in the file system. On Windows, a
-  table name containing `<`, `>`, `:`, `"`, `|`, `?` or `*` fails with "Could not initialize
-  the local staging area".
+  Only the platform file separator in the table name is replaced, so the local batch directory is
+  not always under the staging base for table names such as `.` and `..`. On Windows, `<`, `>`,
+  `:`, `"`, `|`, `?` or `*` in the name fails with "Could not initialize the local staging area".
 new_driver_behavior: |
-  On Windows, `/` and the characters above are also mapped to `_`. `.` becomes `_` and `..`
-  becomes `__`, so the batch directory is always under `<java.io.tmpdir>/snowflake/stage/`. A
-  path that still resolves outside it fails with the same "Could not initialize the local
-  staging area" error as a directory that cannot be created.
+  A table named `.` uses `_` and `..` uses `__`. On Windows, `/` and the characters above become
+  `_`. A path that still resolves outside the staging base fails with the same error.
 description: |
-  Only the local directory changes. The remote stage location, the staging table name and the
-  loaded data are unchanged.
+  Only the local directory changes; the remote stage, staging table name and data are unchanged.
+status_rationale: |
+  Accepted. A table name should not control where the driver writes local files.

@@ -2,14 +2,17 @@
 Unit tests for Connection.
 """
 
+import asyncio
 import json
 import logging
+import os
 import warnings
 
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from snowflake.connector._internal.arrow_context import ArrowConverterContext
 from snowflake.connector._internal.binding_converters import JsonBindingConverter, ParamStyle
 from snowflake.connector._internal.connection import CURRENT_VERSION_SQL
 from snowflake.connector._internal.errorcode import ER_INVALID_VALUE, ER_INVALID_WIF_SETTINGS
@@ -439,17 +442,27 @@ class TestTimeoutPropertiesUnit:
         assert request.options["query_timeout"] == ConfigSetting(int_value=45)
         assert request.options["request_timeout"] == ConfigSetting(int_value=45)
 
-    def test_socket_timeout_fans_out_to_connect_and_retry_timeout(self, mock_db_api):
+    def test_socket_timeout_sets_only_connect_timeout(self, mock_db_api):
         from snowflake.connector.connection import Connection
 
         with pytest.warns(DeprecationWarning, match="socket_timeout"):
-            conn = Connection(user="u", account="a", socket_timeout=30)
+            conn = Connection(user="u", account="a", socket_timeout=120)
 
-        assert conn.socket_timeout == 30
+        assert conn.socket_timeout == 120
 
         request = mock_db_api.connection_set_options.call_args_list[0][0][0]
-        assert request.options["connect_timeout"] == ConfigSetting(int_value=30)
-        assert request.options["retry_timeout"] == ConfigSetting(int_value=30)
+        assert request.options["connect_timeout"] == ConfigSetting(int_value=120)
+        assert "retry_timeout" not in request.options
+
+    def test_socket_timeout_getter_reads_connect_timeout_with_explicit_retry_timeout(self, mock_db_api):
+        from snowflake.connector.connection import Connection
+
+        conn = Connection(user="u", account="a", connect_timeout=10, Retry_Timeout=15)
+
+        assert conn.socket_timeout == 10
+
+        request = mock_db_api.connection_set_options.call_args_list[0][0][0]
+        assert request.options["retry_timeout"] == ConfigSetting(int_value=15)
 
     def test_network_and_socket_timeout_defaults(self, mock_db_api):
         from snowflake.connector.connection import Connection
@@ -2122,6 +2135,85 @@ class TestProcessParamsQmarks:
             "1": {"type": "TEXT", "value": "a"},
         }
 
+    def test_converter_class_serializes_params(self, mock_db_api, isolate_application_detection):
+        class DictToJson(ArrowConverterContext):
+            serialized_types = (dict,)
+
+            def serialize(self, value):
+                return json.dumps(value)
+
+        conn = Connection(user="test_user", account="test_account", converter_class=DictToJson)
+        conn.auto_cleanup = False
+
+        assert conn._process_params_qmarks([{"a": 1}]) == {"1": {"type": "TEXT", "value": '{"a": 1}'}}
+
     def test_unsupported_type_raises_programming_error(self, connection):
         with pytest.raises(ProgrammingError):
             connection._process_params_qmarks([object()])
+
+
+class TestConnectionInheritedThroughFork:
+    """A connection or cursor copied into a forked child is closed there and never reaches the core."""
+
+    FORK_ERROR = r"opened in process \d+, and this process \(\d+\) was created from it by fork\(\)"
+
+    @pytest.fixture
+    def inherited(self, connection, mock_db_api):
+        connection._owner_pid = os.getpid() + 1
+        mock_db_api.reset_mock()
+        return connection
+
+    def test_cursor_raises_programming_error(self, inherited):
+        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
+            inherited.cursor()
+
+    def test_cursor_created_before_fork_raises_on_execute_and_fetch(self, connection, mock_db_api):
+        cursor = connection.cursor()
+        connection._owner_pid = cursor._owner_pid = os.getpid() + 1
+        mock_db_api.reset_mock()
+
+        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
+            cursor.execute("SELECT 1")
+        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
+            cursor.fetchone()
+        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
+            cursor.fetchall()
+        mock_db_api.statement_new.assert_not_called()
+
+    def test_is_closed_without_core_call(self, inherited, mock_db_api):
+        assert inherited.is_closed()
+        mock_db_api.connection_is_closed.assert_not_called()
+
+    def test_close_sends_nothing_to_core(self, inherited, mock_db_api):
+        inherited.close()
+
+        mock_db_api.connection_close.assert_not_called()
+        mock_db_api.connection_release.assert_not_called()
+        mock_db_api.database_release.assert_not_called()
+
+    def test_context_manager_exit_keeps_the_original_error(self, inherited, mock_db_api):
+        with pytest.raises(ValueError, match="original"):
+            with inherited:
+                raise ValueError("original")
+        mock_db_api.connection_close.assert_not_called()
+
+    def test_async_connection_cursor_raises_and_close_sends_nothing(self, mock_async_db_api):
+        from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
+
+        conn = AsyncConnection(user="test_user", account="test_account")
+        asyncio.run(conn.connect())
+        conn._owner_pid = os.getpid() + 1
+
+        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
+            conn.cursor()
+        asyncio.run(conn.close())
+        mock_async_db_api.connection_close.assert_not_called()
+        mock_async_db_api.connection_release.assert_not_called()
+
+    def test_async_connection_is_owned_by_the_process_that_connects(self, mock_async_db_api):
+        from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
+
+        conn = AsyncConnection(user="test_user", account="test_account")
+        assert conn._owner_pid is None
+        asyncio.run(conn.connect())
+        assert conn._owner_pid == os.getpid()

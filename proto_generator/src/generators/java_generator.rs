@@ -235,7 +235,7 @@ public interface {service_name}Service {{
         content += &format!("package {};\n\n", java_package);
 
         let async_imports = if Self::has_async_first(service) {
-            "import java.util.concurrent.Future;\nimport net.snowflake.client.internal.unicore.CoreFuture;\n"
+            "import java.util.concurrent.Future;\n"
         } else {
             ""
         };
@@ -291,17 +291,14 @@ public class {service_name}ServiceClient implements {service_name}Service {{
             let proto_method_name = camel_to_snake_case(method.name.as_ref().unwrap());
 
             if Self::is_async_first(method) {
-                // Async-first: submit returns immediately with a handle; the CoreFuture decodes the
-                // response on get() using the shared ResponseDecoder. ServiceException surfaces via
-                // ExecutionException on get() rather than a direct throw.
                 content += &format!(
                     r#"    /**
      * Method: {method_name} (async-first)
      */
     public Future<{output_type}> {method_name}({input_type} request) throws TransportException {{
-        long handle = transport.submitMessage("{service_name}", "{proto_method_name}", request.toByteArray());
-        return new CoreFuture<>(
-            transport, handle, new ResponseDecoder<>({output_type}.parser(), {error_type}.parser()));
+        return transport
+            .handleMessageAsync("{service_name}", "{proto_method_name}", request.toByteArray())
+            .withDecoder(new ResponseDecoder<>({output_type}.parser(), {error_type}.parser()));
     }}
 
 "#

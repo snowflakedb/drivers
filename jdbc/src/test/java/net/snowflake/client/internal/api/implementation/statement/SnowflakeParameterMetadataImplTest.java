@@ -65,15 +65,17 @@ class SnowflakeParameterMetadataImplTest {
         SnowflakeParameterMetadataImpl.from(Arrays.asList(FIXED_NOT_NULL, TEXT_NULLABLE));
     ParameterMetaData empty = SnowflakeParameterMetadataImpl.from(Collections.emptyList());
 
+    SFSQLException outOfBounds = assertThrows(SFSQLException.class, () -> meta.getPrecision(0));
     assertEquals(
-        "Invalid parameter index: 0 (parameter count: 2)",
-        assertThrows(SFSQLException.class, () -> meta.getPrecision(0)).getMessage());
+        "Index value of 0 is out of bounds. Acceptable range: 1 to 2.", outOfBounds.getMessage());
+    assertEquals(200054, outOfBounds.toSQLException().getErrorCode());
+    assertEquals("22003", outOfBounds.toSQLException().getSQLState());
     assertEquals(
-        "Invalid parameter index: 3 (parameter count: 2)",
+        "Index value of 3 is out of bounds. Acceptable range: 1 to 2.",
         assertThrows(SFSQLException.class, () -> meta.getScale(3)).getMessage());
     assertEquals(0, empty.getParameterCount());
     assertEquals(
-        "Invalid parameter index: 1 (parameter count: 0)",
+        "Index value of 1 is out of bounds. Acceptable range: 1 to 0.",
         assertThrows(SFSQLException.class, () -> empty.isNullable(1)).getMessage());
   }
 }

@@ -1,4 +1,3 @@
-use crate::config::ConfigError;
 use crate::config::ParamStore;
 use crate::config::config_manager;
 use crate::config::param_names;
@@ -7,6 +6,7 @@ use crate::config::param_registry::{ODBC_DEFAULT_AUTHENTICATION_TIMEOUT_SECS, Wr
 use crate::config::path_resolver::ConfigPaths;
 use crate::config::settings::Setting;
 use crate::config::toml_loader::FilePermissionCheck;
+use crate::config::{ConfigError, connection_config};
 use crate::env_vars;
 use std::path::Path;
 use url::Url;
@@ -272,8 +272,12 @@ pub fn resolve_with_paths_for_wrapper(
     let mut login_timeout_from_user = explicit.get(param_names::LOGIN_TIMEOUT).is_some();
 
     if let Some(name) = &connection_name {
-        let file_settings =
-            config_manager::load_connection_config_with_paths(name, paths, permission_check)?;
+        let file_settings = config_manager::load_connection_config_for_wrapper(
+            name,
+            paths,
+            permission_check,
+            wrapper,
+        )?;
         for (k, v) in file_settings {
             auth_timeout_from_user |= k == param_names::AUTHENTICATION_TIMEOUT.as_str();
             login_timeout_from_user |= k == param_names::LOGIN_TIMEOUT.as_str();
@@ -284,6 +288,9 @@ pub fn resolve_with_paths_for_wrapper(
     // Layer 1: Explicit programmatic settings (highest priority)
     merged.extend_from(explicit);
 
+    derive_account_from_host(&mut merged, wrapper);
+    derive_host_from_account(&mut merged);
+
     apply_wrapper_layer_fixups(
         &mut merged,
         wrapper,
@@ -293,9 +300,6 @@ pub fn resolve_with_paths_for_wrapper(
             login_timeout_from_user,
         },
     );
-
-    derive_account_from_host(&mut merged, wrapper);
-    derive_host_from_account(&mut merged);
 
     Ok(merged)
 }
@@ -311,7 +315,8 @@ struct TimeoutProvenance {
 }
 
 /// Wrapper-specific corrections that can only be applied once every layer has
-/// been merged, but still need to know which layer supplied a value.
+/// been merged and `host`/`account` have been derived. The ODBC timeout fixups
+/// also need to know which layer supplied a value.
 ///
 /// ODBC cannot address the canonical `login_timeout` parameter at all: its
 /// `LOGIN_TIMEOUT` connection-string key and `SQL_ATTR_LOGIN_TIMEOUT` attribute
@@ -329,15 +334,64 @@ struct TimeoutProvenance {
 /// wrapper's own default must not. Hence ODBC's 300 s default for
 /// `authentication_timeout` is applied here, below the config file, rather than
 /// being injected into the caller's options by the ODBC crate.
+///
+/// Node.js has one retry budget, `retryTimeout`, which resolves to
+/// `login_timeout`. Node.js cannot set `request_timeout`, so the same value
+/// also limits the retries of HTTP calls made after login.
+///
+/// Python has no retry window unless one is set, as in the legacy Python
+/// connector: `retry_window` becomes `0` when no layer supplied it.
 fn apply_wrapper_layer_fixups(
     merged: &mut ParamStore,
     wrapper: Option<Wrapper>,
     provenance: TimeoutProvenance,
 ) {
-    if wrapper != Some(Wrapper::Odbc) {
+    match wrapper {
+        Some(Wrapper::Odbc) => apply_odbc_timeout_fixups(merged, provenance),
+        Some(Wrapper::DotNet) => strip_account_region(merged),
+        Some(Wrapper::NodeJs) => mirror_login_timeout_onto_request_timeout(merged),
+        Some(Wrapper::Python) => disable_unset_retry_window(merged),
+        _ => {}
+    }
+}
+
+fn disable_unset_retry_window(merged: &mut ParamStore) {
+    if merged.get(param_names::RETRY_WINDOW).is_none() {
+        merged.insert(
+            param_names::RETRY_WINDOW.as_str().to_owned(),
+            Setting::Int(0),
+        );
+    }
+}
+
+fn mirror_login_timeout_onto_request_timeout(merged: &mut ParamStore) {
+    if let Some(login_timeout) = merged.get(param_names::LOGIN_TIMEOUT).cloned() {
+        merged.insert(
+            param_names::REQUEST_TIMEOUT.as_str().to_owned(),
+            login_timeout,
+        );
+    }
+}
+
+/// An account carrying characters outside the account allow-list is left
+/// whole, so `validate_settings` rejects the value the host was derived from.
+fn strip_account_region(merged: &mut ParamStore) {
+    let Some(account) = merged.get_string(param_names::ACCOUNT) else {
+        return;
+    };
+    if !account
+        .chars()
+        .all(connection_config::is_allowed_account_char)
+    {
         return;
     }
+    if let Some((name, _)) = account.split_once('.') {
+        let name = name.to_owned();
+        merged.insert(param_names::ACCOUNT.into(), Setting::String(name));
+    }
+}
 
+fn apply_odbc_timeout_fixups(merged: &mut ParamStore, provenance: TimeoutProvenance) {
     // ODBC's own default for the Okta auth budget, replacing the registry
     // default for this wrapper. Sits below `connections.toml`.
     if !provenance.auth_timeout_from_user {
@@ -363,7 +417,7 @@ fn apply_wrapper_layer_fixups(
 mod tests {
     use super::*;
     use crate::config::param_names;
-    use crate::config::param_registry::DEFAULT_LOGIN_TIMEOUT_SECS;
+    use crate::config::param_registry::{DEFAULT_LOGIN_TIMEOUT_SECS, DEFAULT_REQUEST_TIMEOUT_SECS};
     use crate::config::path_resolver::ConfigPaths;
     use crate::config::settings::Setting;
     use std::fs;
@@ -1681,6 +1735,256 @@ password = "mypassword"
             resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Odbc)).unwrap();
 
         assert_eq!(resolved.get_int(param_names::LOGIN_TIMEOUT), Some(30));
+    }
+
+    #[test_case(2 ; "positive")]
+    #[test_case(0 ; "no limit")]
+    #[test_case(-1 ; "negative")]
+    fn nodejs_login_timeout_also_sets_request_timeout(login_timeout: i64) {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::LOGIN_TIMEOUT.into(),
+            Setting::Int(login_timeout),
+        );
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::NodeJs))
+                .unwrap();
+
+        assert_eq!(
+            resolved.get_int(param_names::REQUEST_TIMEOUT),
+            Some(login_timeout)
+        );
+    }
+
+    #[test]
+    fn nodejs_profile_retry_timeout_also_sets_request_timeout() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        write_profile(&temp_dir, "retry_timeout = 7");
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::CONNECTION_NAME.into(),
+            Setting::String("testconn".to_owned()),
+        );
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::NodeJs))
+                .unwrap();
+
+        assert_eq!(resolved.get_int(param_names::LOGIN_TIMEOUT), Some(7));
+        assert_eq!(resolved.get_int(param_names::REQUEST_TIMEOUT), Some(7));
+    }
+
+    #[test]
+    fn nodejs_default_request_timeout_matches_the_default_login_timeout() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let resolved = resolve_with_paths_for_wrapper(
+            &ParamStore::new(),
+            &paths,
+            false,
+            Some(Wrapper::NodeJs),
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolved.get_int(param_names::REQUEST_TIMEOUT),
+            Some(DEFAULT_LOGIN_TIMEOUT_SECS as i64)
+        );
+    }
+
+    #[test]
+    fn non_nodejs_wrappers_keep_request_timeout_independent() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let mut explicit = ParamStore::new();
+        explicit.insert(param_names::LOGIN_TIMEOUT.into(), Setting::Int(2));
+
+        for wrapper in [None, Some(Wrapper::Python), Some(Wrapper::Jdbc)] {
+            let resolved =
+                resolve_with_paths_for_wrapper(&explicit, &paths, false, wrapper).unwrap();
+
+            assert_eq!(
+                resolved.get_int(param_names::REQUEST_TIMEOUT),
+                Some(DEFAULT_REQUEST_TIMEOUT_SECS as i64),
+                "{wrapper:?} should keep the registry default"
+            );
+        }
+    }
+
+    #[test]
+    fn python_disables_an_unset_retry_window() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let resolved = resolve_with_paths_for_wrapper(
+            &ParamStore::new(),
+            &paths,
+            false,
+            Some(Wrapper::Python),
+        )
+        .unwrap();
+
+        assert_eq!(resolved.get_int(param_names::RETRY_WINDOW), Some(0));
+    }
+
+    #[test]
+    fn python_keeps_an_explicit_retry_window() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let mut explicit = ParamStore::new();
+        explicit.insert(param_names::RETRY_WINDOW.into(), Setting::Int(60));
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Python))
+                .unwrap();
+
+        assert_eq!(resolved.get_int(param_names::RETRY_WINDOW), Some(60));
+    }
+
+    #[test]
+    fn python_keeps_a_profile_retry_window() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        write_profile(&temp_dir, "retry_window = 45");
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::CONNECTION_NAME.into(),
+            Setting::String("testconn".to_owned()),
+        );
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Python))
+                .unwrap();
+
+        assert_eq!(resolved.get_int(param_names::RETRY_WINDOW), Some(45));
+    }
+
+    #[test_case(None ; "no wrapper")]
+    #[test_case(Some(Wrapper::Jdbc) ; "jdbc")]
+    #[test_case(Some(Wrapper::Odbc) ; "odbc")]
+    #[test_case(Some(Wrapper::DotNet) ; "dotnet")]
+    #[test_case(Some(Wrapper::NodeJs) ; "nodejs")]
+    fn non_python_wrappers_leave_the_retry_window_unset(wrapper: Option<Wrapper>) {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&ParamStore::new(), &paths, false, wrapper).unwrap();
+
+        assert_eq!(resolved.get(param_names::RETRY_WINDOW), None);
+    }
+
+    #[test_case("myaccount.us-east-1", None, "myaccount", "myaccount.us-east-1.snowflakecomputing.com"; "region")]
+    #[test_case("myaccount.us-east-1.aws", None, "myaccount", "myaccount.us-east-1.aws.snowflakecomputing.com"; "region and cloud")]
+    #[test_case("myaccount", None, "myaccount", "myaccount.snowflakecomputing.com"; "no region")]
+    #[test_case("myaccount.us-east-1", Some("custom.snowflakecomputing.com"), "myaccount", "custom.snowflakecomputing.com"; "explicit host")]
+    fn dotnet_drops_region_from_account_not_host(
+        account: &str,
+        host: Option<&str>,
+        expected_account: &str,
+        expected_host: &str,
+    ) {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let mut explicit = ParamStore::new();
+        explicit.insert(param_names::ACCOUNT.into(), Setting::String(account.into()));
+        if let Some(host) = host {
+            explicit.insert(param_names::HOST.into(), Setting::String(host.into()));
+        }
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::DotNet))
+                .unwrap();
+
+        assert_eq!(
+            resolved.get_string(param_names::ACCOUNT).as_deref(),
+            Some(expected_account)
+        );
+        assert_eq!(
+            resolved.get_string(param_names::HOST).as_deref(),
+            Some(expected_host)
+        );
+    }
+
+    #[test]
+    fn dotnet_derives_region_free_account_when_only_host_is_set() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::HOST.into(),
+            Setting::String("myaccount.us-east-1.snowflakecomputing.com".into()),
+        );
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::DotNet))
+                .unwrap();
+
+        assert_eq!(
+            resolved.get_string(param_names::ACCOUNT).as_deref(),
+            Some("myaccount")
+        );
+        assert_eq!(
+            resolved.get_string(param_names::HOST).as_deref(),
+            Some("myaccount.us-east-1.snowflakecomputing.com")
+        );
+    }
+
+    #[test_case("acct.attacker.com#"; "fragment")]
+    #[test_case("acct.attacker.com/x"; "path")]
+    #[test_case("acct.attacker.com?x"; "query")]
+    #[test_case("acct.attacker.com@x"; "userinfo")]
+    fn dotnet_keeps_account_with_url_metacharacters_whole_for_validation(account: &str) {
+        use crate::config::connection_config::{ValidationCode, validate_settings};
+
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let mut explicit = ParamStore::new();
+        explicit.insert(param_names::ACCOUNT.into(), Setting::String(account.into()));
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::DotNet))
+                .unwrap();
+
+        assert_eq!(
+            resolved.get_string(param_names::ACCOUNT).as_deref(),
+            Some(account)
+        );
+        let account_issues: Vec<_> = validate_settings(&resolved)
+            .into_iter()
+            .filter(|issue| issue.parameter == param_names::ACCOUNT.as_str())
+            .collect();
+        assert_eq!(account_issues.len(), 1, "{account_issues:?}");
+        assert_eq!(account_issues[0].code, ValidationCode::InvalidValue);
+    }
+
+    #[test]
+    fn non_dotnet_wrappers_keep_region_in_account() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::ACCOUNT.into(),
+            Setting::String("myaccount.us-east-1".into()),
+        );
+
+        let resolved =
+            resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Python))
+                .unwrap();
+
+        assert_eq!(
+            resolved.get_string(param_names::ACCOUNT).as_deref(),
+            Some("myaccount.us-east-1")
+        );
     }
 
     #[test]

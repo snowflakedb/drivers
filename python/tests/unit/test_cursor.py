@@ -7,6 +7,7 @@ import ctypes
 import io
 import json
 import uuid
+import warnings
 
 from decimal import Decimal
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -2346,6 +2347,7 @@ class TestDescribe:
     @pytest.fixture
     def mock_connection(self, mock_core_client):
         conn = MagicMock()
+        conn.config.converter_class = None
         conn.conn_handle = ConnectionHandle(id=1)
         conn.is_closed.return_value = False
         mock_core_client.statement_new.return_value.stmt_handle = StatementHandle(id=1)
@@ -3770,6 +3772,116 @@ class TestParamsAliasAndForceQmark:
         assert sql_request.query == "INSERT INTO t VALUES (%s)"  # not interpolated
 
 
+class TestExecuteTimeout:
+    """execute(timeout=...) sets the per-query timeout on the core request."""
+
+    @pytest.fixture
+    def cursor(self, mock_core_client):
+        conn = MagicMock()
+        conn.conn_handle = ConnectionHandle(id=1)
+        conn.is_closed.return_value = False
+        conn.paramstyle = ParamStyle.QMARK
+        mock_core_client.statement_new.return_value.stmt_handle = StatementHandle(id=1)
+        execute_result = MagicMock()
+        execute_result.columns = []
+        execute_result.HasField = MagicMock(return_value=False)
+        execute_result.sql_state = "00000"
+        mock_core_client.statement_execute_query.return_value.result = execute_result
+        cur = SnowflakeCursor(conn)
+        yield cur
+        cur.close()
+
+    @pytest.mark.parametrize(
+        ("timeout", "expected"),
+        [(5, 5), (0.2, 1), (2.5, 3), (2**40, 2**32 - 1), (float("inf"), 2**32 - 1)],
+    )
+    def test_positive_timeout_is_sent_as_timeout_seconds(self, cursor, mock_core_client, timeout, expected):
+        cursor.execute("SELECT 1", timeout=timeout)
+
+        request = mock_core_client.statement_execute_query.call_args.args[0]
+        assert request.HasField("timeout_seconds")
+        assert request.timeout_seconds == expected
+
+    @pytest.mark.parametrize("timeout", [None, 0, -1, float("-inf"), float("nan")])
+    def test_missing_or_non_positive_timeout_sends_no_override(self, cursor, mock_core_client, timeout):
+        cursor.execute("SELECT 1", timeout=timeout)
+
+        request = mock_core_client.statement_execute_query.call_args.args[0]
+        assert not request.HasField("timeout_seconds")
+
+    def test_unknown_public_kwarg_warns(self, cursor, mock_core_client):
+        with pytest.warns(UserWarning, match=r"execute\(\) ignored unsupported keyword arguments \['no_such_option'\]"):
+            cursor.execute("SELECT 1", no_such_option=True)
+
+        mock_core_client.statement_execute_query.assert_called_once()
+
+    def test_unknown_public_kwarg_warning_points_at_the_caller(self, cursor):
+        with pytest.warns(UserWarning, match="no_such_option") as recorded:
+            cursor.execute("SELECT 1", no_such_option=True)
+
+        assert [w.filename for w in recorded] == [__file__]
+
+    def test_underscore_kwarg_does_not_warn(self, cursor, mock_core_client):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cursor.execute("SELECT 1", _dataframe_ast="ast", timeout=5)
+
+        mock_core_client.statement_execute_query.assert_called_once()
+
+
+class TestAsyncExecuteTimeout:
+    """Async parity: execute(timeout=...) reaches the core request as timeout_seconds."""
+
+    @pytest.fixture
+    def cursor(self, no_native_stream_ops):
+        conn = MagicMock()
+        conn.is_closed.return_value = False
+        return AsyncSnowflakeCursor(conn)
+
+    @pytest.mark.parametrize(("timeout", "expected"), [(5, 5), (2.5, 3), (None, None), (0, None)])
+    def test_timeout_is_forwarded(self, cursor, timeout, expected):
+        execute = AsyncMock(return_value=cursor)
+        with patch.object(cursor, "_execute", new=execute), patch.object(cursor, "reset", new=AsyncMock()):
+            asyncio.run(cursor.execute("SELECT 1", timeout=timeout))
+
+        assert execute.call_args.kwargs["timeout_seconds"] == expected
+
+    def test_unknown_public_kwarg_warns(self, cursor):
+        with (
+            patch.object(cursor, "_execute", new=AsyncMock(return_value=cursor)),
+            patch.object(cursor, "reset", new=AsyncMock()),
+            pytest.warns(UserWarning, match=r"\['no_such_option'\]"),
+        ):
+            asyncio.run(cursor.execute("SELECT 1", no_such_option=True))
+
+    def test_unknown_public_kwarg_warning_points_at_the_caller(self, cursor):
+        with (
+            patch.object(cursor, "_execute", new=AsyncMock(return_value=cursor)),
+            patch.object(cursor, "reset", new=AsyncMock()),
+            pytest.warns(UserWarning, match="no_such_option") as recorded,
+        ):
+
+            async def user_code():
+                await cursor.execute("SELECT 1", no_such_option=True)
+
+            asyncio.run(user_code())
+
+        assert [w.filename for w in recorded if issubclass(w.category, UserWarning)] == [__file__]
+
+    def test_async_core_client_sends_timeout_seconds(self):
+        client = MagicMock()
+        client.statement_execute_query = AsyncMock()
+        old = async_core_driver._client
+        async_core_driver.client = client
+        try:
+            asyncio.run(async_core_driver.statement_execute_query(StatementHandle(id=1), None, timeout_seconds=7))
+        finally:
+            async_core_driver.client = old
+
+        request = client.statement_execute_query.call_args.args[0]
+        assert request.timeout_seconds == 7
+
+
 class TestExecuteStripsSurroundingWhitespace:
     """SNOW-4088977: cursor.query (and, transitively, QueryRecord.sql_text on
     the Snowpark side) must not carry leading/trailing whitespace, matching
@@ -3942,6 +4054,7 @@ class TestDescribeInternal:
     @pytest.fixture
     def mock_connection(self, mock_core_client):
         conn = MagicMock()
+        conn.config.converter_class = None
         conn.conn_handle = ConnectionHandle(id=1)
         conn.is_closed.return_value = False
         mock_core_client.statement_new.return_value.stmt_handle = StatementHandle(id=1)
@@ -4101,6 +4214,7 @@ class TestDescribeAsync:
     @pytest.fixture
     def mock_connection(self):
         conn = MagicMock()
+        conn.config.converter_class = None
         conn.conn_handle = ConnectionHandle(id=1)
         conn.is_closed.return_value = False
         return conn
@@ -4168,6 +4282,7 @@ class TestExecutemanyMultirowInsertRewrite:
     @pytest.fixture
     def mock_connection(self, mock_core_client):
         conn = MagicMock()
+        conn.config.converter_class = None
         conn.conn_handle = ConnectionHandle(id=1)
         conn.is_closed.return_value = False
         conn.paramstyle = ParamStyle.PYFORMAT
@@ -4918,9 +5033,9 @@ class TestQueryResultFormat:
 class TestSnowparkDirectFileTransfer:
     """Unit tests for `_upload`/`_download`/`_upload_stream`/`_download_stream`.
 
-    `_upload`/`_upload_stream` hand their arguments to the core driver's
-    stage-upload RPCs; `_download` builds a GET statement and `_download_stream`
-    delegates to `download_stream`. These tests only check that the right call is
+    `_upload`/`_upload_stream`/`_download` hand their arguments to the core
+    driver's stage-transfer RPCs, and `_download_stream` delegates to
+    `download_stream`. These tests only check that the right call is
     made with the right arguments — execution, chunking and abort behavior belong
     to TestFileStreamUpload and TestDownloadStream.
     """
@@ -5024,29 +5139,29 @@ class TestSnowparkDirectFileTransfer:
         mock_core_client.connection_upload_stream_finish.assert_not_called()
 
     @pytest.mark.parametrize(
-        ("stage_location", "target_directory", "options", "expected_sql"),
+        ("stage_location", "target_directory", "options", "expected_options"),
         [
+            pytest.param("@mystage/prefix1", "/tmp/target", {"parallel": 10}, {"parallel": "10"}, id="plain-get"),
             pytest.param(
-                "@mystage/prefix1",
-                "/tmp/target",
-                {"parallel": 10},
-                "GET @mystage/prefix1 file:///tmp/target parallel=10",
-                id="plain-get",
-            ),
-            pytest.param(
-                "@mystage",
-                "/tmp/target",
+                "mystage",
+                "'file:///tmp/my target'",
                 {"parallel": 10, "pattern": "'.*test.*[.]csv'"},
-                "GET @mystage file:///tmp/target parallel=10 pattern='.*test.*[.]csv'",
+                {"parallel": "10", "pattern": "'.*test.*[.]csv'"},
                 id="with-a-pattern-option",
             ),
         ],
     )
-    def test_download_calls_execute_with_a_get(self, cursor, stage_location, target_directory, options, expected_sql):
-        with patch.object(cursor, "execute") as execute:
+    def test_download_sends_its_arguments_to_the_core_driver_unchanged(
+        self, cursor, mock_core_client, stage_location, target_directory, options, expected_options
+    ):
+        with patch.object(SnowflakeCursor, "_apply_result_set"):
             cursor._download(stage_location, target_directory, options)
 
-        execute.assert_called_once_with(expected_sql, file_stream=None)
+        mock_core_client.connection_stage_download.assert_called_once()
+        request = mock_core_client.connection_stage_download.call_args.args[0]
+        assert request.stage_location == stage_location
+        assert request.target_directory == target_directory
+        assert dict(request.options) == expected_options
 
     @pytest.mark.parametrize(
         ("stage_location", "decompress", "expected_stage_location"),
@@ -5084,8 +5199,15 @@ class TestSnowparkDirectFileTransfer:
         assert exc_info.value.errno == ER_CURSOR_IS_CLOSED
 
     @pytest.mark.parametrize("do_reset", [True, False])
-    def test_upload_honors_do_reset(self, cursor, mock_core_client, do_reset):
+    @pytest.mark.parametrize(
+        "call",
+        [
+            pytest.param(lambda c, r: c._upload("/tmp/data.csv", "@stage", {}, _do_reset=r), id="_upload"),
+            pytest.param(lambda c, r: c._download("@stage", "/tmp/target", {}, _do_reset=r), id="_download"),
+        ],
+    )
+    def test_stage_transfers_honor_do_reset(self, cursor, mock_core_client, call, do_reset):
         with patch.object(SnowflakeCursor, "_apply_result_set"), patch.object(cursor, "reset") as reset:
-            cursor._upload("/tmp/data.csv", "@stage", {}, _do_reset=do_reset)
+            call(cursor, do_reset)
 
         assert reset.called is do_reset

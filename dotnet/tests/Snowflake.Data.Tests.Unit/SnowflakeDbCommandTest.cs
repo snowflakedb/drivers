@@ -1,5 +1,7 @@
 using System.Data.Common;
 using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
 using Google.Protobuf;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -7,6 +9,7 @@ using NSubstitute.ExceptionExtensions;
 using NSubstitute.Extensions;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.DataConversion.ParameterConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Interfaces;
@@ -21,15 +24,16 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     private const string Sql = "SELECT 1";
     private const string ValidQueryId = "01bf4a3e-0001-2c4f-0000-00a1b2c3d4e5";
 
-    private const string PublicExceptionSkipReason =
-        "Does not work yet: every SnowflakeDbException constructor throws NotImplementedException (TODO next milestone), so no test can observe the SnowflakeDbException this path throws.";
+    private static readonly ParameterBindings StubBindings = ParameterBindings.Resolve(new SnowflakeDbParameterCollection { new SnowflakeDbParameter { ParameterName = "1", Value = "stub" } });
 
     private readonly ISnowflakeStatement _statement = Substitute.For<ISnowflakeStatement>();
+    private readonly List<DbParameterCollection> _resolvedParameters = [];
     private readonly SnowflakeDbCommand _command;
+    private Exception? _resolutionFailure;
 
     public SnowflakeDbCommandTest()
     {
-        _command = new SnowflakeDbCommand(_statement, NullLogger<SnowflakeDbCommand>.Instance)
+        _command = new SnowflakeDbCommand(_statement, NullLogger<SnowflakeDbCommand>.Instance, ResolveBindings)
         {
             Connection = OpenConnection(),
             CommandText = Sql,
@@ -49,7 +53,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
 
         Assert.Equal(7, count);
         _statement.Received(1).ExecuteNonQuery(
-            new SnowflakeStatementCtx(Sql, "nightly-load", TimeSpan.FromSeconds(30), DescribeOnly: false),
+            new SnowflakeStatementCtx(Sql, "nightly-load", TimeSpan.FromSeconds(30), DescribeOnly: false, StubBindings),
             Arg.Is<Activity?>(activity => activity != null && activity.OperationName == TelemetryActivities.ExecuteNonQuery));
     }
 
@@ -84,7 +88,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         var behaviorEnum = (CommandBehavior)behavior;
         _command.ExecuteReader(behaviorEnum);
 
-        _statement.Received(1).ExecuteReader(new SnowflakeStatementCtx(Sql, null, null, describeOnly));
+        _statement.Received(1).ExecuteReader(new SnowflakeStatementCtx(Sql, null, null, describeOnly, StubBindings));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -92,7 +96,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     {
         await _command.ExecuteReaderAsync(CommandBehavior.SchemaOnly, CancellationToken.None).ConfigureAwait(false);
 
-        _ = _statement.Received(1).ExecuteReaderAsync(new SnowflakeStatementCtx(Sql, null, null, DescribeOnly: true), Arg.Any<CancellationToken>());
+        _ = _statement.Received(1).ExecuteReaderAsync(new SnowflakeStatementCtx(Sql, null, null, DescribeOnly: true, StubBindings), Arg.Any<CancellationToken>());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -103,7 +107,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         var queryId = _command.ExecuteInAsyncMode();
 
         Assert.Equal(ValidQueryId, queryId);
-        _statement.Received(1).ExecuteInAsyncMode(new SnowflakeStatementCtx(Sql, null, null));
+        _statement.Received(1).ExecuteInAsyncMode(new SnowflakeStatementCtx(Sql, null, null, DescribeOnly: false, StubBindings));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -114,7 +118,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         var queryId = await _command.ExecuteAsyncInAsyncMode(CancellationToken.None).ConfigureAwait(false);
 
         Assert.Equal(ValidQueryId, queryId);
-        _ = _statement.Received(1).ExecuteInAsyncModeAsync(new SnowflakeStatementCtx(Sql, null, null), Arg.Any<CancellationToken>());
+        _ = _statement.Received(1).ExecuteInAsyncModeAsync(new SnowflakeStatementCtx(Sql, null, null, DescribeOnly: false, StubBindings), Arg.Any<CancellationToken>());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -153,13 +157,63 @@ public sealed class SnowflakeDbCommandTest : IDisposable
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void ParametersAreNotSupportedYet()
+    public async Task ResolvedParametersReachTheStatementAsItsBindingsAsync()
     {
-        _command.Parameters.Add(_command.CreateParameter());
+        AddParameter("1", DbType.Int32, 42);
+        SnowflakeStatementCtx? sent = null;
+        _statement.ExecuteReaderAsync(Arg.Do<SnowflakeStatementCtx>(ctx => sent = ctx), Arg.Any<CancellationToken>()).Returns(Substitute.For<DbDataReader>());
+
+        await _command.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Same(_command.Parameters, Assert.Single(_resolvedParameters));
+        Assert.Same(StubBindings, sent?.Bindings);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ParametersAreResolvedAgainAtEachExecution()
+    {
+        _command.ExecuteNonQuery();
+        _command.ExecuteNonQuery();
+
+        Assert.Equal(2, _resolvedParameters.Count);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ResolutionFailureStopsTheExecutionBeforeTheStatementRuns()
+    {
+        _resolutionFailure = new NotImplementedException("not bindable");
 
         var exception = Assert.Throws<NotImplementedException>(() => _command.ExecuteNonQuery());
 
-        Assert.Contains("SNOW-4382583", exception.Message);
+        Assert.Same(_resolutionFailure, exception);
+        Assert.Empty(_statement.ReceivedCalls());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void CommandWithoutABindingsResolverResolvesItsParameters()
+    {
+        using var command = new SnowflakeDbCommand(_statement, NullLogger<SnowflakeDbCommand>.Instance)
+        {
+            Connection = OpenConnection(),
+            CommandText = Sql,
+        };
+        command.Parameters.Add(new SnowflakeDbParameter { ParameterName = "1", DbType = DbType.Int32, Value = 1 });
+        SnowflakeStatementCtx? sent = null;
+        _statement.ExecuteNonQuery(Arg.Do<SnowflakeStatementCtx>(ctx => sent = ctx), Arg.Any<Activity?>());
+
+        command.ExecuteNonQuery();
+
+        Assert.Equal("""{"1":{"type":"FIXED","value":"1"}}""", Encoding.UTF8.GetString(ParameterBindingsSerializer.Serialize(sent!.Value.Bindings)));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void SnowflakeResolutionFailureFailsBeforeTheStatementRuns()
+    {
+        _resolutionFailure = new SnowflakeDriverException(SFError.UNSUPPORTED_DOTNET_TYPE, null, DbType.Currency);
+
+        var exception = Assert.Throws<SnowflakeNotSupportedException>(() => _command.ExecuteNonQuery());
+
+        Assert.Equal(SFError.UNSUPPORTED_DOTNET_TYPE.GetErrorCode(), exception.ErrorCode);
         Assert.Empty(_statement.ReceivedCalls());
     }
 
@@ -241,8 +295,8 @@ public sealed class SnowflakeDbCommandTest : IDisposable
 
         Received.InOrder(() =>
         {
-            _statement.ExecuteNonQuery(new SnowflakeStatementCtx("SELECT 1", null, null), Arg.Any<Activity?>());
-            _statement.ExecuteInAsyncMode(new SnowflakeStatementCtx("SELECT 2", null, null));
+            _statement.ExecuteNonQuery(new SnowflakeStatementCtx("SELECT 1", null, null, DescribeOnly: false, StubBindings), Arg.Any<Activity?>());
+            _statement.ExecuteInAsyncMode(new SnowflakeStatementCtx("SELECT 2", null, null, DescribeOnly: false, StubBindings));
         });
     }
 
@@ -292,7 +346,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         Assert.Equal(UpdateRowSource.None, _command.UpdatedRowSource);
     }
 
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task AsyncDriverFailureFromTheStatementReachesTheCallerAsSnowflakeDbExceptionAsync()
     {
         _statement.ExecuteNonQueryAsync(default, default, default).ReturnsForAnyArgs(
@@ -303,7 +357,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         Assert.Equal(SFError.STATEMENT_ALREADY_RUNNING_QUERY.GetErrorCode(), exception.ErrorCode);
     }
 
-    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData(null)]
     [InlineData("")]
     public void ExecutionWithoutCommandTextFailsWithCommandTextNotSet(string? commandText)
@@ -316,7 +370,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         Assert.Empty(_statement.ReceivedCalls());
     }
 
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ExecutionOnAConnectionThatIsNotOpenFailsWithExecuteCommandOnClosedConnection()
     {
         using var command = new SnowflakeDbCommand(_statement, NullLogger<SnowflakeDbCommand>.Instance)
@@ -325,13 +379,13 @@ public sealed class SnowflakeDbCommandTest : IDisposable
             CommandText = Sql,
         };
 
-        var exception = Assert.Throws<SnowflakeDbException>(() => command.ExecuteNonQuery());
+        var exception = Assert.Throws<SnowflakeConnectionException>(() => command.ExecuteNonQuery());
 
         Assert.Equal(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION.GetErrorCode(), exception.ErrorCode);
         Assert.Empty(_statement.ReceivedCalls());
     }
 
-    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData(nameof(SnowflakeDbCommand.GetQueryStatus))]
     [InlineData(nameof(SnowflakeDbCommand.GetQueryStatusAsync))]
     [InlineData(nameof(SnowflakeDbCommand.GetResultsFromQueryId))]
@@ -353,7 +407,7 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         Assert.Empty(_statement.ReceivedCalls());
     }
 
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void DriverFailureFromTheStatementReachesTheCallerAsSnowflakeDbException()
     {
         _statement.ExecuteNonQuery(default, default).ThrowsForAnyArgs(new SnowflakeDriverException(SFError.STATEMENT_ALREADY_RUNNING_QUERY, null));
@@ -363,24 +417,24 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         Assert.Equal(SFError.STATEMENT_ALREADY_RUNNING_QUERY.GetErrorCode(), exception.ErrorCode);
     }
 
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ServerFailureKeepsTheSqlStateVendorCodeAndQueryId()
     {
         _statement.ExecuteNonQuery(default, default).ThrowsForAnyArgs(new SnowflakeServerException("42000", 1003, "SQL compilation error", ValidQueryId));
 
-        var exception = Assert.Throws<SnowflakeDbException>(() => _command.ExecuteNonQuery());
+        var exception = Assert.Throws<SnowflakeQueryException>(() => _command.ExecuteNonQuery());
 
         Assert.Equal("42000", exception.SqlState);
         Assert.Equal(1003, exception.ErrorCode);
         Assert.Equal(ValidQueryId, exception.QueryId);
     }
 
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task CancellationSurfacesAsOperationCanceledExceptionWrappingSnowflakeDbExceptionAsync()
     {
         using var caller = new CancellationTokenSource();
         _statement.ExecuteNonQueryAsync(default, default, default).ReturnsForAnyArgs(Task.FromException<int>(
-            new SnowflakeCancellationException(SFError.QUERY_CANCELLED, ValidQueryId, null)));
+            new SnowflakeCancellationException(SFError.QUERY_CANCELLED, ValidQueryId, new OperationCanceledException(caller.Token))));
 
         var exception = await Assert.ThrowsAsync<OperationCanceledException>(
             () => _command.ExecuteNonQueryAsync(CancellationToken.None)).ConfigureAwait(false);
@@ -391,43 +445,43 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         Assert.Equal(ValidQueryId, inner.QueryId);
     }
 
-    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
-    [InlineData(CommandType.StoredProcedure)]
-    [InlineData(CommandType.TableDirect)]
-    public void CommandTypeOtherThanTextIsRejected(CommandType commandType)
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData((int)CommandType.StoredProcedure)]
+    [InlineData((int)CommandType.TableDirect)]
+    public void CommandTypeOtherThanTextIsRejected(int commandType)
     {
-        var exception = Assert.Throws<SnowflakeDbException>(() => _command.CommandType = commandType);
+        var exception = Assert.Throws<SnowflakeNotSupportedException>(() => _command.CommandType = (CommandType)commandType);
 
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), exception.ErrorCode);
         Assert.Equal(CommandType.Text, _command.CommandType);
     }
 
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void DesignTimeVisibleCannotBeEnabled()
     {
-        var exception = Assert.Throws<SnowflakeDbException>(() => _command.DesignTimeVisible = true);
+        var exception = Assert.Throws<SnowflakeNotSupportedException>(() => _command.DesignTimeVisible = true);
 
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), exception.ErrorCode);
     }
 
-    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
-    [InlineData(UpdateRowSource.OutputParameters)]
-    [InlineData(UpdateRowSource.FirstReturnedRecord)]
-    [InlineData(UpdateRowSource.Both)]
-    public void UpdatedRowSourceOtherThanNoneIsRejected(UpdateRowSource updatedRowSource)
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData((int)UpdateRowSource.OutputParameters)]
+    [InlineData((int)UpdateRowSource.FirstReturnedRecord)]
+    [InlineData((int)UpdateRowSource.Both)]
+    public void UpdatedRowSourceOtherThanNoneIsRejected(int updatedRowSource)
     {
-        var exception = Assert.Throws<SnowflakeDbException>(() => _command.UpdatedRowSource = updatedRowSource);
+        var exception = Assert.Throws<SnowflakeNotSupportedException>(() => _command.UpdatedRowSource = (UpdateRowSource)updatedRowSource);
 
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), exception.ErrorCode);
     }
 
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries, Skip = PublicExceptionSkipReason)]
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ConnectionCannotBeReplacedOrUnset()
     {
         var original = _command.Connection;
 
-        var replaced = Assert.Throws<SnowflakeDbException>(() => _command.Connection = OpenConnection());
-        var unset = Assert.Throws<SnowflakeDbException>(() => _command.Connection = null);
+        var replaced = Assert.Throws<SnowflakeNotSupportedException>(() => _command.Connection = OpenConnection());
+        var unset = Assert.Throws<SnowflakeNotSupportedException>(() => _command.Connection = null);
 
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), replaced.ErrorCode);
         Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), unset.ErrorCode);
@@ -473,6 +527,25 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         Assert.Equal(42L, await _command.ExecuteScalarAsync(CancellationToken.None).ConfigureAwait(false));
 
         reader.Received(1).Close();
+    }
+
+    private ParameterBindings ResolveBindings(DbParameterCollection parameters)
+    {
+        if (_resolutionFailure is not null)
+            throw _resolutionFailure;
+
+        _resolvedParameters.Add(parameters);
+        return StubBindings;
+    }
+
+    private DbParameter AddParameter(string name, DbType dbType, object value)
+    {
+        var parameter = _command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.DbType = dbType;
+        parameter.Value = value;
+        _command.Parameters.Add(parameter);
+        return parameter;
     }
 
     private static SnowflakeDbConnection OpenConnection()

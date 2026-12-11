@@ -1,12 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Connection } from '../../../types/sdk-types.js';
 import { createLiveConnection, createTemporaryTable } from '../../utils/fixtures.js';
-import {
-  destroyConnectionAsync,
-  executeAsync,
-  getStatementColumn,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
-} from '../../utils/index.js';
+import { destroyConnectionAsync, executeAsync, getStatementColumn } from '../../utils/index.js';
 import {
   createLiveNullPreservingConnection,
   expectBigIntValue,
@@ -207,7 +202,7 @@ describe('INT data type', () => {
       );
     });
 
-    describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+    describe('multiple chunks', () => {
       const ROW_COUNT = 50_000;
 
       it('should download large result set with multiple chunks for int and synonyms', async () => {

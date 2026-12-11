@@ -18,7 +18,10 @@ pub enum ChunkError {
         #[snafu(implicit)]
         location: Location,
     },
-    #[snafu(display("Failed to communicate with Snowflake to get chunk data"))]
+    #[snafu(display(
+        "Failed to communicate with Snowflake to get chunk data: {}",
+        transport_error_detail(source)
+    ))]
     Communication {
         source: reqwest::Error,
         #[snafu(implicit)]
@@ -91,4 +94,20 @@ pub enum ChunkError {
         #[snafu(implicit)]
         location: Location,
     },
+}
+
+/// `reqwest::Error`'s own message names only the error category, so the
+/// causes it wraps (TLS, connection reset, EOF) are appended here. Wrappers
+/// display only the outermost message.
+fn transport_error_detail(error: &reqwest::Error) -> String {
+    let mut messages = vec![error.to_string()];
+    let mut current = std::error::Error::source(error);
+    while let Some(cause) = current {
+        let message = cause.to_string();
+        if messages.last() != Some(&message) {
+            messages.push(message);
+        }
+        current = cause.source();
+    }
+    messages.join(": ")
 }

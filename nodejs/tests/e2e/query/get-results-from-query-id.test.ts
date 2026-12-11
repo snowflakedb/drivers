@@ -12,6 +12,8 @@ import {
   isRunningNewDriverWithBD,
 } from '../utils/index.js';
 import {
+  loginSuccess,
+  logoutSuccess,
   monitoringQueryFailure,
   monitoringQueryStatus,
   monitoringQueryStatuses,
@@ -30,12 +32,12 @@ describe('getResultsFromQueryId', () => {
     await destroyConnectionAsync(connection);
   });
 
-  it('should reject with 460001 for a malformed query id', async () => {
+  it('should reject a malformed query id', async () => {
     await expect(
       connection.getResultsFromQueryId({ queryId: 'fakeQueryId' }),
     ).rejects.toMatchObject({
       name: 'InvalidParameterError',
-      code: 460001,
+      code: isRunningNewDriverWithBD('BD#134') ? undefined : 460001,
       message: 'Invalid queryId: fakeQueryId',
     } satisfies Partial<SnowflakeError>);
   });
@@ -94,6 +96,7 @@ describe('getResultsFromQueryId', () => {
       message: isRunningNewDriverWithBD('BD#43')
         ? `Cannot retrieve data. No information returned from server for query ${queryId}`
         : `Cannot retrieve data. No information returned from server for query ${queryId} NO_QUERY_DATA`,
+      ...(isRunningNewDriverWithBD('BD#184') ? {} : { isFatal: true }),
     } satisfies Partial<SnowflakeError>);
   });
 });
@@ -156,10 +159,25 @@ describe('getResultsFromQueryId with Wiremock', () => {
       name: 'ClientError',
       code: 460003,
       message: `Status of query ${queryId} is RESTARTED, results are unavailable`,
+      ...(isRunningNewDriverWithBD('BD#184') ? {} : { isFatal: true }),
     } satisfies Partial<SnowflakeError>);
   });
+});
 
+describe('getResultsFromQueryId monitoring failures with Wiremock', () => {
+  let wiremock: WiremockServer;
+  beforeAll(async () => {
+    wiremock = await WiremockServer.spawn();
+  });
+  afterAll(async () => {
+    await wiremock.destroy();
+  });
   it('should reject when monitoring returns HTTP 500', async () => {
+    await wiremock.stub([loginSuccess(), logoutSuccess()]);
+    const connection = await createLiveConnection({
+      ...wiremock.connectionOptions,
+      retryTimeout: 1,
+    });
     const queryId = '12345678-1234-4123-a123-123456789012';
     await wiremock.stub(
       monitoringQueryFailure(queryId, 500, {
@@ -168,17 +186,20 @@ describe('getResultsFromQueryId with Wiremock', () => {
       }),
     );
 
-    await expect(getResultFromQueryIdForTest(connection, { queryId })).rejects.toMatchObject(
-      isRunningNewDriverWithBD('BD#46')
+    await expect(getResultFromQueryIdForTest(connection, { queryId })).rejects.toMatchObject({
+      name: 'RequestFailedError',
+      code: 401002,
+      message: 'Request to Snowflake failed.',
+      ...(isRunningNewDriverWithBD('BD#46') && isRunningNewDriverWithBD('BD#195')
         ? {
-            name: 'Error',
-            message: 'HTTP request failed after retries: query status',
+            response: { statusCode: 500, statusText: 'Internal Server Error' },
+            cause: {
+              message: expect.stringMatching(
+                /^HTTP request failed after retries: query status: deadline exceeded after [\d.]+[nµm]?s \(budget 1s\); \d+ attempts?; last status 500$/,
+              ),
+            },
           }
-        : {
-            name: 'RequestFailedError',
-            code: 401002,
-            message: 'Request to Snowflake failed.',
-          },
-    );
+        : { response: { statusCode: 500, statusText: 'Server Error' } }),
+    });
   });
 });

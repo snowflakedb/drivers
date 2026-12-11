@@ -183,6 +183,7 @@ public sealed class AsyncMethodInvariantsTest
                 "Legacy/LegacySnowflakeDbDataReader.cs:118: NextResultAsync",
             ],
             [AssembliesMetadata.RootAssembly] = [
+                "Core/SnowflakeTransaction.cs:112: OnBeginStatementFailAsync",
                 "Interfaces/ISnowflakeDbDataReader.cs:24: ReadAsync",
                 "Interfaces/ISnowflakeDbDataReader.cs:73: IsDBNullAsync",
                 "Interfaces/ISnowflakeDbDataReader.cs:75: NextResultAsync",
@@ -213,7 +214,15 @@ public sealed class AsyncMethodInvariantsTest
                 }
             }
 
-        AssertUtil.AssertOnViolations([], violations);
+        Dictionary<AssemblyMetadata, string[]> exceptionsMap = new()
+        {
+            [AssembliesMetadata.RootAssembly] =
+            [
+                "Client/SnowflakeDbTransaction.cs:58: RollbackOrAbandonAsync(CancellationToken.None)",
+            ],
+        };
+        exceptionsMap.TryGetValue(assemblyMetadata, out var exceptions);
+        AssertUtil.AssertOnViolations(exceptions ?? [], violations);
     }
 
     [SnowflakeTheory]
@@ -271,6 +280,7 @@ public sealed class AsyncMethodInvariantsTest
             [AssembliesMetadata.RootAssembly] =
             [
                 "Core/SyncOverAsync.cs:22: task.GetAwaiter().GetResult()",
+                "Core/SyncOverAsync.cs:27: task.GetAwaiter().GetResult()",
             ],
             [AssembliesMetadata.TestsAssembly] = ExpectedDummyExceptions4,
         };

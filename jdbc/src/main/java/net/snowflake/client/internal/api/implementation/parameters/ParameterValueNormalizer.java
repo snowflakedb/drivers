@@ -22,9 +22,8 @@ public final class ParameterValueNormalizer {
 
   /**
    * Millisecond timeout properties that {@link ParameterKeyNormalizer} leaves on their legacy
-   * spelling. sf_core resolves them as aliases of {@code connect_timeout}, {@code retry_timeout},
-   * and {@code request_timeout}, which take whole seconds, so these keys must not be mapped to the
-   * canonical names: a millisecond value would then be indistinguishable from a seconds value.
+   * spelling. The legacy keys identify the values that need to be converted from milliseconds to
+   * whole seconds before sf_core resolves them.
    */
   private static final Set<String> LEGACY_MILLISECOND_TIMEOUT_KEYS =
       new HashSet<>(

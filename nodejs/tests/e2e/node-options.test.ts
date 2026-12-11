@@ -1,4 +1,5 @@
-import { afterEach, describe, it, vi } from 'vitest';
+import { describe, it } from 'vitest';
+import { stubEnv } from './utils/env.js';
 import { createLiveConnection, createTempDir } from './utils/fixtures.js';
 
 const UNUSED_CA_PEM = `-----BEGIN CERTIFICATE-----
@@ -23,10 +24,6 @@ kEJUD2DJGhy+ADL/hCgztbm7/0AMc64L1Q==
 `;
 
 describe('node TLS environment options', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
   it.todo('should disable certificate verification when NODE_TLS_REJECT_UNAUTHORIZED=0');
 
   // TODO:
@@ -35,12 +32,12 @@ describe('node TLS environment options', () => {
   it('should keep default roots trusted when NODE_EXTRA_CA_CERTS points at an unused PEM', async () => {
     const tmpDir = createTempDir();
     const pemPath = tmpDir.writeFile('unused-ca.pem', UNUSED_CA_PEM);
-    vi.stubEnv('NODE_EXTRA_CA_CERTS', pemPath);
+    stubEnv('NODE_EXTRA_CA_CERTS', pemPath);
     await createLiveConnection();
   });
 
   it('should ignore empty NODE_EXTRA_CA_CERTS', async () => {
-    vi.stubEnv('NODE_EXTRA_CA_CERTS', '');
+    stubEnv('NODE_EXTRA_CA_CERTS', '');
     await createLiveConnection();
   });
 });

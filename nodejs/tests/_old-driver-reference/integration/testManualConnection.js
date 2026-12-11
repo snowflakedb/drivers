@@ -3,8 +3,80 @@ const assert = require('assert');
 const connOption = require('./connectionOptions');
 const testUtil = require('./testUtil');
 const Logger = require('../../lib/logger');
+// since-snapshot: changed in bfd7e610 (earlier version was migrated and removed from this folder)
+const { buildCacheKey, CacheTokenType } = require('../../lib/authentication/cache_key_builder');
+const {
+  JsonCredentialManager,
+} = require('../../lib/authentication/secure_storage/json_credential_manager');
 
 if (process.env.RUN_MANUAL_TESTS_ONLY === 'true') {
+  describe('Run manual tests', function () {
+    // since-snapshot: changed in bfd7e610 (earlier version was migrated and removed from this folder)
+    describe('Connection - MFA authenticator', function () {
+      const connectionOption = { ...connOption.MFA, passcode: null, clientRequestMFAToken: true };
+      const key = buildCacheKey({
+        tokenType: CacheTokenType.MFA_TOKEN,
+        snowflakeHost: connectionOption.host,
+        username: connectionOption.username,
+      });
+      const defaultCredentialManager = new JsonCredentialManager();
+      let oldToken;
+
+      before(async () => {
+        defaultCredentialManager.remove(key);
+      });
+
+      it('test - obtain the MFA token from the server and save it on the local storage', function (done) {
+        const connection = snowflake.createConnection(connectionOption);
+        connection.connectAsync(function (err) {
+          try {
+            assert.ok(!err);
+            done();
+          } catch (err) {
+            done(err);
+          }
+        });
+      });
+
+      it('test - the token is saved in the credential manager correctly', function (done) {
+        defaultCredentialManager.read(key).then((mfaToken) => {
+          oldToken = mfaToken;
+          assert.notStrictEqual(mfaToken, null);
+          done();
+        });
+      });
+
+      // Skip the Duo authentication.
+
+      it('test - MFA token authentication', function (done) {
+        const idTokenConnection = snowflake.createConnection(connectionOption);
+        idTokenConnection.connectAsync(function (err) {
+          assert.ok(!err);
+          done();
+        });
+      });
+
+      // Duo authentication should be executed again.
+      it('test - MFA token reauthentication', function (done) {
+        defaultCredentialManager.write(key, '1234').then(() => {
+          const wrongTokenConnection = snowflake.createConnection(connectionOption);
+          wrongTokenConnection.connectAsync(function (err) {
+            assert.ok(!err);
+            done();
+          });
+        });
+      });
+
+      //Compare two mfaToken. Those two should be different.
+      it('test - the token is refreshed', function (done) {
+        defaultCredentialManager.read(key).then((mfaToken) => {
+          assert.notStrictEqual(mfaToken, oldToken);
+          done();
+        });
+      });
+    });
+  });
+
   describe('keepAlive test', function () {
     let connection;
     const loopCount = 10;

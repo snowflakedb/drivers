@@ -1,0 +1,17 @@
+name: "OAuth endpoints must use https unless they are on a loopback host"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  An `oauthauthorizationurl` or `oauthtokenrequesturl` starting with `http://` logs a
+  warning and the old driver sends the OAuth request over plain HTTP to any host.
+new_driver_behavior: |
+  An OAuth authorization or token endpoint with the `http` scheme fails Open() before any
+  network call with "OAuth endpoint must use https (http is permitted only for loopback
+  hosts)", unless its host is `localhost` or a loopback address.
+rationale: |
+  The OAuth 2.0 specification and its security best practice require TLS for the
+  authorization and token endpoints, because those requests carry the client secret and
+  the authorization code.

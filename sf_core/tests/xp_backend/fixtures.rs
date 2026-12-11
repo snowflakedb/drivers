@@ -1,4 +1,4 @@
-//! Request fixtures shared by the `xp_backend_mode_*` binaries.
+//! Request fixtures and helpers shared by the `xp_backend_mode_*` binaries.
 
 #![allow(dead_code)] // each binary uses a different subset
 
@@ -126,3 +126,77 @@ pub const SESSION_INFO: &str = r#"{
     "role_name": "TESTROLE",
     "server_version": "9.1.0"
 }"#;
+
+/// A database and a connection authenticated through the registered host.
+pub async fn connect(
+    driver: &sf_core::apis::database_driver_v1::DatabaseDriverV1,
+) -> (
+    sf_core::handle_manager::Handle,
+    sf_core::handle_manager::Handle,
+) {
+    let db = driver.database_new();
+    driver.database_init(db).expect("database handle");
+    let conn = driver.connection_new();
+    driver
+        .connection_set_options(conn, std::collections::HashMap::new(), false, None)
+        .await
+        .expect("host-backend placeholders should satisfy option validation");
+    driver
+        .connection_init(None, conn, db)
+        .await
+        .expect("connection_init should authenticate through the host");
+    (db, conn)
+}
+
+/// Runs a two-column insert with `csv` as its stage binding.
+pub async fn execute_csv_bind(
+    driver: &sf_core::apis::database_driver_v1::DatabaseDriverV1,
+    conn: sf_core::handle_manager::Handle,
+    csv: &[u8],
+) -> Result<(), sf_core::apis::database_driver_v1::ApiError> {
+    let stmt = driver.statement_new(conn).expect("statement handle");
+    driver
+        .statement_set_sql_query(stmt, "insert into t values (?, ?)".to_string())
+        .await
+        .expect("set sql");
+    let result = driver
+        .statement_execute_query(
+            None,
+            stmt,
+            Some(sf_core::apis::database_driver_v1::BindingType::Csv(
+                sf_core::apis::database_driver_v1::DataPtr::new(csv.as_ptr(), csv.len() as i64),
+            )),
+            None,
+            None,
+            None,
+        )
+        .await
+        .map(drop);
+    driver.statement_release(stmt).expect("release statement");
+    result
+}
+
+/// Every row of a PUT/GET result set, rendered as strings.
+pub async fn result_rows(
+    driver: &sf_core::apis::database_driver_v1::DatabaseDriverV1,
+    handle: sf_core::handle_manager::Handle,
+) -> Vec<Vec<String>> {
+    let mut fetcher: sf_core::apis::database_driver_v1::AsyncArrowBatchFetcher = driver
+        .result_set_get_async_stream(handle)
+        .await
+        .expect("PUT/GET result set stream");
+    let mut rows = Vec::new();
+    while let Some(batch) = fetcher.next_batch().await.expect("PUT/GET result batch") {
+        for row in 0..batch.num_rows() {
+            rows.push(
+                (0..batch.num_columns())
+                    .map(|col| {
+                        arrow::util::display::array_value_to_string(batch.column(col), row)
+                            .expect("render PUT/GET cell")
+                    })
+                    .collect(),
+            );
+        }
+    }
+    rows
+}

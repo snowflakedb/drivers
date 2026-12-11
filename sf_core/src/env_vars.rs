@@ -48,6 +48,11 @@ pub const HOME: &str = "HOME";
 /// Only the literal `true`, case-insensitive, turns detection off.
 pub const SNOWFLAKE_DISABLE_PLATFORM_DETECTION: &str = "SNOWFLAKE_DISABLE_PLATFORM_DETECTION";
 
+/// When `true` (case-insensitive) or `1`, every connection builds a new REST
+/// HTTP client instead of reusing the driver's most recent one. Read once when
+/// the driver is created.
+pub const SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE: &str = "SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE";
+
 /// Per-detector platform-detection timeout in milliseconds.
 /// Used when the connection setting is unset.
 pub const SNOWFLAKE_PLATFORM_DETECTION_TIMEOUT_MS: &str = "SNOWFLAKE_PLATFORM_DETECTION_TIMEOUT_MS";
@@ -129,3 +134,15 @@ pub const SNOWFLAKE_TLS_CIPHERS: &str = "SNOWFLAKE_TLS_CIPHERS";
 /// AWS SDK convention for retargeting the EC2 metadata service in tests.
 /// Unset or empty keeps `http://169.254.169.254`.
 pub const AWS_EC2_METADATA_SERVICE_ENDPOINT: &str = "AWS_EC2_METADATA_SERVICE_ENDPOINT";
+
+/// OTLP export timeout in milliseconds. Applies when the signal-specific
+/// timeout below is unset. The OpenTelemetry default is 10000.
+pub const OTEL_EXPORTER_OTLP_TIMEOUT: &str = "OTEL_EXPORTER_OTLP_TIMEOUT";
+
+/// Trace-export timeout in milliseconds. Overrides `OTEL_EXPORTER_OTLP_TIMEOUT`
+/// for the OTLP trace client.
+pub const OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: &str = "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT";
+
+/// Metrics-export timeout in milliseconds. Overrides `OTEL_EXPORTER_OTLP_TIMEOUT`
+/// for the OTLP metrics client.
+pub const OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: &str = "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT";

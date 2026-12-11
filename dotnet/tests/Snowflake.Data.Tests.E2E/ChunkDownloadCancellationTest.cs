@@ -42,9 +42,6 @@ public sealed class ChunkDownloadCancellationTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
     public async Task ShouldThrowWhenCancelledDuringJsonChunkDownloadAsync()
     {
-        // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-        Skip.FutureMilestone();
-
         const int testRowCount = 90000;
         var ct = TestContext.Current.CancellationToken;
         var tableName = NewTableName("DOTNET_CHUNK_CANCEL_JSON");
@@ -97,11 +94,6 @@ public sealed class ChunkDownloadCancellationTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldThrowBeforeChunkDownloadWhenTokenIsAlreadyCancelledAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException constructors throw NotImplementedException
-        Skip.FutureMilestone();
-        // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-        Skip.FutureMilestone();
-
         const int testRowCount = 20000;
         var ct = TestContext.Current.CancellationToken;
         var tableName = NewTableName("DOTNET_CHUNK_CANCEL_PRE");

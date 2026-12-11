@@ -22,22 +22,15 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
     }
 
     [SnowflakeTheory]
-    [InlineData("JSON", BigNumber, 38, 0)]
-    [InlineData("JSON", BigNonIntNumber, 37, 1)]
-    [InlineData("ARROW", BigNumber, 38, 0)]
-    [InlineData("ARROW", BigNonIntNumber, 37, 1)]
-    public async Task ShouldReturnStringFromGetValueForOverflowWhenFlagIsSetAsync(string resultFormat, string insert, int precision, int scale)
+    [InlineData(BigNumber, 38, 0)]
+    [InlineData(BigNonIntNumber, 37, 1)]
+    public async Task ShouldReturnStringFromGetValueForOverflowWhenFlagIsSetAsync(string insert, int precision, int scale)
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
         // TODO(SNOW-4483010): ALLOW_NUMBER_OVERFLOW_AS_STRING result conversion
         Skip.FutureMilestone();
 
         var tableName = UniqueTableName();
-        using var conn = OpenConnectionWithFlag(resultFormat);
+        using var conn = OpenConnectionWithFlag(ResultFormat);
         try
         {
             CreateNumberTable(conn, tableName, precision, scale);
@@ -59,20 +52,13 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldThrowOverflowFromGetValueWhenFlagIsNotSetAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldThrowOverflowFromGetValueWhenFlagIsNotSetAsync()
     {
         Skip.FutureMilestone("TODO SNOW-4483010 next milestone");
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
         var tableName = UniqueTableName();
-        using var conn = OpenConnectionWithoutFlag(resultFormat);
+        using var conn = OpenConnectionWithoutFlag(ResultFormat);
         try
         {
             CreateNumberTable(conn, tableName, 38, 0);
@@ -92,20 +78,13 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReturnRawStringFromGetStringWhenFlagIsNotSetAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReturnRawStringFromGetStringWhenFlagIsNotSetAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
         // TODO(SNOW-4483010): NUMBER overflow as string via GetString
         Skip.FutureMilestone();
 
-        using var conn = OpenConnectionWithoutFlag(resultFormat);
+        using var conn = OpenConnectionWithoutFlag(ResultFormat);
         var tableName = UniqueTableName();
         try
         {
@@ -126,19 +105,12 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldThrowOverflowFromDataAdapterFillWhenFlagIsNotSetAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldThrowOverflowFromDataAdapterFillWhenFlagIsNotSetAsync()
     {
         Skip.FutureMilestone("TODO(SNOW-4483010) future milestone: return a value outside the decimal range");
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
-        using var conn = OpenConnectionWithoutFlag(resultFormat);
+        using var conn = OpenConnectionWithoutFlag(ResultFormat);
         var tableName = UniqueTableName();
         try
         {
@@ -159,19 +131,12 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldStoreOverflowAsStringInPreTypedColumnOnDataAdapterFillAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldStoreOverflowAsStringInPreTypedColumnOnDataAdapterFillAsync()
     {
         Skip.FutureMilestone("TODO(SNOW-4483010) future milestone: return a value outside the decimal range");
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
 
-        using var conn = OpenConnectionWithFlag(resultFormat);
+        using var conn = OpenConnectionWithFlag(ResultFormat);
         var tableName = UniqueTableName();
         try
         {
@@ -197,23 +162,16 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
         }
     }
 
-    [SnowflakeTheory]
-    [InlineData("JSON")]
-    [InlineData("ARROW")]
-    public async Task ShouldReadMixedOverflowAndRegularRowsAsync(string resultFormat)
+    [SnowflakeFact]
+    public async Task ShouldReadMixedOverflowAndRegularRowsAsync()
     {
-        if (resultFormat == "JSON")
-        {
-            // TODO(SNOW-4382580): the new driver ignores DOTNET_QUERY_RESULT_FORMAT, so JSON results cannot be selected
-            Skip.FutureMilestone();
-        }
         // TODO(SNOW-4483010): mixed NUMBER overflow/non-overflow GetValue types
         Skip.FutureMilestone();
 
         const string SmallNumber = "42";
         var tableName = UniqueTableName();
 
-        using var conn = OpenConnectionWithFlag(resultFormat);
+        using var conn = OpenConnectionWithFlag(ResultFormat);
         try
         {
             CreateNumberTable(conn, tableName, 38, 0);
@@ -226,7 +184,7 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
             using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
             Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             var smallVal = reader.GetValue(0);
-            if (resultFormat == "JSON")
+            if (ResultFormat == "JSON")
                 Assert.Equal(42L, smallVal);
             else
                 Assert.Equal(42m, smallVal);

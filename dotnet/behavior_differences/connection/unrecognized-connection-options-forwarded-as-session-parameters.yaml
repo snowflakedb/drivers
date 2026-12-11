@@ -1,0 +1,18 @@
+name: "Unrecognized connection string keys are sent as session parameters on login"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  A connection string key that is not a known connection property, such as
+  TIMEZONE or CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY, does not change the
+  session. SHOW PARAMETERS reports the account default for it.
+new_driver_behavior: |
+  A connection string key that is not a recognized connection option is sent in
+  the login request as a session parameter. SHOW PARAMETERS reports the value
+  from the connection string.
+rationale: |
+  The shared core forwards unrecognized connection options as session
+  parameters, and the .NET wrapper passes the connection string keys through
+  to it.

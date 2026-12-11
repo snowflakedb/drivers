@@ -6,7 +6,6 @@ import {
   executeAsync,
   getStatementColumn,
   isRunningNewDriverWithBD,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
   snowflake,
   resetGlobalConfig,
 } from '../../utils/index.js';
@@ -285,7 +284,7 @@ describe('semi-structured data type', () => {
       });
     });
 
-    describe.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)('multiple chunks', () => {
+    describe('multiple chunks', () => {
       const rowCount = 20_000;
 
       it('should download semi-structured data in multiple chunks', async () => {

@@ -25,6 +25,7 @@ from ..._internal.arrow_stream_async import (
 )
 from ..._internal.arrow_stream_utils import create_table_iterator
 from ..._internal.binding_converters import ParamStyle
+from ..._internal.connection.decorators import raise_if_inherited_through_fork
 from ..._internal.converting_iterator import wrap_async_row_iterator
 from ..._internal.cursor import (
     AsyncQueryResultWaiter,
@@ -173,6 +174,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         statement_parameters: dict[str, Any] | None = None,
         _statement_params: dict[str, Any] | None = None,
         file_stream: BinaryIO | None = None,
+        timeout: float | None = None,
         **kwargs: Any,
     ) -> Self:
         """
@@ -186,6 +188,10 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
                 For pyformat paramstyle: sequence (%s) or dict (%(name)s)
                 For format paramstyle: sequence (%s)
             num_statements (int, optional): Number of statements in a multistatement query.
+            timeout: Seconds this query may run, rounded up to a whole second and sent as
+                ``STATEMENT_TIMEOUT_IN_SECONDS`` for this query only. Snowflake cancels the
+                query when it runs longer and the call raises the server's timeout error.
+                ``None``, NaN or a value <= 0 keeps the session's statement timeout.
             _skip_upload_on_content_match (bool, optional): On PUT, skip
                 re-upload when the remote stored digest metadata (S3
                 ``x-amz-meta-sfc-digest`` / Azure ``x-ms-meta-sfcdigest`` / GCS
@@ -209,6 +215,8 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
                 the whole payload is never buffered in the wrapper. Non-PUT
                 ``operation`` raises ProgrammingError.
         """
+        self._warn_ignored_execute_kwargs(kwargs)
+
         # Per-call params: this execute() only, never persisted on the cursor.
         statement_parameters = self._collect_statement_params(
             skip_upload_on_content_match=_skip_upload_on_content_match,
@@ -224,6 +232,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
             statement_parameters=statement_parameters,
             _force_qmark_paramstyle=_force_qmark_paramstyle,
             file_stream=file_stream,
+            timeout_seconds=self._query_timeout_seconds(timeout),
             **kwargs,
         )
 
@@ -236,6 +245,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         statement_parameters: dict[str, Any] | None = None,
         _force_qmark_paramstyle: bool = False,
         file_stream: BinaryIO | None = None,
+        timeout_seconds: int | None = None,
         **kwargs: Any,
     ) -> Self:
         """Execute query logic."""
@@ -262,12 +272,12 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
 
             bindings = self._build_query_bindings(binding_params, query) if binding_params is not None else None
             try:
-                response = await self._execute_query(stmt_handle, bindings, query)
+                response = await self._execute_query(stmt_handle, bindings, query, timeout_seconds)
             except OperationalError as exc:
                 if not self._should_retry_with_inline_json(bindings, exc):
                     raise
                 bindings = self._build_query_bindings(cast(Sequence[Any], binding_params), query, force_json=True)
-                response = await self._execute_query(stmt_handle, bindings, query)
+                response = await self._execute_query(stmt_handle, bindings, query, timeout_seconds)
             request_id = response.request_id or None
 
             if response.HasField("multi"):
@@ -306,11 +316,17 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         self._apply_result_set(finish_response, query)  # type: ignore[arg-type]
 
     async def _execute_query(
-        self, stmt_handle: StatementHandle, bindings: QueryBindings | None, query: str
+        self,
+        stmt_handle: StatementHandle,
+        bindings: QueryBindings | None,
+        query: str,
+        timeout_seconds: int | None = None,
     ) -> ExecuteQueryResponse:
         """Execute query and return ExecuteQueryResponse (single or multi)."""
         try:
-            return await async_core_driver.statement_execute_query(stmt_handle=stmt_handle, bindings=bindings)
+            return await async_core_driver.statement_execute_query(
+                stmt_handle=stmt_handle, bindings=bindings, timeout_seconds=timeout_seconds
+            )
         except ProgrammingError as exc:
             _attach_query(exc, query)
             self._query_result = QueryResult.from_programming_error(exc)
@@ -565,6 +581,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         # Consciously skip @requires_open_cursor_not_connection and
         # @with_prefetch_hook on fetch hot paths - both checks live here.
         # fetchone carries an inline copy of these checks.
+        raise_if_inherited_through_fork(self._owner_pid)
         if self._closed:
             raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
         if self._prefetch_hook is not None:
@@ -582,6 +599,7 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         """
         # Per-row hot path: keeps _prepare_fetch inline.
         try:
+            raise_if_inherited_through_fork(self._owner_pid)
             if self._closed:
                 raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
             if self._prefetch_hook is not None:

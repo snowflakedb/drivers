@@ -8,6 +8,7 @@ import java.sql.SQLWarning;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +50,14 @@ import net.snowflake.client.internal.util.StringUtil;
 @JdbcBoundary
 public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrapper {
   private static final SFLogger logger = SFLoggerFactory.getLogger(SnowflakeStatementImpl.class);
+  private static final int MAX_STATEMENT_PARAMETERS = 1000;
+
+  /** JDBC entry point that started an execution; decides which first-result kind it requires. */
+  enum CallingMethod {
+    EXECUTE,
+    EXECUTE_QUERY,
+    EXECUTE_UPDATE
+  }
 
   protected final InternalSnowflakeConnection connection;
   protected final CoreDriverApi coreDriverApi;
@@ -74,6 +83,8 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
   private final StatementBatch batch = new StatementBatch();
   /** Per-batch-entry query IDs collected during {@link #executeBatch()}. */
   private final List<String> batchQueryIds = new ArrayList<>();
+
+  private final Set<String> statementParameterNames = new HashSet<>();
   /** Non-null only while navigating a multi-statement result set sequence. */
   private MultiStatementState multiState;
 
@@ -161,13 +172,15 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
 
   protected int executeUpdateWithBindings(
       String sql, PreparedStatementBindingSerializer.NativeBindings bindings) {
-    ensureNoResultSet(executeWithBindings(sql, bindings), "executeUpdate", queryId);
+    ensureNoResultSet(
+        executeWithBindings(sql, bindings, CallingMethod.EXECUTE_UPDATE), sql, queryId);
     return getCurrentUpdateCountAsInt();
   }
 
   protected long executeLargeUpdateWithBindings(
       String sql, PreparedStatementBindingSerializer.NativeBindings bindings) {
-    ensureNoResultSet(executeWithBindings(sql, bindings), "executeLargeUpdate", queryId);
+    ensureNoResultSet(
+        executeWithBindings(sql, bindings, CallingMethod.EXECUTE_UPDATE), sql, queryId);
     return currentUpdateCount;
   }
 
@@ -180,21 +193,26 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
    * UNSUPPORTED_STATEMENT_TYPE_IN_EXECUTION_API}); silently swallowing would let {@code
    * executeUpdate("SELECT …")} return 0 and surprise callers.
    */
-  private static void ensureNoResultSet(
-      boolean producedResultSet, String methodName, String queryId) {
+  private static void ensureNoResultSet(boolean producedResultSet, String sql, String queryId) {
     if (producedResultSet) {
-      throw new SFSQLException(
-              ErrorCode.UPDATE_API_WITH_RESULT_SET,
-              methodName + "() cannot be used for statements that produce a ResultSet")
+      throw SFSQLException.fromErrorCode(
+              ErrorCode.UNSUPPORTED_STATEMENT_TYPE_IN_EXECUTION_API, StringUtil.truncateSql(sql))
           .withQueryId(queryId);
     }
   }
 
   protected boolean executeWithBindings(
       String sql, PreparedStatementBindingSerializer.NativeBindings bindings) {
+    return executeWithBindings(sql, bindings, CallingMethod.EXECUTE);
+  }
+
+  boolean executeWithBindings(
+      String sql,
+      PreparedStatementBindingSerializer.NativeBindings bindings,
+      CallingMethod caller) {
     checkClosed();
     ExecuteQueryResponse response = executeStatement(sql, bindings);
-    return updateExecutionStateAndReturnHasResultSet(response);
+    return updateExecutionStateAndReturnHasResultSet(response, caller);
   }
 
   private ExecuteQueryResponse executeStatement(
@@ -210,6 +228,7 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
       logger.info("query: [{}]", sql);
     }
 
+    requireSql(sql);
     prepareForExecution();
     coreDriverApi.statementSetSqlQuery(statementHandle, sql);
     // PreparedStatement callers must wrap this in try-with-resources on the NativeBindings so
@@ -248,15 +267,16 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
 
   private void applyExecuteQueryResult(ExecuteQueryResponse response) {
     if (response.hasMulti()) {
-      applyMultiStatementResult(response.getMulti());
+      applyMultiStatementResult(response.getMulti(), CallingMethod.EXECUTE_QUERY);
       return;
     }
     applySingleResult(response.getSingle(), true);
   }
 
-  private boolean updateExecutionStateAndReturnHasResultSet(ExecuteQueryResponse response) {
+  private boolean updateExecutionStateAndReturnHasResultSet(
+      ExecuteQueryResponse response, CallingMethod caller) {
     if (response.hasMulti()) {
-      applyMultiStatementResult(response.getMulti());
+      applyMultiStatementResult(response.getMulti(), caller);
       return currentResultSet != null;
     }
     return applySingleResult(response.getSingle(), false);
@@ -297,15 +317,38 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
     return false;
   }
 
-  private void applyMultiStatementResult(MultiStatementResult multi) {
-    multiState = MultiStatementState.from(multi);
-    queryId = multiState.getParentQueryId();
+  private void applyMultiStatementResult(MultiStatementResult multi, CallingMethod caller) {
+    MultiStatementState state = MultiStatementState.from(multi);
+    queryId = state.getParentQueryId();
+    requireFirstResultMatches(state, caller);
+    multiState = state;
     if (multiState.isEmpty()) {
       setCurrentResultSet(null);
       currentUpdateCount = NO_UPDATE_COUNT;
       return;
     }
     advanceToNextChild();
+  }
+
+  private static void requireFirstResultMatches(MultiStatementState state, CallingMethod caller) {
+    if (caller == CallingMethod.EXECUTE || state.isEmpty() || !state.hasStatementTypeFor(0)) {
+      return;
+    }
+    boolean firstProducesResultSet = state.producesResultSet(0);
+    if (caller == CallingMethod.EXECUTE_QUERY && !firstProducesResultSet) {
+      throw SFSQLException.fromErrorCode(ErrorCode.QUERY_FIRST_RESULT_NOT_RESULT_SET)
+          .withQueryId(state.getParentQueryId());
+    }
+    if (caller == CallingMethod.EXECUTE_UPDATE && firstProducesResultSet) {
+      throw SFSQLException.fromErrorCode(ErrorCode.UPDATE_FIRST_RESULT_NOT_UPDATE_COUNT)
+          .withQueryId(state.getParentQueryId());
+    }
+  }
+
+  private static void requireSql(String sql) {
+    if (sql == null || sql.isEmpty()) {
+      throw SFSQLException.fromErrorCode(ErrorCode.INVALID_SQL, sql);
+    }
   }
 
   private void advanceToNextChild() {
@@ -794,11 +837,11 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
   }
 
   protected void checkClosed() {
-    if (connection.isClosed()) {
-      throw new SFSQLException(ErrorCode.CONNECTION_CLOSED, "Connection is closed");
-    }
     if (isClosed()) {
-      throw new SFSQLException("Statement is closed");
+      throw SFSQLException.fromErrorCode(ErrorCode.STATEMENT_CLOSED);
+    }
+    if (connection.isClosed()) {
+      throw SFSQLException.fromErrorCode(ErrorCode.CONNECTION_CLOSED);
     }
   }
 
@@ -817,6 +860,12 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
   @Override
   public void setParameter(String name, Object value) {
     checkClosed();
+    if (!statementParameterNames.contains(name)
+        && statementParameterNames.size() >= MAX_STATEMENT_PARAMETERS) {
+      throw SFSQLException.fromErrorCode(
+          ErrorCode.TOO_MANY_STATEMENT_PARAMETERS, MAX_STATEMENT_PARAMETERS);
+    }
+    statementParameterNames.add(name);
     ConfigSetting.Builder settingBuilder = ConfigSetting.newBuilder();
     if (value instanceof Number) {
       settingBuilder.setIntValue(((Number) value).longValue());
@@ -840,6 +889,7 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
   }
 
   protected ResultSet executeAsyncQueryWithBindings(String sql, QueryBindings bindings) {
+    requireSql(sql);
     prepareForExecution();
     coreDriverApi.statementSetSqlQuery(statementHandle, sql);
     StatementExecuteAsyncResponse response =

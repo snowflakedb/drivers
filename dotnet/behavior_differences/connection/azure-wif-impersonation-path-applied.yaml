@@ -1,0 +1,18 @@
+name: "WORKLOAD_IMPERSONATION_PATH is applied for Azure as a single hop"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  With WORKLOAD_IDENTITY_PROVIDER=AZURE, WORKLOAD_IMPERSONATION_PATH is ignored and
+  the managed identity's own token is used for login.
+new_driver_behavior: |
+  With WORKLOAD_IDENTITY_PROVIDER=AZURE, a WORKLOAD_IMPERSONATION_PATH holding one
+  client id makes the login impersonate that service principal. A path holding
+  more than one comma-separated client id fails Open with an invalid parameter
+  value error.
+rationale: |
+  The shared core supports single-hop Azure impersonation for every wrapper and
+  rejects longer chains, which Azure cannot express. The .NET wrapper forwards
+  the impersonation path for every provider.

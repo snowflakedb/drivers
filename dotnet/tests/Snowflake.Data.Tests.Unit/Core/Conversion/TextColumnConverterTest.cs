@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Core.Errors;
@@ -8,7 +9,7 @@ namespace Snowflake.Data.Tests.Core.Conversion;
 [Trait("Category", "Unit")]
 public sealed class TextColumnConverterTest
 {
-    private readonly TextColumnConverter _converter = new();
+    private readonly TextColumnConverter _converter = new(ConversionOptions.Default);
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ValueAndStringAreTheText()
@@ -37,11 +38,19 @@ public sealed class TextColumnConverterTest
         _converter.Bind(UnitBatches.Strings([null]));
 
         ConversionAssert.FailsForNull(() => _converter.Get<char>(0), "TEXT", typeof(char));
-        ConversionAssert.FailsForNull(() => _converter.GetChars(0, 0, null, 0, 0), "TEXT", typeof(char[]));
         ConversionAssert.FailsForNull(() => _converter.Get<long>(0), "TEXT", typeof(long));
         ConversionAssert.FailsForNull(() => _converter.Get<decimal>(0), "TEXT", typeof(decimal));
         ConversionAssert.FailsForNull(() => _converter.Get<double>(0), "TEXT", typeof(double));
         ConversionAssert.FailsForNull(() => _converter.Get<Guid>(0), "TEXT", typeof(Guid));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void CopyGettersReportNullAsAConversionError()
+    {
+        _converter.Bind(UnitBatches.Strings([null]));
+
+        ConversionAssert.FailsForNull(() => _converter.GetChars(0, 0, null, 0, 0), "TEXT", typeof(char[]));
+        ConversionAssert.FailsForNull(() => _converter.GetBytes(0, 0, null, 0, 0), "TEXT", typeof(byte[]));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -55,14 +64,14 @@ public sealed class TextColumnConverterTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void CharsRejectsANegativeOffsetAndReturnsZeroForOffsetsBeyondTheText()
+    public void CharsRejectAnOffsetPastTheEnd()
     {
         _converter.Bind(UnitBatches.Strings("abc"));
         var buffer = new char[2];
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => _converter.GetChars(0, -1, buffer, 0, 2));
-        Assert.Equal(0, _converter.GetChars(0, (long)int.MaxValue + 1, buffer, 0, 2));
-        Assert.Equal(0, _converter.GetChars(0, long.MaxValue, buffer, 0, 2));
+        Assert.Throws<ArgumentException>(() => _converter.GetChars(0, (long)int.MaxValue + 1, buffer, 0, 2));
+        Assert.Throws<ArgumentException>(() => _converter.GetChars(0, long.MaxValue, buffer, 0, 2));
+        Assert.Equal(3, _converter.GetChars(0, long.MaxValue, null, 0, 0));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -86,6 +95,18 @@ public sealed class TextColumnConverterTest
         Assert.Equal(2, _converter.GetChars(0, 4, buffer, 0, 4));
         Assert.Equal(['e', 'f', 'd', 'e'], buffer);
         Assert.Equal(0, _converter.GetChars(0, 6, buffer, 0, 4));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void BytesAreTheUtf8EncodingOfTheText()
+    {
+        _converter.Bind(UnitBatches.Strings("zażółć"));
+        var expected = Encoding.UTF8.GetBytes("zażółć");
+        var buffer = new byte[expected.Length];
+
+        Assert.Equal(expected.Length, _converter.GetBytes(0, 0, null, 0, 0));
+        Assert.Equal(expected.Length, _converter.GetBytes(0, 0, buffer, 0, buffer.Length));
+        Assert.Equal(expected, buffer);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -131,6 +152,28 @@ public sealed class TextColumnConverterTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void FloatOutsideTheSingleRangeIsAConversionErrorWhileDoubleKeepsIt()
+    {
+        _converter.Bind(UnitBatches.Strings("1e39", "-1e39", "Infinity", "NaN"));
+
+        ConversionAssert.Fails(() => _converter.Get<float>(0), "TEXT", typeof(float));
+        ConversionAssert.Fails(() => _converter.Get<float>(1), "TEXT", typeof(float));
+        Assert.True(float.IsPositiveInfinity(_converter.Get<float>(2)));
+        Assert.True(float.IsNaN(_converter.Get<float>(3)));
+        Assert.Equal(1e39d, _converter.Get<double>(0));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void OldModeReadsFloatOutsideTheSingleRangeAsInfinity()
+    {
+        var old = new TextColumnConverter(new ConversionOptions(true, ResultShape.Arrow));
+        old.Bind(UnitBatches.Strings("1e39", "-1e39"));
+
+        Assert.True(float.IsPositiveInfinity(old.Get<float>(0)));
+        Assert.True(float.IsNegativeInfinity(old.Get<float>(1)));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void GuidParsesAndReportsMalformedTextAsAConversionError()
     {
         var guid = Guid.Parse("4b7e2c0e-8f3a-4d55-9b1e-2a6c7d8e9f01");
@@ -146,7 +189,6 @@ public sealed class TextColumnConverterTest
         _converter.Bind(UnitBatches.Strings("true"));
 
         ConversionAssert.Fails(() => _converter.Get<bool>(0), "TEXT", typeof(bool));
-        ConversionAssert.Fails(() => _converter.GetBytes(0, 0, null, 0, 0), "TEXT", typeof(byte[]));
         ConversionAssert.Fails(() => _converter.Get<DateTime>(0), "TEXT", typeof(DateTime));
     }
 

@@ -9,10 +9,10 @@ import {
   expect,
   it,
   onTestFinished,
-  vi,
 } from 'vitest';
 import type { Connection, ConnectionOptions } from '../../types/sdk-types.js';
 import ErrorCode from '../../../src/constants/ErrorCode.js';
+import { stubEnv } from '../utils/env.js';
 import { TempDir } from '../utils/files.js';
 import {
   snowflake,
@@ -352,11 +352,10 @@ describe('EXTERNALBROWSER authentication', () => {
 
         beforeEach(() => {
           tokenCacheDir = new TempDir();
-          vi.stubEnv('SF_TEMPORARY_CREDENTIAL_CACHE_DIR', tokenCacheDir.path);
+          stubEnv('SF_TEMPORARY_CREDENTIAL_CACHE_DIR', tokenCacheDir.path);
         });
 
         afterEach(async () => {
-          vi.unstubAllEnvs();
           tokenCacheDir.cleanup();
           await cleanBrowserProcesses();
         });
@@ -652,11 +651,10 @@ describe('EXTERNALBROWSER authentication', () => {
 
     beforeEach(() => {
       tokenCacheDir = new TempDir();
-      vi.stubEnv('SF_TEMPORARY_CREDENTIAL_CACHE_DIR', tokenCacheDir.path);
+      stubEnv('SF_TEMPORARY_CREDENTIAL_CACHE_DIR', tokenCacheDir.path);
     });
 
     afterEach(async () => {
-      vi.unstubAllEnvs();
       tokenCacheDir.cleanup();
       await cleanBrowserProcesses();
     });

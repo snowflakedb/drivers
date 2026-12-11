@@ -1,0 +1,24 @@
+name: "DB, SCHEMA, WAREHOUSE and ROLE are sent as parsed unless the value is in double quotes"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  A DB, SCHEMA, WAREHOUSE or ROLE value is sent exactly as written in the
+  connection string. `db='MyDb'` sends 'MyDb' with its single quotes,
+  `db=MyDb ` sends the trailing space, and `db= "MyDb"` sends the leading space
+  and both double quotes. A name set through the connection string builder as
+  "MyDb" is written as `db='"MyDb"'`, so opening the builder's connection string
+  sends '"MyDb"' with the single quotes.
+new_driver_behavior: |
+  A value that starts with a double quote after its surrounding whitespace is
+  removed is sent trimmed, with its double quotes. Any other value is sent as
+  DbConnectionStringBuilder parses it, without surrounding whitespace or single
+  quotes: `db='MyDb'` and `db=MyDb ` send MyDb, `db= "MyDb"` sends "MyDb", and a
+  name set through the builder as "MyDb" sends "MyDb".
+rationale: |
+  The connection string builder writes a value that contains a double quote in
+  single quotes. Sending the parsed value keeps the name the builder reports, so
+  a connection string built through SnowflakeDbConnectionStringBuilder opens the
+  session it names.

@@ -3,6 +3,7 @@ package net.snowflake.client.internal.core.arrow.cursor;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -102,6 +103,7 @@ public class SchemaStateTest {
           assertThrows(SFSQLException.class, () -> schema.getConverter(3, root));
       assertEquals(ErrorCode.INTERNAL_ERROR, initError.getErrorCode());
       assertTrue(initError.getMessage().contains("Unable to create converter for column 3"));
+      assertNotNull(initError.getCause());
 
       schema.reset();
       assertFalse(schema.hasCachedConverter(1));
@@ -137,6 +139,22 @@ public class SchemaStateTest {
       assertEquals("gamma", secondC1.toString(0));
       assertTrue(schema.hasCachedConverter(1));
       assertFalse(schema.hasCachedConverter(2));
+    }
+  }
+
+  @Test
+  public void shouldMapIpAddressToOtherType() throws Exception {
+    Map<String, String> metadata = new HashMap<>();
+    metadata.put("logicalType", "IPADDRESS");
+    try (Column vector = ColumnBuilder.of("ip_col", Column.PhysicalKind.UTF8, metadata);
+        ColumnBatch root = ColumnBatch.of(vector)) {
+      ColumnBuilder.set(vector, 0, "10.0.0.1".getBytes(StandardCharsets.UTF_8));
+      ColumnBuilder.setValueCount(vector, 1);
+      root.setRowCount(1);
+
+      SchemaState schema = new SchemaState(root);
+      assertArrayEquals(new int[] {Types.OTHER}, schema.getColumnTypes());
+      assertNotNull(schema.getConverter(1, root));
     }
   }
 }

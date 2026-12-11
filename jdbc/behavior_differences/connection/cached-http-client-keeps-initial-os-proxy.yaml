@@ -1,0 +1,21 @@
+name: "With use_proxy_env=true, the OS system proxy is read once per reused HTTP client"
+status: allowed
+type: enhancement
+reviewed: true
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  There is no `use_proxy_env` property. With `-Djava.net.useSystemProxies=true`, the macOS or
+  Windows system proxy is looked up on every request.
+new_driver_behavior: |
+  `java.net.useSystemProxies` is ignored. With `use_proxy_env=true` (default false) and no proxy
+  environment variables, the OS system proxy is read when the HTTP client is built. Connections
+  with the same TLS, proxy and connect-timeout settings reuse that client, so a later OS proxy
+  change is not picked up until the settings change, the JVM restarts, or
+  `SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE=true` is set.
+description: |
+  Without `use_proxy_env=true` the OS system proxy is no longer used. Explicit proxy settings
+  (`useProxy`, `proxyHost`, `http.useProxy`) are unaffected.
+status_rationale: |
+  Accepted. Reusing one HTTP client keeps connections warm, and only the opt-in
+  `use_proxy_env=true` reads the OS proxy.

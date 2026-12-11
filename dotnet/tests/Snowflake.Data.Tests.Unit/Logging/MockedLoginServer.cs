@@ -14,17 +14,19 @@ public sealed class MockedLoginServer : IDisposable
     private readonly SemaphoreSlim _startLock = new(1, 1);
     private WiremockClient? _wiremock;
 
-    public async Task OpenConnectionAsync(CancellationToken cancellationToken)
+    public Task OpenConnectionAsync(CancellationToken cancellationToken) =>
+        OpenConnectionAsync("user=test_user;password=test_password", cancellationToken);
+
+    public async Task OpenConnectionAsync(string extraSettings, CancellationToken cancellationToken)
     {
         var port = await EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
         var connectionString = string.Join(";",
             "account=test_account",
-            "user=test_user",
-            "password=test_password",
             $"server_url=http://localhost:{port}",
             "host=localhost",
             $"port={port}",
-            "scheme=http");
+            "scheme=http",
+            extraSettings);
 
         using var connection = new SnowflakeDbConnection(connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -49,6 +51,7 @@ public sealed class MockedLoginServer : IDisposable
                 {
                     await wiremock.StartAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
                     await wiremock.AddMappingAsync("auth/login_success_any.json", cancellationToken: cancellationToken).ConfigureAwait(false);
+                    await wiremock.AddMappingAsync("auth/login_failure_credential_rejection.json", cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 catch
                 {

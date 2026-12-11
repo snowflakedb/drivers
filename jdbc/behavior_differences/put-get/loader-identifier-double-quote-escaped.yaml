@@ -1,14 +1,17 @@
-name: "Loader API loads tables, columns and keys whose names contain a double quote"
-status: unknown
+name: "Loader API supports database, schema, table, column and key names that contain a double quote"
+status: allowed
 type: bugfix
-reviewed: false
+reviewed: true
 is_breaking_change: false
 impact: low
 old_driver_behavior: |
-  A table, schema, database, column or key name containing `"` fails to load with
-  `Loader.ConnectionError` and a SQL syntax error.
+  A name containing `"` is placed in the generated SQL unescaped. The load fails, usually with
+  `Loader.ConnectionError` wrapping a SQL compilation error.
 new_driver_behavior: |
-  Embedded double quotes in these names are doubled, so `A"B` is sent as `"A""B"` and the load
-  succeeds.
+  Embedded double quotes are doubled (`A"B` becomes `"A""B"`) and the load succeeds. Vector column
+  names in the cast list are also quoted.
 description: |
-  Names without a double quote produce the same statements as before.
+  Names without a double quote produce the same statements, except vector columns whose names are not
+  all upper case now resolve.
+status_rationale: |
+  Accepted. Correct quoting lets valid names load, and names that loaded before still load.

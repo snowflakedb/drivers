@@ -1,11 +1,18 @@
+using System.Data;
 using System.Data.Common;
+using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using Snowflake.Data.Client;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.DataConversion.ParameterConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Interfaces;
+using Snowflake.Data.Interop;
 using Snowflake.Data.Interop.Extensions;
 using Snowflake.Data.Proto;
+using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.Utilities;
 
 namespace Snowflake.Data.Tests.Core;
@@ -31,7 +38,19 @@ public sealed class SnowflakeStatementTest
     private static readonly ResultSetHandle ResultHandle = new() { Id = 4, Magic = 404 };
     private static readonly Apache.Arrow.Schema BatchSchema = UnitBatches.Batch(UnitBatches.Int64(1)).Schema;
     private static readonly QueryId AsyncQueryId = QueryId.Parse("01bf4a3e-0003-2c4f-0000-00a1b2c3d4e7");
-    private static readonly SnowflakeStatementCtx PlainCtx = new(Sql, null, null);
+    private static readonly SnowflakeStatementCtx PlainCtx = new(Sql, null, null, DescribeOnly: false, Bindings: ParameterBindings.None);
+    private static readonly byte[] BindingsJson = Encoding.UTF8.GetBytes("""{"1":{"type":"FIXED","value":"1"}}""");
+    private static readonly ParameterBindings ScalarBindings = Bindings(new SnowflakeDbParameter { ParameterName = "1", DbType = DbType.Int32, Value = 1 });
+    private static readonly ParameterBindings TwoRowsOfTwoParameters = Bindings(
+        new SnowflakeDbParameter { ParameterName = "1", DbType = DbType.Int32, Value = new[] { 1, 2 } },
+        new SnowflakeDbParameter { ParameterName = "2", DbType = DbType.String, Value = new[] { "a", "b" } });
+    private static readonly byte[] TwoRowsOfTwoParametersJson = Encoding.UTF8.GetBytes("""{"1":{"type":"FIXED","value":["1","2"]},"2":{"type":"TEXT","value":["a","b"]}}""");
+    private static readonly byte[] TwoRowsOfTwoParametersCsv = Encoding.UTF8.GetBytes("\"1\",\"a\"\n\"2\",\"b\"\n");
+    private static readonly ParameterBindings TimestampLtzRows = Bindings(
+        new SnowflakeDbParameter("1", SFDataType.TIMESTAMP_LTZ)
+        {
+            Value = new[] { new DateTimeOffset(2024, 2, 29, 13, 45, 30, TimeSpan.FromHours(2)), new DateTimeOffset(2024, 7, 1, 12, 0, 0, TimeSpan.Zero) },
+        });
 
     public SnowflakeStatementTest()
     {
@@ -371,6 +390,243 @@ public sealed class SnowflakeStatementTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutionWithoutBindingsSendsNone()
+    {
+        StatementExecuteQueryRequest? sent = null;
+        _driver.StatementExecuteQueryAsync(Arg.Do<StatementExecuteQueryRequest>(request => sent = request), Arg.Any<CancellationToken>()).Returns(SingleResult(ExecutedQueryId));
+
+        _statement.ExecuteNonQuery(PlainCtx, null);
+
+        Assert.NotNull(sent);
+        Assert.Null(sent.Bindings);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task EveryExecutionModeSendsTheBindingsReadableDuringTheCallAsync()
+    {
+        var seen = new List<byte[]>();
+        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            seen.Add(ReadBindings(call.Arg<StatementExecuteQueryRequest>().Bindings));
+            return Task.FromResult(SingleResult(ExecutedQueryId));
+        });
+        _driver.ResultSetExportStreamAsync(Arg.Any<ResultSetExportStreamRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetExportStreamResponse>(new ServiceException(new DriverException { Message = "no stream" })));
+        var ctx = PlainCtx with { Bindings = ScalarBindings };
+
+        _statement.ExecuteNonQuery(ctx, null);
+        await _statement.ExecuteNonQueryAsync(ctx, null, CancellationToken.None).ConfigureAwait(false);
+        _statement.ExecuteInAsyncMode(ctx);
+        Assert.Throws<SnowflakeDriverException>(() => _statement.ExecuteReader(ctx));
+
+        Assert.Equal(4, seen.Count);
+        Assert.All(seen, bindings => Assert.Equal(BindingsJson, bindings));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ArrayBindingsBelowTheThresholdAreSentWithTheQuery()
+    {
+        StageBindingThresholdIs(5);
+        var sent = RecordSentBindings();
+
+        _statement.ExecuteNonQuery(PlainCtx with { Bindings = TwoRowsOfTwoParameters }, null);
+
+        var (encoding, bytes) = Assert.Single(sent);
+        Assert.Equal(QueryBindings.BindingTypeOneofCase.Json, encoding);
+        Assert.Equal(TwoRowsOfTwoParametersJson, bytes);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ArrayBindingsReachingTheThresholdAreUploadedToTheStageInEveryExecutionModeAsync()
+    {
+        StageBindingThresholdIs(4);
+        var sent = RecordSentBindings();
+        _driver.ResultSetExportStreamAsync(Arg.Any<ResultSetExportStreamRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetExportStreamResponse>(new ServiceException(new DriverException { Message = "no stream" })));
+        var ctx = PlainCtx with { Bindings = TwoRowsOfTwoParameters };
+
+        _statement.ExecuteNonQuery(ctx, null);
+        await _statement.ExecuteNonQueryAsync(ctx, null, CancellationToken.None).ConfigureAwait(false);
+        _statement.ExecuteInAsyncMode(ctx);
+        Assert.Throws<SnowflakeDriverException>(() => _statement.ExecuteReader(ctx));
+
+        Assert.Equal(4, sent.Count);
+        Assert.All(sent, binding =>
+        {
+            Assert.Equal(QueryBindings.BindingTypeOneofCase.Csv, binding.Encoding);
+            Assert.Equal(TwoRowsOfTwoParametersCsv, binding.Bytes);
+        });
+        _ = _driver.Received(4).ConnectionGetParameterAsync(
+            Arg.Is<ConnectionGetParameterRequest>(request => request.ConnHandle.Equals(ConnHandle) && request.Key == "CLIENT_STAGE_ARRAY_BINDING_THRESHOLD"),
+            Arg.Any<CancellationToken>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ZeroThresholdSendsArrayBindingsWithTheQuery()
+    {
+        StageBindingThresholdIs(0);
+        var sent = RecordSentBindings();
+
+        _statement.ExecuteNonQuery(PlainCtx with { Bindings = TwoRowsOfTwoParameters }, null);
+
+        Assert.Equal(QueryBindings.BindingTypeOneofCase.Json, Assert.Single(sent).Encoding);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("4", true)]
+    [InlineData("5", false)]
+    [InlineData("0", false)]
+    [InlineData("-1", false)]
+    public void ThresholdGivenAsTextIsParsed(string threshold, bool staged)
+    {
+        StageBindingThresholdSettingIs(new ConfigSetting { StringValue = threshold });
+        var sent = RecordSentBindings();
+
+        _statement.ExecuteNonQuery(PlainCtx with { Bindings = TwoRowsOfTwoParameters }, null);
+
+        Assert.Equal(staged ? QueryBindings.BindingTypeOneofCase.Csv : QueryBindings.BindingTypeOneofCase.Json, Assert.Single(sent).Encoding);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(null, 32640, true)]
+    [InlineData(null, 32639, false)]
+    [InlineData("abc", 32640, true)]
+    [InlineData("abc", 32639, false)]
+    public void MissingOrUnparsableThresholdStagesFrom65280Cells(string? threshold, int rows, bool staged)
+    {
+        StageBindingThresholdSettingIs(threshold is null ? null : new ConfigSetting { StringValue = threshold });
+        var sent = RecordSentBindings();
+        var bindings = Bindings(
+            new SnowflakeDbParameter { ParameterName = "1", DbType = DbType.Int32, Value = new int[rows] },
+            new SnowflakeDbParameter { ParameterName = "2", DbType = DbType.Int32, Value = new int[rows] });
+
+        _statement.ExecuteNonQuery(PlainCtx with { Bindings = bindings }, null);
+
+        Assert.Equal(staged ? QueryBindings.BindingTypeOneofCase.Csv : QueryBindings.BindingTypeOneofCase.Json, Assert.Single(sent).Encoding);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void StageBindingFailureSendsTheBindingsWithTheQueryInstead()
+    {
+        StageBindingThresholdIs(1);
+        var sent = RecordSentBindings(StageBindingFailure());
+
+        var count = _statement.ExecuteNonQuery(PlainCtx with { Bindings = TwoRowsOfTwoParameters }, null);
+
+        Assert.Equal(0, count);
+        Assert.Equal(2, sent.Count);
+        Assert.Equal(QueryBindings.BindingTypeOneofCase.Csv, sent[0].Encoding);
+        Assert.Equal(QueryBindings.BindingTypeOneofCase.Json, sent[1].Encoding);
+        Assert.Equal(TwoRowsOfTwoParametersJson, sent[1].Bytes);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TimestampLtzArrayBindingsAreStagedInTheSessionTimeZone()
+    {
+        StageBindingThresholdIs(1);
+        SessionTimeZoneIs("America/Los_Angeles");
+        var sent = RecordSentBindings();
+
+        _statement.ExecuteNonQuery(PlainCtx with { Bindings = TimestampLtzRows }, null);
+
+        var (encoding, bytes) = Assert.Single(sent);
+        Assert.Equal(QueryBindings.BindingTypeOneofCase.Csv, encoding);
+        Assert.Equal("\"2024-02-29 03:45:30.0000000 -08:00\"\n\"2024-07-01 05:00:00.0000000 -07:00\"\n", Encoding.UTF8.GetString(bytes));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void UnresolvableSessionTimeZoneSendsTimestampLtzBindingsWithTheQuery()
+    {
+        StageBindingThresholdIs(1);
+        SessionTimeZoneIs("Not/A_Zone");
+        var sent = RecordSentBindings();
+
+        _statement.ExecuteNonQuery(PlainCtx with { Bindings = TimestampLtzRows }, null);
+
+        Assert.Equal(QueryBindings.BindingTypeOneofCase.Json, Assert.Single(sent).Encoding);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void OtherFailureOfAStagedExecutionIsNotRetried()
+    {
+        StageBindingThresholdIs(1);
+        var sent = RecordSentBindings(new ServiceException(new DriverException { Message = "insert failed" }));
+
+        Assert.Throws<SnowflakeDriverException>(() => _statement.ExecuteNonQuery(PlainCtx with { Bindings = TwoRowsOfTwoParameters }, null));
+
+        Assert.Equal(QueryBindings.BindingTypeOneofCase.Csv, Assert.Single(sent).Encoding);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ScalarBindingsDoNotReadTheThreshold()
+    {
+        var sent = RecordSentBindings();
+
+        _statement.ExecuteNonQuery(PlainCtx with { Bindings = ScalarBindings }, null);
+
+        Assert.Equal(QueryBindings.BindingTypeOneofCase.Json, Assert.Single(sent).Encoding);
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionGetParameterAsync(default!, default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void DescribeOnlySendsArrayBindingsToPrepareWithoutTheStage()
+    {
+        StageBindingThresholdIs(1);
+        byte[]? seen = null;
+        _driver.StatementPrepareAsync(Arg.Any<StatementPrepareRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            seen = ReadBindings(call.Arg<StatementPrepareRequest>().Bindings);
+            return Task.FromException<StatementPrepareResponse>(new ServiceException(new DriverException { Message = "cannot describe" }));
+        });
+
+        Assert.Throws<SnowflakeDriverException>(() => _statement.ExecuteReader(PlainCtx with { DescribeOnly = true, Bindings = TwoRowsOfTwoParameters }));
+
+        Assert.Equal(TwoRowsOfTwoParametersJson, seen);
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionGetParameterAsync(default!, default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void DescribeOnlySendsTheBindingsToPrepare()
+    {
+        byte[]? seen = null;
+        _driver.StatementPrepareAsync(Arg.Any<StatementPrepareRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            seen = ReadBindings(call.Arg<StatementPrepareRequest>().Bindings);
+            return Task.FromException<StatementPrepareResponse>(new ServiceException(new DriverException { Message = "cannot describe" }));
+        });
+
+        Assert.Throws<SnowflakeDriverException>(() => _statement.ExecuteReader(PlainCtx with { DescribeOnly = true, Bindings = ScalarBindings }));
+
+        Assert.Equal(BindingsJson, seen);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task CancelledExecutionKeepsTheBindingsUntilTheNativeCallCompletesAsync()
+    {
+        var executing = Signal();
+        var nativeCall = new TaskCompletionSource<ExecuteQueryResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        StatementExecuteQueryRequest? sent = null;
+        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            sent = call.Arg<StatementExecuteQueryRequest>();
+            executing.TrySetResult(true);
+            return nativeCall.Task;
+        });
+        using var caller = new CancellationTokenSource();
+        var running = _statement.ExecuteNonQueryAsync(PlainCtx with { Bindings = ScalarBindings }, null, caller.Token);
+        await executing.Task.ConfigureAwait(false);
+
+        caller.Cancel();
+        await Task.Delay(50, TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+        Assert.False(running.IsCompleted);
+        Assert.Equal(BindingsJson, ReadBindings(sent!.Bindings));
+
+        nativeCall.SetCanceled();
+        await Assert.ThrowsAsync<SnowflakeCancellationException>(() => running).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task CancelStopsRunningExecutionAndReleasesTheStatementAsync()
     {
         var executing = Signal();
@@ -417,6 +673,7 @@ public sealed class SnowflakeStatementTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void SyncCommandTimeoutIsReportedAsQueryCancelled()
     {
+        Skip.OnOldDriver("BD#cancel-missing-running-query-throws-query-cancelled", "pins the new driver's behavior");
         _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(call => HangAsync<ExecuteQueryResponse>(Signal(), call.ArgAt<CancellationToken>(1)));
 
         var exception = Assert.Throws<SnowflakeDriverException>(
@@ -741,6 +998,7 @@ public sealed class SnowflakeStatementTest
     [InlineData(null)]
     public void CoreCancellationThatDidNotReachARunningQueryIsReportedAsQueryCancelled(int? outcome)
     {
+        Skip.OnOldDriver("BD#cancel-missing-running-query-throws-query-cancelled", "pins the new driver's behavior");
         _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<ExecuteQueryResponse>(CoreCancellation(FailedQueryId, (CancellationAbortOutcome?)outcome)));
 
@@ -837,6 +1095,51 @@ public sealed class SnowflakeStatementTest
         new(new DriverException { Message = message, VendorCode = vendorCode, SqlState = "42000", QueryId = queryId });
 
     private static TaskCompletionSource<bool> Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static byte[] ReadBindings(QueryBindings bindings)
+    {
+        var pointer = bindings.BindingTypeCase == QueryBindings.BindingTypeOneofCase.Csv ? bindings.Csv : bindings.Json;
+        var copy = new byte[pointer.Length];
+        Marshal.Copy(PtrCodec.Decode64(pointer.Value.Span), copy, 0, copy.Length);
+        return copy;
+    }
+
+    private static ParameterBindings Bindings(params SnowflakeDbParameter[] parameters)
+    {
+        var collection = new SnowflakeDbParameterCollection();
+        foreach (var parameter in parameters)
+            collection.Add(parameter);
+
+        return ParameterBindings.Resolve(collection);
+    }
+
+    private static ServiceException StageBindingFailure() =>
+        new(new DriverException { Message = "stage binding is disabled", Kind = ErrorKind.StageBinding });
+
+    private void StageBindingThresholdIs(long threshold) => StageBindingThresholdSettingIs(new ConfigSetting { IntValue = threshold });
+
+    private void StageBindingThresholdSettingIs(ConfigSetting? setting) =>
+        _driver.ConnectionGetParameterAsync(Arg.Is<ConnectionGetParameterRequest>(request => request.Key == "CLIENT_STAGE_ARRAY_BINDING_THRESHOLD"), Arg.Any<CancellationToken>())
+            .Returns(new ConnectionGetParameterResponse { TypedValue = setting });
+
+    private void SessionTimeZoneIs(string timeZone) =>
+        _driver.ConnectionGetParameterAsync(Arg.Is<ConnectionGetParameterRequest>(request => request.Key == "TIMEZONE"), Arg.Any<CancellationToken>())
+            .Returns(new ConnectionGetParameterResponse { TypedValue = new ConfigSetting { StringValue = timeZone } });
+
+    /// <summary>Records each execution's bindings, read while the call runs; the first calls fail with <paramref name="failures"/>.</summary>
+    private List<(QueryBindings.BindingTypeOneofCase Encoding, byte[] Bytes)> RecordSentBindings(params Exception[] failures)
+    {
+        var sent = new List<(QueryBindings.BindingTypeOneofCase Encoding, byte[] Bytes)>();
+        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            var bindings = call.Arg<StatementExecuteQueryRequest>().Bindings;
+            sent.Add((bindings.BindingTypeCase, ReadBindings(bindings)));
+            return sent.Count <= failures.Length
+                ? Task.FromException<ExecuteQueryResponse>(failures[sent.Count - 1])
+                : Task.FromResult(SingleResult(ExecutedQueryId));
+        });
+        return sent;
+    }
 
     private static async Task<T> HangAsync<T>(TaskCompletionSource<bool> started, CancellationToken cancellationToken)
     {

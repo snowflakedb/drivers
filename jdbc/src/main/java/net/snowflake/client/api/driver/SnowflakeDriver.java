@@ -29,6 +29,11 @@ import net.snowflake.client.internal.util.UnmodifiableProperties;
  *
  * <p>This is a stub implementation that provides the basic JDBC Driver interface and delegates to
  * native Rust implementation via JNI.
+ *
+ * <p>The query parameters of a {@code jdbc:snowflake:auto} URL override the matching
+ * connections.toml keys. Set {@code SNOWFLAKE_JDBC_RESTRICT_AUTO_URL_OVERRIDES=true} or the {@code
+ * net.snowflake.jdbc.restrict_auto_url_overrides} system property to reject URL parameters that
+ * select the destination, TLS, proxy, authentication source or local file paths.
  */
 public class SnowflakeDriver implements Driver {
   private static final SFLogger logger = SFLoggerFactory.getLogger(SnowflakeDriver.class);
@@ -65,8 +70,9 @@ public class SnowflakeDriver implements Driver {
   // validateClientVersion rejects CLIENT_APP_ID="JDBC" below its floors (min 2.3.1, crypto floors
   // up to 2.5.0) as CLIENT_TOO_OLD.
   // sf_core sends this value as CLIENT_APP_VERSION and derives
-  // CLIENT_ENVIRONMENT.RELEASE_TYPE from the suffix ("RC2").
-  public static final String CLIENT_APP_VERSION = "5.0.0.RC2";
+  // CLIENT_ENVIRONMENT.RELEASE_TYPE from the suffix. A GA version has no suffix, so
+  // RELEASE_TYPE is omitted.
+  public static final String CLIENT_APP_VERSION = "5.0.0";
 
   public static final int MAJOR_VERSION = parseVersionComponent(DRIVER_VERSION, 0);
   public static final int MINOR_VERSION = parseVersionComponent(DRIVER_VERSION, 1);

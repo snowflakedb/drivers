@@ -21,6 +21,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.Field;
+import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -310,8 +312,80 @@ public class SnowflakePreparedStatementImplTest {
   @Test
   void shouldRejectAddBatchWithSqlOnPreparedStatement() {
     PreparedStatement ps = createDecoratedPreparedStatement("INSERT INTO t VALUES (?)");
-    assertThrows(
-        SQLFeatureNotSupportedException.class, () -> ps.addBatch("INSERT INTO t VALUES (1)"));
+    SnowflakeSQLException thrown =
+        assertThrows(SnowflakeSQLException.class, () -> ps.addBatch("INSERT INTO t VALUES (1)"));
+    assertEquals(200042, thrown.getErrorCode());
+    assertEquals("0A000", thrown.getSQLState());
+    assertEquals(
+        "Statement 'INSERT INTO t VALUES...' cannot be executed using current API.",
+        thrown.getMessage());
+  }
+
+  @Test
+  void shouldRejectExecuteWithSqlOnPreparedStatement() {
+    PreparedStatement ps = createDecoratedPreparedStatement("SELECT ?");
+
+    for (ThrowingCall call :
+        new ThrowingCall[] {
+          () -> ps.execute("SELECT 1"), () -> ps.executeUpdate("UPDATE t SET c = 1"),
+        }) {
+      SnowflakeSQLException thrown = assertThrows(SnowflakeSQLException.class, call::run);
+      assertEquals(200042, thrown.getErrorCode());
+      assertEquals("0A000", thrown.getSQLState());
+      assertTrue(thrown.getMessage().endsWith("cannot be executed using current API."));
+    }
+    verify(mockCoreApi, never()).statementExecuteQuery(any(), any());
+  }
+
+  @Test
+  void shouldRejectNullSqlOnPreparedStatementWithSqlException() {
+    PreparedStatement ps = createDecoratedPreparedStatement("SELECT ?");
+
+    for (ThrowingCall call :
+        new ThrowingCall[] {
+          () -> ps.addBatch(null), () -> ps.execute(null), () -> ps.executeUpdate(null),
+        }) {
+      SnowflakeSQLException thrown = assertThrows(SnowflakeSQLException.class, call::run);
+      assertEquals(200042, thrown.getErrorCode());
+      assertEquals("Statement 'null' cannot be executed using current API.", thrown.getMessage());
+    }
+  }
+
+  @Test
+  void shouldRejectExecuteWithSqlAndGeneratedKeysOnPreparedStatement() throws Exception {
+    PreparedStatement ps = createDecoratedPreparedStatement("SELECT ?");
+
+    for (ThrowingCall call :
+        new ThrowingCall[] {
+          () -> ps.execute("SELECT 1", Statement.NO_GENERATED_KEYS),
+          () -> ps.execute("SELECT 1", new int[] {1}),
+          () -> ps.execute("SELECT 1", new String[] {"c"}),
+          () -> ps.executeUpdate("UPDATE t SET c = 1", Statement.NO_GENERATED_KEYS),
+          () -> ps.executeUpdate("UPDATE t SET c = 1", new int[] {1}),
+          () -> ps.executeUpdate("UPDATE t SET c = 1", new String[] {"c"}),
+        }) {
+      assertThrows(SQLFeatureNotSupportedException.class, call::run);
+    }
+    verify(mockCoreApi, never()).statementExecuteQuery(any(), any());
+  }
+
+  @Test
+  void shouldRejectSetObjectOfUnsupportedType() {
+    PreparedStatement ps = createDecoratedPreparedStatement("SELECT ?");
+
+    SnowflakeSQLException thrown =
+        assertThrows(SnowflakeSQLException.class, () -> ps.setObject(1, new Object()));
+
+    assertEquals(ErrorCode.DATA_TYPE_NOT_SUPPORTED.getMessageCode(), thrown.getErrorCode());
+    assertEquals(ErrorCode.DATA_TYPE_NOT_SUPPORTED.getSqlState(), thrown.getSQLState());
+    assertEquals(
+        "Data type not supported for binding: Object type: class java.lang.Object.",
+        thrown.getMessage());
+  }
+
+  @FunctionalInterface
+  private interface ThrowingCall {
+    void run() throws SQLException;
   }
 
   @Test
@@ -414,8 +488,11 @@ public class SnowflakePreparedStatementImplTest {
     SnowflakePreparedStatementImpl raw =
         new SnowflakePreparedStatementImpl(mockConnection, "SELECT ?", mockCoreApi) {
           @Override
-          protected boolean executeWithBindings(
-              String sql, PreparedStatementBindingSerializer.NativeBindings bindings) {
+          boolean executeWithBindings(
+              String sql,
+              PreparedStatementBindingSerializer.NativeBindings bindings,
+              CallingMethod caller) {
+            assertEquals(CallingMethod.EXECUTE_UPDATE, caller);
             this.queryId = "qid-select";
             return true;
           }
@@ -429,8 +506,7 @@ public class SnowflakePreparedStatementImplTest {
               SnowflakeSQLException.class,
               assertThrows(SQLException.class, decorated::executeLargeUpdate));
       assertEquals(
-          "executeLargeUpdate() cannot be used for statements that produce a ResultSet",
-          largeUpdateEx.getMessage());
+          "Statement 'SELECT ?' cannot be executed using current API.", largeUpdateEx.getMessage());
       assertEquals("qid-select", largeUpdateEx.getQueryId());
       assertEquals("0A000", largeUpdateEx.getSQLState());
       assertEquals(200042, largeUpdateEx.getErrorCode());
@@ -537,6 +613,39 @@ public class SnowflakePreparedStatementImplTest {
   }
 
   @Test
+  void shouldBindTypedInetAddressAsHostAddressText() throws Exception {
+    InetAddress value = InetAddress.getByAddress(new byte[] {(byte) 192, (byte) 168, 0, 1});
+    try (SnowflakePreparedStatementImpl ps = createPreparedStatement("INSERT INTO t VALUES (?)")) {
+      ps.setObject(1, value, Types.VARCHAR);
+      assertEquals("192.168.0.1", boundParameterValue(ps, 1));
+      ps.setObject(1, value, Types.VARCHAR, 0);
+      assertEquals("192.168.0.1", boundParameterValue(ps, 1));
+    }
+  }
+
+  private static String boundParameterValue(SnowflakePreparedStatementImpl ps, int index)
+      throws Exception {
+    Field field = SnowflakePreparedStatementImpl.class.getDeclaredField("parameterValues");
+    field.setAccessible(true);
+    @SuppressWarnings("unchecked")
+    Map<Integer, PreparedStatementBindingSerializer.ParameterValue> values =
+        (Map<Integer, PreparedStatementBindingSerializer.ParameterValue>) field.get(ps);
+    return (String) values.get(index).value();
+  }
+
+  @Test
+  void shouldBindInetAddressAsHostAddressText() throws Exception {
+    try (SnowflakePreparedStatementImpl ps =
+        spy(createPreparedStatement("INSERT INTO t VALUES (?, ?)"))) {
+      ps.setObject(1, InetAddress.getByName("192.168.0.1"));
+      ps.setObject(2, InetAddress.getByName("2001:db8::1"));
+
+      verify(ps).setString(1, "192.168.0.1");
+      verify(ps).setString(2, "2001:db8:0:0:0:0:0:1");
+    }
+  }
+
+  @Test
   void shouldBindBareTimestampWhenSessionMappingUsesLowercaseWireName() throws Exception {
     assertBareTimestampBindType("timestamp_ntz", "TIMESTAMP_NTZ");
   }
@@ -560,7 +669,7 @@ public class SnowflakePreparedStatementImplTest {
 
     SQLException ex = assertThrows(SQLException.class, () -> ps.executeQuery());
 
-    assertEquals("Connection is closed", ex.getMessage());
+    assertEquals("Connection has been closed.", ex.getMessage());
     assertEquals(ErrorCode.CONNECTION_CLOSED.getSqlState(), ex.getSQLState());
     assertEquals(ErrorCode.CONNECTION_CLOSED.getMessageCode(), ex.getErrorCode());
   }

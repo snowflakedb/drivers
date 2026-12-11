@@ -42,6 +42,7 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
     /// <param name="interpreter">Resolves the column names passed to <see cref="GetOrdinal"/> to ordinals.</param>
     /// <param name="batches">The result's batches; the result set takes ownership and disposes it on <see cref="Close"/>.</param>
     /// <param name="converterFactory">Chooses the converter for each column of <paramref name="descriptor"/>.</param>
+    /// <param name="options">The conversion mode and result shape passed to every converter.</param>
     /// <param name="descriptor">The column metadata, query ID and row count of the result.</param>
     /// <param name="recordsAffected">The value reported as <see cref="RecordsAffected"/>.</param>
     /// <param name="logger">Receives the diagnostics of fetching batches.</param>
@@ -49,6 +50,7 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
         IResultSetInterpreter interpreter,
         IRecordBatchSource batches,
         IColumnConverterFactory converterFactory,
+        ConversionOptions options,
         ResultSetDescriptor descriptor,
         int recordsAffected,
         ILogger<SnowflakeResultSet> logger)
@@ -58,7 +60,11 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
         _descriptor = descriptor;
         RecordsAffected = recordsAffected;
         _logger = logger;
-        _converters = Enumerable.Range(0, descriptor.Columns.Count).Select(x => converterFactory.Create(descriptor.Columns[x])).ToArray();
+        if (options.OldConversions)
+            _logger.LogDebug(
+                "Query {QueryId} reads values with the previous driver's {Mode} conversions because {Variable} is set",
+                descriptor.QueryId, options.Mode, OldConversionEnvironment.VariableName);
+        _converters = Enumerable.Range(0, descriptor.Columns.Count).Select(x => converterFactory.Create(descriptor.Columns[x], options)).ToArray();
     }
 
     public string QueryId => _descriptor.QueryId;
@@ -181,7 +187,7 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
             return _schemaTable ??= SchemaTableBuilder.Build(_descriptor);
     }
 
-    public bool IsDBNull(int ordinal) => ReadColumn(ordinal, static (column, row) => column.IsNull(row));
+    public bool IsDBNull(int ordinal) => ReadColumn(ordinal, static (column, row) => column.IsDbNull(row));
 
     public object GetValue(int ordinal) => ReadColumn(ordinal, static (column, row) => column.GetValue(row));
 
@@ -313,7 +319,7 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
             return null;
 
         _logger.LogDebug("Fetching the next batch of query {QueryId}", _descriptor.QueryId);
-        using var activity = LoggerAndTelemetryStubs.StartActivity(TelemetryActivities.DataReaderFetchBatch);
+        using var activity = TelemetryStub.StartActivity(TelemetryActivities.DataReaderFetchBatch);
         try
         {
             var batch = _batches.Next();
@@ -333,7 +339,7 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
             return null;
 
         _logger.LogDebug("Fetching the next batch of query {QueryId}", _descriptor.QueryId);
-        using var activity = LoggerAndTelemetryStubs.StartActivity(TelemetryActivities.DataReaderFetchBatchAsync);
+        using var activity = TelemetryStub.StartActivity(TelemetryActivities.DataReaderFetchBatchAsync);
         try
         {
             var batch = await _batches.NextAsync(cancellationToken).ConfigureAwait(false);

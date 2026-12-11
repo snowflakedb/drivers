@@ -11,7 +11,7 @@ the two flows never draw TOTP codes from one seed.
 Only manipulates key *names* already present in the decoded parameters file;
 never needs to know or print the actual secret values.
 
-Usage: bind_pool_user.py <resource-name[,resource-name]> <python|odbc|jdbc|nodejs>
+Usage: bind_pool_user.py <resource-name[,resource-name]> <python|odbc|jdbc|nodejs|dotnet>
 Example: bind_pool_user.py mfa-pool-03 python
 Example: bind_pool_user.py mfa-pool-03,mfa-pool-04 nodejs
 """
@@ -69,7 +69,7 @@ def bind(section, keys, credentials):
 
 def main():
     if len(sys.argv) != 3:
-        raise SystemExit(f"usage: {sys.argv[0]} <resource-name[,resource-name]> <python|odbc|jdbc|nodejs>")
+        raise SystemExit(f"usage: {sys.argv[0]} <resource-name[,resource-name]> <python|odbc|jdbc|nodejs|dotnet>")
     resource_names = [name.strip() for name in sys.argv[1].split(",")]
     language = sys.argv[2]
 

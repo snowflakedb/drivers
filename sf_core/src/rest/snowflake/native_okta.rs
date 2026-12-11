@@ -1,5 +1,5 @@
 use crate::config::rest_parameters::{LoginParameters, NativeOktaConfig};
-use crate::config::retry::RetryPolicy;
+use crate::config::retry::{RetryDeadlinePolicy, RetryPolicy};
 use crate::http::retry::{HttpContext, HttpError};
 use crate::logging::url_for_log;
 use crate::rest::snowflake::auth::{AuthRequest, AuthRequestData};
@@ -195,6 +195,7 @@ fn remaining_policy(
     }
     let mut p = base.clone();
     p.max_elapsed = Some(budget - elapsed);
+    p.deadline_policy = RetryDeadlinePolicy::CompleteWithinBudget;
     Ok(p)
 }
 
@@ -249,7 +250,20 @@ async fn request_authenticator_endpoints(
     start: Instant,
     budget: Duration,
 ) -> Result<AuthenticatorRequestData, NativeOktaError> {
-    let policy = remaining_policy(base_policy, start, budget)?;
+    let mut policy = remaining_policy(base_policy, start, budget)?;
+    // Discovery is a Snowflake request. The external IdP exchanges below
+    // continue to use the remaining authentication budget directly.
+    if let Some(window) = base_policy.max_elapsed {
+        policy.max_elapsed = policy.max_elapsed.map(|remaining| remaining.min(window));
+    }
+    let auth_deadline = start
+        .checked_add(budget)
+        .map(tokio::time::Instant::from_std);
+    policy.operation_deadline = policy
+        .operation_deadline
+        .into_iter()
+        .chain(auth_deadline)
+        .min();
     let mut data: AuthRequestData = super::base_auth_request_data(login_parameters);
     data.login_name = Some(config.username.to_string());
     data.authenticator = Some(config.okta_url.as_str().to_string());
@@ -376,9 +390,10 @@ async fn fetch_saml_with_retries(
 ) -> Result<String, NativeOktaError> {
     let budget = Duration::from_secs(config.authentication_timeout_secs);
     let idp_login = config.okta_username.as_deref().unwrap_or(&config.username);
+    let max_attempts = config.saml_max_attempts;
     tracing::debug!(
         budget_secs = config.authentication_timeout_secs,
-        max_attempts = base_policy.max_attempts,
+        max_attempts,
         "Starting SAML fetch with retries"
     );
 
@@ -419,7 +434,7 @@ async fn fetch_saml_with_retries(
 
         let (saml_status, saml_html) = match saml_result {
             Ok(result) => result,
-            Err(e) if saml_attempt < base_policy.max_attempts => {
+            Err(e) if saml_attempt < max_attempts => {
                 tracing::debug!(
                     error = %e,
                     attempt = saml_attempt,
@@ -440,7 +455,7 @@ async fn fetch_saml_with_retries(
                 }
                 .fail();
             }
-            if saml_attempt >= base_policy.max_attempts {
+            if saml_attempt >= max_attempts {
                 return HttpStatusSnafu {
                     context: "Okta SAML fetch (retries exhausted)",
                     status: saml_status,
@@ -459,7 +474,7 @@ async fn fetch_saml_with_retries(
 
         // Step 4b: destination/postback validation (unless disabled).
         let Some(postback) = extract_form_action(&saml_html) else {
-            if saml_attempt < base_policy.max_attempts {
+            if saml_attempt < max_attempts {
                 tracing::debug!(
                     attempt = saml_attempt,
                     elapsed_ms = start.elapsed().as_millis(),
@@ -597,6 +612,18 @@ fn validate_saml_postback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::param_store::ParamStore;
+
+    #[test]
+    fn authentication_budget_remains_a_hard_limit_for_login_retry_policies() {
+        let base = RetryPolicy::login(&ParamStore::new());
+        let policy = remaining_policy(&base, Instant::now(), Duration::from_secs(120))
+            .expect("authentication budget must have time remaining");
+        assert_eq!(
+            policy.deadline_policy,
+            RetryDeadlinePolicy::CompleteWithinBudget
+        );
+    }
 
     // =========================================================================
     // Form Action Extraction Tests

@@ -1,0 +1,18 @@
+name: "ACCOUNT accepts only ASCII letters, digits, '.', '-' and '_'"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  The shared core interpolates the account into the host name it builds, so it
+  restricts the account to an ASCII allow-list for every wrapper. The .NET wrapper
+  forwards ACCOUNT without checking it against the old driver's pattern.
+old_driver_behavior: |
+  ACCOUNT is accepted when it starts and ends with a word character and contains
+  only word characters, '.' and '-'. Word characters include non-ASCII letters and
+  digits. An invalid ACCOUNT fails Open with error 270055.
+new_driver_behavior: |
+  ACCOUNT is accepted when it contains only ASCII letters, ASCII digits, '.', '-'
+  and '_', in any position. A non-ASCII letter fails Open, and an invalid ACCOUNT
+  fails with error 270008.

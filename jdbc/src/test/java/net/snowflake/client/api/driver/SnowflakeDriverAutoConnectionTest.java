@@ -230,8 +230,8 @@ public class SnowflakeDriverAutoConnectionTest {
             () -> driver.connect("jdbc:snowflake:auto?connectionName=readOnly", new Properties()));
 
     assertEquals(missingUser, exception.getCause());
-    assertEquals(0, exception.getErrorCode());
-    assertNull(exception.getSQLState());
+    assertEquals(ErrorCode.MISSING_USERNAME.getMessageCode(), exception.getErrorCode());
+    assertEquals(ErrorCode.MISSING_USERNAME.getSqlState(), exception.getSQLState());
   }
 
   private static CoreException missingProfileErrorFor(String name) {

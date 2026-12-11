@@ -61,7 +61,7 @@ public final class DriverPropertyInfoUtil {
     }
     ConnectionString parsed = ConnectionString.parse(url, info);
     if (!parsed.isValid()) {
-      throw SFSQLException.fromErrorCode(ErrorCode.INVALID_CONNECTION_STRING);
+      throw SFSQLException.fromErrorCode(ErrorCode.INVALID_CONNECT_STRING);
     }
     Properties resolved = new Properties();
     resolved.putAll(parsed.getParameters());

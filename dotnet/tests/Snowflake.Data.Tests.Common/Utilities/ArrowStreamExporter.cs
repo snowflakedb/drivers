@@ -3,6 +3,7 @@ using Apache.Arrow;
 using Apache.Arrow.C;
 using Apache.Arrow.Ipc;
 using Snowflake.Data.Interop;
+using Snowflake.Data.Tests.Compatibility;
 
 namespace Snowflake.Data.Tests.Utilities;
 
@@ -10,8 +11,10 @@ namespace Snowflake.Data.Tests.Utilities;
 /// Exports record batches as an Arrow C stream, the form in which sf_core hands a result to the driver.
 /// </summary>
 /// <remarks>
-/// Importing the stream moves it out of the exported struct, and disposing the imported stream releases the
-/// batches. The struct itself, allocated by <see cref="CArrowArrayStream.Create"/>, is not freed.
+/// The exported stream's callbacks use the Cdecl calling convention, as sf_core's do; see
+/// <see cref="CdeclArrowArrayStream"/>. Importing the stream moves it out of the exported struct, and disposing the
+/// imported stream releases the batches. The struct itself, allocated by <see cref="CArrowArrayStream.Create"/>, is
+/// not freed.
 /// </remarks>
 public static class ArrowStreamExporter
 {
@@ -24,7 +27,7 @@ public static class ArrowStreamExporter
     public static unsafe nint Export(IArrowArrayStream stream)
     {
         var exported = CArrowArrayStream.Create();
-        CArrowArrayStreamExporter.ExportArrayStream(stream, exported);
+        CdeclArrowArrayStream.Export(stream, (ArrowArrayStreamAbi*)exported);
         return (nint)exported;
     }
 
@@ -34,24 +37,39 @@ public static class ArrowStreamExporter
     /// </summary>
     /// <remarks>Releasing the exported stream disposes <paramref name="stream"/>.</remarks>
     public static unsafe void ExportStreamInto(IArrowArrayStream stream, ReadOnlySpan<byte> address) =>
-        CArrowArrayStreamExporter.ExportArrayStream(stream, (CArrowArrayStream*)BinaryPrimitives.ReadInt64LittleEndian(address));
+        CdeclArrowArrayStream.Export(stream, (ArrowArrayStreamAbi*)BinaryPrimitives.ReadInt64LittleEndian(address));
+
+    /// <summary>
+    /// Imports the live stream at <paramref name="address"/>, which this class exported, and leaves the struct
+    /// allocated, in the released state.
+    /// </summary>
+    /// <exception cref="ArgumentException">The stream is released or was not exported by this class.</exception>
+    public static unsafe IArrowArrayStream Import(nint address) =>
+        CdeclArrowArrayStream.Import((ArrowArrayStreamAbi*)address);
 
     /// <summary>
     /// Releases the live stream at <paramref name="address"/> (8 little-endian bytes) and leaves the struct allocated,
     /// in the released state.
     /// </summary>
-    /// <remarks>
-    /// Importing moves the stream out of the struct, which reads its schema first; disposing the import calls the
-    /// producer's <c>release</c>.
-    /// </remarks>
+    /// <remarks>Releasing the stream disposes the exported producer.</remarks>
+    /// <exception cref="ArgumentException">The stream is released or was not exported by this class.</exception>
     public static unsafe void ReleaseStreamAt(ReadOnlySpan<byte> address) =>
-        CArrowArrayStreamImporter.ImportArrayStream((CArrowArrayStream*)BinaryPrimitives.ReadInt64LittleEndian(address)).Dispose();
+        CdeclArrowArrayStream.Release((ArrowArrayStreamAbi*)BinaryPrimitives.ReadInt64LittleEndian(address));
 
     /// <summary>Whether the stream struct at <paramref name="address"/> is in the released state, with a null <c>release</c>.</summary>
     public static unsafe bool IsReleased(nint address) => ((ArrowArrayStreamAbi*)address)->Release == 0;
 
-    /// <summary>Frees the stream struct at <paramref name="address"/>, which <see cref="Export(IArrowArrayStream)"/> allocated.</summary>
-    public static unsafe void Free(nint address) => CArrowArrayStream.Free((CArrowArrayStream*)address);
+    /// <summary>
+    /// Frees the stream struct at <paramref name="address"/>, which <see cref="Export(IArrowArrayStream)"/> allocated,
+    /// releasing the stream first when it is live.
+    /// </summary>
+    public static unsafe void Free(nint address)
+    {
+        var stream = (ArrowArrayStreamAbi*)address;
+        if (stream->Release != 0)
+            CdeclArrowArrayStream.Release(stream);
+        CArrowArrayStream.Free((CArrowArrayStream*)address);
+    }
 
     private sealed class RecordBatchStream : IArrowArrayStream
     {

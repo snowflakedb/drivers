@@ -52,7 +52,7 @@ use oauth2::AsyncHttpClient;
 use reqwest::StatusCode;
 use url::Url;
 
-use crate::config::retry::RetryPolicy;
+use crate::config::retry::{RetryDeadlinePolicy, RetryPolicy};
 use crate::crypto::dpop::{self, DPoPKey};
 use crate::http::retry::{
     self, HttpContext, HttpError, LastStatus, RetryRules, RetryState, RetryableSendErrors,
@@ -236,6 +236,7 @@ impl OAuthHttpClient {
             .ok_or_else(|| self.deadline.timeout_error())?;
         let mut policy = self.retry_policy.clone();
         policy.max_elapsed = Some(remaining);
+        policy.deadline_policy = RetryDeadlinePolicy::CompleteWithinBudget;
         policy.per_request_timeout =
             Some(self.per_request_cap(remaining, policy.per_request_timeout));
 
@@ -778,6 +779,35 @@ mod tests {
             "expected TokenEndpointStatus 502, got {err:?}"
         );
         assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn authentication_deadline_bounds_late_token_attempts_from_login_policies() {
+        let (url, accepts) = serve(vec![
+            Reply::SendAfter(
+                Duration::from_millis(700),
+                http_response("503 Service Unavailable", "", ""),
+            ),
+            Reply::SendAfter(
+                Duration::from_millis(700),
+                http_response("503 Service Unavailable", "", ""),
+            ),
+            Reply::SendAfter(
+                Duration::from_millis(900),
+                http_response("200 OK", "", TOKEN_JSON),
+            ),
+        ])
+        .await;
+        let mut policy = fast_policy(3);
+        policy.deadline_policy = RetryDeadlinePolicy::StartAttemptsWithinWindow;
+        let error = call(TokenGrant::ClientCredentials, &url, &policy, 2)
+            .await
+            .expect_err("a token attempt must not outlive its hard authentication deadline");
+        assert!(
+            matches!(error, OAuthError::AuthenticationTimeout { .. }),
+            "{error:?}"
+        );
+        assert_eq!(accepts.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

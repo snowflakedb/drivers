@@ -86,6 +86,13 @@ def pytest_configure(config):
     param_path = pathlib.Path(os.environ.get("PARAMETER_PATH", repo_root / "parameters.json"))
     if not param_path.is_file():
         return
+    # Under xdist this hook runs in the controller and again in every worker.
+    # bootstrap() rewrites parameters.json, so only the controller (or a run
+    # without xdist) calls it. xdist starts the workers in pytest_sessionstart,
+    # which runs after every pytest_configure, so they read the rewritten file
+    # and share the controller's key.
+    if hasattr(config, "workerinput"):
+        return
 
     spec = importlib.util.spec_from_file_location("setup_local_reg", repo_root / "scripts" / "setup_local_reg.py")
     module = importlib.util.module_from_spec(spec)

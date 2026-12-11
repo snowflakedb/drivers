@@ -19,6 +19,11 @@ public sealed class TestConnectionFactory : ITestConnectionFactory
         if (Driver == TestDriver.Kind.Old)
             return new LegacySnowflakeConnection(connStr);
 
+        // An empty connection string reads the connection from connections.toml; any key would stop that.
+        if (connStr.Length == 0)
+            return new NewSnowflakeDbConnection(connStr);
+
+        connStr = connStr.TrimEnd(';') + $";DOTNET_QUERY_RESULT_FORMAT={TestResultFormat.Current}";
         return new NewSnowflakeDbConnection(connStr);
     }
 

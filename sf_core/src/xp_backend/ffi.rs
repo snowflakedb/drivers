@@ -57,12 +57,18 @@ use crate::rest::snowflake::{
 use crate::sensitive::SensitiveString;
 
 /// Bump on any change to [`XpBackendCallbacks`]'s layout or a callback signature.
-/// A mismatched host is rejected at registration, so a layout mismatch is an
-/// error message rather than undefined behaviour.
+/// A driver build accepts exactly one layout: this version, this struct size,
+/// and null reserved slots. A host that loads several driver builds passes each
+/// the layout it was built with; any other is rejected at registration, so a
+/// layout mismatch is an error message rather than undefined behaviour.
 pub const XP_BACKEND_ABI_VERSION: u32 = 1;
 
 /// Largest buffer the driver passes to one `upload_stream_write` call.
 pub const UPLOAD_STREAM_CHUNK_LEN: usize = 4 * 1024 * 1024;
+
+/// Null slots at the end of [`XpBackendCallbacks`] for callbacks a later driver
+/// may add without changing `struct_size`.
+pub const RESERVED_CALLBACK_SLOTS: usize = 4;
 
 #[repr(C)]
 struct XpBackendCallbacksHeader {
@@ -327,6 +333,9 @@ pub struct XpBackendCallbacks {
             error_out: *mut SfCoreFfiError,
         ) -> i32,
     >,
+    /// Slots for callbacks a later driver may add. Hosts leave them null;
+    /// registration rejects a set slot.
+    pub reserved: [Option<unsafe extern "C" fn()>; RESERVED_CALLBACK_SLOTS],
 }
 
 // ---------------------------------------------------------------------------
@@ -495,7 +504,14 @@ unsafe fn adapter_from_host(
     }
 
     // SAFETY: the validated size and the caller's contract guarantee the full layout.
-    CBackendAdapter::new(unsafe { &*callbacks })
+    let callbacks = unsafe { &*callbacks };
+    if let Some(slot) = callbacks.reserved.iter().position(Option::is_some) {
+        return Err(BackendError::new(
+            error_codes::ABI_MISMATCH,
+            format!("reserved callback slot {slot} is set; this driver defines no callback there"),
+        ));
+    }
+    CBackendAdapter::new(callbacks)
 }
 
 /// Returns `0`, or a negative [`error_codes`] value.
@@ -652,6 +668,52 @@ impl HostContext {
 }
 
 impl CBackendAdapter {
+    async fn execute_query_payload(
+        &self,
+        input: &QueryInput<'_>,
+        options: BackendQueryOptions,
+    ) -> BackendResult<String> {
+        const OP: &str = "execute_query";
+        let (request, sql) = guard(OP, || {
+            Ok((
+                XpQueryRequest {
+                    is_describe_only: input.describe_only.unwrap_or(false),
+                    is_async: matches!(options.execution_mode, QueryExecutionMode::Async),
+                    statement_params: input.query_parameters.clone(),
+                    bindings: input
+                        .bindings
+                        .map(|raw| parse_json::<serde_json::Value>(raw.get(), OP))
+                        .transpose()?,
+                    bind_stage: input.bind_stage.clone(),
+                    request_id: Some(options.request_id.to_string()),
+                    query_context: query_context_json(&input.query_context)?,
+                },
+                input.sql.to_string(),
+            ))
+        })?;
+        let context = self.context;
+        let callback = self.execute_query;
+        let payload = run_callback(OP, move || {
+            let sql_c = to_c_string(&sql, "SQL text")?;
+            let params_c = to_c_string(&to_json(&request, OP)?, "query request")?;
+
+            let mut result = std::ptr::null_mut();
+            let mut error = SfCoreFfiError::empty();
+            let ret = unsafe {
+                callback(
+                    context.as_ptr(),
+                    sql_c.as_ptr(),
+                    params_c.as_ptr(),
+                    &mut result,
+                    &mut error,
+                )
+            };
+            unsafe { take_string_result(ret, result, error, OP) }
+        })
+        .await?;
+        guard(OP, || require_payload(payload, OP))
+    }
+
     /// Checking the required callbacks here makes a null pointer a rejected
     /// registration rather than a segfault on the first query.
     fn new(cb: &XpBackendCallbacks) -> BackendResult<Self> {
@@ -888,45 +950,16 @@ impl SnowflakeBackend for CBackendAdapter {
         _params: &QueryParameters,
         options: BackendQueryOptions,
     ) -> BackendResult<query_response::Response> {
-        const OP: &str = "execute_query";
-        let (request, sql) = guard(OP, || {
-            Ok((
-                XpQueryRequest {
-                    is_describe_only: input.describe_only.unwrap_or(false),
-                    is_async: matches!(options.execution_mode, QueryExecutionMode::Async),
-                    statement_params: input.query_parameters.clone(),
-                    bindings: input
-                        .bindings
-                        .map(|raw| parse_json::<serde_json::Value>(raw.get(), OP))
-                        .transpose()?,
-                    bind_stage: input.bind_stage.clone(),
-                    request_id: Some(options.request_id.to_string()),
-                    query_context: query_context_json(&input.query_context)?,
-                },
-                input.sql.to_string(),
-            ))
-        })?;
-        let context = self.context;
-        let callback = self.execute_query;
-        let payload = run_callback(OP, move || {
-            let sql_c = to_c_string(&sql, "SQL text")?;
-            let params_c = to_c_string(&to_json(&request, OP)?, "query request")?;
+        let payload = self.execute_query_payload(input, options).await?;
+        guard("execute_query", || parse_json(&payload, "execute_query"))
+    }
 
-            let mut result = std::ptr::null_mut();
-            let mut error = SfCoreFfiError::empty();
-            let ret = unsafe {
-                callback(
-                    context.as_ptr(),
-                    sql_c.as_ptr(),
-                    params_c.as_ptr(),
-                    &mut result,
-                    &mut error,
-                )
-            };
-            unsafe { take_string_result(ret, result, error, OP) }
-        })
-        .await?;
-        guard(OP, || parse_json(&require_payload(payload, OP)?, OP))
+    async fn execute_query_json(
+        &self,
+        input: &QueryInput<'_>,
+        options: BackendQueryOptions,
+    ) -> BackendResult<String> {
+        self.execute_query_payload(input, options).await
     }
 
     async fn get_query_status(&self, query_id: &str) -> BackendResult<String> {
@@ -1175,6 +1208,10 @@ impl SnowflakeBackend for CBackendAdapter {
         })
         .await?;
         guard(OP, || require_payload(payload, OP))
+    }
+
+    fn has_stage_listing(&self) -> bool {
+        self.list_stage_files.is_some()
     }
 
     async fn download_query_chunk(
@@ -1446,10 +1483,10 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     fn callbacks_layout_is_pinned_to_the_declared_abi_version() {
         assert_eq!(XP_BACKEND_ABI_VERSION, 1);
-        // u32 + 4 padding + struct_size + context + 13 function pointers.
+        // u32 + 4 padding + struct_size + context + 13 function pointers + 4 reserved slots.
         assert_eq!(
             std::mem::size_of::<XpBackendCallbacks>(),
-            4 + 4 + 8 + 8 + 13 * 8,
+            4 + 4 + 8 + 8 + (13 + 4) * 8,
             "layout changed: update this size and regenerate \
              include/sf_core_providers.h"
         );
@@ -1614,7 +1651,70 @@ mod tests {
             download_stream: None,
             list_stage_files: None,
             download_query_chunk: None,
+            reserved: [None; RESERVED_CALLBACK_SLOTS],
         }
+    }
+
+    const REJECTED_QUERY_BODY: &CStr =
+        cr#"{"success":false,"code":"002003","message":"does not exist","data":null}"#;
+
+    unsafe extern "C" fn recording_execute(
+        ctx: *mut c_void,
+        sql: *const c_char,
+        params_json: *const c_char,
+        result_out: *mut *mut c_char,
+        _error_out: *mut SfCoreFfiError,
+    ) -> i32 {
+        // SAFETY: the test keeps the Mutex alive until the callback returns, and
+        // the adapter passes NUL-terminated strings that outlive this call.
+        let (seen, sql, params) = unsafe {
+            (
+                &*ctx.cast::<std::sync::Mutex<Vec<(String, String)>>>(),
+                CStr::from_ptr(sql),
+                CStr::from_ptr(params_json),
+            )
+        };
+        seen.lock().unwrap().push((
+            sql.to_str().unwrap().to_owned(),
+            params.to_str().unwrap().to_owned(),
+        ));
+        // SAFETY: strdup returns a host-compatible allocation and result_out is valid.
+        unsafe { *result_out = libc::strdup(REJECTED_QUERY_BODY.as_ptr()) };
+        0
+    }
+
+    #[tokio::test]
+    async fn execute_query_json_returns_the_host_payload_verbatim() {
+        let seen = std::sync::Mutex::new(Vec::<(String, String)>::new());
+        let mut callbacks = minimal_callbacks();
+        callbacks.context = std::ptr::from_ref(&seen).cast_mut().cast();
+        callbacks.execute_query = Some(recording_execute);
+        let adapter = CBackendAdapter::new(&callbacks).expect("callbacks should be valid");
+        let mut input = QueryInput::new("select 1");
+        input.describe_only = Some(true);
+        let request_id = uuid::Uuid::new_v4();
+
+        let body = adapter
+            .execute_query_json(
+                &input,
+                BackendQueryOptions {
+                    execution_mode: QueryExecutionMode::Async,
+                    request_id,
+                },
+            )
+            .await
+            .expect("callback should succeed");
+
+        assert_eq!(body, REJECTED_QUERY_BODY.to_str().unwrap());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(
+                "select 1".to_owned(),
+                format!(
+                    r#"{{"is_describe_only":true,"is_async":true,"request_id":"{request_id}"}}"#
+                ),
+            )]
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1741,6 +1841,27 @@ mod tests {
 
         assert_eq!(err.code, error_codes::UNSUPPORTED);
         assert!(err.message.contains("download_query_chunk"));
+    }
+
+    unsafe extern "C" fn unreachable_listing(
+        _ctx: *mut c_void,
+        _stage_location: *const c_char,
+        _is_exact_match: i32,
+        _result_out: *mut *mut c_char,
+        _error_out: *mut SfCoreFfiError,
+    ) -> i32 {
+        unreachable!("has_stage_listing must not call the host")
+    }
+
+    #[test]
+    fn has_stage_listing_reports_whether_the_callback_is_set() {
+        let mut callbacks = minimal_callbacks();
+        let without = CBackendAdapter::new(&callbacks).expect("callbacks should be valid");
+        assert!(!without.has_stage_listing());
+
+        callbacks.list_stage_files = Some(unreachable_listing);
+        let with = CBackendAdapter::new(&callbacks).expect("callbacks should be valid");
+        assert!(with.has_stage_listing());
     }
 
     #[test]

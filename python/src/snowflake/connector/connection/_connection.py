@@ -16,6 +16,7 @@ from typing import Any, TypeVar, cast, overload
 
 from .._common.telemetry import TelemetryClient as _InternalTelemetryClient
 from .._internal.api_client.client_api import core_driver
+from .._internal.arrow_context import serialize_parameters
 from .._internal.binding_converters import JsonBindingConverter
 from .._internal.browser_opener import CallerThreadBrowserOpener, register_browser_opener
 from .._internal.config_utils import create_config_settings_from_dict
@@ -31,6 +32,7 @@ from .._internal.connection import (
     requires_open,
     validate_query_id,
 )
+from .._internal.connection.decorators import is_inherited_through_fork
 from .._internal.connection.freezable_proxy import ConnectionInfoProxy, SessionParametersProxy
 from .._internal.decorators import api_telemetry, backward_compatibility, internal_api, pep249
 from .._internal.errorcode import ER_INVALID_VALUE, ER_INVALID_WIF_SETTINGS
@@ -131,6 +133,7 @@ class Connection(ConnectionMixin):
         self.db_handle: DatabaseHandle | None = core_driver.database_new().db_handle
         core_driver.database_init(db_handle=self.db_handle)
         self.conn_handle: ConnectionHandle | None = core_driver.connection_new().conn_handle
+        self._owner_pid = os.getpid()
 
         # The LogoutConfig modifier re-applies the legacy Python wrapper
         # behaviour (default ``enable_server_session_keep_alive_auto_detection=True``
@@ -489,8 +492,11 @@ class Connection(ConnectionMixin):
 
         Queries Core's authoritative state. If the handle has been released
         (connection_release after close), the query fails — treated as closed
-        since a released handle means close() already completed.
+        since a released handle means close() already completed. A connection
+        inherited through ``fork()`` is closed in the child.
         """
+        if is_inherited_through_fork(self._owner_pid):
+            return True
         try:
             response = core_driver.connection_is_closed(conn_handle=self.conn_handle)  # type: ignore[arg-type]
             return bool(response.is_closed)
@@ -613,7 +619,7 @@ class Connection(ConnectionMixin):
         """
         if not params:
             return None
-        return JsonBindingConverter._process_params(params)
+        return JsonBindingConverter._process_params(serialize_parameters(self, params))
 
     @property
     def _errorhandler_connection(self) -> Connection:

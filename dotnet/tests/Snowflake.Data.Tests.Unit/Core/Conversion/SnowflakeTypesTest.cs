@@ -59,7 +59,7 @@ public sealed class SnowflakeTypesTest
     public void ARealConverterReportsTheClrTypeOfTheSharedMapping(string name, long scale)
     {
         var column = new ColumnMetadata { Name = "C1", Type = name, Scale = scale };
-        var converter = ColumnConverterFactory.Instance.Create(column);
+        var converter = ColumnConverterFactory.Instance.Create(column, ConversionOptions.Default);
 
         Assert.True(SnowflakeTypes.TryParse(name, out var type));
         Assert.Equal(SnowflakeTypes.CtsType(type, scale), converter.FieldType);

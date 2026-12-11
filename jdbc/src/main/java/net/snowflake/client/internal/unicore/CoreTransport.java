@@ -1,64 +1,31 @@
 package net.snowflake.client.internal.unicore;
 
+import lombok.Value;
+
 public interface CoreTransport {
-  /**
-   * Send a message to the server
-   *
-   * @param serviceName Service name
-   * @param methodName Method name
-   * @param requestBytes Serialized request
-   * @return TransportResponse containing status code and response bytes
-   * @throws Exception if transport fails
-   */
-  public static final int CODE_SUCCESS = 0;
+  int CODE_SUCCESS = 0;
+  int CODE_APPLICATION_ERROR = 1;
+  int CODE_TRANSPORT_ERROR = 2;
 
-  public static final int CODE_APPLICATION_ERROR = 1;
-  public static final int CODE_TRANSPORT_ERROR = 2;
-
+  @Value
   class TransportResponse {
-    private final int code;
-    private final byte[] responseBytes;
-
-    public TransportResponse(int code, byte[] responseBytes) {
-      this.code = code;
-      this.responseBytes = responseBytes;
-    }
-
-    public int getCode() {
-      return code;
-    }
-
-    public byte[] getResponseBytes() {
-      return responseBytes;
-    }
-
-    public static TransportResponse error(String response) {
-      return new TransportResponse(CODE_TRANSPORT_ERROR, response.getBytes());
-    }
+    int code;
+    byte[] responseBytes;
   }
 
   TransportResponse handleMessage(String serviceName, String methodName, byte[] requestBytes)
       throws TransportException;
 
   /**
-   * Submit a message asynchronously. Returns immediately with an opaque handle identifying the
-   * in-flight operation; the work runs in the background. Pair with {@link #awaitMessage(long)} to
-   * obtain the result and {@link #cancel(long)} to abort it.
-   *
-   * @return a non-zero handle, or 0 if the request could not be submitted
+   * Submit a message asynchronously. Returns immediately with a {@link CoreFuture} completed by the
+   * transport when the core operation finishes.
    */
-  long submitMessage(String serviceName, String methodName, byte[] requestBytes)
-      throws TransportException;
-
-  /**
-   * Block until the operation identified by {@code handle} (from {@link #submitMessage}) completes,
-   * returning its {@link TransportResponse}.
-   */
-  TransportResponse awaitMessage(long handle) throws TransportException;
+  CoreFuture<TransportResponse> handleMessageAsync(
+      String serviceName, String methodName, byte[] requestBytes) throws TransportException;
 
   /**
    * Cancel the in-flight operation identified by {@code handle}. No-op for unknown or already
-   * completed handles.
+   * completed handles. Safe to call from a thread other than the one awaiting the future.
    */
   void cancel(long handle);
 }

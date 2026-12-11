@@ -114,19 +114,24 @@ include retry time (`0` = no timeout):
 | `request_timeout` | 120 s | All other operations (session close, heartbeat, …), including retries |
 | `authentication_timeout` | 120 s | The interactive auth step (e.g. external-browser wait) |
 | `connect_timeout` | 60 s | Connect phase only: name lookup, TCP, and TLS (per HTTP connection) |
-| `retry_timeout` | 300 s | A **single** HTTP attempt inside the retry loop, wall-clock from start to body finish (0 = no timeout) — not the overall budget (see [query-execution.md](../core/query-execution.md#retries--503s)) |
+| `retry_timeout` | 300 s for other HTTP requests | Total time of one HTTP attempt (0 disables). Set it explicitly to apply a wall-clock limit to query submission and polling. [Query execution](../core/query-execution.md#retries--503s) |
 
 So a query that "ignores" a short `login_timeout` is working as designed — set
 `query_timeout` for query duration. A hang during external-browser login is bounded
 by `authentication_timeout`, not `login_timeout`.
 
-Legacy kwargs fan out onto these (each emits a `DeprecationWarning`, and an
+For one query, `cursor.execute(sql, timeout=n)` sends `STATEMENT_TIMEOUT_IN_SECONDS=n`
+with that query only. The server cancels a query that runs longer, and `execute()`
+raises `ProgrammingError` with errno 630 and SQLSTATE `57014`. The 4.x connector
+cancelled from the client instead and raised errno 604 with the same SQLSTATE.
+
+Legacy kwargs map to these settings (each emits a `DeprecationWarning`, and an
 explicitly set target wins):
 
 | Legacy kwarg | Sets |
 |---|---|
 | `network_timeout` | `query_timeout` **and** `request_timeout` |
-| `socket_timeout` | `connect_timeout` **and** `retry_timeout` |
+| `socket_timeout` | `connect_timeout` |
 | `external_browser_timeout` | `authentication_timeout` |
 
 A `network_timeout` carried over from older code therefore also caps query

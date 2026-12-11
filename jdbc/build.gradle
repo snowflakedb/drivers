@@ -25,7 +25,7 @@ def jacksonVersion = '2.22.4'
 def jacksonAnnotationsVersion = '2.22'
 
 group = 'net.snowflake'
-version = '5.0.0-RC2'
+version = '5.0.0'
 sourceCompatibility = '1.8'
 targetCompatibility = '1.8'
 
@@ -523,14 +523,16 @@ def configureCommonPom = { pom ->
 // classifiers on snowflake-jdbc-native. `classifier` is the os-maven-plugin name; `dirs` are the
 // resource subdir(s) it carries and MUST match NativeLibraryLoader.osArchDir(). Linux lists both
 // libc variants under one classifier (osdetector has no musl classifier); the loader picks at run.
-// -Pfips keeps the same classifiers and drops the musl dirs.
+// -Pfips keeps the same classifiers, drops the musl dirs, and drops platforms with `fips: false`.
 def nativePlatforms = [
     [classifier: 'linux-x86_64',   lib: 'libjdbc_bridge.so',    dirs: ['linux-x86_64-gnu', 'linux-x86_64-musl']],
     [classifier: 'linux-aarch_64', lib: 'libjdbc_bridge.so',    dirs: ['linux-aarch64-gnu', 'linux-aarch64-musl']],
     [classifier: 'osx-x86_64',     lib: 'libjdbc_bridge.dylib', dirs: ['darwin-x86_64']],
     [classifier: 'osx-aarch_64',   lib: 'libjdbc_bridge.dylib', dirs: ['darwin-aarch64']],
     [classifier: 'windows-x86_64', lib: 'jdbc_bridge.dll',      dirs: ['windows-x86_64']],
-].collect { p -> fipsBuild ? p + [dirs: p.dirs.findAll { !it.endsWith('-musl') }] : p }
+    [classifier: 'windows-aarch_64', lib: 'jdbc_bridge.dll',    dirs: ['windows-aarch64'], fips: false],
+].findAll { p -> !fipsBuild || p.fips != false }
+ .collect { p -> fipsBuild ? p + [dirs: p.dirs.findAll { !it.endsWith('-musl') }] : p }
 
 def hostPlatform = nativePlatforms.find { it.dirs.contains(hostDir) }
 
@@ -592,7 +594,7 @@ publishing {
         thin(MavenPublication) {
             from components.java
             artifactId = artifactBaseName
-            // hostPlatform is null on an unlisted host (e.g. windows-aarch64) — guard the deref.
+            // hostPlatform is null on an unlisted host — guard the deref.
             def attach = project.hasProperty('nativeLibsDir') ?
                 thinPlatformJars.values() :
                 [hostPlatform ? thinPlatformJars[hostPlatform.classifier] : null].findAll { it != null }

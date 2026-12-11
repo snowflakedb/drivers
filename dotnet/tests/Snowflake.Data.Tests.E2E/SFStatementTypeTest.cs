@@ -17,9 +17,6 @@ public sealed class SFStatementTypeTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldCallStoredProcedureWithBoundParametersAsync()
     {
-        // TODO(SNOW-4382583): parameter bindings
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var procedureName = $"TEST_SP_CALL_STMT_ENABLED_{Guid.NewGuid():N}";
         using var conn = Fixture.Factory.Create(Output);

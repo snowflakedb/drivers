@@ -94,12 +94,19 @@ public sealed class QueryStatusPollerTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task CancellationInterruptsTheDelayBetweenPollsAsync()
     {
+        var firstPoll = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _driver.ConnectionGetQueryStatusAsync(Arg.Any<ConnectionGetQueryStatusRequest>(), Arg.Any<CancellationToken>())
-            .Returns(Status("RUNNING"));
+            .Returns(_ =>
+            {
+                firstPoll.TrySetResult(true);
+                return Status("RUNNING");
+            });
         var poller = new QueryStatusPoller(_driver, new QueryResultsRetryConfig(NoDataMaxRetries, [TimeSpan.FromHours(1)]));
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        using var cancellation = new CancellationTokenSource();
 
         var waiting = poller.WaitUntilFinishedAsync(() => Connection, SampleQueryId, cancellation.Token);
+        Assert.Same(firstPoll.Task, await Task.WhenAny(firstPoll.Task, Task.Delay(TimeSpan.FromSeconds(10), CancellationToken.None)).ConfigureAwait(false));
+        cancellation.Cancel();
         var finished = await Task.WhenAny(waiting, Task.Delay(TimeSpan.FromSeconds(10), CancellationToken.None)).ConfigureAwait(false);
 
         Assert.Same(waiting, finished);

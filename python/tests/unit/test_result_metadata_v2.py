@@ -16,7 +16,7 @@ from snowflake.connector._internal.protobuf_gen.database_driver_v1_pb2 import (
     ConnectionHandle,
     StatementHandle,
 )
-from snowflake.connector._internal.type_codes import FIELD_ID_TO_NAME
+from snowflake.connector.constants import FIELD_ID_TO_NAME
 from snowflake.connector.cursor import SnowflakeCursor
 
 
@@ -141,6 +141,12 @@ class TestResultMetadataV2FromColumn:
         v2 = ResultMetadataV2.from_column(col)
         assert FIELD_ID_TO_NAME[v2.type_code] == "FIXED"
         assert v2.scale is None
+
+    def test_ipaddress_type_code_is_ipaddress(self):
+        col = _column(col_type="ipaddress")
+        v2 = ResultMetadataV2.from_column(col)
+        assert FIELD_ID_TO_NAME[v2.type_code] == "IPADDRESS"
+        assert ResultMetadata.from_column(col).type_code == v2.type_code
 
     def test_geography_type_code_uses_ext_col_type_name(self):
         col = _column(col_type="object", ext_col_type_name="GEOGRAPHY")

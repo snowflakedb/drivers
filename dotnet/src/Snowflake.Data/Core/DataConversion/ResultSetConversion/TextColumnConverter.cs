@@ -10,7 +10,7 @@ namespace Snowflake.Data.Core.DataConversion.ResultSetConversion;
 /// <remarks>
 /// Reading the text as a number parses it with the invariant culture; text that does not parse, or a number
 /// outside the target type's range, is a conversion error. Read as <see cref="string"/> a NULL value is null;
-/// read as any other type it is a conversion error.
+/// read as any other type it is a conversion error. <see cref="ColumnConverter.GetBytes"/> copies the text's bytes.
 /// </remarks>
 // TODO(SNOW-4483010) future milestone: parse numbers with the culture the client configures instead of always the invariant one.
 // TODO(SNOW-4483010) future milestone: read DATE, TIME and TIMESTAMP text as DateTime once the temporal types are read.
@@ -29,89 +29,70 @@ internal sealed class TextColumnConverter :
 {
     private StringArray? _strings;
 
-    internal TextColumnConverter()
-        : base(nameof(SFDataType.TEXT))
+    internal TextColumnConverter(ConversionOptions options)
+        : base(nameof(SFDataType.TEXT), options)
     {
     }
 
     internal override Type FieldType => SnowflakeTypes.CtsType(SFDataType.TEXT, scale: 0);
 
     /// <summary>The text at <paramref name="row"/>, or null when the value is NULL.</summary>
-    string? IValueReader<string>.Read(int row) => IsNull(row) ? null : Text(row);
+    string? IValueReader<string>.Read(int row) => TextOrNull(row);
 
-    char IValueReader<char>.Read(int row)
+    char IValueReader<char>.Read(int row) => TextAsChar(row);
+
+    long IValueReader<long>.Read(int row)
     {
-        var value = ReadNonNull(row, typeof(char));
-        return value.Length == 1 ? value[0] : throw ConversionFailed(typeof(char));
-    }
-
-    long IValueReader<long>.Read(int row) =>
-        long.TryParse(ReadNonNull(row, typeof(long)), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+        var text = ReadText(row, typeof(long));
+        return long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
             ? value
             : throw ConversionFailed(typeof(long));
+    }
 
-    int IValueReader<int>.Read(int row) =>
-        int.TryParse(ReadNonNull(row, typeof(int)), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+    int IValueReader<int>.Read(int row)
+    {
+        var text = ReadText(row, typeof(int));
+        return int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
             ? value
             : throw ConversionFailed(typeof(int));
+    }
 
-    short IValueReader<short>.Read(int row) =>
-        short.TryParse(ReadNonNull(row, typeof(short)), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+    short IValueReader<short>.Read(int row)
+    {
+        var text = ReadText(row, typeof(short));
+        return short.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
             ? value
             : throw ConversionFailed(typeof(short));
+    }
 
-    byte IValueReader<byte>.Read(int row) =>
-        byte.TryParse(ReadNonNull(row, typeof(byte)), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+    byte IValueReader<byte>.Read(int row)
+    {
+        var text = ReadText(row, typeof(byte));
+        return byte.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
             ? value
             : throw ConversionFailed(typeof(byte));
+    }
 
-    decimal IValueReader<decimal>.Read(int row) =>
-        decimal.TryParse(ReadNonNull(row, typeof(decimal)), NumberStyles.Number | NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out var value)
+    decimal IValueReader<decimal>.Read(int row)
+    {
+        var text = ReadText(row, typeof(decimal));
+        return decimal.TryParse(text, NumberStyles.Number | NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out var value)
             ? value
             : throw ConversionFailed(typeof(decimal));
-
-    double IValueReader<double>.Read(int row) =>
-        double.TryParse(ReadNonNull(row, typeof(double)), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-            ? value
-            : throw ConversionFailed(typeof(double));
-
-    float IValueReader<float>.Read(int row) =>
-        float.TryParse(ReadNonNull(row, typeof(float)), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-            ? value
-            : throw ConversionFailed(typeof(float));
-
-    Guid IValueReader<Guid>.Read(int row) =>
-        Guid.TryParse(ReadNonNull(row, typeof(Guid)), out var value) ? value : throw ConversionFailed(typeof(Guid));
-
-    internal override long GetChars(int row, long dataOffset, char[]? buffer, int bufferOffset, int length)
-    {
-        var value = ReadNonNull(row, typeof(char[]));
-        if (buffer is null)
-            return value.Length;
-
-        if (dataOffset < 0)
-            throw new ArgumentOutOfRangeException(nameof(dataOffset));
-
-        if (dataOffset >= value.Length)
-            return 0;
-
-        var count = (int)Math.Min((long)length, value.Length - dataOffset);
-        value.CopyTo((int)dataOffset, buffer, bufferOffset, count);
-        return count;
     }
+
+    double IValueReader<double>.Read(int row) => TextAsDouble(row);
+
+    float IValueReader<float>.Read(int row) => TextAsSingle(row);
+
+    Guid IValueReader<Guid>.Read(int row) => TextAsGuid(row);
+
+    protected override string? Text(int row) => _strings!.GetString(row);
 
     protected override void OnUnbind() => _strings = null;
 
     protected override void OnBind(IArrowArray array) =>
         _strings = array as StringArray ?? throw UnexpectedArrowType(array);
 
-    protected override object GetNonNullValue(int row) => Text(row);
-
-    private string Text(int row) => _strings!.GetString(row);
-
-    private string ReadNonNull(int row, Type target)
-    {
-        ThrowIfNull(row, target);
-        return Text(row);
-    }
+    protected override object GetNonNullValue(int row) => ReadText(row, typeof(string));
 }

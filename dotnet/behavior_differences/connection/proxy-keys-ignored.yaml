@@ -1,0 +1,20 @@
+name: "Proxy connection-string keys are ignored"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: high
+old_driver_behavior: |
+  With USEPROXY=true, the connection goes through the proxy PROXYHOST and
+  PROXYPORT name, authenticates to it with PROXYUSER and PROXYPASSWORD, and
+  reaches the hosts NONPROXYHOSTS lists directly.
+new_driver_behavior: |
+  USEPROXY, PROXYHOST, PROXYPORT, PROXYUSER, PROXYPASSWORD and NONPROXYHOSTS are
+  dropped with a logged warning, and the connection does not use a proxy. A
+  network that only allows traffic through the proxy fails Open.
+rationale: |
+  The shared core reads proxy settings under the names proxy_host, proxy_port,
+  proxy_user, proxy_password and no_proxy, and sends a key it does not resolve to
+  the server as a login session parameter. Forwarding the old names would send
+  the proxy password to the server, so the wrapper drops them until it maps them
+  to the shared core's names.

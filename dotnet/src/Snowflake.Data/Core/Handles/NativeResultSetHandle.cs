@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Proto;
 
@@ -44,9 +45,13 @@ internal sealed class NativeResultSetHandle : IDisposable
         {
             _driverService.ResultSetRelease(this.BuildReleaseRequest());
         }
-        catch (Exception ex) when (ex is ServiceException or TransportException)
+        catch (ServiceException ex)
         {
-            _logger.LogCritical(ex, "Failed to release the result set handle");
+            _logger.ReleaseFailed(SnowflakeException.FromCore(ex), "result set");
+        }
+        catch (TransportException ex)
+        {
+            _logger.ReleaseFailed(SnowflakeException.FromCore(ex), "result set");
         }
     }
 }

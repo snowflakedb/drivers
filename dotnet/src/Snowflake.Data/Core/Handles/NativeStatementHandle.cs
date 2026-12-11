@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Proto;
 
@@ -43,9 +44,13 @@ internal sealed class NativeStatementHandle : IDisposable
         {
             _driverService.StatementRelease(this.BuildReleaseRequest());
         }
-        catch (Exception ex) when (ex is ServiceException or TransportException)
+        catch (ServiceException ex)
         {
-            _logger.LogCritical(ex, "Failed to release the statement handle");
+            _logger.ReleaseFailed(SnowflakeException.FromCore(ex), "statement");
+        }
+        catch (TransportException ex)
+        {
+            _logger.ReleaseFailed(SnowflakeException.FromCore(ex), "statement");
         }
     }
 }

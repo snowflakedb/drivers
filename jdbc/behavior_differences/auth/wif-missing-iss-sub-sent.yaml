@@ -1,24 +1,18 @@
-name: "A workload-identity token missing iss or sub is sent to Snowflake instead of rejected locally"
+name: "A workload-identity token without iss or sub, or an unparseable Azure or GCP token, is sent to Snowflake instead of being rejected by the driver"
 status: allowed
 type: enhancement
-reviewed: false
+reviewed: true
 is_breaking_change: false
 impact: low
 old_driver_behavior: |
-  With `authenticator=WORKLOAD_IDENTITY` and provider `OIDC`, `AZURE`, or `GCP`, the
-  connection fails with `WORKLOAD_IDENTITY_FLOW_ERROR` when the token does not parse as
-  a JWT or lacks `iss` or `sub`.
+  With `WORKLOAD_IDENTITY` and provider `OIDC`, `AZURE` or `GCP`, connect fails with
+  `WORKLOAD_IDENTITY_FLOW_ERROR` when the token is not a parseable JWT or lacks `iss` or `sub`.
 new_driver_behavior: |
-  A structurally valid OIDC token is sent even when `iss` or `sub` is absent. A token
-  that is not a three-part JWT with a base64 JSON payload still fails before login.
-  Azure and GCP send the metadata token as returned, including one that is not a JWT or
-  that lacks `iss` or `sub`. Azure impersonation still fails before login when the
-  managed-identity token is not a JWT or lacks a `tid` claim.
+  An OIDC token is sent even without `iss` or `sub`; a token without three dot-separated
+  segments and a base64url JSON payload still fails before login. Azure and GCP tokens are sent
+  as returned.
 description: |
-  A token the old driver rejected locally for a missing `iss` or `sub`, or for not
-  parsing as a JWT on Azure or GCP, is sent to Snowflake. A structurally invalid OIDC
-  token still fails before login.
+  Snowflake accepts or rejects the tokens the old driver rejected locally.
 status_rationale: |
-  Claim checks on the client do not verify the signature, and `iss` and `sub` are not
-  fields of the login request. Snowflake validates the token that is sent. A login that
-  succeeded on the old driver still succeeds.
+  Accepted. The old checks did not verify the signature and the claims were never sent, so
+  Snowflake validates the token itself. Every token the old driver accepted is still sent.

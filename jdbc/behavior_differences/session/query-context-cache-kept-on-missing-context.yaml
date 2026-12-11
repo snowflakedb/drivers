@@ -1,0 +1,18 @@
+name: "A response without a query context keeps the query-context cache; an empty entries list clears it"
+status: allowed
+type: enhancement
+reviewed: true
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  A successful query response with a missing or null `data.queryContext` empties the
+  query-context cache.
+  `queryContext.entries` empty or null leaves it unchanged.
+new_driver_behavior: |
+  A missing or null `data.queryContext` leaves the cache unchanged. `entries` as an empty array
+  empties it; `entries: null` leaves it unchanged.
+description: |
+  The cache is internal to query submission, so callers need no change.
+status_rationale: |
+  Accepted. A response without a query context carries no new information, and no server contract
+  defines it as a cache reset.

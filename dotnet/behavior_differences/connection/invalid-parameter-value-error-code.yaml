@@ -1,0 +1,19 @@
+name: "Invalid connection parameter values fail with 270008 instead of 270055"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  Open fails with error code 270055 (INVALID_CONNECTION_PARAMETER_VALUE) for an
+  invalid value of some parameters, for example a non-integer PORT, and with
+  270008 (INVALID_CONNECTION_STRING) for others, for example a non-boolean
+  ENABLECRLDISKCACHING.
+new_driver_behavior: |
+  An invalid value of a parameter that the shared core checks fails Open with
+  270008 (INVALID_CONNECTION_STRING). A parameter the .NET wrapper checks itself
+  keeps the old driver's error code.
+rationale: |
+  The shared core reports one invalid-value error kind for every parameter it
+  checks, and the .NET wrapper maps that kind to 270008 without a per-parameter
+  table of the old codes.

@@ -1,14 +1,17 @@
-name: "Loader close() closes both connections when closing the first one fails"
-status: unknown
+name: "Loader close() closes the upload connection even when closing the processing connection fails"
+status: allowed
 type: bugfix
-reviewed: false
+reviewed: true
 is_breaking_change: false
 impact: low
 old_driver_behavior: |
-  When closing the processing connection throws `SQLException`, the upload connection is left
-  open and `close()` throws `Loader.ConnectionError`.
+  If closing the processing connection throws `SQLException`, the upload connection is left open
+  and `close()` throws `Loader.ConnectionError`.
 new_driver_behavior: |
-  `close()` always closes both connections and throws `Loader.ConnectionError` for the first
-  failure. A second failure is attached to it as a suppressed exception.
+  `close()` closes both connections even when closing the first throws `SQLException`, and throws
+  `Loader.ConnectionError` for the first failure. A second failure is added as suppressed to that
+  first `SQLException`, which is the cause.
 description: |
-  The exception type and the cause of a single failure are unchanged.
+  When a single connection fails to close, the exception is the same on both drivers.
+status_rationale: |
+  Accepted. Leaving the upload connection open leaks a session the caller cannot recover.

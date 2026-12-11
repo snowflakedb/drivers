@@ -1,5 +1,4 @@
-import type { ConfigureOptions } from './global-config.js';
-import type { ConnectionOptions } from './public-types/index.js';
+import type { ConfigureOptions, ConnectionOptions } from './public-types/index.js';
 
 // The Connection constructor handles these options itself, so they never reach nodejs_bridge.
 type WrapperOnlyConnectionOption =

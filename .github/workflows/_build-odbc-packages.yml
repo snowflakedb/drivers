@@ -8,6 +8,13 @@ name: Build ODBC Packages
 
 on:
   workflow_call:
+    inputs:
+      # Event the run stands for; the caller passes pull_request for a
+      # Buildkite PR dispatch. Empty means github.event_name.
+      ci_event:
+        type: string
+        required: false
+        default: ''
 
 env:
   WIX_VERSION: v7.0.0
@@ -378,13 +385,13 @@ jobs:
           path: fips-evidence/msi/
 
       - name: Attest FIPS MSI provenance
-        if: matrix.fips && github.event_name != 'pull_request'
+        if: matrix.fips && (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.FIPS_MSI_PACKAGE }}
 
       - name: Attest FIPS MSI SBOM
-        if: matrix.fips && github.event_name != 'pull_request'
+        if: matrix.fips && (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.FIPS_MSI_PACKAGE }}
@@ -608,13 +615,13 @@ jobs:
       # The subject is the CI package. Release Engineering signing still changes
       # the bytes customers download.
       - name: Attest FIPS RPM provenance
-        if: matrix.fips && github.event_name != 'pull_request'
+        if: matrix.fips && (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.FIPS_RPM_PACKAGE }}
 
       - name: Attest FIPS RPM SBOM
-        if: matrix.fips && github.event_name != 'pull_request'
+        if: matrix.fips && (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.FIPS_RPM_PACKAGE }}
@@ -765,13 +772,13 @@ jobs:
 
       # Same actions/attest@v4 ref as the RPM job. The subject is the CI pkg.
       - name: Attest FIPS pkg provenance
-        if: matrix.fips && github.event_name != 'pull_request'
+        if: matrix.fips && (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.FIPS_PKG_PACKAGE }}
 
       - name: Attest FIPS pkg SBOM
-        if: matrix.fips && github.event_name != 'pull_request'
+        if: matrix.fips && (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.FIPS_PKG_PACKAGE }}
@@ -972,26 +979,26 @@ jobs:
 
       # Same actions/attest@v4 ref as the RPM job. Each subject is one CI package.
       - name: Attest FIPS deb provenance
-        if: matrix.fips && github.event_name != 'pull_request'
+        if: matrix.fips && (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.FIPS_DEB_PACKAGE }}
 
       - name: Attest FIPS deb SBOM
-        if: matrix.fips && github.event_name != 'pull_request'
+        if: matrix.fips && (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.FIPS_DEB_PACKAGE }}
           sbom-path: fips-evidence/deb/sbom.cdx.json
 
       - name: Attest FIPS tgz provenance
-        if: matrix.fips && github.event_name != 'pull_request'
+        if: matrix.fips && (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.FIPS_TGZ_PACKAGE }}
 
       - name: Attest FIPS tgz SBOM
-        if: matrix.fips && github.event_name != 'pull_request'
+        if: matrix.fips && (inputs.ci_event || github.event_name) != 'pull_request'
         uses: actions/attest@v4
         with:
           subject-path: ${{ env.FIPS_TGZ_PACKAGE }}

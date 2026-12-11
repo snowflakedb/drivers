@@ -71,6 +71,7 @@ class BuildHook(BuildHookInterface):
         "FloatConverter.cpp",
         "IntConverter.cpp",
         "IntervalConverter.cpp",
+        "IpAddressConverter.cpp",
         "MapConverter.cpp",
         "ObjectConverter.cpp",
         "SnowflakeType.cpp",
@@ -311,7 +312,10 @@ class BuildHook(BuildHookInterface):
 
     def _apply_link_flags(self, ext: Extension) -> None:
         """Apply platform-specific link flags to the extension."""
-        if sys.platform == "linux":
+        if sys.platform == "win32":
+            # inet_pton (IpAddressConverter) lives in Winsock.
+            ext.libraries.append("Ws2_32")
+        elif sys.platform == "linux":
             ext.extra_link_args += ["-Wl,-rpath,$ORIGIN"]
         elif sys.platform == "darwin":
             ext.extra_link_args += ["-rpath", "@loader_path"]

@@ -6,7 +6,6 @@ import {
   executeAsync,
   getStatementColumn,
   isRunningNewDriverWithBD,
-  NOT_IMPLEMENTED_IN_NEW_DRIVER,
 } from '../../utils/index.js';
 import { createLiveNullPreservingConnection, isArrowResultFormat } from '../utils.js';
 
@@ -240,33 +239,30 @@ describe('VECTOR data type', () => {
       );
     });
 
-    it.skipIf(NOT_IMPLEMENTED_IN_NEW_DRIVER)(
-      'should download vector data in multiple chunks',
-      async () => {
-        const LARGE_RESULT_SET_SIZE = 20_000;
+    it('should download vector data in multiple chunks', async () => {
+      const LARGE_RESULT_SET_SIZE = 20_000;
 
-        // Given Snowflake client is logged in
-        void connection;
+      // Given Snowflake client is logged in
+      void connection;
 
-        // When Query generating 20000 integer vectors is executed
-        const { rows } = await executeAsync(
-          connection,
-          `SELECT ID, [ID, ID * 2, ID * 3]::VECTOR(INT, 3) AS VEC
+      // When Query generating 20000 integer vectors is executed
+      const { rows } = await executeAsync(
+        connection,
+        `SELECT ID, [ID, ID * 2, ID * 3]::VECTOR(INT, 3) AS VEC
          FROM (SELECT (ROW_NUMBER() OVER (ORDER BY SEQ8()) - 1) AS ID
                FROM TABLE(GENERATOR(ROWCOUNT => 20000)))
          ORDER BY ID`,
-        );
+      );
 
-        // Then All 20000 rows should be fetched with valid 3-element integer vectors
-        expect(rows).toHaveLength(LARGE_RESULT_SET_SIZE);
-        for (let i = 0; i < LARGE_RESULT_SET_SIZE; i++) {
-          expect(rows[i].ID).toBe(i);
-          expect(rows[i].VEC).toEqual(
-            isRunningNewDriverWithBD('BD#29') ? [i, i * 2, i * 3] : `[${i},${i * 2},${i * 3}]`,
-          );
-        }
-      },
-    );
+      // Then All 20000 rows should be fetched with valid 3-element integer vectors
+      expect(rows).toHaveLength(LARGE_RESULT_SET_SIZE);
+      for (let i = 0; i < LARGE_RESULT_SET_SIZE; i++) {
+        expect(rows[i].ID).toBe(i);
+        expect(rows[i].VEC).toEqual(
+          isRunningNewDriverWithBD('BD#29') ? [i, i * 2, i * 3] : `[${i},${i * 2},${i * 3}]`,
+        );
+      }
+    });
   });
 
   describe('fetchAsString', () => {

@@ -779,7 +779,7 @@ pub(crate) async fn upload_prepared_source(
         source: file_metadata.source,
         target: file_metadata.target,
         source_size: file_metadata.source_size,
-        target_size: file_metadata.target_size,
+        target_size: upload_result_target_size(status, file_metadata.target_size, &data.flavor),
         source_compression: upload_result_compression_token(
             &file_metadata.source_compression,
             &data.flavor,
@@ -793,13 +793,24 @@ pub(crate) async fn upload_prepared_source(
     })
 }
 
+fn upload_result_target_size(
+    status: UploadStatus,
+    target_size: i64,
+    flavor: &PutGetResultsetFlavor,
+) -> i64 {
+    match (status, flavor) {
+        (UploadStatus::Skipped, PutGetResultsetFlavor::DotNet) => 0,
+        _ => target_size,
+    }
+}
+
 fn upload_result_compression_token(
     kind: &CompressionType,
     flavor: &PutGetResultsetFlavor,
 ) -> String {
     let token = kind.get_snowflake_representation();
     match flavor {
-        PutGetResultsetFlavor::Odbc => token.to_ascii_lowercase(),
+        PutGetResultsetFlavor::Odbc | PutGetResultsetFlavor::DotNet => token.to_ascii_lowercase(),
         _ => token.to_string(),
     }
 }
@@ -931,7 +942,7 @@ fn preprocess_file_before_upload(
     // source length for SSE. JDBC diverges — it reports the post-compression,
     // pre-encryption size (`source_len`) instead of the ciphertext length.
     let target_size = match data.flavor {
-        PutGetResultsetFlavor::Jdbc => source_len,
+        PutGetResultsetFlavor::Jdbc | PutGetResultsetFlavor::DotNet => source_len,
         _ => cse
             .as_ref()
             .map(|c| c.encryptor.cipher_len())
@@ -1004,7 +1015,7 @@ fn preprocess_file_before_upload(
 
 /// Uploads a prepared source through the registered XP backend.
 ///
-/// With `overwrite=false` the destination is looked up with `list_stage_files`
+/// With `overwrite=false` the destination is looked up through the stage lister
 /// and an existing file is skipped with a reported size of 0. Otherwise the
 /// reported size is the `padded_file_size` the backend stored.
 async fn upload_to_xp_backend_or_skip(
@@ -1027,7 +1038,8 @@ async fn upload_to_xp_backend_or_skip(
             ))
             .context(XpBackendTransferSnafu);
         }
-        let listing = backend
+        let lister = tx.lister.context(XpStageListerMissingSnafu)?;
+        let listing = lister
             .list_stage_files(&destination, true)
             .await
             .context(XpBackendTransferSnafu)?;
@@ -1059,6 +1071,37 @@ async fn upload_to_xp_backend_or_skip(
         UploadStatus::Uploaded,
         parse_upload_stream_response(&response).context(XpBackendTransferSnafu)?,
     ))
+}
+
+/// Lists the files under `stage_location` through `lister`, prefix match,
+/// narrowed by `pattern` (a SQL string literal) when given. Each name is a full
+/// stage path in the form of `stage_location`.
+pub(crate) async fn list_xp_backend_stage_files(
+    lister: &dyn crate::xp_backend::StageLister,
+    stage_location: &str,
+    pattern: Option<&str>,
+) -> Result<Vec<String>, FileManagerError> {
+    #[derive(serde::Deserialize)]
+    struct StageFile {
+        name: String,
+    }
+    let listing = match pattern {
+        Some(pattern) => {
+            lister
+                .list_stage_files_matching(stage_location, pattern)
+                .await
+        }
+        None => lister.list_stage_files(stage_location, false).await,
+    }
+    .context(XpBackendTransferSnafu)?;
+    let files: Vec<StageFile> = serde_json::from_str(&listing)
+        .map_err(|e| {
+            BackendError::protocol(format!(
+                "list_stage_files: expected a JSON array of objects with a name: {e}"
+            ))
+        })
+        .context(XpBackendTransferSnafu)?;
+    Ok(files.into_iter().map(|file| file.name).collect())
 }
 
 fn stage_listing_is_nonempty(listing: &str) -> Result<bool, BackendError> {
@@ -1333,6 +1376,8 @@ fn on_download_file_error(
     }
     Ok(DownloadResult {
         file: download_result_file(&name, flavor),
+        local_file: download_result_local_file(&name),
+        cloud_size: 0,
         size: 0,
         status: "ERROR".to_string(),
         message: error.to_string(),
@@ -1942,9 +1987,32 @@ async fn download_single_file_to(
             };
             (cloud_byte_count, output_byte_len)
         }
+        // The backend returns the whole plaintext object in one call; it is
+        // written to `.part` and renamed like the S3 arm's in-memory SSE case.
         LocationType::XpBackend => {
-            return Err(BackendError::unsupported("download_stream"))
-                .context(XpBackendTransferSnafu);
+            let backend = tx.backend.context(XpBackendMissingSnafu)?;
+            let bytes = backend
+                .download_stream(data.src_location.as_str(), "{}")
+                .await
+                .context(XpBackendTransferSnafu)?;
+            let byte_count = bytes.len() as i64;
+
+            let partial_for_write = partial_path.clone();
+            let output_for_rename = output_path.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), FileManagerError> {
+                let mut output_file =
+                    create_output_file(&partial_for_write, unsafe_file_write).context(IoSnafu)?;
+                let result = output_file
+                    .write_all(&bytes)
+                    .map(|()| byte_count)
+                    .context(IoSnafu);
+                write_or_cleanup(output_file, &partial_for_write, result)?;
+                finalize_rename(&partial_for_write, &output_for_rename).context(IoSnafu)
+            })
+            .await
+            .context(BlockingTaskSnafu)??;
+
+            (byte_count, byte_count)
         }
     };
 
@@ -1956,6 +2024,8 @@ async fn download_single_file_to(
 
     Ok(DownloadResult {
         file: download_result_file(&data.src_location, &data.flavor),
+        local_file: download_result_local_file(&data.src_location),
+        cloud_size: cloud_byte_count,
         size: download_result_size(cloud_byte_count, output_byte_len, &data.flavor),
         status: "DOWNLOADED".to_string(),
         message: "".to_string(),
@@ -1975,10 +2045,12 @@ pub struct DownloadStreamOpen {
     pub task: tokio::task::JoinHandle<()>,
     /// Abort handle for the *inner* producer task reading the cloud body
     /// (see `cloud_http::spawn_s3_byte_stream_producer` /
-    /// `spawn_admitted_byte_stream_producer`). Aborting `task` alone stops the
-    /// decrypt/gunzip pipeline but leaves this parked on `body.next()` if
-    /// the connection stalled — abort both.
-    pub producer_abort: tokio::task::AbortHandle,
+    /// `spawn_admitted_byte_stream_producer`), when there is one. Aborting
+    /// `task` alone stops the decrypt/gunzip pipeline but leaves a producer
+    /// parked on `body.next()` if the connection stalled, so a stream with a
+    /// producer aborts both. An XP backend stream has none: its bytes are
+    /// already in memory when the stream opens.
+    pub producer_abort: Option<tokio::task::AbortHandle>,
     pub cloud_byte_count: i64,
 }
 
@@ -2018,7 +2090,7 @@ pub async fn open_s3_download_stream(
 
     Ok(spawn_download_stream_pipeline(
         reader,
-        producer_abort,
+        Some(producer_abort),
         encryption_material,
         cse_info,
         decompress,
@@ -2034,6 +2106,7 @@ pub async fn open_gcs_download_stream(
     stage_info: &StageInfo,
     src_location: &str,
     per_file_presigned_url: Option<&str>,
+    per_file_index: usize,
     policy: &RetryPolicy,
     refresher: Option<&dyn StageInfoRefresher>,
     encryption_material: Option<EncryptionMaterial>,
@@ -2051,7 +2124,7 @@ pub async fn open_gcs_download_stream(
         src_location,
         per_file_presigned_url,
         &gcs_retry_policy(using_presigned_url, policy),
-        0,
+        per_file_index,
         TransferCtx::new(refresher, None),
         transfer,
     )
@@ -2123,7 +2196,7 @@ fn open_cloud_download_stream(
 
     Ok(spawn_download_stream_pipeline(
         reader,
-        producer_abort,
+        Some(producer_abort),
         encryption_material,
         cse_info,
         decompress,
@@ -2133,8 +2206,9 @@ fn open_cloud_download_stream(
 
 /// Dispatches to the right cloud's [`open_s3_download_stream`] /
 /// [`open_gcs_download_stream`] / [`open_azure_download_stream`] based on
-/// `stage_info.location_type`. `LocationType` is exhaustive (S3/Gcs/Azure),
-/// so this `match` needs no fallback arm.
+/// `stage_info.location_type`. An XP backend stage is opened by
+/// [`open_xp_backend_download_stream`] instead, since this function has no
+/// backend to read it from.
 ///
 /// The opened stream's GET holds a governor permit until the consumer closes it.
 #[allow(clippy::too_many_arguments)]
@@ -2142,6 +2216,7 @@ pub async fn open_download_stream_for_stage(
     stage_info: &StageInfo,
     src_location: &str,
     presigned_url: Option<&str>,
+    per_file_index: usize,
     policy: &RetryPolicy,
     refresher: Option<&dyn StageInfoRefresher>,
     encryption_material: Option<EncryptionMaterial>,
@@ -2166,6 +2241,7 @@ pub async fn open_download_stream_for_stage(
                 stage_info,
                 src_location,
                 presigned_url,
+                per_file_index,
                 policy,
                 refresher,
                 encryption_material,
@@ -2186,10 +2262,33 @@ pub async fn open_download_stream_for_stage(
             )
             .await
         }
-        LocationType::XpBackend => {
-            Err(BackendError::unsupported("download_stream")).context(XpBackendTransferSnafu)
-        }
+        LocationType::XpBackend => XpBackendStreamMisroutedSnafu.fail(),
     }
+}
+
+/// Opens a chunked download of `src_location` through the XP backend.
+///
+/// The backend returns the whole file in one call, so the stream replays that
+/// buffer through the same pipeline the cloud streams use, with no producer
+/// task.
+pub async fn open_xp_backend_download_stream(
+    backend: &dyn crate::xp_backend::SnowflakeBackend,
+    src_location: &str,
+    decompress: bool,
+) -> Result<DownloadStreamOpen, FileManagerError> {
+    let bytes = backend
+        .download_stream(src_location, "{}")
+        .await
+        .context(XpBackendTransferSnafu)?;
+    let cloud_byte_count = bytes.len() as i64;
+    Ok(spawn_download_stream_pipeline(
+        std::io::Cursor::new(bytes),
+        None,
+        None,
+        None,
+        decompress,
+        cloud_byte_count,
+    ))
 }
 
 /// Wires a live cloud body into a background `spawn_blocking` decrypt/gunzip
@@ -2201,7 +2300,7 @@ pub async fn open_download_stream_for_stage(
 /// so this task parks instead of spinning when it runs ahead of either end.
 fn spawn_download_stream_pipeline<R: Read + Send + 'static>(
     reader: R,
-    producer_abort: tokio::task::AbortHandle,
+    producer_abort: Option<tokio::task::AbortHandle>,
     encryption_material: Option<EncryptionMaterial>,
     cse_info: Option<CseDownloadInfo>,
     decompress: bool,
@@ -2653,12 +2752,18 @@ fn download_result_size(
 fn download_result_file(src_location: &str, flavor: &PutGetResultsetFlavor) -> String {
     match flavor {
         PutGetResultsetFlavor::Python | PutGetResultsetFlavor::Odbc => {
-            safe_download_file_name(src_location)
-                .unwrap_or(src_location)
-                .to_string()
+            download_result_local_file(src_location)
         }
-        PutGetResultsetFlavor::Jdbc | PutGetResultsetFlavor::NodeJs => src_location.to_string(),
+        PutGetResultsetFlavor::Jdbc
+        | PutGetResultsetFlavor::NodeJs
+        | PutGetResultsetFlavor::DotNet => src_location.to_string(),
     }
+}
+
+fn download_result_local_file(src_location: &str) -> String {
+    safe_download_file_name(src_location)
+        .unwrap_or(src_location)
+        .to_string()
 }
 
 // Error types for file manager operations
@@ -2793,6 +2898,21 @@ pub enum FileManagerError {
     },
     #[snafu(display("XP backend transfer requested but no backend was provided to the transfer"))]
     XpBackendMissing {
+        #[snafu(implicit)]
+        location: Location,
+    },
+    #[snafu(display(
+        "XP upload with overwrite=false requested but no stage lister was provided to the transfer"
+    ))]
+    XpStageListerMissing {
+        #[snafu(implicit)]
+        location: Location,
+    },
+    #[snafu(display(
+        "an XP backend stage is streamed by open_xp_backend_download_stream, \
+         not open_download_stream_for_stage"
+    ))]
+    XpBackendStreamMisrouted {
         #[snafu(implicit)]
         location: Location,
     },
@@ -3039,6 +3159,34 @@ mod tests {
                 &PutGetResultsetFlavor::Odbc
             ),
             "raw_deflate",
+        );
+    }
+
+    #[test]
+    fn upload_result_compression_token_dotnet_is_lowercase() {
+        assert_eq!(
+            upload_result_compression_token(&CompressionType::Gzip, &PutGetResultsetFlavor::DotNet),
+            "gzip",
+        );
+        assert_eq!(
+            upload_result_compression_token(&CompressionType::None, &PutGetResultsetFlavor::DotNet),
+            "none",
+        );
+    }
+
+    #[test]
+    fn upload_result_target_size_is_zero_for_skipped_dotnet_uploads_only() {
+        assert_eq!(
+            upload_result_target_size(UploadStatus::Skipped, 16, &PutGetResultsetFlavor::DotNet),
+            0,
+        );
+        assert_eq!(
+            upload_result_target_size(UploadStatus::Uploaded, 16, &PutGetResultsetFlavor::DotNet),
+            16,
+        );
+        assert_eq!(
+            upload_result_target_size(UploadStatus::Skipped, 16, &PutGetResultsetFlavor::Python),
+            16,
         );
     }
 
@@ -4687,15 +4835,31 @@ mod tests {
     }
 
     #[test]
-    fn download_result_file_jdbc_and_nodejs_keep_source_key_unchanged() {
+    fn download_result_file_jdbc_nodejs_and_dotnet_keep_source_key_unchanged() {
         let nested = "prefix/subdir/file.csv.gz";
+        for flavor in [
+            PutGetResultsetFlavor::Jdbc,
+            PutGetResultsetFlavor::NodeJs,
+            PutGetResultsetFlavor::DotNet,
+        ] {
+            assert_eq!(download_result_file(nested, &flavor), nested, "{flavor:?}");
+        }
+    }
+
+    #[test]
+    fn download_result_local_file_reduces_source_key_to_basename() {
         assert_eq!(
-            download_result_file(nested, &PutGetResultsetFlavor::Jdbc),
-            nested,
+            download_result_local_file("prefix/subdir/file.csv.gz"),
+            "file.csv.gz",
         );
+        assert_eq!(download_result_local_file("a/.."), "a/..");
+    }
+
+    #[test]
+    fn download_result_size_dotnet_uses_output_length() {
         assert_eq!(
-            download_result_file(nested, &PutGetResultsetFlavor::NodeJs),
-            nested,
+            download_result_size(32, 26, &PutGetResultsetFlavor::DotNet),
+            26,
         );
     }
 

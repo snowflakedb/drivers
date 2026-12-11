@@ -1,0 +1,17 @@
+name: "SQL_C_DEFAULT fetches vendor-coded timestamp columns as SQL_TIMESTAMP_STRUCT"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  With ODBC_USE_CUSTOM_SQL_DATA_TYPES true, SQLGetData with SQL_C_DEFAULT on a
+  TIMESTAMP_NTZ, TIMESTAMP_LTZ, or TIMESTAMP_TZ column (described as 2002, 2000,
+  or 2001) returns SQL_ERROR with SQLSTATE HY000 and native error 40620
+  ("Logic error during conversion").
+new_driver_behavior: |
+  The same call succeeds and writes a SQL_TIMESTAMP_STRUCT, with the same value
+  SQL_C_TYPE_TIMESTAMP returns for the column.
+description: |
+  The ODBC spec leaves the default C type of a vendor SQL type to the driver.
+  The new driver treats the vendor timestamp codes like SQL_TYPE_TIMESTAMP.

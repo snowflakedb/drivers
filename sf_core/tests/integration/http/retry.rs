@@ -1,7 +1,11 @@
+use crate::common::test_server::run_with_virtual_time;
 use reqwest::{Method, StatusCode};
+use sf_core::config::param_store::ParamStore;
 use sf_core::config::retry::{BackoffConfig, HttpPolicy, Jitter, RetryPolicy};
-use sf_core::http::retry::{HttpContext, HttpError, execute_bytes_with_retry};
-use std::collections::BTreeSet;
+use sf_core::http::retry::{
+    HttpContext, HttpError, LastStatus, RetryRules, execute_bytes_with_retry,
+    execute_bytes_with_retry_capped, execute_with_retry,
+};
 use std::net::SocketAddr;
 use std::sync::{
     Arc, Mutex,
@@ -10,6 +14,738 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+#[test_case::test_case(false, 1; "attempt_limit_headers")]
+#[test_case::test_case(true, 1; "attempt_limit_body")]
+#[test_case::test_case(false, 2; "window_headers_retains_cause")]
+#[test_case::test_case(true, 2; "window_body_retains_cause")]
+#[tokio::test]
+async fn should_preserve_transport_timeout_when_attempt_limit_and_budget_expire_together(
+    send_headers: bool,
+    max_attempts: u32,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        let read = stream.read(&mut request).await.unwrap();
+        assert!(read > 0, "the client must send a request");
+        if send_headers {
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n")
+                .await
+                .unwrap();
+        }
+        std::future::pending::<()>().await;
+    });
+    let client = reqwest::Client::new();
+    let url = format!("http://{address}");
+    let context = HttpContext::new(Method::GET, &url).with_retry_rules(RetryRules {
+        retry_body_errors: true,
+        ..Default::default()
+    });
+    let policy = RetryPolicy {
+        max_attempts,
+        max_elapsed: Some(Duration::from_millis(100)),
+        ..Default::default()
+    };
+
+    let error = execute_bytes_with_retry_capped(|| client.get(&url), &context, &policy, 1024)
+        .await
+        .expect_err("the sole attempt must time out");
+    server.abort();
+    let source = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<reqwest::Error>())
+        .expect("the timeout must remain in the standard error source chain");
+    assert!(
+        source.is_timeout(),
+        "the original timeout must be retained: {error:?}"
+    );
+    if max_attempts == 1 {
+        assert!(
+            matches!(error, HttpError::Transport { .. }),
+            "the explicit cap wins: {error:?}"
+        );
+    } else {
+        assert!(
+            matches!(
+                error,
+                HttpError::TransportDeadlineExceeded { attempts: 1, .. }
+            ),
+            "window exhaustion must retain attempt diagnostics: {error:?}"
+        );
+    }
+}
+
+#[test_case::test_case(false; "retryable_status")]
+#[test_case::test_case(true; "unresponsive_endpoint")]
+#[tokio::test]
+async fn should_keep_crl_attempt_limits_and_http_timeout(stall: bool) {
+    use sf_core::crl::cache::CrlCache;
+    use sf_core::crl::config::CrlConfig;
+    use sf_core::tls::RootStoreProvider;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let observed_attempts = attempts.clone();
+    let server = tokio::spawn(async move {
+        let mut stalled_streams = Vec::new();
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).await.unwrap();
+            assert!(read > 0, "CRL requests must reach the endpoint");
+            observed_attempts.fetch_add(1, Ordering::SeqCst);
+            if stall {
+                stalled_streams.push(stream);
+            } else {
+                stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        }
+    });
+    let cache = CrlCache::new(
+        CrlConfig {
+            enable_disk_caching: false,
+            enable_memory_caching: false,
+            http_timeout: chrono::Duration::seconds(1),
+            ..Default::default()
+        },
+        &RootStoreProvider::new(),
+    )
+    .expect("CRL client must be created");
+    let result = run_with_virtual_time(
+        async move { cache.get(&format!("http://{addr}/test.crl")).await },
+        100,
+    )
+    .await;
+    server.abort();
+    assert!(result.is_err(), "the failing CRL endpoint must not succeed");
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        6,
+        "CRL must keep six attempts"
+    );
+}
+
+#[test_case::test_case(false; "hard_budget")]
+#[test_case::test_case(true; "query_start_window")]
+#[tokio::test]
+async fn should_retain_connection_refused_when_the_retry_window_ends(query: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let client = reqwest::Client::new();
+    let policy = RetryPolicy {
+        max_elapsed: Some(if query {
+            Duration::from_millis(20)
+        } else {
+            Duration::from_secs(30)
+        }),
+        deadline_policy: if query {
+            sf_core::config::retry::RetryDeadlinePolicy::StartAttemptsWithinWindow
+        } else {
+            sf_core::config::retry::RetryDeadlinePolicy::CompleteWithinBudget
+        },
+        backoff: BackoffConfig {
+            base: Duration::from_secs(60),
+            factor: 1.0,
+            cap: Duration::from_secs(60),
+            jitter: Jitter::None,
+        },
+        ..Default::default()
+    };
+    let error = execute_bytes_with_retry(
+        || client.get(&url),
+        &HttpContext::new(Method::GET, &url),
+        &policy,
+    )
+    .await
+    .expect_err("the closed endpoint must fail");
+    assert!(
+        matches!(&error, HttpError::TransportDeadlineExceeded { .. }),
+        "expected sourced deadline: {error:?}"
+    );
+    let source = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<reqwest::Error>())
+        .expect("the connection cause must be retained");
+    assert!(
+        source.is_connect(),
+        "the original connection refusal must survive: {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn should_recover_from_query_throttling_after_two_minutes() {
+    let start = tokio::time::Instant::now();
+    let (addr, attempts, _, server) = spawn_test_server(64, move |_| async move {
+        if start.elapsed() < Duration::from_secs(120) {
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec()
+        } else {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec()
+        }
+    })
+    .await;
+
+    let result = run_with_virtual_time(
+        async move {
+            let policy = RetryPolicy::query(&ParamStore::new());
+            let client = reqwest::Client::new();
+            let url = format!("http://{addr}/queries/v1/query-request");
+            let context =
+                HttpContext::new(Method::POST, "/queries/v1/query-request").allow_post_retry();
+            execute_bytes_with_retry(|| client.post(&url), &context, &policy).await
+        },
+        310,
+    )
+    .await;
+    server.abort();
+
+    assert_eq!(
+        result.expect("query must recover after admission pressure clears"),
+        b"ok"
+    );
+    assert!(
+        attempts.load(Ordering::SeqCst) > 6,
+        "query must outlive the previous six-attempt cutoff"
+    );
+    assert!(
+        start.elapsed() >= Duration::from_secs(120),
+        "query must wait for capacity recovery"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(300),
+        "query must recover within the retry budget"
+    );
+}
+
+#[test_case::test_case(false, 0; "persistent_throttling_keeps_diagnostics")]
+#[test_case::test_case(true, 0; "capacity_returns_at_270_seconds")]
+#[test_case::test_case(true, 45; "accepted_query_finishes_after_the_deadline")]
+#[tokio::test]
+async fn should_allow_query_recovery_through_270_seconds(
+    recover_near_deadline: bool,
+    response_delay_secs: u64,
+) {
+    let start = tokio::time::Instant::now();
+    let attempt_times = Arc::new(Mutex::new(Vec::new()));
+    let observed_times = attempt_times.clone();
+    let (addr, attempts, _, server) = spawn_test_server(64, move |_| {
+        let observed_times = observed_times.clone();
+        async move {
+            observed_times
+                .lock()
+                .expect("attempt times must be accessible")
+                .push(start.elapsed());
+            if recover_near_deadline && start.elapsed() >= Duration::from_secs(270) {
+                tokio::time::sleep(Duration::from_secs(response_delay_secs)).await;
+                return b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    .to_vec();
+            }
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec()
+        }
+    })
+    .await;
+
+    let result = run_with_virtual_time(
+        async move {
+            let policy = RetryPolicy::query(&ParamStore::new());
+            let client = reqwest::Client::new();
+            let url = format!("http://{addr}/queries/v1/query-request");
+            let context =
+                HttpContext::new(Method::POST, "/queries/v1/query-request").allow_post_retry();
+            execute_bytes_with_retry(|| client.post(&url), &context, &policy).await
+        },
+        360,
+    )
+    .await;
+    server.abort();
+
+    if recover_near_deadline {
+        assert_eq!(
+            result.expect("capacity available near the deadline must be tried"),
+            b"ok"
+        );
+        if response_delay_secs > 0 {
+            assert!(start.elapsed() > Duration::from_secs(300));
+        }
+    } else {
+        let error = result.expect_err("persistent throttling must exhaust the retry budget");
+        match &error {
+            HttpError::DeadlineExceeded {
+                attempts: actual_attempts,
+                last_status,
+                ..
+            } => {
+                assert_eq!(*actual_attempts as usize, attempts.load(Ordering::SeqCst));
+                assert_eq!(*last_status, LastStatus::Code(503));
+            }
+            other => panic!("expected retry deadline, got {other:?}"),
+        }
+        assert!(error.to_string().contains("last status 503"));
+    }
+    let times = attempt_times
+        .lock()
+        .expect("attempt times must be accessible");
+    let last_attempt = times.last().expect("at least one request must be sent");
+    assert!(
+        *last_attempt >= Duration::from_secs(270),
+        "last request was at {last_attempt:?}, before the final retry could be scheduled"
+    );
+    assert!(
+        *last_attempt <= Duration::from_secs(302),
+        "last request was too late: {last_attempt:?}"
+    );
+    assert!(
+        attempts.load(Ordering::SeqCst) > 6,
+        "budget must permit more than six attempts"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_not_send_a_query_retry_when_the_timer_wakes_four_seconds_late() {
+    let (addr, attempts, _, server) = spawn_test_server(2, |attempt| async move {
+        if attempt == 1 {
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec()
+        } else {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec()
+        }
+    })
+    .await;
+    let start = tokio::time::Instant::now();
+    let task = tokio::spawn(async move {
+        let policy = RetryPolicy {
+            max_elapsed: Some(Duration::from_secs(1)),
+            backoff: BackoffConfig {
+                base: Duration::from_millis(100),
+                factor: 2.0,
+                cap: Duration::from_secs(60),
+                jitter: Jitter::None,
+            },
+            ..RetryPolicy::query(&ParamStore::new())
+        };
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/queries/v1/query-request");
+        let context =
+            HttpContext::new(Method::POST, "/queries/v1/query-request").allow_post_retry();
+        execute_bytes_with_retry(|| client.post(&url), &context, &policy).await
+    });
+
+    // Let the first response schedule its 200 ms backoff without advancing the clock.
+    for _ in 0..1000 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    tokio::time::advance(Duration::from_secs(5)).await;
+
+    let result = task.await.unwrap();
+    server.abort();
+    assert!(
+        matches!(
+            result,
+            Err(HttpError::DeadlineExceeded {
+                attempts: 1,
+                last_status: LastStatus::Code(503),
+                ..
+            })
+        ),
+        "unexpected result: {result:?}"
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn should_use_a_longer_existing_request_timeout_for_query_recovery() {
+    let start = tokio::time::Instant::now();
+    let (addr, _, _, server) = spawn_test_server(64, move |_| async move {
+        if start.elapsed() < Duration::from_secs(450) {
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec()
+        } else {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec()
+        }
+    })
+    .await;
+    let result = run_with_virtual_time(
+        async move {
+            let mut settings = ParamStore::new();
+            settings.insert(
+                "request_timeout".to_owned(),
+                sf_core::config::settings::Setting::Int(600),
+            );
+            let policy = RetryPolicy::query(&settings);
+            let client = reqwest::Client::new();
+            let url = format!("http://{addr}/queries/v1/query-request");
+            let context =
+                HttpContext::new(Method::POST, "/queries/v1/query-request").allow_post_retry();
+            execute_bytes_with_retry(|| client.post(&url), &context, &policy).await
+        },
+        610,
+    )
+    .await;
+    server.abort();
+    assert_eq!(
+        result.expect("a configured 600-second window must permit recovery after 450 seconds"),
+        b"ok"
+    );
+}
+
+#[tokio::test]
+async fn should_not_send_a_final_attempt_after_a_shorter_request_timeout() {
+    let start = tokio::time::Instant::now();
+    let last_attempt = Arc::new(Mutex::new(Duration::ZERO));
+    let observed_last = last_attempt.clone();
+    let (addr, attempts, _, server) = spawn_test_server(64, move |_| {
+        let observed_last = observed_last.clone();
+        async move {
+            *observed_last
+                .lock()
+                .expect("attempt time must be accessible") = start.elapsed();
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec()
+        }
+    })
+    .await;
+    let result = run_with_virtual_time(
+        async move {
+            let mut settings = ParamStore::new();
+            settings.insert(
+                "request_timeout".to_owned(),
+                sf_core::config::settings::Setting::Int(30),
+            );
+            let mut policy = RetryPolicy::http(&settings);
+            policy.backoff = BackoffConfig {
+                base: Duration::from_secs(10),
+                factor: 1.0,
+                cap: Duration::from_secs(10),
+                jitter: Jitter::None,
+            };
+            let client = reqwest::Client::new();
+            let url = format!("http://{addr}/status");
+            execute_bytes_with_retry(
+                || client.get(&url),
+                &HttpContext::new(Method::GET, "/status"),
+                &policy,
+            )
+            .await
+        },
+        40,
+    )
+    .await;
+    server.abort();
+    assert!(matches!(result, Err(HttpError::DeadlineExceeded { .. })));
+    assert!(
+        *last_attempt
+            .lock()
+            .expect("attempt time must be accessible")
+            < Duration::from_secs(30)
+    );
+    assert!(attempts.load(Ordering::SeqCst) > 1);
+    assert!(start.elapsed() <= Duration::from_secs(32));
+    let last = *last_attempt
+        .lock()
+        .expect("attempt time must be accessible");
+    assert!(
+        start.elapsed().saturating_sub(last) <= Duration::from_secs(2),
+        "hard budget must fail immediately after its last request, not sleep until expiry"
+    );
+}
+
+#[tokio::test]
+async fn should_give_the_final_request_its_configured_per_attempt_timeout() {
+    let (addr, attempts, _, server) = spawn_test_server(2, |attempt| async move {
+        if attempt > 1 {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec()
+    })
+    .await;
+    let start = tokio::time::Instant::now();
+    let result = run_with_virtual_time(
+        async move {
+            let mut settings = ParamStore::new();
+            settings.insert(
+                "retry_window".to_owned(),
+                sf_core::config::settings::Setting::Int(3),
+            );
+            let mut policy = RetryPolicy::query(&settings);
+            policy.per_request_timeout = Some(Duration::from_secs(50));
+            policy.backoff = BackoffConfig {
+                base: Duration::from_secs(10),
+                cap: Duration::from_secs(10),
+                factor: 1.0,
+                jitter: Jitter::None,
+            };
+            let client = reqwest::Client::new();
+            let url = format!("http://{addr}/queries/v1/query-request");
+            let context =
+                HttpContext::new(Method::POST, "/queries/v1/query-request").allow_post_retry();
+            execute_bytes_with_retry(|| client.post(&url), &context, &policy).await
+        },
+        70,
+    )
+    .await;
+    server.abort();
+    assert!(
+        matches!(
+            result,
+            Err(HttpError::TransportDeadlineExceeded { attempts: 2, .. })
+        ),
+        "final request must time out with its diagnostics: {result:?}"
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(start.elapsed() >= Duration::from_secs(53));
+    assert!(
+        start.elapsed() <= Duration::from_secs(60),
+        "the final request must use its 50-second timeout: {:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn should_allow_a_query_response_after_a_short_retry_window() {
+    let (addr, attempts, _, server) = spawn_test_server(1, |_| async move {
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec()
+    })
+    .await;
+    let result = run_with_virtual_time(
+        async move {
+            let mut settings = ParamStore::new();
+            settings.insert(
+                "retry_window".to_owned(),
+                sf_core::config::settings::Setting::Int(30),
+            );
+            let policy = RetryPolicy::query(&settings);
+            let client = reqwest::Client::new();
+            let url = format!("http://{addr}/queries/v1/query-request");
+            let context =
+                HttpContext::new(Method::POST, "/queries/v1/query-request").allow_post_retry();
+            execute_bytes_with_retry(|| client.post(&url), &context, &policy).await
+        },
+        60,
+    )
+    .await;
+    server.abort();
+    assert_eq!(
+        result.expect("a successful accepted query must not be cut short by the retry window"),
+        b"ok"
+    );
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "accepted query must not be resubmitted"
+    );
+}
+
+#[test_case::test_case(true; "late_accepted_query_finishes")]
+#[test_case::test_case(false; "late_failure_is_not_replayed_after_the_window")]
+#[tokio::test]
+async fn should_keep_the_full_timeout_for_a_late_query_attempt(success: bool) {
+    let (addr, attempts, _, server) = spawn_test_server(64, move |attempt| async move {
+        if attempt == 1 {
+            return b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        }
+        if attempt == 2 {
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            if !success {
+                return b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+            }
+        }
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec()
+    }).await;
+    let start = tokio::time::Instant::now();
+    let result = run_with_virtual_time(
+        async move {
+            let mut policy = RetryPolicy::query(&ParamStore::new());
+            policy.backoff = BackoffConfig {
+                base: Duration::from_secs(280),
+                cap: Duration::from_secs(280),
+                factor: 1.0,
+                jitter: Jitter::None,
+            };
+            let client = reqwest::Client::new();
+            let url = format!("http://{addr}/queries/v1/query-request");
+            let context =
+                HttpContext::new(Method::POST, "/queries/v1/query-request").allow_post_retry();
+            execute_bytes_with_retry(|| client.post(&url), &context, &policy).await
+        },
+        370,
+    )
+    .await;
+    server.abort();
+    if success {
+        assert_eq!(
+            result.expect("an accepted late query must finish normally"),
+            b"ok"
+        );
+    } else {
+        assert!(
+            matches!(
+                result,
+                Err(HttpError::DeadlineExceeded {
+                    attempts: 2,
+                    last_status: LastStatus::Code(503),
+                    ..
+                })
+            ),
+            "late failure must end without another submit: {result:?}"
+        );
+    }
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        2,
+        "query must not be replayed after the start window closes"
+    );
+    assert!(start.elapsed() >= Duration::from_secs(325));
+}
+
+struct FailingLoginDns {
+    attempts: Arc<AtomicUsize>,
+}
+
+impl reqwest::dns::Resolve for FailingLoginDns {
+    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, "test NXDOMAIN").into())
+        })
+    }
+}
+
+#[tokio::test]
+async fn should_preserve_dns_failure_with_the_remaining_login_budget() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let observed = attempts.clone();
+    let start = tokio::time::Instant::now();
+    let result = run_with_virtual_time(
+        async move {
+            let mut policy = RetryPolicy::login(&ParamStore::new());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+            policy.operation_deadline = Some(deadline);
+            tokio::time::sleep(Duration::from_secs(80)).await;
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .dns_resolver(Arc::new(FailingLoginDns { attempts: observed }))
+                .build()
+                .expect("DNS test client must build");
+            let context =
+                HttpContext::new(Method::POST, "/session/v1/login-request").allow_post_retry();
+            tokio::time::timeout_at(
+                deadline,
+                execute_bytes_with_retry(
+                    || client.post("http://mistyped-account.test/session/v1/login-request"),
+                    &context,
+                    &policy,
+                ),
+            )
+            .await
+        },
+        130,
+    )
+    .await;
+    let error = result
+        .expect("inner error must surface before the generic login timeout")
+        .expect_err("login must fail DNS resolution");
+    assert!(
+        matches!(error, HttpError::Transport { .. }),
+        "the original DNS source must survive: {error:?}"
+    );
+    assert!(format!("{error:?}").contains("test NXDOMAIN"));
+    assert!(attempts.load(Ordering::SeqCst) > 1);
+    assert!(start.elapsed() < Duration::from_secs(120));
+}
+
+#[tokio::test]
+async fn should_honor_a_shorter_query_operation_timeout_during_retries() {
+    let (addr, attempts, _, server) = spawn_test_server(64, |_| async move {
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec()
+    })
+    .await;
+    let start = tokio::time::Instant::now();
+
+    let result = run_with_virtual_time(
+        async move {
+            let policy = RetryPolicy::query(&ParamStore::new());
+            let client = reqwest::Client::new();
+            let url = format!("http://{addr}/queries/v1/query-request");
+            let context =
+                HttpContext::new(Method::POST, "/queries/v1/query-request").allow_post_retry();
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                execute_bytes_with_retry(|| client.post(&url), &context, &policy),
+            )
+            .await
+        },
+        40,
+    )
+    .await;
+    server.abort();
+
+    assert!(
+        result.is_err(),
+        "shorter operation deadline must cancel HTTP retries"
+    );
+    assert!(start.elapsed() >= Duration::from_secs(30));
+    assert!(start.elapsed() <= Duration::from_secs(32));
+    assert!(
+        attempts.load(Ordering::SeqCst) > 1,
+        "operation must retry before its deadline"
+    );
+}
+
+#[tokio::test]
+async fn should_preserve_the_final_response_when_oauth_retry_budget_cannot_fit_a_delay() {
+    let (addr, attempts, _, server) = spawn_test_server(1, |_| async move {
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 11\r\nConnection: close\r\n\r\nunavailable".to_vec()
+    }).await;
+    let policy = RetryPolicy {
+        max_elapsed: Some(Duration::from_secs(1)),
+        backoff: BackoffConfig {
+            base: Duration::from_secs(10),
+            factor: 2.0,
+            cap: Duration::from_secs(60),
+            jitter: Jitter::None,
+        },
+        ..RetryPolicy::default()
+    };
+    let context = HttpContext::new(Method::POST, "/oauth/token")
+        .allow_post_retry()
+        .with_retry_rules(RetryRules {
+            return_exhausted_response: true,
+            ..RetryRules::default()
+        });
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/oauth/token");
+    let response = execute_with_retry(
+        || client.post(&url),
+        &context,
+        &policy,
+        |response| async { Ok(response) },
+    )
+    .await
+    .expect("OAuth must retain the final HTTP response for error parsing");
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response
+            .text()
+            .await
+            .expect("final response body must be readable"),
+        "unavailable"
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    server
+        .await
+        .expect("test server must finish after its only response");
+}
 
 #[tokio::test]
 async fn should_retry_get_after_transient_failure() {
@@ -67,8 +803,10 @@ async fn should_fail_when_retry_after_exceeds_deadline() {
         // Use 2 seconds to avoid race with deadline check on slow CI,
         // but still less than the 5-second Retry-After from server
         max_elapsed: Some(Duration::from_secs(2)),
+        deadline_policy: sf_core::config::retry::RetryDeadlinePolicy::CompleteWithinBudget,
+        operation_deadline: None,
         per_request_timeout: None,
-        extra_retryable_statuses: BTreeSet::new(),
+        ..RetryPolicy::default()
     };
 
     // When the helper executes the request
@@ -78,7 +816,10 @@ async fn should_fail_when_retry_after_exceeds_deadline() {
 
     // Then it should return a Retry-After exceeded error
     match err {
-        HttpError::RetryAfterExceeded { .. } => {}
+        HttpError::RetryAfterExceeded {
+            last_status: LastStatus::Code(503),
+            ..
+        } => {}
         other => panic!("expected RetryAfterExceeded, got {other:?}"),
     }
     server.await.unwrap();
@@ -100,6 +841,8 @@ async fn should_check_retry_after_against_budget_left_after_slow_response() {
     let policy = RetryPolicy {
         max_attempts: 3,
         max_elapsed: Some(Duration::from_secs(2)),
+        deadline_policy: sf_core::config::retry::RetryDeadlinePolicy::CompleteWithinBudget,
+        operation_deadline: None,
         per_request_timeout: None,
         ..RetryPolicy::default()
     };
@@ -186,8 +929,10 @@ async fn should_fail_after_reaching_max_attempts() {
             jitter: Jitter::None,
         },
         max_elapsed: Some(Duration::from_secs(5)),
+        deadline_policy: sf_core::config::retry::RetryDeadlinePolicy::CompleteWithinBudget,
+        operation_deadline: None,
         per_request_timeout: None,
-        extra_retryable_statuses: BTreeSet::new(),
+        ..RetryPolicy::default()
     };
 
     // When the helper executes the request
@@ -464,8 +1209,10 @@ async fn should_accumulate_backoff_wall_clock_across_retries() {
             jitter: Jitter::None,
         },
         max_elapsed: None,
+        deadline_policy: sf_core::config::retry::RetryDeadlinePolicy::CompleteWithinBudget,
+        operation_deadline: None,
         per_request_timeout: None,
-        extra_retryable_statuses: BTreeSet::new(),
+        ..RetryPolicy::default()
     };
 
     // When the helper executes the request

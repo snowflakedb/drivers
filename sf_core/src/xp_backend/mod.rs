@@ -22,8 +22,10 @@ mod connection_settings;
 /// so this module is compiled only for unix.
 #[cfg(unix)]
 pub mod ffi;
+pub(crate) mod http_compat;
 pub(crate) mod registry;
 mod response_compat;
+pub(crate) mod stage_listing;
 pub(crate) use connection_settings::seed_settings_for_host_backend;
 pub(crate) use registry::XpSlot;
 pub(crate) use response_compat::deserialize_lenient_i64;
@@ -165,6 +167,17 @@ pub trait SnowflakeBackend: Send + Sync {
         options: BackendQueryOptions,
     ) -> BackendResult<query_response::Response>;
 
+    /// The query-request response body verbatim, including a `success: false`
+    /// envelope for a statement the server rejected, for callers that hand the
+    /// server's JSON to their own caller unchanged.
+    async fn execute_query_json(
+        &self,
+        _input: &QueryInput<'_>,
+        _options: BackendQueryOptions,
+    ) -> BackendResult<String> {
+        Err(BackendError::unsupported("execute_query_json"))
+    }
+
     /// The monitoring endpoint's body verbatim, so the driver can run the same
     /// extraction it runs on an HTTP response rather than a second one that could
     /// drift from it.
@@ -202,6 +215,12 @@ pub trait SnowflakeBackend: Send + Sync {
         Err(BackendError::unsupported("list_stage_files"))
     }
 
+    /// Whether the host serves `list_stage_files`. Without it, XP-mode PUT and
+    /// GET list the stage with `ls` through `execute_query`.
+    fn has_stage_listing(&self) -> bool {
+        false
+    }
+
     async fn download_query_chunk(
         &self,
         _url: &str,
@@ -209,6 +228,25 @@ pub trait SnowflakeBackend: Send + Sync {
     ) -> BackendResult<Vec<u8>> {
         Err(BackendError::unsupported("download_query_chunk"))
     }
+}
+
+/// Lists the files XP-mode PUT and GET act on, in the JSON form
+/// [`SnowflakeBackend::list_stage_files`] returns.
+#[async_trait]
+pub(crate) trait StageLister: Send + Sync {
+    async fn list_stage_files(
+        &self,
+        stage_location: &str,
+        is_exact_match: bool,
+    ) -> BackendResult<String>;
+
+    /// Lists the files under `stage_location` that match `pattern`, a SQL
+    /// string literal. The host ABI takes no pattern, so this always runs `ls`.
+    async fn list_stage_files_matching(
+        &self,
+        stage_location: &str,
+        pattern: &str,
+    ) -> BackendResult<String>;
 }
 
 #[cfg(test)]

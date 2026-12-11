@@ -5,17 +5,20 @@ from __future__ import annotations
 from typing import Any
 
 from ...errors import InterfaceError
+from ..connection.decorators import raise_if_inherited_through_fork
 from ..decorators import wrap_method_with_awaitable_pre, wrap_method_with_sync_pre
 from ..errorcode import ER_CURSOR_IS_CLOSED
 from .cursor_types import F
 
 
 def _raise_if_cursor_closed(self: Any) -> None:
+    raise_if_inherited_through_fork(self._owner_pid)
     if self.is_closed():
         raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
 
 
 def _raise_if_cursor_flag_closed(self: Any) -> None:
+    raise_if_inherited_through_fork(self._owner_pid)
     if self._closed:
         raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
 

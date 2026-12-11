@@ -32,6 +32,7 @@ class SnowflakeType {
     DECFLOAT = 18,
     INTERVAL_YEAR_MONTH = 19,
     INTERVAL_DAY_TIME = 20,
+    IPADDRESS = 21,
   };
 
   static SnowflakeType::Type snowflakeTypeFromString(std::string str) {

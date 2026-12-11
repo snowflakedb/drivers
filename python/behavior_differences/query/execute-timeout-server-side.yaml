@@ -1,0 +1,13 @@
+name: "execute(timeout=...) timeout error has a different errno and message"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  A query that exceeds `execute(timeout=n)` raises `ProgrammingError` with errno 604 and SQLSTATE 57014:
+  `SQL execution was cancelled by the client due to a timeout. Error message received from the server: SQL execution canceled`.
+new_driver_behavior: |
+  `timeout` is sent as `STATEMENT_TIMEOUT_IN_SECONDS` for that query, so the server cancels it and its error is passed through unchanged:
+  `ProgrammingError` with errno 630 and SQLSTATE 57014,
+  `Statement reached its statement or warehouse timeout of n second(s) and was canceled.`

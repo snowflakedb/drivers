@@ -217,7 +217,7 @@ public class ErrorSourceTest {
     assertEquals(
         ErrorSource.CONFIG_PARSING,
         ErrorSource.of(
-            new SnowflakeSQLException(ErrorCode.INVALID_CONNECTION_STRING, "bad connection")));
+            new SnowflakeSQLException(ErrorCode.INVALID_CONNECT_STRING, "bad connection")));
   }
 
   @Test
@@ -257,7 +257,7 @@ public class ErrorSourceTest {
   private static Map<ErrorCode, ErrorSource> errorCodes() {
     EnumMap<ErrorCode, ErrorSource> mapped = new EnumMap<ErrorCode, ErrorSource>(ErrorCode.class);
     mapped.put(ErrorCode.INVALID_VALUE_CONVERT, ErrorSource.DATA_CONVERSION);
-    mapped.put(ErrorCode.INVALID_CONNECTION_STRING, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.INVALID_CONNECT_STRING, ErrorSource.CONFIG_PARSING);
     mapped.put(ErrorCode.INVALID_PROXY_PROPERTIES, ErrorSource.CONFIG_PARSING);
     mapped.put(ErrorCode.CONNECTION_CLOSED, ErrorSource.CURSOR_STATE);
     mapped.put(ErrorCode.RESULTSET_ALREADY_CLOSED, ErrorSource.CURSOR_STATE);
@@ -265,17 +265,77 @@ public class ErrorSourceTest {
     mapped.put(ErrorCode.INVALID_PARAMETER_VALUE, ErrorSource.API_MISUSE);
     mapped.put(ErrorCode.INVALID_PARAMETER_TYPE, ErrorSource.API_MISUSE);
     mapped.put(ErrorCode.FEATURE_UNSUPPORTED, ErrorSource.UNSUPPORTED);
-    mapped.put(ErrorCode.UPDATE_API_WITH_RESULT_SET, ErrorSource.UNSUPPORTED);
+    mapped.put(ErrorCode.UNSUPPORTED_STATEMENT_TYPE_IN_EXECUTION_API, ErrorSource.UNSUPPORTED);
     mapped.put(ErrorCode.ARRAY_BIND_MIXED_TYPES_NOT_SUPPORTED, ErrorSource.UNSUPPORTED);
     mapped.put(ErrorCode.COMPRESSION_TYPE_NOT_SUPPORTED, ErrorSource.UNSUPPORTED);
     mapped.put(ErrorCode.CONNECTION_ESTABLISHED_WITH_DIFFERENT_PROP, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorCode.INTERNAL_ERROR, ErrorSource.INTERNAL_ERROR);
     mapped.put(ErrorCode.FILE_NOT_FOUND, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.TOO_MANY_FILES_TO_DOWNLOAD_AS_STREAM, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorCode.NETWORK_ERROR, ErrorSource.CONNECTIVITY);
     mapped.put(ErrorCode.IO_ERROR, ErrorSource.CONNECTIVITY);
     mapped.put(ErrorCode.FILE_OPERATION_UPLOAD_ERROR, ErrorSource.CONNECTIVITY);
     mapped.put(ErrorCode.FILE_OPERATION_DOWNLOAD_ERROR, ErrorSource.CONNECTIVITY);
     mapped.put(ErrorCode.NATIVE_LIBRARY_LOAD_FAILED, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.INVALID_STRUCT_DATA, ErrorSource.DATA_CONVERSION);
+    mapped.put(ErrorCode.EXECUTE_BATCH_INTEGER_OVERFLOW, ErrorSource.DATA_CONVERSION);
+    mapped.put(ErrorCode.INVALID_CONNECTION_URL, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.INVALID_APP_NAME, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.INVALID_TLS_VERSION, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.INVALID_OR_UNSUPPORTED_PRIVATE_KEY, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.FAILED_TO_GENERATE_JWT, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.DUPLICATE_CONNECTION_PROPERTY_SPECIFIED, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.DUPLICATE_STATEMENT_PARAMETER_SPECIFIED, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.UNKNOWN_CERT_REVOCATION_CHECK_MODE, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.BOTH_OCSP_AND_CERT_REVOCATION_CHECK, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.DISABLEOCSP_INSECUREMODE_VALUE_MISMATCH, ErrorSource.CONFIG_PARSING);
+    mapped.put(ErrorCode.STATEMENT_CLOSED, ErrorSource.CURSOR_STATE);
+    mapped.put(ErrorCode.STATEMENT_ALREADY_RUNNING_QUERY, ErrorSource.CURSOR_STATE);
+    mapped.put(ErrorCode.INVALID_STATE, ErrorSource.CURSOR_STATE);
+    mapped.put(ErrorCode.ROW_DOES_NOT_EXIST, ErrorSource.CURSOR_STATE);
+    mapped.put(ErrorCode.NUMERIC_VALUE_OUT_OF_RANGE, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.NO_VALID_DATA, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.INVALID_SQL, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.MISSING_USERNAME, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.MISSING_PASSWORD, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.MISSING_SERVER_URL, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.MISSING_CONNECTION_PROPERTY, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.INVALID_OKTA_USERNAME, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.TOO_MANY_SESSION_PARAMETERS, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.TOO_MANY_STATEMENT_PARAMETERS, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.QUERY_FIRST_RESULT_NOT_RESULT_SET, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.UPDATE_FIRST_RESULT_NOT_UPDATE_COUNT, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.FILE_IS_DIRECTORY, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.PATH_NOT_DIRECTORY, ErrorSource.API_MISUSE);
+    mapped.put(ErrorCode.COMPRESSION_TYPE_NOT_KNOWN, ErrorSource.UNSUPPORTED);
+    mapped.put(ErrorCode.DATA_TYPE_NOT_SUPPORTED, ErrorSource.UNSUPPORTED);
+    mapped.put(ErrorCode.CLIENT_SIDE_SORTING_NOT_SUPPORTED, ErrorSource.UNSUPPORTED);
+    mapped.put(ErrorCode.OKTA_MFA_NOT_SUPPORTED, ErrorSource.UNSUPPORTED);
+    mapped.put(ErrorCode.QUERY_CANCELED, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.BAD_RESPONSE, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.MAX_RESULT_LIMIT_EXCEEDED, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.STATEMENT_PREPARE_FAILURE, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.IDP_CONNECTION_ERROR, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.IDP_INCORRECT_DESTINATION, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.OAUTH_AUTHORIZATION_CODE_FLOW_ERROR, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.OAUTH_CLIENT_CREDENTIALS_FLOW_ERROR, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.OAUTH_REFRESH_TOKEN_FLOW_ERROR, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.WORKLOAD_IDENTITY_FLOW_ERROR, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorCode.CONNECTION_ERROR, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.AUTHENTICATOR_REQUEST_TIMEOUT, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.FAIL_LIST_FILES, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.S3_OPERATION_ERROR, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.AWS_CLIENT_ERROR, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.AZURE_SERVICE_ERROR, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.GCP_SERVICE_ERROR, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.FILE_TRANSFER_ERROR, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.DOWNLOAD_ERROR, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.UPLOAD_ERROR, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.OCSP_GENERAL_ERROR, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.HTTP_GENERAL_ERROR, ErrorSource.CONNECTIVITY);
+    mapped.put(ErrorCode.INTERRUPTED, ErrorSource.UNKNOWN);
+    mapped.put(ErrorCode.CHILD_RESULT_IDS_AND_TYPES_DIFFERENT_SIZES, ErrorSource.INTERNAL_ERROR);
+    mapped.put(ErrorCode.NON_FATAL_ERROR, ErrorSource.INTERNAL_ERROR);
     return mapped;
   }
 
@@ -288,6 +348,7 @@ public class ErrorSourceTest {
     mapped.put(ErrorKind.ERROR_KIND_LOGIN_ERROR, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorKind.ERROR_KIND_STAGE_BINDING, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorKind.ERROR_KIND_REMOTE_FILE_NOT_FOUND, ErrorSource.SERVER_ERROR);
+    mapped.put(ErrorKind.ERROR_KIND_AMBIGUOUS_REMOTE_FILE, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorKind.ERROR_KIND_LOCAL_FILE_NOT_FOUND, ErrorSource.SERVER_ERROR);
     mapped.put(ErrorKind.ERROR_KIND_INVALID_ARGUMENT, ErrorSource.API_MISUSE);
     mapped.put(ErrorKind.ERROR_KIND_INVALID_PARAMETER_VALUE, ErrorSource.API_MISUSE);

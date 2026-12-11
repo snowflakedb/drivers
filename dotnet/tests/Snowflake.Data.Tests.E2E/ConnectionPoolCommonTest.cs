@@ -212,7 +212,7 @@ public sealed class ConnectionPoolCommonTest : LiveE2ETestBase
         if (TestDriver.Current == TestDriver.Kind.Old)
             Assert.IsType<OldSnowflakeDbException>(exception);
         else
-            Assert.IsType<NewSnowflakeDbException>(exception);
+            Assert.IsAssignableFrom<NewSnowflakeDbException>(exception);
     }
 
     private static void AssertSnowflakeDbErrorCode(Exception exception, int errorCode)

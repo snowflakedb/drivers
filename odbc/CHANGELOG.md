@@ -4,6 +4,49 @@
 
 In-progress notes are files under `changelog/unreleased/`.
 
+## v4.5.0
+
+Changes:
+
+- Changed a new connection to reuse the driver's most recent REST HTTP client, and its idle sockets, when the TLS, proxy, and connect-timeout settings are unchanged, which makes reconnecting within 30 seconds faster; setting `SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE` to `true` or `1` builds a new client for every connection. A macOS or Windows system proxy change applies once a connection's settings differ from the cached client's or the process restarts. (snowflakedb/drivers#3644)
+- Changed query submission to stop starting retries after 300 seconds by
+  default or after a longer request_timeout when neither query_timeout nor
+  SQL_ATTR_QUERY_TIMEOUT is set; with either set, the client deadline ends the
+  retries and aborts the query. The last retry starts at a
+  random point in the last half of the remaining window, up to 30 seconds before it
+  closes with default backoff. The default window covers about 270 seconds
+  of retryable failures.
+  (snowflakedb/drivers#3964)
+- Changed query submission and result polling to retry after 60 seconds
+  without response headers by default, with a 300-second total per attempt.
+  An explicit retry_timeout supplies the per-attempt timeout instead.
+  (snowflakedb/drivers#3964)
+- Changed the client to abort at query_timeout or a shorter positive
+  SQL_ATTR_QUERY_TIMEOUT plus 60 seconds. MaxHttpRetries no longer limits
+  polls of an accepted query. Polls of an accepted query keep retrying
+  through outages until query_timeout, a statement timeout, or cancellation.
+  (snowflakedb/drivers#3964)
+- Improved download throughput for large results by starting the next chunk download as soon as any download finishes. (snowflakedb/drivers#3473)
+- Changed the Linux and macOS ODBC driver to keep its runtime and cached HTTP client alive after the last environment handle is freed so sequential connections reuse pooled sockets, root certificates, and the in-memory CRL cache. (snowflakedb/drivers#3827)
+- Added a note that the 4.0.0 release notes omitted: the driver replaces underscores (`_`) with hyphens (`-`) in the account part of the `SERVER` host name before connecting, while ODBC 3.x connects to `SERVER` as given, so when DNS resolves only the underscored name, for example in a private connectivity DNS zone, add the hyphenated record or set `preserve_underscores_in_hostname=true`. (snowflakedb/drivers#4071)
+
+Bug fixes:
+
+- Fixed `SQLColumns` and `SQLProcedureColumns` reporting `TIMESTAMP` instead of `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ`, or `TIMESTAMP_TZ` as the type name when `ODBC_USE_CUSTOM_SQL_DATA_TYPES` is on. (snowflakedb/drivers#3877)
+- Fixed `ODBC_USE_CUSTOM_SQL_DATA_TYPES` reporting WKT and EWKT GEOGRAPHY and GEOMETRY result-set columns as `SQL_SF_OBJECT` (2004) instead of `SQL_VARCHAR`. (snowflakedb/drivers#3870)
+- Fixed `ADVISORY` certificate revocation checking (`crl_check_mode=ADVISORY`) so that CRL download, verification, and missing-distribution-point errors log a warning and allow the connection instead of failing with `CRL validation failed: chain revoked`. (snowflakedb/drivers#3566)
+- Fixed `ADVISORY` certificate revocation checking so that when the server presents several candidate certificate chains, a revoked chain combined with a chain whose CRL check could not be completed allows the connection instead of failing. (snowflakedb/drivers#3566)
+- Fixed a possible crash when the application changes environment variables while the CRL background threads look up the default CRL cache directory; the directory is now chosen once, when the driver is initialized. (snowflakedb/drivers#3491)
+- Fixed the background refresh of cached certificate revocation lists (CRLs) stopping after its first scheduled refresh with an "invalid key" panic, which left cached CRLs to expire; background refresh now restarts when the driver next sets up a new HTTPS client with CRL checking enabled. (snowflakedb/drivers#3496)
+- Fixed GET from a stage without client-side encryption, such as an external S3 stage, failing with `data did not match any variant of untagged enum OneOrMany`. (snowflakedb/drivers#3226)
+- Fixed OAuth login to retry temporary identity provider token endpoint failures: client-credentials and authorization-code requests retry timeouts, dropped connections, and HTTP 408, 429, and 5xx, while refresh-token requests, whose tokens may rotate, retry only failed connection attempts and HTTP 429 and 503, all within the authentication timeout. (snowflakedb/drivers#2878)
+- Fixed OAuth authorization-code login to keep the cached refresh token when the refresh request fails for a temporary reason, and to leave half of the remaining authentication timeout for the browser login when the refresh stalls. (snowflakedb/drivers#2878)
+- Fixed a hang when opening a result whose chunks are too large for the prefetch memory limit to hold a full prefetch window. (snowflakedb/drivers#3473)
+- Fixed Windows Credential Manager rejecting ASCII OAuth tokens over about 1280 characters by storing them as UTF-8 bytes. (snowflakedb/drivers#3352)
+- Improved retry recovery when an HTTP/2 connection silently stops responding. (snowflakedb/drivers#4094)
+- Fixed `SQLSetConnectAttr` with `SQL_ATTR_CURRENT_CATALOG` dropping the schema selected at login when the catalog is set to the connection's own database, so the schema from the DSN or connection string is restored as in 3.x. (snowflakedb/drivers#3789)
+- Fixed multi-statement child results failing when Snowflake held a result request after about two minutes of retries. (snowflakedb/drivers#4108)
+
 ## v4.4.0
 
 New features:
@@ -23,16 +66,16 @@ Changes:
 
 Bug fixes:
 
-- Fixed `SQLProcedureColumns` so a FILE argument reports the session VARCHAR maximum for `COLUMN_SIZE` and `BUFFER_LENGTH`, matching VARIANT, when `DEFAULT_VARCHAR_SIZE` is set. (snowflakedb/drivers#3008)
+- Fixed result set fetches hanging indefinitely when a chunk download stalls; downloads now time out after 30 seconds without data and are retried, configurable with `chunk_download_read_timeout`. (snowflakedb/drivers#3517)
+- Fixed result chunk download retries ignoring `MaxHttpRetries` (`retry_max_attempts`) and `retry_backoff_*` connection settings. (snowflakedb/drivers#3514)
+- Fixed Azure workload identity authentication on Azure ML by requesting the token from `MSI_ENDPOINT` with the protocol Azure ML expects, using `DEFAULT_IDENTITY_CLIENT_ID` when no managed identity client ID is set, and falling back to IMDS when `MSI_ENDPOINT` or `MSI_SECRET` is empty. (snowflakedb/drivers#3248)
+- Fixed Azure workload identity login ignoring `AZURE_CLIENT_ID` when selecting the managed identity. `MANAGED_IDENTITY_CLIENT_ID` still takes precedence. (snowflakedb/drivers#3248)
 - Fixed the macOS installer so reinstalling leaves an unchanged ODBC configuration file in place. (snowflakedb/drivers#3081)
 - Fixed a synchronous query that is still running at its second or later session-token expiry failing with `390112 Session expired - reauthentication required`; the driver now refreshes the session at every expiry while it waits for the result. (snowflakedb/drivers#3315)
 - Fixed a session-token expiry while waiting on an async-execution-mode query or a metadata (`SHOW`) query re-sending the statement; the driver now retries only the request that hit the expiry and keeps waiting on the same query. (snowflakedb/drivers#3315)
+- Fixed `SQLPrepare`, `SQLColumns`, and `SQLProcedureColumns` ignoring `VARCHAR_AND_BINARY_MAX_SIZE_IN_RESULT`, `DEFAULT_VARCHAR_SIZE`, `DEFAULT_BINARY_SIZE`, and account- or user-level `ODBC_*` type-mapping parameters until the first statement executed on a connection. (snowflakedb/drivers#3487)
 
 ## v4.3.0
-
-Breaking changes:
-
-- Changed `SQLBindCol` and `SQLGetData` with `SQL_C_DEFAULT` on `INTERVAL` result columns to return a `SQL_INTERVAL_STRUCT` instead of the ANSI interval literal string, failing with `22015` when the leading field exceeds the interval leading precision (2 digits by default) and with `HY090` when a nonzero buffer length is smaller than the struct; binding `SQL_C_CHAR` still returns the string. (snowflakedb/drivers#3020)
 
 New features:
 
@@ -41,6 +84,7 @@ New features:
 Changes:
 
 - Changed query-result `SQL_DESC_TYPE_NAME` for FILE columns to report `FILE`. `SQLDescribeCol` stays `SQL_VARCHAR`, including when `ODBC_USE_CUSTOM_SQL_DATA_TYPES` is enabled. (snowflakedb/drivers#2833)
+- Changed `SQLBindCol` and `SQLGetData` with `SQL_C_DEFAULT` on `INTERVAL` result columns to return a `SQL_INTERVAL_STRUCT` instead of the ANSI interval literal string, failing with `22015` when the leading field exceeds the interval leading precision (2 digits by default) and with `HY090` when a nonzero buffer length is smaller than the struct; binding `SQL_C_CHAR` still returns the string. (snowflakedb/drivers#3020)
 - Changed the Windows installer to reject a driver name that contains `#`. (snowflakedb/drivers#2963)
 
 Bug fixes:
@@ -51,6 +95,7 @@ Bug fixes:
 - Fixed `SQLGetEnvAttr` and `SQLSetEnvAttr` of an unrecognized environment attribute returning HYC00 instead of HY092. (snowflakedb/drivers#3179)
 - Fixed SQLExecDirect failing with a parameter-binding error for statements that have no parameters when only a deferred length or indicator pointer was set. (snowflakedb/drivers#3045)
 - Fixed SQLExecDirect treating SQL_DESC_OCTET_LENGTH_PTR as a null indicator on non-character parameters. (snowflakedb/drivers#3045)
+- Fixed `SQLProcedureColumns` so a FILE argument reports the session VARCHAR maximum for `COLUMN_SIZE` and `BUFFER_LENGTH`, matching VARIANT, when `DEFAULT_VARCHAR_SIZE` is set. (snowflakedb/drivers#3008)
 - Fixed the Linux RPM and deb packages so removing a package unregisters the driver name recorded at install, including a custom `SF_DRIVER_NAME`, and an upgrade keeps that registration unless `SF_DRIVER_NAME` names a different driver, which replaces the old registration. (snowflakedb/drivers#2964)
 - Fixed the Linux RPM upgrade so the driver and the `snowflake` DSN stay registered, while an upgrade from a driver version released before this fix registers `SF_DRIVER_NAME` or the default `Snowflake ODBC` name and leaves a different custom name from that version registered. (snowflakedb/drivers#2964)
 - Fixed the macOS ODBC driver library so its install name is `/opt/snowflake/snowflakeodbc/lib/libsfodbc.dylib`. (snowflakedb/drivers#3051)
@@ -69,10 +114,6 @@ Bug fixes:
 - Fixed the macOS ODBC installer so the driver-name dialog appears only during an interactive Installer.app install. (snowflakedb/drivers#3048)
 - Fixed `validate_default_parameters=true` not failing login when the specified database, schema, or warehouse does not exist. (snowflakedb/drivers#2974)
 - Fixed Windows wide-string calls being mis-decoded, which failed or crashed the connection, when `sf.odbc.ini` sets `DriverManagerEncoding=UTF-32`; the driver now uses UTF-16 and logs a warning. (snowflakedb/drivers#2961)
-
-Internal changes:
-
-- Changed `SQL_C_DEFAULT` handling to resolve the C type once from a shared SQL-type table before parameter binding and result conversion, replacing the per-converter `SQL_C_DEFAULT` arms. (snowflakedb/drivers#3027)
 
 ## v4.2.0
 

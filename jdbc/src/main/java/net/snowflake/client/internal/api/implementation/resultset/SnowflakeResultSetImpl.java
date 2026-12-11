@@ -5,6 +5,7 @@ import java.io.Reader;
 import java.io.StringReader;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.net.InetAddress;
 import java.net.URL;
 import java.sql.Array;
 import java.sql.Blob;
@@ -1209,6 +1210,16 @@ public class SnowflakeResultSetImpl implements InternalResultSet, DelegatingWrap
       return type.cast(getPeriod(columnIndex));
     } else if (type == Duration.class) {
       return type.cast(getDuration(columnIndex));
+    } else if (type == InetAddress.class) {
+      Object value = getObject(columnIndex);
+      if (value == null || type.isInstance(value)) {
+        return type.cast(value);
+      }
+      throw SFSQLException.fromErrorCode(
+          ErrorCode.INVALID_VALUE_CONVERT,
+          resultSetMetaData.getColumnTypeName(columnIndex),
+          "InetAddress",
+          value);
     }
     throw new SFSQLFeatureNotSupportedException("Type not supported: " + type.getName());
   }
@@ -1239,7 +1250,7 @@ public class SnowflakeResultSetImpl implements InternalResultSet, DelegatingWrap
 
   private void checkClosed() {
     if (closed) {
-      throw new SFSQLException(ErrorCode.RESULTSET_ALREADY_CLOSED, "ResultSet is closed");
+      throw SFSQLException.fromErrorCode(ErrorCode.RESULTSET_ALREADY_CLOSED);
     }
   }
 

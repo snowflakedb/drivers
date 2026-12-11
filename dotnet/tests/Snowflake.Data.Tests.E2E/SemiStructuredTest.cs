@@ -333,7 +333,7 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectVariantUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone("Parameter binding is not implemented (SNOW-4382583)");
+        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -357,7 +357,6 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectNullVariantUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone("Parameter binding is not implemented (SNOW-4382583)");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -380,7 +379,7 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldInsertVariantUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone("Parameter binding is not implemented (SNOW-4382583)");
+        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
 
         string[] jsonValues = ["{\"x\":1}", "[1,2,3]", "{\"nested\":{\"a\":true}}"];

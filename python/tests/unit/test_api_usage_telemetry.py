@@ -304,7 +304,6 @@ class TestConnectionApiTelemetry:
         assert "SnowflakeCursor.execute" not in methods
 
     def test_api_method_uses_runtime_class_name(self, connection, mock_db_api):
-        """api_method should be derived from type(self).__name__, not hardcoded."""
         mock_db_api.telemetry_send_api_usage.reset_mock()
         connection.close()
 
@@ -853,6 +852,143 @@ class TestAsyncCursorApiTelemetry:
 
         methods = _get_api_methods(mock_async_db_api)
         assert "SnowflakeCursor.close" in methods
+
+
+def _get_wrapper_error_sources(db_api):
+    return [call[0][0].error_source for call in db_api.telemetry_send_wrapper_error.call_args_list]
+
+
+class TestApplicationSubclassTelemetry:
+    """Application subclasses of connector classes report the connector class they extend."""
+
+    def test_connection_subclass_reports_connector_class(self, mock_db_api):
+        from snowflake.connector.connection import Connection
+
+        class AppConnection(Connection):
+            pass
+
+        with patch("snowflake.connector._internal.cursor.query_result.get_stream_ptr", return_value=0):
+            conn = AppConnection(user="test_user", account="test_account")
+            conn.cursor()
+            conn.close()
+
+        assert _get_api_methods(mock_db_api) == [
+            "Connection.__init__",
+            "Connection.cursor",
+            "Connection.close",
+        ]
+
+    def test_cursor_subclass_reports_connector_class(self, connection, mock_db_api):
+        from snowflake.connector.cursor import SnowflakeCursor
+
+        class AppCursor(SnowflakeCursor):
+            pass
+
+        cur = connection.cursor(AppCursor)
+        mock_db_api.telemetry_send_api_usage.reset_mock()
+        cur.execute("SELECT 1")
+
+        assert _get_api_methods(mock_db_api) == ["SnowflakeCursor.execute"]
+
+    def test_dict_cursor_subclass_reports_dict_cursor(self, connection, mock_db_api):
+        from snowflake.connector.cursor import DictCursor
+
+        class AppDictCursor(DictCursor):
+            pass
+
+        cur = connection.cursor(AppDictCursor)
+        mock_db_api.telemetry_send_api_usage.reset_mock()
+        cur.execute("SELECT 1")
+
+        assert _get_api_methods(mock_db_api) == ["DictCursor.execute"]
+
+    def test_overridden_method_reports_connector_method_via_super(self, connection, mock_db_api):
+        from snowflake.connector.cursor import SnowflakeCursor
+
+        class AppCursor(SnowflakeCursor):
+            def execute(self, *args, **kwargs):
+                return super().execute(*args, **kwargs)
+
+        cur = connection.cursor(AppCursor)
+        mock_db_api.telemetry_send_api_usage.reset_mock()
+        cur.execute("SELECT 1")
+
+        assert _get_api_methods(mock_db_api) == ["SnowflakeCursor.execute"]
+
+    def test_overridden_method_error_reports_connector_method_via_super(self, connection, mock_db_api):
+        from snowflake.connector.cursor import SnowflakeCursor
+
+        class AppCursor(SnowflakeCursor):
+            def execute(self, *args, **kwargs):
+                return super().execute(*args, **kwargs)
+
+        cur = connection.cursor(AppCursor)
+        mock_db_api.telemetry_send_wrapper_error.reset_mock()
+        mock_db_api.statement_execute_query.side_effect = ProgrammingError("fail")
+
+        with pytest.raises(ProgrammingError):
+            cur.execute("SELECT 1")
+
+        assert _get_wrapper_error_sources(mock_db_api) == ["SnowflakeCursor.execute"]
+
+    def test_application_method_error_sends_no_wrapper_error(self, connection, mock_db_api):
+        from snowflake.connector.cursor import SnowflakeCursor
+
+        class AppCursor(SnowflakeCursor):
+            def app_helper(self):
+                raise RuntimeError("app failure")
+
+        cur = connection.cursor(AppCursor)
+        mock_db_api.telemetry_send_wrapper_error.reset_mock()
+
+        with pytest.raises(RuntimeError, match="app failure"):
+            cur.app_helper()
+
+        assert _get_wrapper_error_sources(mock_db_api) == []
+
+    def test_async_connection_subclass_reports_connector_class(self, mock_async_db_api):
+        from snowflake.connector.aio.connection._connection import Connection
+
+        class AppConnection(Connection):
+            pass
+
+        async def _connect_and_close():
+            conn = AppConnection(user="test_user", account="test_account")
+            await conn.connect()
+            mock_async_db_api.telemetry_send_api_usage.reset_mock()
+            await conn.close()
+
+        with patch("snowflake.connector._internal.cursor.query_result.get_stream_ptr", return_value=0):
+            _run_async(_connect_and_close())
+
+        assert _get_api_methods(mock_async_db_api) == ["async Connection.close"]
+
+    def test_async_cursor_subclass_reports_connector_class(self, async_connection, mock_async_db_api):
+        from snowflake.connector.aio import SnowflakeCursor
+
+        class AppCursor(SnowflakeCursor):
+            pass
+
+        cur = async_connection.cursor(AppCursor)
+        mock_async_db_api.telemetry_send_api_usage.reset_mock()
+        _run_async(cur.execute("SELECT 1"))
+
+        assert _get_api_methods(mock_async_db_api) == ["async SnowflakeCursor.execute"]
+
+    def test_async_cursor_subclass_error_reports_connector_class(self, async_connection, mock_async_db_api):
+        from snowflake.connector.aio import SnowflakeCursor
+
+        class AppCursor(SnowflakeCursor):
+            pass
+
+        cur = async_connection.cursor(AppCursor)
+        mock_async_db_api.telemetry_send_wrapper_error.reset_mock()
+        mock_async_db_api.statement_execute_query.side_effect = ProgrammingError("fail")
+
+        with pytest.raises(ProgrammingError):
+            _run_async(cur.execute("SELECT 1"))
+
+        assert _get_wrapper_error_sources(mock_async_db_api) == ["SnowflakeCursor.execute"]
 
 
 class TestAsyncApiTelemetryFailureIsolation:

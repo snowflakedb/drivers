@@ -14,7 +14,7 @@ The driver is published under `net.snowflake` in three flavors:
 | `net.snowflake:snowflake-jdbc-native-fips:<version>:<classifier>` | FIPS *per-platform* jar: same Java as the standard classifier jar, with a `jdbc_bridge` built against the AWS-LC FIPS module. |
 | `net.snowflake:snowflake-jdbc-native-all-fips` | FIPS *fat* jar: same Java as `-all`, with only FIPS natives. Do not mix this with the standard `-all` jar. |
 
-The `<classifier>` follows the [`os-maven-plugin`](https://github.com/trustin/os-maven-plugin) / [`osdetector`](https://github.com/google/osdetector-gradle-plugin) convention: `linux-x86_64`, `linux-aarch_64`, `osx-x86_64`, `osx-aarch_64`, `windows-x86_64`.
+The `<classifier>` follows the [`os-maven-plugin`](https://github.com/trustin/os-maven-plugin) / [`osdetector`](https://github.com/google/osdetector-gradle-plugin) convention: `linux-x86_64`, `linux-aarch_64`, `osx-x86_64`, `osx-aarch_64`, `windows-x86_64`, `windows-aarch_64`.
 
 > **Note on the classifier-less coordinate.** A bare `net.snowflake:snowflake-jdbc-native:<version>`
 > (no classifier) *resolves* fine but is native-free, so it fails at first use with a signpost
@@ -66,7 +66,7 @@ Protobuf and Jackson are relocated under `net.snowflake.client.jdbc.internal`. T
 
 ### FIPS jars
 
-The FIPS coordinates use the same classifiers as the standard jars (`linux-x86_64`, `linux-aarch_64`, `osx-x86_64`, `osx-aarch_64`, `windows-x86_64`). Change only the `artifactId`. Linux FIPS natives are glibc only; there is no musl FIPS native and no Windows ARM64 FIPS native.
+The FIPS coordinates use the same classifiers as the standard jars except `windows-aarch_64` (`linux-x86_64`, `linux-aarch_64`, `osx-x86_64`, `osx-aarch_64`, `windows-x86_64`). Change only the `artifactId`. Linux FIPS natives are glibc only; there is no musl FIPS native and no Windows ARM64 FIPS native.
 
 ```xml
 <dependency>

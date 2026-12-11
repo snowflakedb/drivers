@@ -1,0 +1,16 @@
+name: "DISABLE_CONSOLE_LOGIN is not recognized"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `DISABLE_CONSOLE_LOGIN` defaults to true, which sends an authenticator-request to Snowflake
+  for the SSO URL. With `DISABLE_CONSOLE_LOGIN=false`, external browser login skips that
+  request and opens the Snowflake console login page with a locally generated proof key.
+  A value that is not a boolean fails Open().
+new_driver_behavior: |
+  `DISABLE_CONSOLE_LOGIN` is ignored with an unrecognized-parameter warning. External browser
+  login always sends the authenticator-request, which matches the old default.
+rationale: |
+  sf_core implements only the authenticator-request flow for external browser login.

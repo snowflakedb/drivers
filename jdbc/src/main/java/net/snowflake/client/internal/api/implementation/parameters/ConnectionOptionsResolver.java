@@ -9,12 +9,17 @@ import java.util.function.Function;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import net.snowflake.client.api.exception.ErrorCode;
+import net.snowflake.client.internal.api.implementation.connection.AutoConnectionRestrictedParameters;
 import net.snowflake.client.internal.api.implementation.connection.AutoConnectionUrl;
 import net.snowflake.client.internal.api.implementation.connection.ConnectionString;
 import net.snowflake.client.internal.api.implementation.exception.SFSQLException;
+import net.snowflake.client.internal.log.SFLogger;
+import net.snowflake.client.internal.log.SFLoggerFactory;
 
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public final class ConnectionOptionsResolver {
+
+  private static final SFLogger logger = SFLoggerFactory.getLogger(ConnectionOptionsResolver.class);
 
   public static Properties resolve(String url, Properties properties) {
     return resolve(url, properties, System::getenv);
@@ -86,13 +91,28 @@ public final class ConnectionOptionsResolver {
     resolved.clear();
 
     Map<String, String> parameters = AutoConnectionUrl.parseParameters(jdbcUrl);
+    AutoConnectionRestrictedParameters.rejectIfEnabled(parameters, environment);
     for (Map.Entry<String, String> entry : parameters.entrySet()) {
       if (AutoConnectionUrl.isConnectionName(entry.getKey())) {
         continue;
       }
       String normalizedKey = AutoConnectionUrl.canonicalKey(entry.getKey());
+      if (!propertyOverrides.containsKey(normalizedKey)) {
+        logger.debug(
+            "jdbc:snowflake:auto URL parameter {} takes precedence over the connections.toml"
+                + " profile",
+            normalizedKey);
+      }
       resolved.setProperty(normalizedKey, entry.getValue());
     }
+    propertyOverrides.stringPropertyNames().stream()
+        .filter(key -> !"url".equals(key) && !"connection_name".equals(key))
+        .forEach(
+            key ->
+                logger.debug(
+                    "Connection property {} takes precedence over the jdbc:snowflake:auto URL and"
+                        + " the connections.toml profile",
+                    key));
     resolved.putAll(propertyOverrides);
 
     resolved.remove("url");
@@ -116,9 +136,8 @@ public final class ConnectionOptionsResolver {
             String normalizedKey = AutoConnectionUrl.canonicalKey((String) key);
             Object previous = canonical.get(normalizedKey);
             if (previous != null && !previous.equals(value)) {
-              throw new SFSQLException(
-                  ErrorCode.INVALID_PARAMETER_VALUE,
-                  "Conflicting JDBC connection Properties aliases for parameter: " + normalizedKey);
+              throw SFSQLException.fromErrorCode(
+                  ErrorCode.DUPLICATE_CONNECTION_PROPERTY_SPECIFIED, normalizedKey);
             }
             canonical.put(normalizedKey, value);
           }

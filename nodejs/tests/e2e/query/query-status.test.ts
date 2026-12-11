@@ -150,18 +150,18 @@ describe('Query status', () => {
   });
 
   describe('invalid query ID', () => {
-    it('should reject getQueryStatus with 460001 for a malformed query id', async () => {
+    it('should reject getQueryStatus for a malformed query id', async () => {
       await expect(connection.getQueryStatus('invalidQueryId')).rejects.toMatchObject({
         name: 'InvalidParameterError',
-        code: 460001,
+        code: isRunningNewDriverWithBD('BD#134') ? undefined : 460001,
         message: 'Invalid queryId: invalidQueryId',
       });
     });
 
-    it('should reject getQueryStatusThrowIfError with 460001 for a malformed query id', async () => {
+    it('should reject getQueryStatusThrowIfError for a malformed query id', async () => {
       await expect(connection.getQueryStatusThrowIfError('invalidQueryId')).rejects.toMatchObject({
         name: 'InvalidParameterError',
-        code: 460001,
+        code: isRunningNewDriverWithBD('BD#134') ? undefined : 460001,
         message: 'Invalid queryId: invalidQueryId',
       });
     });
@@ -251,19 +251,25 @@ describe.each(['getQueryStatus', 'getQueryStatusThrowIfError'] as const)(
         }),
       );
 
-      const connection = await createLiveConnection(wiremock.connectionOptions);
-      await expect(connection[method](queryId)).rejects.toMatchObject(
-        isRunningNewDriverWithBD('BD#46')
+      const connection = await createLiveConnection({
+        ...wiremock.connectionOptions,
+        retryTimeout: 1,
+      });
+      await expect(connection[method](queryId)).rejects.toMatchObject({
+        name: 'RequestFailedError',
+        code: 401002,
+        message: 'Request to Snowflake failed.',
+        ...(isRunningNewDriverWithBD('BD#46') && isRunningNewDriverWithBD('BD#195')
           ? {
-              name: 'Error',
-              message: 'HTTP request failed after retries: query status',
+              response: { statusCode: 500, statusText: 'Internal Server Error' },
+              cause: {
+                message: expect.stringMatching(
+                  /^HTTP request failed after retries: query status: deadline exceeded after [\d.]+[nµm]?s \(budget 1s\); \d+ attempts?; last status 500$/,
+                ),
+              },
             }
-          : {
-              name: 'RequestFailedError',
-              code: 401002,
-              message: 'Request to Snowflake failed.',
-            },
-      );
+          : { response: { statusCode: 500, statusText: 'Server Error' } }),
+      });
     });
 
     it('should reject when monitoring returns HTTP 400', async () => {
@@ -276,18 +282,21 @@ describe.each(['getQueryStatus', 'getQueryStatusThrowIfError'] as const)(
       );
 
       const connection = await createLiveConnection(wiremock.connectionOptions);
-      await expect(connection[method](queryId)).rejects.toMatchObject(
-        isRunningNewDriverWithBD('BD#46')
+      await expect(connection[method](queryId)).rejects.toMatchObject({
+        name: 'RequestFailedError',
+        code: 401002,
+        message: 'Request to Snowflake failed.',
+        response: { statusCode: 400, statusText: 'Bad Request' },
+        ...(isRunningNewDriverWithBD('BD#46')
           ? {
-              name: 'Error',
-              message: 'Invalid Snowflake response',
+              cause: {
+                message:
+                  'Invalid Snowflake response: Snowflake responded with error status: ' +
+                  '400 Bad Request, message: Unexpected response, body length 95.',
+              },
             }
-          : {
-              name: 'RequestFailedError',
-              code: 401002,
-              message: 'Request to Snowflake failed.',
-            },
-      );
+          : {}),
+      });
     });
   },
 );

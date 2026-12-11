@@ -63,14 +63,15 @@ use super::connection::Connection;
 use super::error::*;
 use super::global_state::{DatabaseDriverV1, PutGetResultsetFlavor};
 use super::query::{
-    StageInfoRefreshContext, build_and_upload_stream, remote_file_not_found,
-    stream_stage_info_refresher,
+    StageInfoRefreshContext, ambiguous_remote_file, build_and_upload_stream,
+    open_download_stream_via_xp_backend, remote_file_not_found, stream_stage_info_refresher,
 };
 use super::query_submit::{
-    AbortReport, QueryTransport, query_context, run_reporting_abort, submit_query, update_caches,
+    AbortReport, QueryTransport, SubmitDeadline, query_context, run_reporting_abort, submit_query,
+    update_caches,
 };
 use super::result_set::{ResultSetInfo, resolve_reader_ctx, response_to_descriptor};
-use super::stage_upload::{StageUploadOptions, XpStreamUpload};
+use super::stage_transfer::{StageTransferOptions, XpStreamUpload, xp_download_stream_source};
 use super::statement::skip_leading_whitespace_and_comments;
 use crate::apis::operation_ctx::OperationCtx;
 use crate::file_manager::{self, ByteSource, SPOOL_MEM_THRESHOLD, SpooledBuffer};
@@ -124,18 +125,20 @@ pub(super) struct DownloadStreamSession {
     done: bool,
 }
 
-/// Handles for the two background tasks behind a chunked download: the cloud
-/// producer and the decrypt/gunzip pipeline. Always aborted together via
-/// [`Self::abort`] — aborting only the pipeline could leave the producer
-/// stuck forever on a stalled cloud read.
+/// Handles for the background tasks behind a chunked download: the
+/// decrypt/gunzip pipeline and, for a cloud stream, the producer reading the
+/// cloud body. [`Self::abort`] aborts both, since aborting only the pipeline
+/// could leave the producer stuck forever on a stalled cloud read.
 pub(super) struct DownloadAborter {
-    producer: tokio::task::AbortHandle,
+    producer: Option<tokio::task::AbortHandle>,
     pipeline: tokio::task::AbortHandle,
 }
 
 impl DownloadAborter {
     fn abort(&self) {
-        self.producer.abort();
+        if let Some(producer) = &self.producer {
+            producer.abort();
+        }
         self.pipeline.abort();
     }
 }
@@ -261,7 +264,7 @@ impl DatabaseDriverV1 {
         &self,
         conn_handle: Handle,
         stage_location: String,
-        options: StageUploadOptions,
+        options: StageTransferOptions,
     ) -> Result<Handle, ApiError> {
         let conn = self
             .connections
@@ -469,7 +472,9 @@ impl DatabaseDriverV1 {
             }
 
             let rowset_data = build_and_upload_stream(
-                cancellation.map(|(operation_ctx, _)| operation_ctx),
+                cancellation.map(|(operation_ctx, _)| {
+                    operation_ctx.bind_cleanup_scope(query_transport.cleanup_wait)
+                }),
                 &gs_data,
                 &self.wrapper_presets,
                 Some(refresh_ctx),
@@ -500,15 +505,18 @@ impl DatabaseDriverV1 {
     /// storage instead of writing to a tempdir, and registers a session for
     /// `download_stream_chunk` to drain. Dispatches on the stage's
     /// `location_type` (S3/GCS/Azure) via `file_manager::open_download_stream_for_stage`.
+    /// With an XP backend the stage is named as an XP GET names it, the file is
+    /// read through the backend, and no GET is submitted.
     ///
     /// Returns the new handle plus the on-cloud byte count
     /// (pre-decompression), if the cloud response reported one.
     ///
     /// Cancelling through `operation_ctx` while the GET is in flight aborts it
-    /// on the server. Cancelling while the cloud stream opens drops the open
-    /// and registers no session: the background tasks are spawned only once
-    /// the cloud GET has answered, and the session is registered without an
-    /// intervening await.
+    /// on the server. Cancelling while the cloud stream opens, or while the
+    /// XP backend reads the file, drops the open and registers no session: the
+    /// background tasks are spawned only once the cloud GET or the backend has
+    /// answered, and the session is registered without an intervening await.
+    /// The backend's read is not interrupted; its bytes are discarded.
     pub async fn download_stream_begin(
         &self,
         operation_ctx: Option<&OperationCtx>,
@@ -550,6 +558,23 @@ impl DatabaseDriverV1 {
                     argument: "Connection handle not found",
                 })?;
 
+            let _session_guard = self.lock_session_if_needed(&conn_ptr).await;
+
+            let query_transport = query_context(&conn_ptr).await?;
+
+            if let Some(backend) = &query_transport.xp_backend {
+                let source = xp_download_stream_source(&stage_name, &source_filename);
+                let opened =
+                    open_download_stream_via_xp_backend(&source, decompress, backend.as_ref())
+                        .await
+                        .context(QueryResponseProcessSnafu)?;
+                return Ok(self.register_download_stream(
+                    conn_handle,
+                    opened,
+                    self.governor.register_command(1),
+                ));
+            }
+
             let stage_path = build_stage_path(&stage_name, &source_filename);
             // GET requires a syntactically valid local target even though
             // the streaming path never writes to it — created and discarded
@@ -566,10 +591,6 @@ impl DatabaseDriverV1 {
             // tempfile::tempdir(), not the caller.
             let get_sql = build_get_sql(&stage_path, tmp_dir.path());
             drop(tmp_dir);
-
-            let _session_guard = self.lock_session_if_needed(&conn_ptr).await;
-
-            let query_transport = query_context(&conn_ptr).await?;
 
             let response =
                 run_sql_against_gs(cancellation, &conn_ptr, &query_transport, get_sql.clone())
@@ -596,6 +617,7 @@ impl DatabaseDriverV1 {
 
             let resolved = resolve_download_target(
                 response,
+                &source_filename,
                 self.wrapper_presets.put_get_resultset_flavor.clone(),
                 use_s3_regional_url,
                 unsafe_file_write,
@@ -617,16 +639,11 @@ impl DatabaseDriverV1 {
             // `refresher` only needs to cover opening the stream — it's
             // dropped when this block returns, before the background
             // producer (which has no refresher of its own) is spawned.
-            if query_transport.xp_backend.is_some() {
-                return Err(crate::rest::snowflake::RestError::from(
-                    crate::xp_backend::BackendError::unsupported("download_stream"),
-                ))
-                .context(QuerySnafu);
-            }
             let opened = file_manager::open_download_stream_for_stage(
                 &resolved.stage_info,
                 &resolved.src_location,
                 resolved.presigned_url.as_deref(),
+                resolved.per_file_index,
                 &put_get_policy,
                 Some(&refresher as &dyn file_manager::StageInfoRefresher),
                 resolved.encryption_material,
@@ -636,30 +653,39 @@ impl DatabaseDriverV1 {
             .await
             .map_err(map_open_download_stream_error)?;
 
-            let total_len = (opened.cloud_byte_count > 0).then_some(opened.cloud_byte_count);
             // Keep the command registration on the stream, not `StageTransport`,
             // so it outlives begin and any later command-scoped work.
-            let transfer = transport.transfer;
-            let stream = DownloadStream::new(
-                conn_handle,
-                DownloadAborter {
-                    producer: opened.producer_abort,
-                    pipeline: opened.task.abort_handle(),
-                },
-                opened.chunks,
-                transfer,
-            );
-            // `opened.task` runs detached: the pipeline drives itself via
-            // `rx`/`ChannelWriter`, and is only cancelled through
-            // `stream.aborter`'s `AbortHandle` (not this `JoinHandle`).
-            let handle = self.download_streams.add_handle(stream);
-            Ok((handle, total_len))
+            Ok(self.register_download_stream(conn_handle, opened, transport.transfer))
         }
         .instrument(crate::snowflake_op_span!(
             "download_stream_begin",
             telemetry_id
         ))
         .await
+    }
+
+    /// Registers an opened download for `download_stream_chunk` to drain and
+    /// returns its handle plus the on-cloud byte count, if one was reported.
+    fn register_download_stream(
+        &self,
+        conn_handle: Handle,
+        opened: file_manager::DownloadStreamOpen,
+        transfer: TransferOp,
+    ) -> (Handle, Option<i64>) {
+        let total_len = (opened.cloud_byte_count > 0).then_some(opened.cloud_byte_count);
+        let stream = DownloadStream::new(
+            conn_handle,
+            DownloadAborter {
+                producer: opened.producer_abort,
+                pipeline: opened.task.abort_handle(),
+            },
+            opened.chunks,
+            transfer,
+        );
+        // `opened.task` runs detached: the pipeline drives itself via
+        // `rx`/`ChannelWriter`, and is only cancelled through
+        // `stream.aborter`'s `AbortHandle` (not this `JoinHandle`).
+        (self.download_streams.add_handle(stream), total_len)
     }
 
     /// Pulls up to `max_len` bytes from a session opened by
@@ -785,7 +811,7 @@ async fn run_sql_against_gs(
         QueryInput::new(sql),
         QueryExecutionMode::Blocking,
         uuid::Uuid::new_v4(),
-        None,
+        SubmitDeadline::Request(None),
     )
     .await
 }
@@ -798,6 +824,7 @@ struct ResolvedDownload {
     stage_info: file_manager::StageInfo,
     encryption_material: Option<file_manager::EncryptionMaterial>,
     presigned_url: Option<String>,
+    per_file_index: usize,
     initial_snapshot: file_manager::StageInfoSnapshot,
 }
 
@@ -813,12 +840,13 @@ fn map_open_download_stream_error(error: file_manager::FileManagerError) -> ApiE
 }
 
 /// Parses a GET's GS `response` into a [`ResolvedDownload`]: rejects a
-/// server-side failure, then picks out the source location and stage
-/// credentials (always a single file, per the current one-file-per-GET
-/// design). Used by `download_stream_begin`; callers fetch
+/// server-side failure, then picks out the source location whose file name
+/// equals `source_filename`'s, with its stage credentials. Used by
+/// `download_stream_begin`; callers fetch
 /// `use_s3_regional_url`/`unsafe_file_write` themselves before calling in.
 fn resolve_download_target(
     response: query_response::Response,
+    source_filename: &str,
     flavor: PutGetResultsetFlavor,
     use_s3_regional_url: bool,
     unsafe_file_write: bool,
@@ -840,7 +868,7 @@ fn resolve_download_target(
     // every caller. The CRL manager is threaded for parity with the
     // non-streaming PUT/GET path; the hermetic/live proxy tests disable CRL
     // checking, so it isn't exercised.
-    let download_data = gs_data
+    let mut download_data = gs_data
         // `get_fastfail` is inert here: this single-file stream path only
         // projects individual fields out of `download_data` into
         // `ResolvedDownload` and never runs the `download_files` batch loop.
@@ -875,24 +903,59 @@ fn resolve_download_target(
             argument: "GET response missing stage credentials",
         })?;
 
-    let src_location = download_data
-        .src_locations
-        .into_iter()
-        .next()
-        .ok_or_else(remote_file_not_found)
+    let index = select_requested_source(&download_data.src_locations, source_filename)
         .context(QueryResponseProcessSnafu)?;
 
     Ok(ResolvedDownload {
-        src_location,
+        src_location: download_data.src_locations.swap_remove(index),
         stage_info: download_data.stage_info,
         encryption_material: download_data
             .encryption_materials
             .into_iter()
-            .next()
+            .nth(index)
             .flatten(),
-        presigned_url: download_data.presigned_urls.into_iter().next().flatten(),
+        presigned_url: download_data
+            .presigned_urls
+            .into_iter()
+            .nth(index)
+            .flatten(),
+        per_file_index: index,
         initial_snapshot,
     })
+}
+
+/// Index of the one source location whose last path segment equals the last
+/// path segment of `source_filename`.
+///
+/// GET treats its path as a prefix, so a request for `data.csv` also lists
+/// `data.csv.gz` or `data.csv.bak`. The comparison uses file names only, because
+/// a git-repository stage can list a source under a different directory than
+/// the requested path.
+fn select_requested_source(
+    src_locations: &[String],
+    source_filename: &str,
+) -> Result<usize, QueryResponseProcessingError> {
+    let requested = file_name_of(source_filename);
+    let matches: Vec<(usize, &String)> = src_locations
+        .iter()
+        .enumerate()
+        .filter(|(_, location)| file_name_of(location) == requested)
+        .collect();
+    match matches.as_slice() {
+        [] => Err(remote_file_not_found()),
+        [(index, _)] => Ok(*index),
+        _ => Err(ambiguous_remote_file(
+            source_filename,
+            matches
+                .iter()
+                .map(|(_, location)| (*location).clone())
+                .collect(),
+        )),
+    }
+}
+
+fn file_name_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 /// Returns `true` when `sql` (after stripping leading whitespace/comments)
@@ -1200,7 +1263,7 @@ mod tests {
             .connection_stage_upload_stream_begin(
                 conn_handle,
                 "'st/dir/name.csv'".into(),
-                StageUploadOptions::new([("OVERWRITE".to_string(), "TRUE".to_string())]),
+                StageTransferOptions::new([("OVERWRITE".to_string(), "TRUE".to_string())]),
             )
             .await
             .expect("a stage file destination must open a session");
@@ -1222,7 +1285,7 @@ mod tests {
                 .connection_stage_upload_stream_begin(
                     conn_handle,
                     destination.into(),
-                    StageUploadOptions::default(),
+                    StageTransferOptions::default(),
                 )
                 .await;
             assert!(result.is_err(), "{destination:?} must be rejected at begin");
@@ -1535,7 +1598,7 @@ mod tests {
         let stream = DownloadStream::new(
             conn_handle,
             DownloadAborter {
-                producer: abort_handle.clone(),
+                producer: Some(abort_handle.clone()),
                 pipeline: abort_handle,
             },
             rx,
@@ -1559,6 +1622,71 @@ mod tests {
         assert!(
             result.is_err(),
             "unknown connection handle must be rejected before any GS round trip"
+        );
+    }
+
+    #[tokio::test]
+    async fn xp_download_stream_reads_the_stage_file_an_xp_get_names() {
+        use crate::apis::database_driver_v1::xp_stage_test_support::{
+            StageBackend, xp_stage_driver,
+        };
+        let backend = Arc::new(StageBackend::new("[]", b"bytes"));
+        let (driver, conn) = xp_stage_driver(Default::default(), Arc::clone(&backend));
+        for stage_name in ["'@st/dir'", "st/dir", "@st/dir/", "'@st/it\\'s'"] {
+            let (handle, total_len) = driver
+                .download_stream_begin(None, conn, stage_name.into(), "f.csv".into(), false)
+                .await
+                .expect("open an XP download stream");
+            assert_eq!(total_len, Some(5));
+            driver
+                .download_stream_close(handle)
+                .await
+                .expect("close the stream");
+        }
+        assert_eq!(
+            backend.download_sources(),
+            [
+                "@st/dir/f.csv",
+                "@st/dir/f.csv",
+                "@st/dir/f.csv",
+                "@st/it's/f.csv"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_while_the_xp_backend_reads_reports_cancelled() {
+        use crate::apis::database_driver_v1::xp_stage_test_support::{
+            StageBackend, xp_stage_driver,
+        };
+        let backend = Arc::new(StageBackend {
+            hang_downloads: true,
+            ..StageBackend::new("[]", b"")
+        });
+        let (driver, conn) = xp_stage_driver(Default::default(), Arc::clone(&backend));
+        let token = tokio_util::sync::CancellationToken::new();
+        let operation_ctx = OperationCtx::from_registered(1, token.clone());
+
+        let begin = driver.download_stream_begin(
+            Some(&operation_ctx),
+            conn,
+            "@st".into(),
+            "f.csv".into(),
+            false,
+        );
+        let cancel_once_the_backend_reads = async {
+            while backend.download_sources().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            token.cancel();
+        };
+        let (result, ()) = tokio::join!(begin, cancel_once_the_backend_reads);
+
+        let err = result.expect_err("a cancelled open must not return a stream");
+        assert_eq!(err.kind(), super::super::ErrorKind::Cancelled);
+        assert!(
+            driver.download_streams.drain_matching(|_| true).is_empty(),
+            "a cancelled open must register no session"
         );
     }
 
@@ -1676,7 +1804,7 @@ mod tests {
         let stream = DownloadStream::new(
             bogus_handle(),
             DownloadAborter {
-                producer: producer_abort.clone(),
+                producer: Some(producer_abort.clone()),
                 pipeline: pipeline_abort.clone(),
             },
             rx,
@@ -1731,7 +1859,10 @@ mod tests {
             tokio::sync::mpsc::channel::<Result<Vec<u8>, file_manager::FileManagerError>>(8);
         DownloadStream::new(
             conn_handle,
-            DownloadAborter { producer, pipeline },
+            DownloadAborter {
+                producer: Some(producer),
+                pipeline,
+            },
             rx,
             transfer,
         )
@@ -1854,7 +1985,7 @@ mod tests {
         let stream = DownloadStream::new(
             bogus_handle(),
             DownloadAborter {
-                producer,
+                producer: Some(producer),
                 pipeline: pipeline.clone(),
             },
             rx,
@@ -1966,6 +2097,7 @@ mod tests {
 
         match resolve_download_target(
             response,
+            "data.csv",
             PutGetResultsetFlavor::Python,
             false,
             false,
@@ -1989,6 +2121,7 @@ mod tests {
 
         match resolve_download_target(
             response,
+            "data.csv",
             PutGetResultsetFlavor::Python,
             false,
             false,
@@ -2004,9 +2137,9 @@ mod tests {
     #[test]
     fn resolve_download_target_rejects_a_response_with_no_source_locations() {
         // Hits `to_file_download_data`'s `MissingParameter("source locations")` check,
-        // which `is_missing_source_locations()` maps to `RemoteFileNotFound`. The
-        // `.next()`-on-empty guard in `resolve_download_target` maps to the same error but
-        // is defensive — unreachable through this entry point, since the check above fires first.
+        // which `is_missing_source_locations()` maps to `RemoteFileNotFound`. The no-match
+        // arm of `select_requested_source` maps to the same error but is unreachable through
+        // this entry point, since the check above fires first.
         let response = query_response::Response {
             success: true,
             code: None,
@@ -2016,6 +2149,7 @@ mod tests {
 
         match resolve_download_target(
             response,
+            "data.csv",
             PutGetResultsetFlavor::Python,
             false,
             false,
@@ -2032,6 +2166,114 @@ mod tests {
             }
             other => panic!("expected QueryResponseProcess(RemoteFileNotFound), got {other:?}"),
         }
+    }
+
+    fn locations(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn select_requested_source_picks_the_exact_file_among_prefix_siblings() {
+        let sources = locations(&[
+            "dir/test_file",
+            "dir/test_file.csv",
+            "dir/test_file.gz",
+            "dir/test_file.csv.gz",
+        ]);
+
+        for (index, requested) in [
+            "dir/test_file",
+            "dir/test_file.csv",
+            "dir/test_file.gz",
+            "dir/test_file.csv.gz",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                select_requested_source(&sources, requested).unwrap(),
+                index,
+                "{requested}"
+            );
+        }
+    }
+
+    #[test]
+    fn select_requested_source_matches_by_file_name_when_directories_differ() {
+        let sources = locations(&["branches/main/data.csv"]);
+
+        assert_eq!(select_requested_source(&sources, "data.csv").unwrap(), 0);
+    }
+
+    #[test]
+    fn select_requested_source_reports_not_found_when_only_prefix_siblings_exist() {
+        let sources = locations(&["dir/data.csv.gz", "dir/data.csv.bak", "dir/DATA.CSV"]);
+
+        let error = select_requested_source(&sources, "dir/data.csv").unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                QueryResponseProcessingError::RemoteFileNotFound { .. }
+            ),
+            "expected RemoteFileNotFound, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn select_requested_source_rejects_more_than_one_file_with_the_requested_name() {
+        let sources = locations(&["a/data.csv", "b/data.csv.gz", "b/data.csv"]);
+
+        let error = select_requested_source(&sources, "data.csv").unwrap_err();
+
+        match &error {
+            QueryResponseProcessingError::AmbiguousRemoteFile {
+                file_name, matches, ..
+            } => {
+                assert_eq!(file_name, "data.csv");
+                assert_eq!(matches, &locations(&["a/data.csv", "b/data.csv"]));
+            }
+            other => panic!("expected AmbiguousRemoteFile, got {other:?}"),
+        }
+        assert_eq!(
+            error.to_string(),
+            "There are more than one file matching data.csv: a/data.csv,b/data.csv"
+        );
+    }
+
+    #[test]
+    fn resolve_download_target_uses_the_presigned_url_of_the_selected_file() {
+        let data: query_response::Data = serde_json::from_value(serde_json::json!({
+            "src_locations": ["dir/f.csv.gz", "dir/f.csv"],
+            "stageInfo": {
+                "locationType": "GCS",
+                "location": "bucket/prefix/",
+                "creds": {},
+                "region": "us-central1"
+            },
+            "localLocation": "/tmp/dl",
+            "presignedUrls": ["url-for-gz", "url-for-csv"]
+        }))
+        .unwrap();
+        let response = query_response::Response {
+            success: true,
+            code: None,
+            message: None,
+            data,
+        };
+
+        let resolved = resolve_download_target(
+            response,
+            "dir/f.csv",
+            PutGetResultsetFlavor::Python,
+            false,
+            false,
+            &file_manager::StageTransport::for_test(),
+        )
+        .unwrap();
+
+        assert_eq!(resolved.src_location, "dir/f.csv");
+        assert_eq!(resolved.presigned_url.as_deref(), Some("url-for-csv"));
     }
 
     fn gcs_http_download(status_code: u16) -> file_manager::FileManagerError {

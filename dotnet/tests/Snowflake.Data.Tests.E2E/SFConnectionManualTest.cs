@@ -776,7 +776,7 @@ public sealed class SFConnectionManualTest : LiveE2ETestBase
     {
         if (TestDriver.Current == TestDriver.Kind.Old)
             return Assert.IsType<OldSnowflakeDbException>(exception);
-        return Assert.IsType<NewSnowflakeDbException>(exception);
+        return Assert.IsAssignableFrom<NewSnowflakeDbException>(exception);
     }
 
     private static string? GetSqlState(DbException exception) =>

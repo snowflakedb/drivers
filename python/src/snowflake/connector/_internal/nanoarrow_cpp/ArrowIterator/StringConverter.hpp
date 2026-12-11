@@ -15,9 +15,10 @@ class StringConverter : public IColumnConverter {
   explicit StringConverter(ArrowArrayView* array);
   PyObject* toPyObject(int64_t rowIndex) const override;
 
- private:
+ protected:
   ArrowArrayView* m_array;
 
+ private:
   static Logger* logger;
 };
 
