@@ -3,6 +3,7 @@ Unit tests for Connection.
 """
 
 import asyncio
+import gc
 import json
 import logging
 import os
@@ -22,16 +23,18 @@ from snowflake.connector._internal.protobuf_gen.database_driver_v1_pb2 import (
     ConfigSetting,
     ConnectionGetInfoResponse,
     ConnectionGetQueryStatusResponse,
+    ConnectionHandle,
     ConnectionIsClosedResponse,
     ConnectionIsExpiredResponse,
     ConnectionSetOptionsResponse,
+    DatabaseHandle,
     StatementHandle,
     ValidationIssue,
 )
 from snowflake.connector.connection import Connection
 from snowflake.connector.constants import QueryStatus
 from snowflake.connector.cursor import SnowflakeCursor
-from snowflake.connector.errors import InterfaceError, ProgrammingError
+from snowflake.connector.errors import InterfaceError, OperationalError, ProgrammingError
 from snowflake.connector.query_status import QueryStatusInfo
 from tests.compatibility import IS_UNIVERSAL_DRIVER
 from tests.helpers.fixtures import make_all_parameters_response, make_parameter_response
@@ -972,6 +975,93 @@ class TestClose:
         connection.__del__()
 
         mock_db_api.connection_close.assert_not_called()
+
+
+def _released_handles(db_api):
+    return (
+        [call.args[0].conn_handle for call in db_api.connection_release.call_args_list],
+        [call.args[0].db_handle for call in db_api.database_release.call_args_list],
+    )
+
+
+# The core call that raises, and the connection handles that exist by then.
+# The fixtures hand out ConnectionHandle(id=42) and DatabaseHandle(id=1).
+_FAILED_CONNECT_STEPS = [
+    ("database_init", []),
+    ("connection_new", []),
+    ("connection_set_options", [ConnectionHandle(id=42)]),
+    ("connection_set_session_parameters", [ConnectionHandle(id=42)]),
+    ("connection_init", [ConnectionHandle(id=42)]),
+]
+
+
+class TestFailedConnectReleasesHandles:
+    """A Connection() that raises releases every core handle it allocated, exactly once."""
+
+    @pytest.mark.parametrize(("failing_call", "allocated_conn_handles"), _FAILED_CONNECT_STEPS)
+    def test_releases_allocated_handles_once(self, mock_db_api, failing_call, allocated_conn_handles):
+        getattr(mock_db_api, failing_call).side_effect = OperationalError(msg="login failed")
+
+        with pytest.raises(OperationalError, match="login failed"):
+            Connection(user="u", account="a", session_parameters={"QUERY_TAG": "t"})
+        gc.collect()
+
+        assert _released_handles(mock_db_api) == (allocated_conn_handles, [DatabaseHandle(id=1)])
+
+    def test_releases_handles_when_interrupted(self, mock_db_api):
+        mock_db_api.connection_init.side_effect = KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            Connection(user="u", account="a")
+        gc.collect()
+
+        assert _released_handles(mock_db_api) == ([ConnectionHandle(id=42)], [DatabaseHandle(id=1)])
+
+
+class TestAsyncFailedConnectReleasesHandles:
+    """An async connect() that raises or is cancelled releases every core handle it allocated, exactly once."""
+
+    @pytest.mark.parametrize(("failing_call", "allocated_conn_handles"), _FAILED_CONNECT_STEPS)
+    def test_releases_allocated_handles_once(self, mock_async_db_api, failing_call, allocated_conn_handles):
+        # reference-driver: local import avoids collection-time ImportError — the
+        # reference driver has no `snowflake.connector.aio`.
+        import asyncio
+
+        from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
+
+        getattr(mock_async_db_api, failing_call).side_effect = OperationalError(msg="login failed")
+
+        connection = AsyncConnection(user="u", account="a", session_parameters={"QUERY_TAG": "t"})
+        with pytest.raises(OperationalError, match="login failed"):
+            asyncio.run(connection.connect())
+
+        assert _released_handles(mock_async_db_api._sync_db_api) == (allocated_conn_handles, [DatabaseHandle(id=1)])
+        assert connection.conn_handle is None
+
+    def test_releases_handles_when_cancelled(self, mock_async_db_api):
+        import asyncio
+
+        from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
+
+        async def cancel_during_login(connection):
+            login_started = asyncio.Event()
+
+            async def endless_login(_request):
+                login_started.set()
+                await asyncio.Event().wait()
+
+            mock_async_db_api.connection_init.side_effect = endless_login
+            connect = asyncio.create_task(connection.connect())
+            await login_started.wait()
+            connect.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await connect
+
+        connection = AsyncConnection(user="u", account="a")
+        asyncio.run(cancel_during_login(connection))
+
+        assert _released_handles(mock_async_db_api._sync_db_api) == ([ConnectionHandle(id=42)], [DatabaseHandle(id=1)])
+        assert connection.conn_handle is None
 
 
 class TestContextManagerUnit:
