@@ -1505,7 +1505,7 @@ async fn cancelling_an_in_flight_chunk_download_reports_cancelled_without_aborti
                     compressed_size: 64,
                     uncompressed_size: 64,
                 })),
-                row_count: 1,
+                row_count: Some(1),
             }],
             columns: Vec::new(),
         }

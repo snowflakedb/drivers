@@ -1965,7 +1965,7 @@ mod tests {
             initial_base64_opt: None,
             chunk_download_data: vec![crate::chunks::ChunkDownloadData {
                 url: "http://127.0.0.1:1/chunk".into(),
-                row_count: 1,
+                row_count: Some(1),
                 uncompressed_size: 1,
                 compressed_size: 1,
                 headers: Default::default(),

@@ -495,7 +495,11 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
         };
 
         if let Some(base64_data) = inline_base64 {
-            let remote_rows: i32 = chunk_data.remote_chunks.iter().map(|c| c.row_count).sum();
+            let remote_rows: i32 = chunk_data
+                .remote_chunks
+                .iter()
+                .filter_map(|c| c.row_count)
+                .sum();
             let inline_row_count = descriptor
                 .rows_affected
                 .map(|total| (total as i32).saturating_sub(remote_rows))
@@ -504,7 +508,7 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
             chunks.push(ResultChunk {
                 format: ChunkFormat::ArrowIpc as i32,
                 data: Some(result_chunk::Data::Inline(base64_data)),
-                row_count: inline_row_count,
+                row_count: Some(inline_row_count),
             });
         }
 
@@ -811,16 +815,81 @@ mod tests {
                 compressed_size: 45,
                 headers: [("x-chunk-header".to_owned(), "value".to_owned())].into(),
             })),
-            row_count: 2,
+            row_count: Some(2),
         };
         let FetchChunkInput::Remote(remote) = FetchChunkInput::try_from(&chunk).unwrap() else {
             panic!("expected a remote chunk");
         };
-        assert_eq!(remote.row_count, 2);
+        assert_eq!(remote.row_count, Some(2));
         assert_eq!(remote.url, "https://example.com/chunk");
         assert_eq!(remote.uncompressed_size, 123);
         assert_eq!(remote.compressed_size, 45);
         assert_eq!(remote.headers.get("x-chunk-header").unwrap(), "value");
+    }
+
+    /// A caller that builds `ResultChunk` itself may leave `row_count` unset,
+    /// which must not read as an advertised count of zero.
+    #[tokio::test]
+    async fn database_fetch_chunk_validates_only_a_set_json_row_count() {
+        use arrow::ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(br#"["1"],["2"]"#, "application/json"),
+            )
+            .mount(&server)
+            .await;
+        let client = crate::protobuf::apis::database_driver_v1::database_driver_client();
+        let request = |row_count| DatabaseFetchChunkRequest {
+            conn_handle: None,
+            chunks: vec![ResultChunk {
+                format: ChunkFormat::Json as i32,
+                data: Some(Data::Remote(RemoteChunk {
+                    url: server.uri(),
+                    uncompressed_size: 11,
+                    compressed_size: 11,
+                    headers: Default::default(),
+                })),
+                row_count,
+            }],
+            columns: vec![ColumnMetadata {
+                name: "ID".to_owned(),
+                r#type: "TEXT".to_owned(),
+                ..Default::default()
+            }],
+        };
+
+        for row_count in [None, Some(2)] {
+            let response = client
+                .database_fetch_chunk(request(row_count))
+                .await
+                .unwrap();
+            let stream: *mut FFI_ArrowArrayStream = response.stream.unwrap().into();
+            // SAFETY: the response hands over the stream the driver allocated.
+            let stream = unsafe { FFI_ArrowArrayStream::from_raw(stream) };
+            let rows: usize = tokio::task::spawn_blocking(move || {
+                ArrowArrayStreamReader::try_new(stream)
+                    .unwrap()
+                    .map(|batch| batch.unwrap().num_rows())
+                    .sum()
+            })
+            .await
+            .unwrap();
+            assert_eq!(rows, 2, "row_count {row_count:?}");
+        }
+
+        let Err(proto_utils::ProtoError::Application(error)) =
+            client.database_fetch_chunk(request(Some(0))).await
+        else {
+            panic!("an explicit row count of 0 must be validated");
+        };
+        assert_eq!(
+            error.root_cause.as_deref(),
+            Some("Json error: Malformed JSON chunk: expected 0 rows but got 2"),
+        );
     }
 
     fn loc() -> Location {

@@ -35,7 +35,7 @@ pub(crate) use error::ChunkReadSnafu;
 use error::*;
 pub use json_parser::convert_string_rowset_to_arrow_reader;
 pub(crate) use prefetch::PrefetchChunkReader;
-use prefetch::{ArrowChunkParser, DownloadChunk, JsonChunkParser, ParseChunk};
+use prefetch::{ArrowChunkParser, DownloadChunk, JsonChunkParser};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method};
 use snafu::{IntoError, OptionExt, ResultExt, ensure};
@@ -269,19 +269,18 @@ async fn get_initial_chunk_reader(
         let first = chunk_download_data
             .pop_front()
             .context(MissingInitialChunkSnafu)?;
-        let expected_rows = first.row_count;
         let transport = ChunkTransport::new(
             client.clone(),
             config.chunk_read_timeout,
             config.chunk_retry_policy.clone(),
             xp_backend,
         );
-        let bytes = transport
-            .download_chunk(first)
-            .await
-            .context(ChunkReadSnafu)?;
         match remote_format {
             ChunkFormatKind::ArrowIpc => {
+                let bytes = transport
+                    .download_chunk(first)
+                    .await
+                    .context(ChunkReadSnafu)?;
                 let cursor = io::Cursor::new(bytes);
                 Ok(Box::new(
                     StreamReader::try_new(cursor, None).context(ChunkReadSnafu)?,
@@ -291,12 +290,9 @@ async fn get_initial_chunk_reader(
                 let parser = JsonChunkParser {
                     row_types: row_types.to_vec(),
                 };
-                let batches = tokio::task::spawn_blocking(move || {
-                    parser.parse_chunk_with_row_count(bytes, expected_rows)
-                })
-                .await
-                .context(SpawnBlockingSnafu)?
-                .context(ChunkReadSnafu)?;
+                let batches = prefetch::download_and_parse(&transport, &parser, first, None)
+                    .await
+                    .context(ChunkReadSnafu)?;
                 let schema = batches
                     .first()
                     .map(RecordBatch::schema)
@@ -499,7 +495,9 @@ pub async fn fetch_chunks_reader(
 #[derive(Debug, Clone)]
 pub struct ChunkDownloadData {
     pub url: String,
-    pub row_count: i32,
+    /// `None` when the caller did not say how many rows the chunk holds, which
+    /// skips row-count validation.
+    pub row_count: Option<i32>,
     pub uncompressed_size: i64,
     pub compressed_size: i64,
     pub headers: HashMap<String, String>,
@@ -509,7 +507,7 @@ impl ChunkDownloadData {
     pub fn new(chunk: &Chunk, chunk_headers: &HashMap<String, String>) -> Self {
         Self {
             url: chunk.url.to_string(),
-            row_count: chunk.row_count,
+            row_count: Some(chunk.row_count),
             uncompressed_size: chunk.uncompressed_size,
             compressed_size: chunk.compressed_size,
             headers: chunk_headers.clone(),
@@ -933,7 +931,7 @@ mod tests {
     fn chunk_download_data_estimated_memory_mb_applies_overhead() {
         let chunk = ChunkDownloadData {
             url: String::new(),
-            row_count: 1,
+            row_count: Some(1),
             uncompressed_size: 2 * 1024 * 1024,
             compressed_size: 0,
             headers: HashMap::new(),
@@ -945,7 +943,7 @@ mod tests {
     fn chunk_download_data_estimated_memory_mb_minimum_one() {
         let chunk = ChunkDownloadData {
             url: String::new(),
-            row_count: 0,
+            row_count: Some(0),
             uncompressed_size: 0,
             compressed_size: 0,
             headers: HashMap::new(),
@@ -1222,7 +1220,7 @@ mod tests {
 
         let chunks = vec![FetchChunkInput::Remote(ChunkDownloadData {
             url: server.uri(),
-            row_count: 2,
+            row_count: Some(2),
             uncompressed_size: 64,
             compressed_size: 64,
             headers: HashMap::new(),
@@ -1279,7 +1277,7 @@ mod tests {
             for uncompressed_size in [0, 1, plain.len() as i64, plain.len() as i64 * 4] {
                 let chunk = ChunkDownloadData {
                     url: server.uri(),
-                    row_count: 1,
+                    row_count: Some(1),
                     uncompressed_size,
                     compressed_size: compressed.len() as i64,
                     headers: HashMap::new(),
@@ -1309,7 +1307,7 @@ mod tests {
         let row_types = vec![RowType::fixed("id", false, 10, 0)];
         let chunks = vec![FetchChunkInput::Remote(ChunkDownloadData {
             url: server.uri(),
-            row_count: 2,
+            row_count: Some(2),
             uncompressed_size: json_body.len() as i64,
             compressed_size: json_body.len() as i64,
             headers: HashMap::new(),
@@ -1356,12 +1354,12 @@ mod tests {
         let json_body = br#"["1"],["2"]"#;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(json_body, "application/json"))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
         let chunks = vec![FetchChunkInput::Remote(ChunkDownloadData {
             url: server.uri(),
-            row_count: 3,
+            row_count: Some(3),
             uncompressed_size: json_body.len() as i64,
             compressed_size: json_body.len() as i64,
             headers: HashMap::new(),
@@ -1382,8 +1380,56 @@ mod tests {
         };
         assert_eq!(
             source.to_string(),
-            "Invalid argument error: Malformed JSON chunk: expected 3 rows but got 2",
+            "Json error: Malformed JSON chunk: expected 3 rows but got 2",
         );
+    }
+
+    #[tokio::test]
+    async fn fetch_chunks_reader_downloads_an_undecodable_json_chunk_again() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(br#"["1"],["2"#, "application/json"),
+            )
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let json_body = br#"["1"],["2"]"#;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(json_body, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let chunks = vec![FetchChunkInput::Remote(ChunkDownloadData {
+            url: server.uri(),
+            row_count: Some(2),
+            uncompressed_size: json_body.len() as i64,
+            compressed_size: json_body.len() as i64,
+            headers: HashMap::new(),
+        })];
+
+        let reader = fetch_chunks_reader(
+            chunks,
+            ChunkFormatKind::Json,
+            vec![RowType::fixed("id", false, 10, 0)],
+            &[false],
+            Client::new(),
+            &PrefetchConfig::default(),
+            None,
+        )
+        .await
+        .expect("the second download should decode");
+        let batches =
+            tokio::task::spawn_blocking(move || reader.collect::<Result<Vec<_>, _>>().unwrap())
+                .await
+                .expect("spawn_blocking should join");
+        let ids = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(ids.values(), &[1, 2]);
     }
 
     #[tokio::test]
@@ -1392,7 +1438,7 @@ mod tests {
         let json_body = br#"["1"],["2"]"#;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(json_body, "application/json"))
-            .expect(2)
+            .expect(3)
             .mount(&server)
             .await;
         let chunks = [2, 3]
@@ -1400,7 +1446,7 @@ mod tests {
             .map(|row_count| {
                 FetchChunkInput::Remote(ChunkDownloadData {
                     url: server.uri(),
-                    row_count,
+                    row_count: Some(row_count),
                     uncompressed_size: json_body.len() as i64,
                     compressed_size: json_body.len() as i64,
                     headers: HashMap::new(),
@@ -1419,14 +1465,24 @@ mod tests {
         )
         .await
         .expect("the initial JSON chunk should match its row count");
-        let err =
-            tokio::task::spawn_blocking(move || reader.collect::<Result<Vec<_>, _>>().unwrap_err())
-                .await
-                .expect("spawn_blocking should join");
-        assert!(
-            err.to_string().contains("expected 3 rows but got 2"),
-            "unexpected prefetch error: {err}",
+        let mut results = tokio::task::spawn_blocking(move || reader.collect::<Vec<_>>())
+            .await
+            .expect("spawn_blocking should join")
+            .into_iter();
+        let first = results
+            .next()
+            .expect("the matching chunk should be yielded")
+            .expect("the matching chunk should decode");
+        assert_eq!(first.num_rows(), 2);
+        let err = results
+            .next()
+            .expect("the mismatched chunk should be reported")
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Json error: Malformed JSON chunk: expected 3 rows but got 2",
         );
+        assert!(results.next().is_none());
     }
 
     #[tokio::test]
@@ -1517,7 +1573,7 @@ mod tests {
     fn served_chunk(url: String, body: &[u8]) -> ChunkDownloadData {
         ChunkDownloadData {
             url,
-            row_count: 1,
+            row_count: Some(1),
             uncompressed_size: body.len() as i64,
             compressed_size: body.len() as i64,
             headers: HashMap::new(),

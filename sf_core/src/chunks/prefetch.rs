@@ -33,16 +33,56 @@ pub trait DownloadChunk: Send + Sync + Clone + 'static {
 }
 
 pub trait ParseChunk: Send + Sync + Clone + 'static {
-    fn parse_chunk(&self, data: Vec<u8>) -> Result<Vec<RecordBatch>, ArrowError>;
-
-    /// Parses a downloaded chunk with its advertised row count. Formats that
-    /// require this validation override the default decode-only behavior.
-    fn parse_chunk_with_row_count(
+    /// `expected_rows` is the row count advertised for the chunk, when the
+    /// caller has one. A format that can lose rows without a decode error
+    /// rejects a chunk that decodes to a different count.
+    fn parse_chunk(
         &self,
         data: Vec<u8>,
-        _expected_rows: i32,
-    ) -> Result<Vec<RecordBatch>, ArrowError> {
-        self.parse_chunk(data)
+        expected_rows: Option<i32>,
+    ) -> Result<Vec<RecordBatch>, ArrowError>;
+}
+
+/// Downloads and parses one chunk, holding a `downloads` permit only while
+/// downloading.
+///
+/// A chunk that fails to parse is downloaded and parsed once more, as
+/// gosnowflake does for decode errors: the downloader's own retries cover
+/// transport failures, not a body that arrived whole but damaged.
+pub(super) async fn download_and_parse(
+    downloader: &impl DownloadChunk,
+    parser: &impl ParseChunk,
+    mut data: ChunkDownloadData,
+    downloads: Option<&Semaphore>,
+) -> Result<Vec<RecordBatch>, ArrowError> {
+    let expected_rows = data.row_count;
+    let mut retry = Some(data.clone());
+    loop {
+        let permit = match downloads {
+            Some(downloads) => Some(
+                downloads
+                    .acquire()
+                    .await
+                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?,
+            ),
+            None => None,
+        };
+        let bytes = downloader.download_chunk(data).await?;
+        drop(permit);
+        // Arrow IPC / JSON→Arrow decode is CPU-bound; run it on the blocking pool so
+        // it doesn't occupy this runtime worker (result chunks are routinely multi-MB).
+        let parser = parser.clone();
+        let parsed = tokio::task::spawn_blocking(move || parser.parse_chunk(bytes, expected_rows))
+            .await
+            .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+        match (parsed, retry.take()) {
+            // The error is not logged: a cell that fails conversion is quoted in it.
+            (Err(_), Some(again)) => {
+                tracing::warn!("Result chunk failed to decode; downloading it again");
+                data = again;
+            }
+            (parsed, _) => return parsed,
+        }
     }
 }
 
@@ -294,20 +334,7 @@ async fn get_chunk(
     ticket: MemoryTicket,
     downloads: Arc<Semaphore>,
 ) -> Result<Chunk, ArrowError> {
-    let permit = downloads
-        .acquire_owned()
-        .await
-        .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-    let expected_rows = data.row_count;
-    let bytes = downloader.download_chunk(data).await?;
-    drop(permit);
-    // Arrow IPC / JSON→Arrow decode is CPU-bound; run it on the blocking pool so
-    // it doesn't occupy this runtime worker (result chunks are routinely multi-MB).
-    let batches = tokio::task::spawn_blocking(move || {
-        parser.parse_chunk_with_row_count(bytes, expected_rows)
-    })
-    .await
-    .map_err(|e| ArrowError::ExternalError(Box::new(e)))??;
+    let batches = download_and_parse(&downloader, &parser, data, Some(&downloads)).await?;
     Ok(Chunk {
         batches: batches.into(),
         ticket,
@@ -425,7 +452,11 @@ mod tests {
     struct EmptyParser;
 
     impl ParseChunk for EmptyParser {
-        fn parse_chunk(&self, _data: Vec<u8>) -> Result<Vec<RecordBatch>, ArrowError> {
+        fn parse_chunk(
+            &self,
+            _data: Vec<u8>,
+            _expected_rows: Option<i32>,
+        ) -> Result<Vec<RecordBatch>, ArrowError> {
             Ok(Vec::new())
         }
     }
@@ -433,7 +464,7 @@ mod tests {
     fn chunk(index: usize) -> ChunkDownloadData {
         ChunkDownloadData {
             url: index.to_string(),
-            row_count: 1,
+            row_count: Some(1),
             uncompressed_size: 1,
             compressed_size: 1,
             headers: HashMap::new(),
