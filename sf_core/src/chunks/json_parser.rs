@@ -376,6 +376,8 @@ pub(super) enum ColumnBuilder {
     Fixed {
         scale: u32,
         precision: u64,
+        /// `10^precision`: the first unscaled magnitude the column cannot hold.
+        limit: u128,
         storage: FixedStorage,
     },
     Text {
@@ -454,6 +456,10 @@ impl ColumnBuilder {
             } => ColumnBuilder::Fixed {
                 scale: *scale as u32,
                 precision: *precision,
+                limit: u32::try_from(*precision)
+                    .ok()
+                    .and_then(|precision| 10u128.checked_pow(precision))
+                    .unwrap_or(u128::MAX),
                 storage: FixedStorage::I64 {
                     builder: arrow::array::PrimitiveBuilder::<Int64Type>::with_capacity(capacity),
                 },
@@ -674,7 +680,12 @@ impl ColumnBuilder {
     pub(super) fn push_value(&mut self, text: &str) -> Result<(), ArrowError> {
         let cell = text.as_bytes();
         match self {
-            ColumnBuilder::Fixed { scale, storage, .. } => match storage {
+            ColumnBuilder::Fixed {
+                scale,
+                precision,
+                limit,
+                storage,
+            } => match storage {
                 // Start with i64 for compactness. On the first value that overflows i64,
                 // promote the entire column to Decimal128 and stay there for all
                 // subsequent values in this chunk.
@@ -684,9 +695,11 @@ impl ColumnBuilder {
                     if cell.len() <= 18
                         && let Some(v) = parse_i64_fixed(cell, *scale)
                     {
+                        check_fixed_precision(v.into(), *limit, *precision, text)?;
                         builder.append_value(v);
                     } else {
                         let v128 = parse_i128_from_bytes(cell, *scale)?;
+                        check_fixed_precision(v128, *limit, *precision, text)?;
                         if let Ok(v) = i64::try_from(v128) {
                             builder.append_value(v);
                         } else {
@@ -700,10 +713,21 @@ impl ColumnBuilder {
                 }
                 FixedStorage::I128 { builder } => {
                     let v = parse_i128_from_bytes(cell, *scale)?;
+                    check_fixed_precision(v, *limit, *precision, text)?;
                     builder.append_value(v);
                 }
             },
-            ColumnBuilder::Text { builder, .. } => builder.append_value(text),
+            ColumnBuilder::Text { builder, .. } => {
+                // Replaced bytes triple in size, so a chunk under the download
+                // cap can still outgrow the builder's 32-bit offsets, which it
+                // reports by panicking.
+                if builder.values_slice().len() + text.len() > i32::MAX as usize {
+                    return Err(ArrowError::InvalidArgumentError(
+                        "text column holds more than 2 GiB in one chunk".into(),
+                    ));
+                }
+                builder.append_value(text)
+            }
             ColumnBuilder::Vector {
                 dimension,
                 values,
@@ -844,6 +868,7 @@ impl ColumnBuilder {
                 storage,
                 precision,
                 scale,
+                ..
             } => match storage {
                 FixedStorage::I64 { mut builder, .. } => {
                     let arr = builder.finish();
@@ -1211,6 +1236,20 @@ fn minimal_twos_complement(bytes: &[u8]) -> Vec<u8> {
     bytes[start..].to_vec()
 }
 
+fn check_fixed_precision(
+    unscaled: i128,
+    limit: u128,
+    precision: u64,
+    cell: &str,
+) -> Result<(), ArrowError> {
+    if unscaled.unsigned_abs() >= limit {
+        return Err(ArrowError::InvalidArgumentError(format!(
+            "numeric value exceeds precision {precision}: {cell:?}",
+        )));
+    }
+    Ok(())
+}
+
 /// Appends decimal digits to `value` without branching on each one; `bad` is
 /// set when a byte is not a digit, and the value is then meaningless.
 #[inline]
@@ -1269,9 +1308,9 @@ fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
     };
     let negative = !int_part.is_empty() && int_part[0] == b'-';
     let digits = if negative { &int_part[1..] } else { int_part };
-    // Every 38-digit number fits in i128; the unchecked accumulation below
-    // relies on it.
-    if digits.len() > 38 {
+    // Every 38-digit number fits in i128; the unchecked accumulation and
+    // fraction padding below rely on it.
+    if digits.len() > 38 || scale > 38 {
         return Err(too_wide());
     }
     if scale == 0 {
@@ -1877,11 +1916,48 @@ mod tests {
     }
 
     #[test]
+    fn fixed_cell_outside_the_declared_precision_is_rejected() {
+        for (precision, scale, cell) in [
+            (38, 37, "10"),
+            (38, 37, "-10"),
+            (10, 0, "10000000000"),
+            (10, 2, "100000000.00"),
+            (20, 0, "100000000000000000000"),
+        ] {
+            let parser = JsonChunkParser {
+                row_types: vec![RowType::fixed("n", true, precision, scale)],
+            };
+            assert_eq!(
+                parser
+                    .parse_chunk(format!(r#"["{cell}"]"#).into_bytes(), None)
+                    .unwrap_err()
+                    .to_string(),
+                format!(
+                    "Invalid argument error: numeric value exceeds precision {precision}: {cell:?}"
+                ),
+            );
+        }
+        // The largest magnitudes each column can hold.
+        for (precision, scale, cell) in [
+            (38, 37, "9.9999999999999999999999999999999999999"),
+            (10, 0, "-9999999999"),
+            (10, 2, "99999999.99"),
+        ] {
+            let batches = parse(
+                vec![RowType::fixed("n", true, precision, scale)],
+                format!(r#"["{cell}"]"#).as_bytes(),
+            );
+            assert_eq!(batches[0].num_rows(), 1, "{cell}");
+        }
+    }
+
+    #[test]
     fn fixed_cell_wider_than_38_digits_is_rejected() {
         // 2^128 + 1, which wraps to 1 in an unchecked i128 accumulation.
         const WRAPS_TO_ONE: &str = "340282366920938463463374607431768211457";
         for (scale, cell) in [
             (37, "100".to_string()),
+            (40, "0.1".to_string()),
             (2, format!("{WRAPS_TO_ONE}.0")),
             (0, WRAPS_TO_ONE.to_string()),
             (0, format!("-{WRAPS_TO_ONE}")),
