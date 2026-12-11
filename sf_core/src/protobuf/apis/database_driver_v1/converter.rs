@@ -277,7 +277,7 @@ impl TryFrom<&ResultChunk> for FetchChunkInput {
             Data::Inline(inline) => FetchChunkInput::Inline(inline),
             Data::Remote(remote_chunk) => FetchChunkInput::Remote(ChunkDownloadData {
                 url: remote_chunk.url,
-                row_count: 0, // row count is not needed for fetching
+                row_count: chunk.row_count,
                 uncompressed_size: remote_chunk.uncompressed_size,
                 compressed_size: remote_chunk.compressed_size,
                 headers: remote_chunk.headers,
@@ -492,6 +492,25 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
 
         let mut chunks = Vec::new();
 
+        // An inline JSON rowset is counted. Inline Arrow is not decoded here, so
+        // its count is what remains of the rows the response carries once the
+        // remote chunks are taken out, and is known only when each of those
+        // counts is. `rows_affected` is an update count and `row_count` can be
+        // an uncapped total; neither describes the payload.
+        let inline_row_count = match &chunk_data.inline {
+            InlineData::Json(rowset) => i32::try_from(rowset.len()).ok(),
+            InlineData::ArrowIpc(_) => chunk_data
+                .remote_chunks
+                .iter()
+                .try_fold(0i64, |rows, chunk| Some(rows + i64::from(chunk.row_count?)))
+                .zip(descriptor.payload_rows)
+                .and_then(|(remote_rows, payload_rows)| {
+                    i32::try_from(payload_rows - remote_rows).ok()
+                })
+                .filter(|rows| *rows >= 0),
+            InlineData::SchemaOnly(_) => Some(0),
+            InlineData::None => None,
+        };
         let inline_base64 = match &chunk_data.inline {
             InlineData::Json(rowset) => {
                 Some(descriptor_rowset_to_arrow_ipc_base64(rowset, &descriptor)?)
@@ -517,12 +536,6 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
         };
 
         if let Some(base64_data) = inline_base64 {
-            let remote_rows: i32 = chunk_data.remote_chunks.iter().map(|c| c.row_count).sum();
-            let inline_row_count = descriptor
-                .rows_affected
-                .map(|total| (total as i32).saturating_sub(remote_rows))
-                .unwrap_or(0);
-
             chunks.push(ResultChunk {
                 format: ChunkFormat::ArrowIpc as i32,
                 data: Some(result_chunk::Data::Inline(base64_data)),
@@ -797,6 +810,191 @@ mod tests {
         SQLSTATE_CONNECTION_WAS_NOT_ESTABLISHED,
     };
     use snafu::Location;
+
+    #[test]
+    fn remote_chunk_conversion_preserves_advertised_row_count() {
+        let chunk = ResultChunk {
+            format: ChunkFormat::Json as i32,
+            data: Some(Data::Remote(RemoteChunk {
+                url: "https://example.com/chunk".to_owned(),
+                uncompressed_size: 123,
+                compressed_size: 45,
+                headers: [("x-chunk-header".to_owned(), "value".to_owned())].into(),
+            })),
+            row_count: Some(2),
+        };
+        let FetchChunkInput::Remote(remote) = FetchChunkInput::try_from(&chunk).unwrap() else {
+            panic!("expected a remote chunk");
+        };
+        assert_eq!(remote.row_count, Some(2));
+        assert_eq!(remote.url, "https://example.com/chunk");
+        assert_eq!(remote.uncompressed_size, 123);
+        assert_eq!(remote.compressed_size, 45);
+        assert_eq!(remote.headers.get("x-chunk-header").unwrap(), "value");
+    }
+
+    #[test]
+    fn inline_chunk_row_count_describes_the_payload() {
+        use crate::apis::database_driver_v1::result_set::{
+            ChunkData, InlineData, ResultSetDescriptor,
+        };
+
+        let column = NativeColumnMetadata {
+            name: "STATUS".to_owned(),
+            r#type: "text".to_owned(),
+            precision: None,
+            scale: None,
+            length: Some(16),
+            byte_length: Some(64),
+            nullable: true,
+            dimension: None,
+            fixed: false,
+            column_src_database: String::new(),
+            column_src_schema: String::new(),
+            column_src_table: String::new(),
+            is_auto_increment: false,
+            ext_col_type_name: String::new(),
+            udt_output_type: String::new(),
+            fields: Vec::new(),
+        };
+        let remote = |row_count| ChunkDownloadData {
+            url: "https://example.com/chunk".to_owned(),
+            row_count,
+            uncompressed_size: 1,
+            compressed_size: 1,
+            headers: Default::default(),
+        };
+        let inline_count = |inline, remote_chunks, rows_affected, reported_rows, payload_rows| {
+            let response = ResultSetGetChunksResponse::try_from(ChunkDataWithDescriptor {
+                chunk_data: ChunkData {
+                    format: ChunkFormatKind::ArrowIpc,
+                    inline,
+                    remote_chunks,
+                },
+                descriptor: ResultSetDescriptor {
+                    query_id: String::new(),
+                    columns: vec![column.clone()],
+                    rows_affected,
+                    row_count: reported_rows,
+                    payload_rows,
+                    statement_type_id: None,
+                    sql_state: None,
+                    stats: None,
+                    query_result_format: None,
+                    number_of_binds: 0,
+                    array_bind_supported: false,
+                    binds: Vec::new(),
+                    final_session_names: Default::default(),
+                },
+            })
+            .unwrap();
+            response.chunks[0].row_count
+        };
+        let status_rows = || {
+            InlineData::Json(vec![
+                vec![Some("LOADED".to_owned())],
+                vec![Some("LOADED".to_owned())],
+            ])
+        };
+        let arrow = || InlineData::ArrowIpc("unread".to_owned());
+
+        // COPY and UNLOAD: two status rows whatever the update count says.
+        assert_eq!(
+            inline_count(status_rows(), vec![], Some(5), Some(2), Some(2)),
+            Some(2)
+        );
+        assert_eq!(
+            inline_count(status_rows(), vec![], Some(0), None, None),
+            Some(2)
+        );
+        assert_eq!(
+            inline_count(InlineData::Json(vec![]), vec![], None, None, None),
+            Some(0)
+        );
+        assert_eq!(
+            inline_count(arrow(), vec![remote(Some(7))], Some(99), Some(10), Some(10)),
+            Some(3)
+        );
+        // A capped result: 100 rows produced, 30 returned.
+        assert_eq!(
+            inline_count(arrow(), vec![], Some(100), Some(100), Some(30)),
+            Some(30)
+        );
+        assert_eq!(inline_count(arrow(), vec![], Some(-1), None, None), None);
+        assert_eq!(
+            inline_count(arrow(), vec![remote(Some(7))], None, Some(5), Some(5)),
+            None
+        );
+        assert_eq!(
+            inline_count(arrow(), vec![remote(None)], None, Some(9), Some(9)),
+            None
+        );
+    }
+
+    /// A caller that builds `ResultChunk` itself may leave `row_count` unset,
+    /// which must not read as an advertised count of zero.
+    #[tokio::test]
+    async fn database_fetch_chunk_validates_only_a_set_json_row_count() {
+        use arrow::ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(br#"["1"],["2"]"#, "application/json"),
+            )
+            .mount(&server)
+            .await;
+        let client = crate::protobuf::apis::database_driver_v1::database_driver_client();
+        let request = |row_count| DatabaseFetchChunkRequest {
+            conn_handle: None,
+            chunks: vec![ResultChunk {
+                format: ChunkFormat::Json as i32,
+                data: Some(Data::Remote(RemoteChunk {
+                    url: server.uri(),
+                    uncompressed_size: 11,
+                    compressed_size: 11,
+                    headers: Default::default(),
+                })),
+                row_count,
+            }],
+            columns: vec![ColumnMetadata {
+                name: "ID".to_owned(),
+                r#type: "TEXT".to_owned(),
+                ..Default::default()
+            }],
+        };
+
+        for row_count in [None, Some(2)] {
+            let response = client
+                .database_fetch_chunk(request(row_count))
+                .await
+                .unwrap();
+            let stream: *mut FFI_ArrowArrayStream = response.stream.unwrap().into();
+            // SAFETY: the response hands over the boxed stream the driver allocated.
+            let stream = *unsafe { Box::from_raw(stream) };
+            let rows: usize = tokio::task::spawn_blocking(move || {
+                ArrowArrayStreamReader::try_new(stream)
+                    .unwrap()
+                    .map(|batch| batch.unwrap().num_rows())
+                    .sum()
+            })
+            .await
+            .unwrap();
+            assert_eq!(rows, 2, "row_count {row_count:?}");
+        }
+
+        let Err(proto_utils::ProtoError::Application(error)) =
+            client.database_fetch_chunk(request(Some(0))).await
+        else {
+            panic!("an explicit row count of 0 must be validated");
+        };
+        assert_eq!(
+            error.root_cause.as_deref(),
+            Some("Json error: Malformed JSON chunk: expected 0 rows but got 2"),
+        );
+    }
 
     fn loc() -> Location {
         Location::new("test", 0, 0)

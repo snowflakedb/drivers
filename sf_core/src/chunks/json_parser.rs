@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use arrow::array::{Array, RecordBatch, RecordBatchIterator, RecordBatchReader};
@@ -31,12 +32,13 @@ pub fn convert_string_rowset_to_arrow_reader(
         .collect();
 
     for row in rowset {
-        for (col_idx, cell) in row.iter().enumerate() {
+        if row.len() != builders.len() {
+            return Err(column_count_error(builders.len(), row.len())).context(ChunkReadSnafu);
+        }
+        for (builder, cell) in builders.iter_mut().zip(row) {
             match cell {
-                None => builders[col_idx].push_null(),
-                Some(val) => builders[col_idx]
-                    .push_value(val.as_bytes())
-                    .context(ChunkReadSnafu)?,
+                None => builder.push_null(),
+                Some(val) => builder.push_value(val).context(ChunkReadSnafu)?,
             }
         }
     }
@@ -62,16 +64,34 @@ impl ParseChunk for JsonChunkParser {
         level = "trace",
         skip_all
     )]
-    fn parse_chunk(&self, data: Vec<u8>) -> Result<Vec<RecordBatch>, ArrowError> {
+    fn parse_chunk(
+        &self,
+        data: Vec<u8>,
+        expected_rows: Option<i32>,
+    ) -> Result<Vec<RecordBatch>, ArrowError> {
         let expected_cols = self.row_types.len();
-        if expected_cols == 0 || data.is_empty() {
+        // Checked before the builders exist: a VECTOR column reserves its whole
+        // dimension per row of capacity. A chunk with rows stops this scan at
+        // its first bracket.
+        if data.iter().copied().all(is_row_padding) {
+            check_row_count(expected_rows, 0)?;
             return Ok(empty_batch_from_row_types(&self.row_types)?
                 .into_iter()
                 .collect());
         }
+        // A DatabaseFetchChunk request that omits `columns` reaches here with rows
+        // and no builders to decode them into.
+        if expected_cols == 0 {
+            return Err(malformed("chunk has data but no column metadata"));
+        }
 
-        let capacity_hint = data.len() / (expected_cols * 8);
-        let capacity_hint = capacity_hint.max(64);
+        // The body length overestimates wide rows badly, and a VECTOR column
+        // multiplies the estimate by its dimension. Builders grow, so a wrong
+        // advertised count still ends in the mismatch error below.
+        let mut capacity_hint = (data.len() / (expected_cols * 8)).max(64);
+        if let Some(rows) = expected_rows.and_then(|rows| usize::try_from(rows).ok()) {
+            capacity_hint = capacity_hint.min(rows);
+        }
 
         let mut builders: Vec<ColumnBuilder> = self
             .row_types
@@ -79,16 +99,52 @@ impl ParseChunk for JsonChunkParser {
             .map(|rt| ColumnBuilder::new(rt, capacity_hint))
             .collect();
 
-        let row_count = parse_json_rows(&data, &mut builders)?;
+        let (row_count, replaced_rows) = parse_json_rows(&data, &mut builders)?;
+        check_row_count(expected_rows, row_count)?;
 
-        if row_count == 0 {
-            return Ok(empty_batch_from_row_types(&self.row_types)?
-                .into_iter()
-                .collect());
+        let batches = builders_to_batches(builders, &self.row_types)?;
+        // Last, so a chunk that is rejected and downloaded again warns once.
+        if replaced_rows > 0 {
+            tracing::warn!(
+                replaced_rows,
+                row_count,
+                "Replaced invalid UTF-8 in a JSON result chunk with U+FFFD"
+            );
         }
-
-        builders_to_batches(builders, &self.row_types)
+        Ok(batches)
     }
+}
+
+fn malformed(detail: impl std::fmt::Display) -> ArrowError {
+    ArrowError::JsonError(format!("Malformed JSON chunk: {detail}"))
+}
+
+fn check_row_count(expected_rows: Option<i32>, row_count: usize) -> Result<(), ArrowError> {
+    match expected_rows {
+        Some(expected_rows) if usize::try_from(expected_rows).ok() != Some(row_count) => {
+            Err(malformed(format_args!(
+                "expected {expected_rows} rows but got {row_count}"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn row_syntax_error(e: impl std::fmt::Display) -> ArrowError {
+    ArrowError::JsonError(e.to_string())
+}
+
+fn column_count_error(expected: usize, actual: usize) -> ArrowError {
+    ArrowError::JsonError(if actual > expected {
+        format!("Row has more columns than expected ({expected})")
+    } else {
+        format!("Expected {expected} columns but got {actual}")
+    })
+}
+
+/// Bytes allowed between rows that neither separate nor start one.
+fn is_row_padding(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
 /// Scans JSON chunk bytes, dispatching each cell directly to column builders.
@@ -99,14 +155,34 @@ impl ParseChunk for JsonChunkParser {
 /// `[ "v1", "v2", null ], [ "v3", "v4", null ], ...`. We therefore delimit
 /// rows by scanning for top-level `[...]` arrays (tracking bracket depth and
 /// skipping brackets that appear inside JSON strings) rather than splitting on
-/// `\n`. This also tolerates the legacy newline-delimited shape.
-fn parse_json_rows(data: &[u8], builders: &mut [ColumnBuilder]) -> Result<usize, ArrowError> {
+/// `\n`. This also tolerates the legacy newline-delimited shape and a single
+/// trailing comma, but requires a comma or newline between rows and rejects
+/// leading or repeated commas.
+///
+/// Invalid UTF-8 inside a row is replaced with U+FFFD, as gosnowflake does.
+/// Rows are scanned on the original bytes and replaced one at a time, so
+/// reported offsets are offsets into `data` and a chunk full of invalid bytes
+/// never exists in memory in its expanded form.
+///
+/// Returns the number of rows, and how many of them had bytes replaced.
+fn parse_json_rows(
+    data: &[u8],
+    builders: &mut [ColumnBuilder],
+) -> Result<(usize, usize), ArrowError> {
+    enum DelimiterState {
+        RowOnly,
+        CommaOnly,
+        RowOrComma,
+    }
+
     let mut row_count: usize = 0;
+    let mut replaced_rows: usize = 0;
 
     let mut depth: i32 = 0;
     let mut row_start: Option<usize> = None;
     let mut in_string = false;
     let mut escaped = false;
+    let mut delimiter = DelimiterState::RowOnly;
 
     for (i, &b) in data.iter().enumerate() {
         if in_string {
@@ -120,6 +196,26 @@ fn parse_json_rows(data: &[u8], builders: &mut [ColumnBuilder]) -> Result<usize,
             continue;
         }
 
+        if depth == 0 {
+            match b {
+                b',' if !matches!(delimiter, DelimiterState::RowOnly) => {
+                    delimiter = DelimiterState::RowOnly;
+                    continue;
+                }
+                b'\n' => {
+                    if matches!(delimiter, DelimiterState::CommaOnly) {
+                        delimiter = DelimiterState::RowOrComma;
+                    }
+                    continue;
+                }
+                b'[' if !matches!(delimiter, DelimiterState::CommaOnly) => {}
+                b' ' | b'\t' | b'\r' => continue,
+                _ => {
+                    return Err(malformed(format_args!("unexpected byte at offset {i}")));
+                }
+            }
+        }
+
         match b {
             b'"' => in_string = true,
             b'[' => {
@@ -130,27 +226,32 @@ fn parse_json_rows(data: &[u8], builders: &mut [ColumnBuilder]) -> Result<usize,
             }
             b']' => {
                 depth -= 1;
-                if depth == 0 {
-                    if let Some(start) = row_start.take() {
-                        scan_json_row(&data[start..=i], builders)?;
-                        row_count += 1;
+                if depth == 0
+                    && let Some(start) = row_start.take()
+                {
+                    let row = String::from_utf8_lossy(&data[start..=i]);
+                    if matches!(row, Cow::Owned(_)) {
+                        replaced_rows += 1;
                     }
-                } else if depth < 0 {
-                    return Err(ArrowError::InvalidArgumentError(
-                        "Malformed JSON chunk: unbalanced ']'".to_string(),
-                    ));
+                    scan_json_row(&row, builders)?;
+                    row_count += 1;
+                    delimiter = DelimiterState::CommaOnly;
                 }
             }
             _ => {}
         }
     }
 
-    Ok(row_count)
+    if depth != 0 {
+        return Err(malformed("truncated row"));
+    }
+
+    Ok((row_count, replaced_rows))
 }
 
-/// Parses a single JSON row `["v1","v2",null]` from raw bytes.
+/// Parses a single JSON row `["v1","v2",null]` from validated UTF-8.
 /// Uses sonic-rs SIMD-accelerated parsing when available, falls back to serde_json.
-fn scan_json_row(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
+fn scan_json_row(line: &str, builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
     #[cfg(feature = "sonic-json")]
     {
         scan_json_row_sonic(line, builders)
@@ -162,24 +263,28 @@ fn scan_json_row(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<(), Arro
 }
 
 #[cfg(feature = "sonic-json")]
-fn scan_json_row_sonic(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
+fn scan_json_row_sonic(line: &str, builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
     use sonic_rs::JsonValueTrait;
 
     let expected_cols = builders.len();
     let mut col_idx = 0;
     for elem in sonic_rs::to_array_iter(line) {
-        let value = elem.map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+        let value = elem.map_err(row_syntax_error)?;
         if col_idx >= expected_cols {
-            return Err(ArrowError::InvalidArgumentError(format!(
-                "Row has more columns than expected ({expected_cols})",
-            )));
+            return Err(column_count_error(expected_cols, col_idx + 1));
         }
         if value.is_null() {
             builders[col_idx].push_null();
         } else if let Some(s) = value.as_str() {
-            builders[col_idx].push_value(s.as_bytes())?;
+            builders[col_idx].push_value(s)?;
+        } else if value.is_str() {
+            // The lazy iterator accepts the string's extent and defers its
+            // escapes, so a bad escape shows up as a string with no value.
+            return Err(ArrowError::JsonError(format!(
+                "Invalid string escape at column {col_idx}",
+            )));
         } else {
-            return Err(ArrowError::InvalidArgumentError(format!(
+            return Err(ArrowError::JsonError(format!(
                 "Expected string or null at column {col_idx}",
             )));
         }
@@ -187,39 +292,27 @@ fn scan_json_row_sonic(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<()
     }
 
     if col_idx < expected_cols {
-        return Err(ArrowError::InvalidArgumentError(format!(
-            "Expected {expected_cols} columns but got {col_idx}",
-        )));
+        return Err(column_count_error(expected_cols, col_idx));
     }
 
     Ok(())
 }
 
 #[cfg(not(feature = "sonic-json"))]
-fn scan_json_row_serde(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
-    let arr: Vec<serde_json::Value> =
-        serde_json::from_slice(line).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+fn scan_json_row_serde(line: &str, builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
+    let arr: Vec<serde_json::Value> = serde_json::from_str(line).map_err(row_syntax_error)?;
 
-    let expected_cols = builders.len();
-    if arr.len() > expected_cols {
-        return Err(ArrowError::InvalidArgumentError(format!(
-            "Row has more columns than expected ({expected_cols})",
-        )));
-    }
-    if arr.len() < expected_cols {
-        return Err(ArrowError::InvalidArgumentError(format!(
-            "Expected {expected_cols} columns but got {}",
-            arr.len(),
-        )));
+    if arr.len() != builders.len() {
+        return Err(column_count_error(builders.len(), arr.len()));
     }
 
     for (col_idx, value) in arr.iter().enumerate() {
         if value.is_null() {
             builders[col_idx].push_null();
         } else if let Some(s) = value.as_str() {
-            builders[col_idx].push_value(s.as_bytes())?;
+            builders[col_idx].push_value(s)?;
         } else {
-            return Err(ArrowError::InvalidArgumentError(format!(
+            return Err(ArrowError::JsonError(format!(
                 "Expected string or null at column {col_idx}",
             )));
         }
@@ -228,14 +321,13 @@ fn scan_json_row_serde(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<()
     Ok(())
 }
 
-/// i64 fast-path storage for FIXED columns. Falls back to Vec<Option<i128>> only when
-/// a value's digit count exceeds 18 (i.e., won't fit in i64).
+/// Storage for FIXED columns, chosen from the column's declared precision.
 pub(super) enum FixedStorage {
-    /// All values so far fit in i64. Builder appends directly to Arrow buffer.
+    /// Precision of at most 18 digits: every value fits in i64.
     I64 {
         builder: arrow::array::PrimitiveBuilder<Int64Type>,
     },
-    /// At least one value exceeded i64 range.
+    /// Precision above 18 digits.
     I128 {
         builder: arrow::array::PrimitiveBuilder<Decimal128Type>,
     },
@@ -288,6 +380,8 @@ pub(super) enum ColumnBuilder {
     Fixed {
         scale: u32,
         precision: u64,
+        /// `10^precision`: the first unscaled magnitude the column cannot hold.
+        limit: u128,
         storage: FixedStorage,
     },
     Text {
@@ -366,8 +460,20 @@ impl ColumnBuilder {
             } => ColumnBuilder::Fixed {
                 scale: *scale as u32,
                 precision: *precision,
-                storage: FixedStorage::I64 {
-                    builder: arrow::array::PrimitiveBuilder::<Int64Type>::with_capacity(capacity),
+                limit: u32::try_from(*precision)
+                    .ok()
+                    .and_then(|precision| 10u128.checked_pow(precision))
+                    .unwrap_or(u128::MAX),
+                // Chosen from the declared precision, never from the values, so
+                // every chunk of a result has the same type for the column.
+                storage: if *precision <= MAX_I64_FIXED_PRECISION {
+                    FixedStorage::I64 {
+                        builder: arrow::array::PrimitiveBuilder::with_capacity(capacity),
+                    }
+                } else {
+                    FixedStorage::I128 {
+                        builder: arrow::array::PrimitiveBuilder::with_capacity(capacity),
+                    }
                 },
             },
             RowType::Text { .. }
@@ -393,9 +499,9 @@ impl ColumnBuilder {
                 element_type,
                 ..
             } => {
-                // Snowflake bounds VECTOR dimension at 4096, so the multiplication
-                // fits in usize on all supported platforms.
-                let elem_capacity = capacity.saturating_mul(*dimension);
+                let elem_capacity = capacity
+                    .saturating_mul(*dimension)
+                    .min(MAX_VECTOR_RESERVED_VALUES);
                 let values = match element_type {
                     VectorElementType::Int32 => VectorValuesBuilder::Int32(
                         arrow::array::PrimitiveBuilder::with_capacity(elem_capacity),
@@ -584,38 +690,45 @@ impl ColumnBuilder {
         }
     }
 
-    pub(super) fn push_value(&mut self, cell: &[u8]) -> Result<(), ArrowError> {
+    pub(super) fn push_value(&mut self, text: &str) -> Result<(), ArrowError> {
+        let cell = text.as_bytes();
         match self {
-            ColumnBuilder::Fixed { scale, storage, .. } => match storage {
-                // Start with i64 for compactness. On the first value that overflows i64,
-                // promote the entire column to Decimal128 and stay there for all
-                // subsequent values in this chunk.
+            ColumnBuilder::Fixed {
+                scale,
+                precision,
+                limit,
+                storage,
+            } => match storage {
                 FixedStorage::I64 { builder } => {
-                    if cell.len() <= 18 {
-                        let v = parse_i64_fixed_unchecked(cell, *scale);
-                        builder.append_value(v);
+                    // A malformed short cell falls through to the checked parser
+                    // for its error.
+                    let v = if cell.len() <= 18
+                        && let Some(v) = parse_i64_fixed(cell, *scale)
+                    {
+                        i128::from(v)
                     } else {
-                        let v128 = parse_i128_from_bytes(cell, *scale)?;
-                        if let Ok(v) = i64::try_from(v128) {
-                            builder.append_value(v);
-                        } else {
-                            let mut decimal_builder = convert_i64_to_decimal128(builder);
-                            decimal_builder.append_value(v128);
-                            *storage = FixedStorage::I128 {
-                                builder: decimal_builder,
-                            };
-                        }
-                    }
+                        parse_i128_from_bytes(cell, *scale)?
+                    };
+                    check_fixed_precision(v, *limit, *precision, text)?;
+                    // Within a precision of at most 18 digits, so it fits.
+                    builder.append_value(v as i64);
                 }
                 FixedStorage::I128 { builder } => {
                     let v = parse_i128_from_bytes(cell, *scale)?;
+                    check_fixed_precision(v, *limit, *precision, text)?;
                     builder.append_value(v);
                 }
             },
             ColumnBuilder::Text { builder, .. } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                builder.append_value(s);
+                // Replaced bytes triple in size, so a chunk under the download
+                // cap can still outgrow the builder's 32-bit offsets, which it
+                // reports by panicking.
+                if builder.values_slice().len() + text.len() > i32::MAX as usize {
+                    return Err(ArrowError::InvalidArgumentError(
+                        "text column holds more than 2 GiB in one chunk".into(),
+                    ));
+                }
+                builder.append_value(text)
             }
             ColumnBuilder::Vector {
                 dimension,
@@ -645,9 +758,7 @@ impl ColumnBuilder {
                 builder.append_value(v);
             }
             ColumnBuilder::Real { builder } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                let v: f64 = s.parse().map_err(|e: std::num::ParseFloatError| {
+                let v: f64 = text.parse().map_err(|e: std::num::ParseFloatError| {
                     ArrowError::ExternalError(Box::new(e))
                 })?;
                 builder.append_value(v);
@@ -658,7 +769,7 @@ impl ColumnBuilder {
             }
             ColumnBuilder::TimestampI64 { scale, builder } => {
                 let (epoch, frac) = parse_epoch_fraction(cell, *scale)?;
-                builder.append_value(epoch * 10i64.pow(*scale as u32) + frac as i64);
+                builder.append_value(scaled_epoch(epoch, frac, *scale, cell)?);
             }
             ColumnBuilder::TimestampStruct {
                 scale,
@@ -679,7 +790,7 @@ impl ColumnBuilder {
             } => {
                 let (epoch_part, tz) = split_tz(cell)?;
                 let (epoch, frac) = parse_epoch_fraction(epoch_part, *scale)?;
-                epoch_builder.append_value(epoch * 10i64.pow(*scale as u32) + frac as i64);
+                epoch_builder.append_value(scaled_epoch(epoch, frac, *scale, cell)?);
                 tz_builder.append_value(tz);
                 nulls.append(true);
             }
@@ -698,17 +809,16 @@ impl ColumnBuilder {
                 nulls.append(true);
             }
             ColumnBuilder::TimeI32 { scale, builder } => {
-                let (secs, frac) = parse_epoch_fraction(cell, *scale)?;
+                let (secs, frac) = parse_time_of_day(cell, *scale)?;
+                // Under a day of seconds at a scale of at most 4, so it fits.
                 builder.append_value(secs as i32 * 10i32.pow(*scale as u32) + frac);
             }
             ColumnBuilder::TimeI64 { scale, builder } => {
-                let (secs, frac) = parse_epoch_fraction(cell, *scale)?;
-                builder.append_value(secs * 10i64.pow(*scale as u32) + frac as i64);
+                let (secs, frac) = parse_time_of_day(cell, *scale)?;
+                builder.append_value(scaled_epoch(secs, frac, *scale, cell)?);
             }
             ColumnBuilder::Binary { builder } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                let v = hex::decode(s).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+                let v = hex::decode(text).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
                 builder.append_value(v);
             }
             ColumnBuilder::Decfloat {
@@ -716,9 +826,7 @@ impl ColumnBuilder {
                 mant_builder,
                 nulls,
             } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                let (exp, mantissa) = parse_decfloat_str(s)?;
+                let (exp, mantissa) = parse_decfloat_str(text)?;
                 exp_builder.append_value(exp);
                 mant_builder.append_value(mantissa);
                 nulls.append(true);
@@ -763,6 +871,7 @@ impl ColumnBuilder {
                 storage,
                 precision,
                 scale,
+                ..
             } => match storage {
                 FixedStorage::I64 { mut builder, .. } => {
                     let arr = builder.finish();
@@ -985,15 +1094,18 @@ pub(super) fn builders_to_batches(
     Ok(vec![batch])
 }
 
+/// Finishes unused builders rather than deriving fields from `row_types`, so an
+/// empty chunk has the schema of a chunk with rows: a FIXED column's physical
+/// type is the builder's choice.
 fn empty_batch_from_row_types(row_types: &[RowType]) -> Result<Vec<RecordBatch>, ArrowError> {
-    let err = |e: crate::arrow_utils::ArrowUtilsError| ArrowError::ExternalError(Box::new(e));
-    let fields: Vec<Field> = row_types
+    if row_types.is_empty() {
+        return Ok(vec![RecordBatch::new_empty(Arc::new(Schema::empty()))]);
+    }
+    let builders = row_types
         .iter()
-        .map(|rt| create_field(rt).map_err(err))
-        .collect::<Result<Vec<_>, _>>()?;
-    let schema = Arc::new(Schema::new(fields));
-    let batch = RecordBatch::new_empty(schema);
-    Ok(vec![batch])
+        .map(|rt| ColumnBuilder::new(rt, 0))
+        .collect();
+    builders_to_batches(builders, row_types)
 }
 
 /// Appends `dimension` placeholder elements to the child buffer of a VECTOR column.
@@ -1127,68 +1239,122 @@ fn minimal_twos_complement(bytes: &[u8]) -> Vec<u8> {
     bytes[start..].to_vec()
 }
 
-/// Fast i64 parser for FIXED values. Caller guarantees the value fits in i64
-/// (cell.len() <= 18, so at most 18 digit bytes).
-#[inline]
-fn parse_i64_fixed_unchecked(bytes: &[u8], scale: u32) -> i64 {
-    if scale == 0 {
-        let (negative, digits) = if !bytes.is_empty() && bytes[0] == b'-' {
-            (true, &bytes[1..])
-        } else {
-            (false, bytes)
-        };
-        let mut result: i64 = 0;
-        for &b in digits {
-            result = result * 10 + (b - b'0') as i64;
-        }
-        if negative { -result } else { result }
-    } else {
-        let dot_pos = memchr::memchr(b'.', bytes);
-        let (int_part, frac_part) = match dot_pos {
-            Some(pos) => (&bytes[..pos], &bytes[pos + 1..]),
-            None => (bytes, &[] as &[u8]),
-        };
-        let negative = !int_part.is_empty() && int_part[0] == b'-';
-        let digits = if negative { &int_part[1..] } else { int_part };
+/// The widest FIXED column whose every value fits in i64.
+const MAX_I64_FIXED_PRECISION: u64 = 18;
 
-        let mut abs_int: i64 = 0;
-        for &b in digits {
-            abs_int = abs_int * 10 + (b - b'0') as i64;
-        }
+/// Cap on the child values a VECTOR column reserves up front (4 MiB of them).
+const MAX_VECTOR_RESERVED_VALUES: usize = 1 << 20;
 
-        let frac_scaled: i64 = if frac_part.is_empty() {
-            0
-        } else {
-            let scale_usize = scale as usize;
-            let mut frac: i64 = 0;
-            let take = frac_part.len().min(scale_usize);
-            for &b in &frac_part[..take] {
-                frac = frac * 10 + (b - b'0') as i64;
-            }
-            if frac_part.len() < scale_usize {
-                for _ in 0..(scale_usize - frac_part.len()) {
-                    frac *= 10;
-                }
-            }
-            frac
-        };
+fn out_of_range(what: &str, cell: &[u8]) -> ArrowError {
+    ArrowError::InvalidArgumentError(format!(
+        "{what} out of range: {:?}",
+        String::from_utf8_lossy(cell),
+    ))
+}
 
-        let unscaled = abs_int * 10i64.pow(scale) + frac_scaled;
-        if negative { -unscaled } else { unscaled }
+/// `epoch * 10^scale + frac`, the single-integer form of a timestamp or time.
+fn scaled_epoch(epoch: i64, frac: i32, scale: u64, cell: &[u8]) -> Result<i64, ArrowError> {
+    u32::try_from(scale)
+        .ok()
+        .and_then(|scale| 10i64.checked_pow(scale))
+        .and_then(|unit| epoch.checked_mul(unit))
+        .and_then(|scaled| scaled.checked_add(i64::from(frac)))
+        .ok_or_else(|| out_of_range("timestamp", cell))
+}
+
+fn parse_time_of_day(cell: &[u8], scale: u64) -> Result<(i64, i32), ArrowError> {
+    let (secs, frac) = parse_epoch_fraction(cell, scale)?;
+    if !(0..86_400).contains(&secs) {
+        return Err(out_of_range("time of day", cell));
     }
+    Ok((secs, frac))
+}
+
+fn check_fixed_precision(
+    unscaled: i128,
+    limit: u128,
+    precision: u64,
+    cell: &str,
+) -> Result<(), ArrowError> {
+    if unscaled.unsigned_abs() >= limit {
+        return Err(ArrowError::InvalidArgumentError(format!(
+            "numeric value exceeds precision {precision}: {cell:?}",
+        )));
+    }
+    Ok(())
+}
+
+/// Appends decimal digits to `value` without branching on each one; `bad` is
+/// set when a byte is not a digit, and the value is then meaningless.
+#[inline]
+fn append_digits(digits: &[u8], mut value: i64, bad: &mut bool) -> i64 {
+    for &b in digits {
+        let digit = b.wrapping_sub(b'0');
+        *bad |= digit > 9;
+        value = value.wrapping_mul(10).wrapping_add(digit as i64);
+    }
+    value
+}
+
+/// Fast i64 parser for FIXED cells of at most 18 bytes, whose digits fit in
+/// i64. `None` sends the cell to the checked parser: it has no digits, has a
+/// byte that should be a digit and is not, or does not fit once scaled.
+#[inline]
+fn parse_i64_fixed(bytes: &[u8], scale: u32) -> Option<i64> {
+    let (negative, unsigned) = match bytes.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, bytes),
+    };
+    let mut bad = false;
+    let abs = if scale == 0 {
+        bad |= unsigned.is_empty();
+        append_digits(unsigned, 0, &mut bad)
+    } else {
+        let (int_part, frac_part) = match memchr::memchr(b'.', unsigned) {
+            Some(pos) => (&unsigned[..pos], &unsigned[pos + 1..]),
+            None => (unsigned, &[] as &[u8]),
+        };
+        bad |= int_part.is_empty() && frac_part.is_empty();
+        let abs_int = append_digits(int_part, 0, &mut bad);
+        let take = frac_part.len().min(scale as usize);
+        let frac = append_digits(&frac_part[..take], 0, &mut bad);
+        // Digits past the scale are dropped, but only digits.
+        append_digits(&frac_part[take..], 0, &mut bad);
+        let frac_scaled = frac.checked_mul(10i64.checked_pow(scale - take as u32)?)?;
+        abs_int
+            .checked_mul(10i64.checked_pow(scale)?)?
+            .checked_add(frac_scaled)?
+    };
+    (!bad).then(|| if negative { -abs } else { abs })
 }
 
 #[inline]
 fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
-    if scale == 0 {
-        return parse_int_bytes::<i128>(bytes);
-    }
+    let too_wide = || {
+        ArrowError::InvalidArgumentError(format!(
+            "numeric value does not fit 38 digits at scale {scale}: {:?}",
+            String::from_utf8_lossy(bytes),
+        ))
+    };
     let (int_part, frac_part) = match memchr::memchr(b'.', bytes) {
-        Some(pos) => (&bytes[..pos], &bytes[pos + 1..]),
-        None => (bytes, &[] as &[u8]),
+        Some(pos) if scale != 0 => (&bytes[..pos], &bytes[pos + 1..]),
+        _ => (bytes, &[] as &[u8]),
     };
     let negative = !int_part.is_empty() && int_part[0] == b'-';
     let digits = if negative { &int_part[1..] } else { int_part };
+    // Every 38-digit number fits in i128; the unchecked accumulation and
+    // fraction padding below rely on it.
+    if digits.len() > 38 || scale > 38 {
+        return Err(too_wide());
+    }
+    if scale == 0 {
+        return parse_int_bytes::<i128>(bytes);
+    }
+    if digits.is_empty() && frac_part.is_empty() {
+        return Err(ArrowError::InvalidArgumentError(
+            "empty numeric value".into(),
+        ));
+    }
     let abs_int: i128 = parse_uint_bytes(digits)?;
 
     let frac_scaled: i128 = if frac_part.is_empty() {
@@ -1196,15 +1362,33 @@ fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
     } else {
         let scale_usize = scale as usize;
         if frac_part.len() >= scale_usize {
-            parse_uint_bytes(&frac_part[..scale_usize])?
+            parse_uint_bytes(fraction_within_scale(frac_part, scale_usize)?)?
         } else {
             let base: i128 = parse_uint_bytes(frac_part)?;
             base * 10i128.pow((scale_usize - frac_part.len()) as u32)
         }
     };
 
-    let unscaled = abs_int * 10i128.pow(scale) + frac_scaled;
+    let unscaled = 10i128
+        .checked_pow(scale)
+        .and_then(|unit| abs_int.checked_mul(unit))
+        .and_then(|scaled| scaled.checked_add(frac_scaled))
+        .ok_or_else(too_wide)?;
     Ok(if negative { -unscaled } else { unscaled })
+}
+
+/// The first `scale` digits of a fraction at least that long. Digits past the
+/// scale are dropped, but only digits.
+#[inline]
+fn fraction_within_scale(frac_part: &[u8], scale: usize) -> Result<&[u8], ArrowError> {
+    let (kept, dropped) = frac_part.split_at(scale);
+    if !dropped.iter().all(u8::is_ascii_digit) {
+        return Err(ArrowError::InvalidArgumentError(format!(
+            "invalid digit in numeric value: {:?}",
+            String::from_utf8_lossy(frac_part),
+        )));
+    }
+    Ok(kept)
 }
 
 #[inline]
@@ -1216,16 +1400,15 @@ where
         + std::ops::Neg<Output = T>
         + Copy,
 {
-    if bytes.is_empty() {
+    let (negative, digits) = match bytes.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, bytes),
+    };
+    if digits.is_empty() {
         return Err(ArrowError::InvalidArgumentError(
             "empty numeric value".into(),
         ));
     }
-    let (negative, digits) = if bytes[0] == b'-' {
-        (true, &bytes[1..])
-    } else {
-        (false, bytes)
-    };
     let v: T = parse_uint_bytes(digits)?;
     Ok(if negative { -v } else { v })
 }
@@ -1235,6 +1418,15 @@ fn parse_uint_bytes<T>(bytes: &[u8]) -> Result<T, ArrowError>
 where
     T: From<u8> + std::ops::Mul<Output = T> + std::ops::Add<Output = T> + Copy,
 {
+    // The most digits that always fit, so the accumulation below cannot wrap.
+    let max_digits = match std::mem::size_of::<T>() {
+        4 => 9,
+        8 => 18,
+        _ => 38,
+    };
+    if bytes.len() > max_digits {
+        return Err(out_of_range("numeric value", bytes));
+    }
     let ten = T::from(10u8);
     let mut result = T::from(0u8);
     for &b in bytes {
@@ -1266,6 +1458,12 @@ fn split_tz(cell: &[u8]) -> Result<(&[u8], i32), ArrowError> {
 }
 
 fn parse_epoch_fraction(bytes: &[u8], scale: u64) -> Result<(i64, i32), ArrowError> {
+    // A fraction is at most nanoseconds; the i32 arithmetic below relies on it.
+    if scale > 9 {
+        return Err(ArrowError::InvalidArgumentError(format!(
+            "unsupported fractional-second scale {scale}",
+        )));
+    }
     let negative = bytes.first() == Some(&b'-');
     let (epoch_part, frac_part) = match memchr::memchr(b'.', bytes) {
         Some(pos) => (&bytes[..pos], &bytes[pos + 1..]),
@@ -1277,7 +1475,7 @@ fn parse_epoch_fraction(bytes: &[u8], scale: u64) -> Result<(i64, i32), ArrowErr
     } else {
         let scale_usize = scale as usize;
         if frac_part.len() >= scale_usize {
-            parse_uint_bytes(&frac_part[..scale_usize])?
+            parse_uint_bytes(fraction_within_scale(frac_part, scale_usize)?)?
         } else {
             let base: i32 = parse_uint_bytes(frac_part)?;
             base * 10i32.pow((scale_usize - frac_part.len()) as u32)
@@ -1298,8 +1496,648 @@ mod tests {
     fn parse(row_types: Vec<RowType>, data: &[u8]) -> Vec<RecordBatch> {
         let parser = JsonChunkParser { row_types };
         parser
-            .parse_chunk(data.to_vec())
+            .parse_chunk(data.to_vec(), None)
             .expect("parse_chunk failed")
+    }
+
+    #[test]
+    fn parse_chunk_with_row_count_rejects_mismatch() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for expected_rows in [-1, 0, 1, 3] {
+            let err = parser
+                .parse_chunk(br#"["1"],["2"]"#.to_vec(), Some(expected_rows))
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Json error: Malformed JSON chunk: expected {expected_rows} rows but got 2"
+                ),
+            );
+        }
+        for expected_rows in [Some(2), None] {
+            let batches = parser
+                .parse_chunk(br#"["1"],["2"]"#.to_vec(), expected_rows)
+                .unwrap();
+            assert_eq!(batches[0].num_rows(), 2);
+        }
+        let batches = parser.parse_chunk(vec![], Some(0)).unwrap();
+        assert_eq!(batches[0].num_rows(), 0);
+        assert_eq!(
+            parser.parse_chunk(vec![], Some(1)).unwrap_err().to_string(),
+            "Json error: Malformed JSON chunk: expected 1 rows but got 0",
+        );
+    }
+
+    #[test]
+    fn empty_chunk_has_the_schema_of_a_chunk_with_rows() {
+        let parser = JsonChunkParser {
+            row_types: vec![
+                RowType::fixed("n", true, 10, 0),
+                RowType::fixed("d", true, 10, 2),
+                RowType::text("t", true, 64, 256),
+            ],
+        };
+        let with_rows = parser
+            .parse_chunk(br#"["1","1.50","a"]"#.to_vec(), Some(1))
+            .unwrap();
+        for data in [&b""[..], b"\n"] {
+            let empty = parser.parse_chunk(data.to_vec(), Some(0)).unwrap();
+            assert_eq!(empty.len(), 1);
+            assert_eq!(empty[0].num_rows(), 0);
+            assert_eq!(empty[0].schema(), with_rows[0].schema());
+        }
+    }
+
+    #[test]
+    fn chunk_data_without_column_metadata_is_rejected() {
+        let parser = JsonChunkParser { row_types: vec![] };
+        for data in [&b"garbage"[..], br#"["1"]"#, b"[]", b" \x0c"] {
+            let err = parser.parse_chunk(data.to_vec(), None).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Json error: Malformed JSON chunk: chunk has data but no column metadata",
+            );
+        }
+        for data in [&b""[..], b" \t\r\n"] {
+            let batches = parser.parse_chunk(data.to_vec(), Some(0)).unwrap();
+            assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 0);
+        }
+    }
+
+    #[test]
+    fn truncated_final_row_returns_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        let err = parser
+            .parse_chunk(br#"["1"],["2""#.to_vec(), None)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Json error: Malformed JSON chunk: truncated row"
+        );
+    }
+
+    #[test]
+    fn unterminated_string_returns_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for data in [br#"["1"],["2"#.as_slice(), br#"["ends with \"#.as_slice()] {
+            let err = parser.parse_chunk(data.to_vec(), None).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Json error: Malformed JSON chunk: truncated row"
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_cell_count_in_a_row_returns_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![
+                RowType::text("a", true, 64, 256),
+                RowType::text("b", true, 64, 256),
+            ],
+        };
+        for (data, message) in [
+            (r#"["1"]"#, "Json error: Expected 2 columns but got 1"),
+            (r#"[]"#, "Json error: Expected 2 columns but got 0"),
+            (
+                r#"["1","2","3"]"#,
+                "Json error: Row has more columns than expected (2)",
+            ),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.as_bytes().to_vec(), None)
+                    .unwrap_err()
+                    .to_string(),
+                message,
+            );
+        }
+    }
+
+    /// gosnowflake replaces a lone surrogate escape with U+FFFD; both scanners
+    /// here reject it, along with every other malformed `\u` escape. An error
+    /// raised by the JSON library itself is pinned by variant only, because its
+    /// text belongs to the library and sonic's quotes the row.
+    #[test]
+    fn malformed_unicode_escapes_are_rejected() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for data in [
+            r#"["\ud800"]"#,
+            r#"["\udc00"]"#,
+            r#"["\ud800\u0041"]"#,
+            r#"["\uzzzz"]"#,
+        ] {
+            let err = parser
+                .parse_chunk(data.as_bytes().to_vec(), None)
+                .unwrap_err();
+            #[cfg(feature = "sonic-json")]
+            assert_eq!(
+                err.to_string(),
+                "Json error: Invalid string escape at column 0",
+                "{data}",
+            );
+            #[cfg(not(feature = "sonic-json"))]
+            assert!(matches!(err, ArrowError::JsonError(_)), "{data}: {err}");
+        }
+        let err = parser
+            .parse_chunk(br#"["\u12"]"#.to_vec(), None)
+            .unwrap_err();
+        assert!(matches!(err, ArrowError::JsonError(_)), "{err}");
+        let batches = parse(
+            vec![RowType::text("t", true, 64, 256)],
+            br#"["\ud83d\ude00"]"#,
+        );
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(col.value(0), "\u{1f600}");
+    }
+
+    #[test]
+    fn garbage_outside_rows_returns_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for (data, offset) in [
+            (br#"["1"] xyz ["2"]"#.as_slice(), 6),
+            (br#""ignored",["1"]"#.as_slice(), 0),
+            (br#"["1"] null"#.as_slice(), 6),
+            (br#"["1"]]"#.as_slice(), 5),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.to_vec(), None)
+                    .unwrap_err()
+                    .to_string(),
+                format!("Json error: Malformed JSON chunk: unexpected byte at offset {offset}"),
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_top_level_commas_return_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for (data, expected_rows, offset) in [
+            (r#",["1"],["2"]"#, 2, 0),
+            (r#"["1"],,["2"]"#, 2, 6),
+            ("[\"1\"], \n , [\"2\"]", 2, 9),
+            (r#"["1"],,"#, 1, 6),
+            (",", 0, 0),
+            (" \n , \t ", 0, 3),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.as_bytes().to_vec(), Some(expected_rows))
+                    .unwrap_err()
+                    .to_string(),
+                format!("Json error: Malformed JSON chunk: unexpected byte at offset {offset}"),
+            );
+        }
+    }
+
+    #[test]
+    fn rows_without_comma_or_newline_return_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for (data, offset) in [
+            (r#"["1"]["2"]"#, 5),
+            (r#"["1"] ["2"]"#, 6),
+            ("[\"1\"]\t [\"2\"]", 7),
+            ("\n[\"1\"][\"2\"]", 6),
+            ("[\n\"1\"][\"2\"]", 6),
+            ("[\"1\"]\r[\"2\"]", 6),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.as_bytes().to_vec(), Some(2))
+                    .unwrap_err()
+                    .to_string(),
+                format!("Json error: Malformed JSON chunk: unexpected byte at offset {offset}"),
+            );
+        }
+    }
+
+    #[test]
+    fn supported_row_delimiters_preserve_values() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for data in [
+            r#"["1"],["2"]"#,
+            "[\"1\"]\n[\"2\"]",
+            "[\"1\"]\r\n[\"2\"],\r\n",
+            " \n [\"1\"] \n , \t [\"2\"] \n , \t ",
+        ] {
+            let batches = parser
+                .parse_chunk(data.as_bytes().to_vec(), Some(2))
+                .unwrap();
+            let col = batches[0]
+                .column(0)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            assert_eq!(col.len(), 2);
+            assert_eq!(col.value(0), "1");
+            assert_eq!(col.value(1), "2");
+        }
+        for data in ["", " \t\r\n"] {
+            let batches = parser
+                .parse_chunk(data.as_bytes().to_vec(), Some(0))
+                .unwrap();
+            assert_eq!(batches[0].num_rows(), 0);
+        }
+    }
+
+    #[test]
+    fn form_feed_and_bom_are_rejected() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for (data, offset) in [
+            (b"[\"1\"]\x0c,[\"2\"]".as_slice(), 5),
+            (b"\xef\xbb\xbf[\"1\"]".as_slice(), 0),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.to_vec(), None)
+                    .unwrap_err()
+                    .to_string(),
+                format!("Json error: Malformed JSON chunk: unexpected byte at offset {offset}"),
+            );
+        }
+    }
+
+    #[test]
+    fn escaped_quote_and_delimiters_inside_string_preserve_value() {
+        let batches = parse(
+            vec![RowType::text("t", true, 64, 256)],
+            br#"["a\"],b"],["next"]"#,
+        );
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(col.len(), 2);
+        assert_eq!(col.value(0), "a\"],b");
+        assert_eq!(col.value(1), "next");
+    }
+
+    #[test]
+    fn nested_array_value_is_rejected() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        assert_eq!(
+            parser
+                .parse_chunk(br#"[["nested"]]"#.to_vec(), None)
+                .unwrap_err()
+                .to_string(),
+            "Json error: Expected string or null at column 0",
+        );
+    }
+
+    #[test]
+    fn string_rowset_wrong_cell_count_returns_error() {
+        let row_types = vec![RowType::text("t", true, 64, 256)];
+        for (row, message) in [
+            (
+                vec![Some("first".to_string()), None],
+                "Json error: Row has more columns than expected (1)",
+            ),
+            (
+                vec![Some("first".to_string()), Some("extra".to_string())],
+                "Json error: Row has more columns than expected (1)",
+            ),
+            (vec![], "Json error: Expected 1 columns but got 0"),
+        ] {
+            let rowset = vec![vec![Some("full".to_string())], row];
+            let Err(ChunkError::ChunkRead { source, .. }) =
+                convert_string_rowset_to_arrow_reader(&rowset, &row_types)
+            else {
+                panic!("expected a column-count error");
+            };
+            assert_eq!(source.to_string(), message);
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_outside_strings_is_rejected() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        // The offset counts original bytes: the replaced row before it is two
+        // bytes longer once `\xff` becomes U+FFFD.
+        for (data, message) in [
+            (
+                b"[\"\xff\"]\xff".as_slice(),
+                "Json error: Malformed JSON chunk: unexpected byte at offset 5",
+            ),
+            (
+                b"[\"\xff\"],\xff[\"1\"]".as_slice(),
+                "Json error: Malformed JSON chunk: unexpected byte at offset 6",
+            ),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.to_vec(), None)
+                    .unwrap_err()
+                    .to_string(),
+                message,
+            );
+        }
+        // Inside a row the byte becomes U+FFFD, which the JSON library rejects
+        // with its own message.
+        let err = parser
+            .parse_chunk(b"[\xff\"1\"]".to_vec(), None)
+            .unwrap_err();
+        assert!(matches!(err, ArrowError::JsonError(_)), "{err}");
+    }
+
+    #[test]
+    fn malformed_numeric_cells_are_rejected() {
+        // The scaled parsers report the part of the cell they could not read.
+        for (row_type, data, digits) in [
+            (
+                RowType::fixed("n", true, 10, 0),
+                b"[\"1x\"]".as_slice(),
+                "1x",
+            ),
+            (
+                RowType::fixed("n", true, 10, 2),
+                b"[\"1.23x\"]".as_slice(),
+                "23x",
+            ),
+            (
+                RowType::fixed("n", true, 10, 2),
+                b"[\"1.2399\"]".as_slice(),
+                "",
+            ),
+            (
+                RowType::fixed("n", true, 38, 18),
+                b"[\"1.\xff\"]".as_slice(),
+                "\u{fffd}",
+            ),
+            (
+                RowType::timestamp_ntz("ts", true, 3),
+                b"[\"1609459200.123\xff\"]".as_slice(),
+                "123\u{fffd}",
+            ),
+            (
+                RowType::fixed("n", true, 10, 0),
+                b"[\"1\xff\"]".as_slice(),
+                "1\u{fffd}",
+            ),
+            (
+                RowType::fixed("n", true, 10, 2),
+                b"[\"1.\xff\"]".as_slice(),
+                "\u{fffd}",
+            ),
+            (
+                RowType::fixed("n", true, 10, 2),
+                b"[\"1.23\xff\"]".as_slice(),
+                "23\u{fffd}",
+            ),
+        ] {
+            let parser = JsonChunkParser {
+                row_types: vec![row_type],
+            };
+            let parsed = parser.parse_chunk(data.to_vec(), None);
+            // Extra digits past the scale are still dropped.
+            if digits.is_empty() {
+                let batches = parsed.unwrap();
+                let col = batches[0]
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                assert_eq!(col.value(0), 123);
+                continue;
+            }
+            assert_eq!(
+                parsed.unwrap_err().to_string(),
+                format!("Invalid argument error: invalid digit in numeric value: {digits:?}"),
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_column_type_follows_the_declared_precision() {
+        // The same value in every column: the type must not depend on it.
+        for (precision, small, large) in [
+            (18, "1", "999999999999999999"),
+            (19, "1", "9999999999999999999"),
+            (38, "1", "10000000000000000000"),
+        ] {
+            let parser = JsonChunkParser {
+                row_types: vec![RowType::fixed("n", true, precision, 0)],
+            };
+            let schemas: Vec<_> = [format!(r#"["{small}"]"#), format!(r#"["{large}"]"#)]
+                .into_iter()
+                .map(|chunk| parser.parse_chunk(chunk.into_bytes(), Some(1)).unwrap()[0].schema())
+                .chain([parser.parse_chunk(vec![], Some(0)).unwrap()[0].schema()])
+                .collect();
+            let expected = if precision <= 18 {
+                DataType::Int64
+            } else {
+                DataType::Decimal128(precision as u8, 0)
+            };
+            for schema in schemas {
+                assert_eq!(
+                    schema.field(0).data_type(),
+                    &expected,
+                    "precision {precision}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn temporal_cells_outside_their_range_are_rejected() {
+        for (row_type, cell, message) in [
+            (
+                RowType::time("t", true, 0),
+                "4294967297",
+                "time of day out of range: \"4294967297\"",
+            ),
+            (
+                RowType::time("t", true, 0),
+                "86400",
+                "time of day out of range: \"86400\"",
+            ),
+            (
+                RowType::time("t", true, 9),
+                "-0.5",
+                "time of day out of range: \"-0.5\"",
+            ),
+            (
+                RowType::timestamp_ntz("ts", true, 3),
+                "18446744073709552",
+                "timestamp out of range: \"18446744073709552\"",
+            ),
+            (
+                RowType::timestamp_tz("ts", true, 3),
+                "18446744073709552 1440",
+                "timestamp out of range: \"18446744073709552 1440\"",
+            ),
+            (
+                RowType::timestamp_ntz("ts", true, 0),
+                "18446744073709551617",
+                "numeric value out of range: \"18446744073709551617\"",
+            ),
+            (
+                RowType::date("d", true),
+                "4294967297",
+                "numeric value out of range: \"4294967297\"",
+            ),
+            (
+                RowType::timestamp_ntz("ts", true, 10),
+                "1.1",
+                "unsupported fractional-second scale 10",
+            ),
+        ] {
+            let parser = JsonChunkParser {
+                row_types: vec![row_type],
+            };
+            assert_eq!(
+                parser
+                    .parse_chunk(format!(r#"["{cell}"]"#).into_bytes(), None)
+                    .unwrap_err()
+                    .to_string(),
+                format!("Invalid argument error: {message}"),
+            );
+        }
+        // The last instant of a day, and a pre-epoch fraction, still decode.
+        for (row_type, cell) in [
+            (RowType::time("t", true, 9), "86399.999999999"),
+            (RowType::time("t", true, 0), "86399"),
+            (RowType::timestamp_ntz("ts", true, 3), "-1.5"),
+        ] {
+            let batches = parse(vec![row_type], format!(r#"["{cell}"]"#).as_bytes());
+            assert_eq!(batches[0].num_rows(), 1, "{cell}");
+        }
+    }
+
+    #[test]
+    fn numeric_cells_without_digits_are_rejected() {
+        for scale in [0, 2] {
+            let parser = JsonChunkParser {
+                row_types: vec![RowType::fixed("n", true, 10, scale)],
+            };
+            for data in [r#"[""]"#, r#"["-"]"#] {
+                assert_eq!(
+                    parser
+                        .parse_chunk(data.as_bytes().to_vec(), None)
+                        .unwrap_err()
+                        .to_string(),
+                    "Invalid argument error: empty numeric value",
+                    "{data} at scale {scale}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn short_fixed_cell_that_overflows_i64_once_scaled_is_promoted() {
+        let batches = parse(vec![RowType::fixed("n", true, 38, 18)], br#"["10.5"]"#);
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::Decimal128Array>()
+            .unwrap();
+        assert_eq!(col.value(0), 10_500_000_000_000_000_000);
+    }
+
+    #[test]
+    fn fixed_cell_outside_the_declared_precision_is_rejected() {
+        for (precision, scale, cell) in [
+            (38, 37, "10"),
+            (38, 37, "-10"),
+            (10, 0, "10000000000"),
+            (10, 2, "100000000.00"),
+            (20, 0, "100000000000000000000"),
+        ] {
+            let parser = JsonChunkParser {
+                row_types: vec![RowType::fixed("n", true, precision, scale)],
+            };
+            assert_eq!(
+                parser
+                    .parse_chunk(format!(r#"["{cell}"]"#).into_bytes(), None)
+                    .unwrap_err()
+                    .to_string(),
+                format!(
+                    "Invalid argument error: numeric value exceeds precision {precision}: {cell:?}"
+                ),
+            );
+        }
+        // The largest magnitudes each column can hold.
+        for (precision, scale, cell) in [
+            (38, 37, "9.9999999999999999999999999999999999999"),
+            (10, 0, "-9999999999"),
+            (10, 2, "99999999.99"),
+        ] {
+            let batches = parse(
+                vec![RowType::fixed("n", true, precision, scale)],
+                format!(r#"["{cell}"]"#).as_bytes(),
+            );
+            assert_eq!(batches[0].num_rows(), 1, "{cell}");
+        }
+    }
+
+    #[test]
+    fn fixed_cell_wider_than_38_digits_is_rejected() {
+        // 2^128 + 1, which wraps to 1 in an unchecked i128 accumulation.
+        const WRAPS_TO_ONE: &str = "340282366920938463463374607431768211457";
+        for (scale, cell) in [
+            (37, "100".to_string()),
+            (40, "0.1".to_string()),
+            (2, format!("{WRAPS_TO_ONE}.0")),
+            (0, WRAPS_TO_ONE.to_string()),
+            (0, format!("-{WRAPS_TO_ONE}")),
+        ] {
+            let parser = JsonChunkParser {
+                row_types: vec![RowType::fixed("n", true, 38, scale)],
+            };
+            assert_eq!(
+                parser
+                    .parse_chunk(format!(r#"["{cell}"]"#).into_bytes(), None)
+                    .unwrap_err()
+                    .to_string(),
+                format!(
+                    "Invalid argument error: numeric value does not fit 38 digits at scale {scale}: {cell:?}"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_is_replaced() {
+        let batches = parse(
+            vec![RowType::text("t", true, 64, 256)],
+            b"[\"a\xffb\"],[\"\xc3\"],[\"valid\"]",
+        );
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(col.len(), 3);
+        assert_eq!(col.value(0), "a\u{fffd}b");
+        assert_eq!(col.value(1), "\u{fffd}");
+        assert_eq!(col.value(2), "valid");
     }
 
     #[test]
@@ -1639,7 +2477,7 @@ mod tests {
             RowType::text("b", false, 16, 64),
         ];
         let parser = JsonChunkParser { row_types: rt };
-        let result = parser.parse_chunk(b"[\"only_one\"],\n".to_vec());
+        let result = parser.parse_chunk(b"[\"only_one\"],\n".to_vec(), None);
         assert!(result.is_err());
     }
 
@@ -1735,7 +2573,7 @@ mod tests {
         )];
         let data = b"[\"[1,2]\"],\n";
         let parser = JsonChunkParser { row_types: rt };
-        let result = parser.parse_chunk(data.to_vec());
+        let result = parser.parse_chunk(data.to_vec(), None);
         assert!(result.is_err());
     }
 
@@ -1748,7 +2586,7 @@ mod tests {
             crate::query_types::VectorElementType::Int32,
         )];
         let parser = JsonChunkParser { row_types: rt };
-        let result = parser.parse_chunk(b"[\"[1,\\\"foo\\\"]\"],\n".to_vec());
+        let result = parser.parse_chunk(b"[\"[1,\\\"foo\\\"]\"],\n".to_vec(), None);
         assert!(result.is_err());
     }
 
@@ -1761,7 +2599,7 @@ mod tests {
             crate::query_types::VectorElementType::Int32,
         )];
         let parser = JsonChunkParser { row_types: rt };
-        let result = parser.parse_chunk(b"[\"not-json\"],\n".to_vec());
+        let result = parser.parse_chunk(b"[\"not-json\"],\n".to_vec(), None);
         assert!(result.is_err());
     }
 

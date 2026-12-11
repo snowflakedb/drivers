@@ -4,7 +4,7 @@ use crate::file_manager::SourceCompressionParam;
 use crate::sensitive::SensitiveString;
 use crate::{file_manager, query_types};
 use serde::Deserialize;
-use snafu::{OptionExt, Snafu};
+use snafu::{OptionExt, Snafu, ensure};
 use std::collections::HashMap;
 // TODO: Delete all unused fields when we are sure they are not needed
 
@@ -181,7 +181,7 @@ pub struct QueryContextEntry {
 pub struct Chunk {
     #[serde(rename = "url")]
     pub url: String,
-    //unused fields
+    // Used to validate the decoded row count of downloaded JSON chunks.
     #[serde(rename = "rowCount")]
     pub row_count: i32,
     #[serde(rename = "uncompressedSize")]
@@ -678,6 +678,15 @@ impl Data {
                     },
                     None => RowsetData::JsonRowset { rowset, rowtype },
                 },
+                (rowset, None)
+                    if rowset.as_ref().is_some_and(|rows| !rows.is_empty())
+                        || chunk_download_data
+                            .as_ref()
+                            .is_some_and(|chunks| !chunks.is_empty()) =>
+                {
+                    tracing::error!("JSON result has rows but no rowtype");
+                    RowsetData::MissingRowtype
+                }
                 _ => {
                     tracing::error!("Rowset and/or rowtype are missing for JSON result format");
                     RowsetData::NoData
@@ -904,6 +913,9 @@ pub enum RowsetData {
     Upload(Vec<crate::file_manager::UploadResult>),
     /// GET (DOWNLOAD) result: file transfer already executed, results stored.
     Download(Vec<crate::file_manager::DownloadResult>),
+    /// A JSON result with inline rows or remote chunks and no column metadata
+    /// to decode them with. Reading it is an error, unlike `NoData`.
+    MissingRowtype,
     NoData,
 }
 
@@ -917,6 +929,22 @@ fn geo_representation(underlying_type: &str) -> query_types::GeoRepresentation {
     } else {
         query_types::GeoRepresentation::Text
     }
+}
+
+/// The scale of a TIME or timestamp column, which counts fractional-second
+/// digits and so stops at nanoseconds.
+fn fractional_second_scale(value: &RowType, name: &str) -> Result<u64, QueryResponseError> {
+    let scale = value.scale.unwrap_or(9);
+    ensure!(
+        scale <= 9,
+        InvalidFormatSnafu {
+            message: format!(
+                "{} column '{name}' has scale {scale}; the most is 9",
+                value.type_.to_uppercase(),
+            ),
+        }
+    );
+    Ok(scale)
 }
 
 impl TryFrom<&RowType> for query_types::RowType {
@@ -961,6 +989,15 @@ impl TryFrom<&RowType> for query_types::RowType {
                         "row type -> scale for FIXED/NUMBER/NUMERIC/DECIMAL column '{name}'"
                     ),
                 })?;
+                ensure!(
+                    (1..=38).contains(&precision) && scale <= precision,
+                    InvalidFormatSnafu {
+                        message: format!(
+                            "FIXED column '{name}' has precision {precision} and scale {scale}; \
+                             precision must be 1 to 38 and scale at most the precision"
+                        ),
+                    }
+                );
 
                 Ok(query_types::RowType::fixed(
                     &name, nullable, precision, scale,
@@ -969,20 +1006,20 @@ impl TryFrom<&RowType> for query_types::RowType {
             "REAL" => Ok(query_types::RowType::real(&name, nullable)),
             "DATE" => Ok(query_types::RowType::date(&name, nullable)),
             "TIMESTAMP_NTZ" => {
-                let scale = value.scale.unwrap_or(9);
+                let scale = fractional_second_scale(value, &name)?;
                 Ok(query_types::RowType::timestamp_ntz(&name, nullable, scale))
             }
             "TIMESTAMP_LTZ" => {
-                let scale = value.scale.unwrap_or(9);
+                let scale = fractional_second_scale(value, &name)?;
                 Ok(query_types::RowType::timestamp_ltz(&name, nullable, scale))
             }
             "TIMESTAMP_TZ" => {
-                let scale = value.scale.unwrap_or(9);
+                let scale = fractional_second_scale(value, &name)?;
                 Ok(query_types::RowType::timestamp_tz(&name, nullable, scale))
             }
             "BOOLEAN" => Ok(query_types::RowType::boolean(&name, nullable)),
             "TIME" => {
-                let scale = value.scale.unwrap_or(9);
+                let scale = fractional_second_scale(value, &name)?;
                 Ok(query_types::RowType::time(&name, nullable, scale))
             }
             "BINARY" => {
@@ -1567,6 +1604,78 @@ mod tests {
             response.data.into_rowset_data(),
             RowsetData::ArrowMultiChunk { .. }
         ));
+    }
+
+    #[test]
+    fn json_result_with_rows_but_no_rowtype_is_not_an_empty_result() {
+        for payload in [
+            r#""rowset": [["1"]]"#,
+            r#""rowset": [], "chunks": [{"url": "https://example.com/c", "rowCount": 1, "uncompressedSize": 5, "compressedSize": 5}]"#,
+        ] {
+            let json = format!(
+                r#"{{"data": {{"queryResultFormat": "json", {payload}}}, "success": true}}"#
+            );
+            let response: Response = serde_json::from_str(&json).unwrap();
+            assert!(
+                matches!(response.data.into_rowset_data(), RowsetData::MissingRowtype),
+                "{payload}",
+            );
+        }
+        // Nothing to decode, so nothing is lost.
+        let json = r#"{"data": {"queryResultFormat": "json", "rowset": []}, "success": true}"#;
+        let response: Response = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            response.data.into_rowset_data(),
+            RowsetData::NoData
+        ));
+    }
+
+    #[test]
+    fn column_scale_and_precision_outside_the_type_are_rejected() {
+        let column = |type_: &str, precision, scale| RowType {
+            name: "c".to_string(),
+            type_: type_.to_string(),
+            nullable: true,
+            precision,
+            scale,
+            ..Default::default()
+        };
+        for (row_type, message) in [
+            (
+                column("fixed", Some(38), Some(4_294_967_298)),
+                "Invalid Snowflake response: FIXED column 'c' has precision 38 and scale \
+                 4294967298; precision must be 1 to 38 and scale at most the precision",
+            ),
+            (
+                column("fixed", Some(39), Some(0)),
+                "Invalid Snowflake response: FIXED column 'c' has precision 39 and scale 0; \
+                 precision must be 1 to 38 and scale at most the precision",
+            ),
+            (
+                column("fixed", Some(0), Some(0)),
+                "Invalid Snowflake response: FIXED column 'c' has precision 0 and scale 0; \
+                 precision must be 1 to 38 and scale at most the precision",
+            ),
+            (
+                column("timestamp_ntz", None, Some(10)),
+                "Invalid Snowflake response: TIMESTAMP_NTZ column 'c' has scale 10; the most is 9",
+            ),
+            (
+                column("time", None, Some(10)),
+                "Invalid Snowflake response: TIME column 'c' has scale 10; the most is 9",
+            ),
+        ] {
+            let err = crate::query_types::RowType::try_from(&row_type).unwrap_err();
+            assert_eq!(err.to_string(), message);
+        }
+        for row_type in [
+            column("fixed", Some(38), Some(38)),
+            column("fixed", Some(1), Some(0)),
+            column("timestamp_tz", None, Some(9)),
+            column("time", None, None),
+        ] {
+            crate::query_types::RowType::try_from(&row_type).unwrap();
+        }
     }
 
     #[test]

@@ -1,0 +1,17 @@
+name: "Invalid UTF-8 in a JSON result text value is replaced with U+FFFD"
+status: unknown
+type: unknown
+reviewed: false
+is_breaking_change: false
+impact: low
+new_driver_behavior: |
+  When a remote chunk of a JSON-format result holds bytes that are not valid
+  UTF-8 inside a text value, each invalid sequence is returned as U+FFFD and the
+  fetch succeeds. Each chunk decoded this way logs one warning with the number
+  of rows changed. Invalid bytes between rows, or inside a numeric, date, time
+  or timestamp value, fail the fetch.
+description: |
+  The old driver's behavior for the same chunk has not been established: no
+  test serves a chunk with invalid UTF-8 to it. This entry records the new
+  driver's side so the comparison can be completed. The replacement matches
+  gosnowflake. Arrow-format results are not affected.
