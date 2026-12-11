@@ -96,8 +96,14 @@ impl ParseChunk for JsonChunkParser {
         let (row_count, replaced_rows) = parse_json_rows(&data, &mut builders)?;
         check_row_count(expected_rows, row_count)?;
 
-        // After validation, so a chunk that is rejected and downloaded again
-        // warns once.
+        if row_count == 0 {
+            return Ok(empty_batch_from_row_types(&self.row_types)?
+                .into_iter()
+                .collect());
+        }
+
+        let batches = builders_to_batches(builders, &self.row_types)?;
+        // Last, so a chunk that is rejected and downloaded again warns once.
         if replaced_rows > 0 {
             tracing::warn!(
                 replaced_rows,
@@ -105,14 +111,7 @@ impl ParseChunk for JsonChunkParser {
                 "Replaced invalid UTF-8 in a JSON result chunk with U+FFFD"
             );
         }
-
-        if row_count == 0 {
-            return Ok(empty_batch_from_row_types(&self.row_types)?
-                .into_iter()
-                .collect());
-        }
-
-        builders_to_batches(builders, &self.row_types)
+        Ok(batches)
     }
 }
 
@@ -1294,7 +1293,15 @@ fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
     } else {
         let scale_usize = scale as usize;
         if frac_part.len() >= scale_usize {
-            parse_uint_bytes(&frac_part[..scale_usize])?
+            // Digits past the scale are dropped, but only digits.
+            let (kept, dropped) = frac_part.split_at(scale_usize);
+            if !dropped.iter().all(u8::is_ascii_digit) {
+                return Err(ArrowError::InvalidArgumentError(format!(
+                    "invalid digit in numeric value: {:?}",
+                    String::from_utf8_lossy(frac_part),
+                )));
+            }
+            parse_uint_bytes(kept)?
         } else {
             let base: i128 = parse_uint_bytes(frac_part)?;
             base * 10i128.pow((scale_usize - frac_part.len()) as u32)
@@ -1781,6 +1788,11 @@ mod tests {
                 RowType::fixed("n", true, 10, 2),
                 b"[\"1.\xff\"]".as_slice(),
                 "\u{fffd}",
+            ),
+            (
+                RowType::fixed("n", true, 10, 2),
+                b"[\"1.23\xff\"]".as_slice(),
+                "23\u{fffd}",
             ),
         ] {
             let parser = JsonChunkParser {
