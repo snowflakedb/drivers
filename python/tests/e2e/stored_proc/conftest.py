@@ -9,7 +9,7 @@ from tests.config import running_in_stored_proc
 def assert_version(request):
     """Fail unless the procedure imported the connector run_stored_proc.py staged.
 
-    Outside a stored procedure there is no staged wheel to compare against, so
+    Outside a stored procedure there is no staged build to compare against, so
     these tests are skipped.
     """
     if not running_in_stored_proc():
