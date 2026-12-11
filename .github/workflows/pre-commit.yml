@@ -68,10 +68,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Decides whether this run does the work: a ci:buildkite PR runs on
-  # Buildkite instead. Push and merge_group skip it and always run.
+  # Buildkite owns ordinary pre-commit for ci:buildkite PRs.
+  # Mirror previews, push and merge_group run independently of this route.
   route:
-    if: github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != ''
+    if: "!inputs.mirror_preview && (github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != '')"
     permissions:
       contents: read
       pull-requests: read
@@ -485,22 +485,28 @@ jobs:
           registry-cache-hit: ${{ steps.validator-cache.outputs.registry-cache-hit }}
           target-cache-hit: ${{ steps.validator-cache.outputs.target-cache-hit }}
 
-  # The only producer of the required pre-commit check. Never skipped: a run
-  # that did no work, or a pull_request run that was cancelled before
-  # finishing it (a newer run or Buildkite reports instead), names itself
-  # "pre-commit (no-op)". A skipped route counts as work only off
-  # pull_request: a PR run always starts route, so a skipped one means the
-  # run was cancelled before route started.
-  # A cancelled merge_group/push run keeps "pre-commit" and fails.
+  # Mirror previews always publish the required check. Ordinary PR runs
+  # that defer to Buildkite or are cancelled use the no-op name.
+  # A cancelled mirror preview, merge_group or push run fails its check.
   pre-commit-gate:
-    name: ${{ ((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')) && 'pre-commit' || 'pre-commit (no-op)' }}
+    name: >-
+      ${{ (inputs.mirror_preview ||
+      (((needs.route.result == 'skipped' && github.event_name != 'pull_request') ||
+      (needs.route.result == 'success' && needs.route.outputs.run == 'true')) &&
+      (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')))) &&
+      'pre-commit' || 'pre-commit (no-op)' }}
     needs: [ route, pre-commit ]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Check pre-commit result
         env:
-          REQUIRED_NAME: ${{ ((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')) && 'true' || 'false' }}
+          REQUIRED_NAME: >-
+            ${{ (inputs.mirror_preview ||
+            (((needs.route.result == 'skipped' && github.event_name != 'pull_request') ||
+            (needs.route.result == 'success' && needs.route.outputs.run == 'true')) &&
+            (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')))) &&
+            'true' || 'false' }}
           WORK_RESULT: ${{ needs.pre-commit.result }}
         run: |
           if [ "$REQUIRED_NAME" != "true" ]; then
