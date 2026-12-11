@@ -49,14 +49,9 @@ public class SnowflakeDbConnectionStringBuilder : DbConnectionStringBuilder
         }
     }
 
-    /// <summary>Removes <paramref name="keyword"/> and the values the driver derived from it.</summary>
+    /// <summary>Removes <paramref name="keyword"/>. No other key is changed, because no value is derived when a key is written.</summary>
     /// <returns><see langword="true"/> when the key was set.</returns>
-    public override bool Remove(string keyword)
-    {
-        var removed = base.Remove(keyword);
-        _handler.ApplyHandlers(keyword, _store);
-        return removed;
-    }
+    public override bool Remove(string keyword) => base.Remove(keyword);
 
     private void SetBaseValue(string keyword, string value) => base[keyword] = value;
 
@@ -72,6 +67,8 @@ public class SnowflakeDbConnectionStringBuilder : DbConnectionStringBuilder
         {
             _builder = builder;
         }
+
+        public DsnParamsRegistry Registry => DsnParamsRegistry.Instance;
 
         public IEnumerable<string> Keys => _builder.Keys.Cast<string>().ToList();
 

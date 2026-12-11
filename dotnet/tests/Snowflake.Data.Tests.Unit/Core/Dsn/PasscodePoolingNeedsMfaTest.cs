@@ -42,7 +42,7 @@ public sealed class PasscodePoolingNeedsMfaTest
     {
         Set("passcode=123456");
 
-        var failure = Assert.Single(DsnValidator.Instance.RunValidators(_store));
+        var failure = Assert.Single(new DsnValidator().RunValidators(_store));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, failure.Error);
         Assert.Equal(Message, Assert.Single(failure.Args));

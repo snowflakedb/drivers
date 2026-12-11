@@ -2,7 +2,7 @@ using Snowflake.Data.Interfaces;
 
 namespace Snowflake.Data.Core.Dsn.Handlers;
 
-/// <summary>Removes surrounding whitespace from a boolean or integer value.</summary>
+/// <summary>Removes surrounding whitespace from a value, so the value written is the one the rules compare.</summary>
 internal sealed class TrimValue : IDsnParamWriteHandler
 {
     private TrimValue()

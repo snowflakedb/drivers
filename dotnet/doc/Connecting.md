@@ -83,6 +83,7 @@ and [`toml-connection-not-found-error-code`](../behavior_differences/connection/
 | 270011 `UNKNOWN_AUTHENTICATOR` | `AUTHENTICATOR` names no known authenticator. |
 | 270052 `JWT_ERROR_READING_PK` | The private key, or the private key file, cannot be read. |
 | 270055 `INVALID_CONNECTION_PARAMETER_VALUE` | `APPLICATION` does not match the allowed pattern. |
+| 270057 `BROWSER_RESPONSE_TIMEOUT` | The browser did not answer within `BROWSER_RESPONSE_TIMEOUT`. |
 
 ## Connection Properties Reference
 
@@ -133,3 +134,12 @@ driver links its behavior difference.
 |---|---|
 | `SNOWFLAKE_HOME` | Folder holding `connections.toml`. Default: `~/.snowflake`. |
 | `SNOWFLAKE_DEFAULT_CONNECTION_NAME` | Profile of `connections.toml` used when the connection string is empty. Default: `default`. |
+| LOGIN_TIMEOUT | `LOGIN_TIMEOUT` | 🟢 Optional | Seconds the login may take, with `ms`, `s` or `m` units; 0 or a negative number is no limit. The smallest of this, `CONNECTION_TIMEOUT` and `RETRY_TIMEOUT` among those you set is used. Default 300. `DbConnection.ConnectionTimeout` is 300 before `Open` and this value after it. | |
+| CONNECTION_TIMEOUT | `CONNECTION_TIMEOUT` | 🟢 Optional | Same as `LOGIN_TIMEOUT`; kept for compatibility. | |
+| RETRY_TIMEOUT | `RETRY_TIMEOUT` | 🟢 Optional | Deprecated: use `LOGIN_TIMEOUT`. A value below 300 seconds is raised to 300. | |
+| MAXHTTPRETRIES | `MAXHTTPRETRIES` | 🟢 Optional | Retries after the first attempt; sent as `RETRY_MAX_ATTEMPTS` one higher. Default 7; 1 to 6 is raised to 7; 0 or a negative number is no limit. Setting `RETRY_MAX_ATTEMPTS` yourself takes precedence. | [max-http-retries-exhausted-error](../behavior_differences/connection/max-http-retries-exhausted-error.yaml) |
+| DISABLERETRY | `DISABLERETRY` | 🟢 Optional | `true` allows one attempt per request. | [disable-retry-stops-network-error-retries](../behavior_differences/connection/disable-retry-stops-network-error-retries.yaml) |
+| FORCERETRYON404 | `FORCERETRYON404` | 🟢 Optional | `true` also retries HTTP status 404, by adding it to `RETRY_EXTRA_STATUS_CODES`. | |
+| BROWSER_RESPONSE_TIMEOUT | `BROWSER_RESPONSE_TIMEOUT` | 🟢 Optional | Seconds the `externalbrowser` and `oauth_authorization_code` authenticators wait for the browser; default 120. A timeout fails with 270057. The Okta and `oauth_client_credentials` authenticators are bound by the login timeout. | |
+| CLEANUP_WAIT | `CLEANUP_WAIT` | 🟢 Optional | How long cancelling a query waits for the request that aborts it, with `ms`, `s` or `m` units. 0 returns at once; the default of -1 waits until the request ends. | |
+| ABORT_REQUEST_TIMEOUT | `ABORT_REQUEST_TIMEOUT` | 🟢 Optional | How long the request that aborts a cancelled query may take. Default 120 seconds, also for a negative number; 0 is no limit. | |

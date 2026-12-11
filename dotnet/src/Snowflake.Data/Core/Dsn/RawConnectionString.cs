@@ -9,6 +9,13 @@ namespace Snowflake.Data.Core.Dsn;
 /// </summary>
 internal static class RawConnectionString
 {
+    /// <summary>The keys of <paramref name="connectionString"/>, including keys whose value is empty.</summary>
+    /// <remarks>
+    /// <see cref="Parse"/> drops an unquoted empty value, so a key returned here may be missing from what it returns.
+    /// </remarks>
+    internal static IEnumerable<string> Keys(string connectionString) =>
+        SplitPairs(connectionString).Where(tokens => tokens.Count >= 2).Select(tokens => tokens[0].Trim());
+
     /// <summary>Maps each key to its value as <see cref="DbConnectionStringBuilder"/> parses it.</summary>
     /// <remarks>
     /// The parser removes quotes and surrounding whitespace, and keeps the last value of a repeated key. Nothing is

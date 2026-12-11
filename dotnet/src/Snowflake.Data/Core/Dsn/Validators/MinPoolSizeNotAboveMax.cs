@@ -25,11 +25,9 @@ internal sealed class MinPoolSizeNotAboveMax : IDsnParamValidator<int>
 
     public bool TryValidate(DsnParamContext context, IReadOnlyDsnParamStore store, int read, [NotNullWhen(false)] out SnowflakeDriverException? error)
     {
-        error = store.TryReadValue(DsnParamsRegistry.MaxPoolSize, out var max, []) && read > max
+        error = store.TryReadNamed<int>(DsnParamsRegistry.MaxPoolSizeName, out var max) && read > max
             ? new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, null, Message)
             : null;
         return error is null;
     }
-
-    public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
 }

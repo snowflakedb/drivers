@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Snowflake.Data.Configuration;
 using Snowflake.Data.Core.Dsn.Handlers;
 using Snowflake.Data.Core.Dsn.Validators;
+using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Session;
 using Snowflake.Data.Interfaces;
 
@@ -18,15 +19,81 @@ namespace Snowflake.Data.Core.Dsn;
 /// </remarks>
 internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 {
+    /// <summary>The name of the <see cref="ConnectionTimeout"/> parameter.</summary>
+    internal const string ConnectionTimeoutName = "CONNECTION_TIMEOUT";
+
+    /// <summary>The name of the <see cref="RetryTimeout"/> parameter.</summary>
+    internal const string RetryTimeoutName = "RETRY_TIMEOUT";
+
+    /// <summary>The name of the <see cref="DisableRetry"/> parameter.</summary>
+    internal const string DisableRetryName = "DISABLERETRY";
+
+    /// <summary>The name of the <see cref="MaxHttpRetries"/> parameter.</summary>
+    internal const string MaxHttpRetriesName = "MAXHTTPRETRIES";
+
+    /// <summary>The name of the <see cref="ForceRetryOn404"/> parameter.</summary>
+    internal const string ForceRetryOn404Name = "FORCERETRYON404";
+
+    /// <summary>The name of the <see cref="RetryExtraStatusCodes"/> parameter.</summary>
+    internal const string RetryExtraStatusCodesName = "RETRY_EXTRA_STATUS_CODES";
+
+    /// <summary>The name of the <see cref="Ssl"/> parameter.</summary>
+    internal const string SslName = "SSL";
+
+    /// <summary>The name of the <see cref="PrivateKeyFile"/> parameter.</summary>
+    internal const string PrivateKeyFileName = "PRIVATE_KEY_FILE";
+
+    /// <summary>The name of the <see cref="PrivateKey"/> parameter.</summary>
+    internal const string PrivateKeyName = "PRIVATE_KEY";
+
+    /// <summary>The name of the <see cref="PrivateKeyPassword"/> parameter.</summary>
+    internal const string PrivateKeyPasswordName = "PRIVATE_KEY_PWD";
+
+    /// <summary>The name of the <see cref="PoolingEnabled"/> parameter.</summary>
+    internal const string PoolingEnabledName = "POOLINGENABLED";
+
+    /// <summary>The name of the <see cref="Authenticator"/> parameter.</summary>
+    internal const string AuthenticatorName = "AUTHENTICATOR";
+
+    /// <summary>The name of the <see cref="User"/> parameter.</summary>
+    internal const string UserName = "USER";
+
+    /// <summary>The name of the <see cref="WorkloadIdentityProvider"/> parameter.</summary>
+    internal const string WorkloadIdentityProviderName = "WORKLOAD_IDENTITY_PROVIDER";
+
+    /// <summary>The name of the <see cref="MaxPoolSize"/> parameter.</summary>
+    internal const string MaxPoolSizeName = "MAXPOOLSIZE";
+
+    /// <summary>The name of the <see cref="MinPoolSize"/> parameter.</summary>
+    internal const string MinPoolSizeName = "MINPOOLSIZE";
+
+    /// <summary>The name of the <see cref="BrowserResponseTimeout"/> parameter.</summary>
+    internal const string BrowserResponseTimeoutName = "BROWSER_RESPONSE_TIMEOUT";
+
+    /// <summary>The name of the <see cref="LoginTimeout"/> parameter.</summary>
+    internal const string LoginTimeoutName = "LOGIN_TIMEOUT";
+
+    /// <summary>The name of the <see cref="Application"/> parameter.</summary>
+    internal const string ApplicationParamName = "APPLICATION";
+
+    /// <summary>The name of the <see cref="WaitingForIdleSessionTimeout"/> parameter.</summary>
+    internal const string WaitingForIdleSessionTimeoutName = "WAITINGFORIDLESESSIONTIMEOUT";
+
+    /// <summary>The name of the <see cref="ChangedSession"/> parameter.</summary>
+    internal const string ChangedSessionName = "CHANGEDSESSION";
+
+    /// <summary>The name of the <see cref="ExpirationTimeout"/> parameter.</summary>
+    internal const string ExpirationTimeoutName = "EXPIRATIONTIMEOUT";
+
     /// <summary>The account identifier.</summary>
     /// <remarks>
-    /// An identifier that names a region, such as <c>myaccount.us-east-1</c>, is cut at its first <c>.</c>; see
-    /// <see cref="SplitAccountRegion"/>.
+    /// Sent as written. sf_core requires it, checks its characters, and builds the host from it; an identifier that names
+    /// a region, such as <c>myaccount.us-east-1</c>, keeps the region in the host.
     /// </remarks>
     internal static readonly DsnParam<string> Account = new(
         Name: "ACCOUNT",
         Forwarding: DsnParamForwarding.Forwarded,
-        WriteHandlers: [SplitAccountRegion.Instance],
+        WriteHandlers: [],
         ReadHandlers: [],
         Validators: [],
         Default: null);
@@ -64,6 +131,26 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Validators: [],
         Default: null);
 
+    /// <summary>The protocol of the Snowflake service URL, sent as written.</summary>
+    /// <remarks>A value other than <c>https</c> logs a warning, as for <see cref="Scheme"/>.</remarks>
+    internal static readonly DsnParam<string> Protocol = new(
+        Name: "PROTOCOL",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [WarnInsecureScheme.Instance],
+        Validators: [],
+        Default: null);
+
+    /// <summary>Whether the connection uses TLS, sent as written. sf_core reads it in preference to the scheme.</summary>
+    /// <remarks><c>false</c> logs a warning, as a plain http scheme does.</remarks>
+    internal static readonly DsnParam<string> Ssl = new(
+        Name: SslName,
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [TrimValue.Instance, DropInvalidBoolean.Instance],
+        ReadHandlers: [WarnSslDisabled.Instance],
+        Validators: [],
+        Default: null);
+
     /// <summary>The secondary roles activated at login.</summary>
     /// <remarks>For backward compatibility, the value is upper-cased.</remarks>
     internal static readonly DsnParam<string> SecondaryRoles = new(
@@ -80,11 +167,11 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     /// driver name. An empty value also uses the default.
     /// </remarks>
     internal static readonly DsnParam<string> Application = new(
-        Name: "APPLICATION",
+        Name: ApplicationParamName,
         Forwarding: DsnParamForwarding.Forwarded,
         WriteHandlers: [],
         ReadHandlers: [],
-        Validators: [ApplicationName.Instance],
+        Validators: [new ApplicationName(DriverMetadata.ProcessName)],
         Default: DriverMetadata.ProcessName);
 
     /// <summary>Whether the server checks at login that the database, schema and warehouse exist.</summary>
@@ -187,7 +274,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     /// <see cref="DisablePoolingForRestrictedAuthentication"/> looks it up through the table.
     /// </remarks>
     internal static readonly DsnParam<string> PrivateKeyPassword = new(
-        Name: "PRIVATE_KEY_PWD",
+        Name: PrivateKeyPasswordName,
         Forwarding: DsnParamForwarding.Forwarded,
         WriteHandlers: [],
         ReadHandlers: [],
@@ -284,17 +371,17 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     /// otherwise. sf_core checks the value itself.
     /// </remarks>
     internal static readonly DsnParam<string> Authenticator = new(
-        Name: "AUTHENTICATOR",
+        Name: AuthenticatorName,
         Forwarding: DsnParamForwarding.Forwarded,
-        WriteHandlers: [],
+        WriteHandlers: [TrimValue.Instance],
         ReadHandlers: [],
-        Validators: [new OAuthPoolingNeedsUser()],
+        Validators: [OAuthPoolingNeedsUser.Instance],
         Default: null);
 
     /// <summary>The private key for key-pair authentication.</summary>
     /// <remarks>The key is dropped when <see cref="PrivateKeyFile"/> is also set.</remarks>
     internal static readonly DsnParam<string> PrivateKey = new(
-        Name: "PRIVATE_KEY",
+        Name: PrivateKeyName,
         Forwarding: DsnParamForwarding.Forwarded,
         WriteHandlers: [PreferPrivateKeyFile.Instance],
         ReadHandlers: [],
@@ -304,7 +391,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     /// <summary>The path of the private key file for key-pair authentication.</summary>
     /// <remarks>When <see cref="PrivateKey"/> is also set, the key is read from the file.</remarks>
     internal static readonly DsnParam<string> PrivateKeyFile = new(
-        Name: "PRIVATE_KEY_FILE",
+        Name: PrivateKeyFileName,
         Forwarding: DsnParamForwarding.Forwarded,
         WriteHandlers: [PreferPrivateKeyFile.Instance],
         ReadHandlers: [],
@@ -317,7 +404,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     /// table. sf_core requires it for the authenticators that need it.
     /// </remarks>
     internal static readonly DsnParam<string> User = new(
-        Name: "USER",
+        Name: UserName,
         Forwarding: DsnParamForwarding.Forwarded,
         WriteHandlers: [],
         ReadHandlers: [],
@@ -364,7 +451,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>The platform that attests the workload identity.</summary>
     internal static readonly DsnParam<string> WorkloadIdentityProvider = new(
-        Name: "WORKLOAD_IDENTITY_PROVIDER",
+        Name: WorkloadIdentityProviderName,
         Forwarding: DsnParamForwarding.Forwarded,
         WriteHandlers: [],
         ReadHandlers: [],
@@ -382,7 +469,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>The maximum number of sessions in a pool partition.</summary>
     internal static readonly DsnParam<int> MaxPoolSize = new(
-        Name: "MAXPOOLSIZE",
+        Name: MaxPoolSizeName,
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [],
@@ -391,7 +478,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>The minimum number of sessions in a pool partition.</summary>
     internal static readonly DsnParam<int> MinPoolSize = new(
-        Name: "MINPOOLSIZE",
+        Name: MinPoolSizeName,
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [],
@@ -400,7 +487,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>How a pooled session is treated after its session context changes.</summary>
     internal static readonly DsnParam<ChangedSessionBehavior> ChangedSession = new(
-        Name: "CHANGEDSESSION",
+        Name: ChangedSessionName,
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [],
@@ -409,7 +496,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>How long a request waits for an idle pooled session.</summary>
     internal static readonly DsnParam<TimeSpan> WaitingForIdleSessionTimeout = new(
-        Name: "WAITINGFORIDLESESSIONTIMEOUT",
+        Name: WaitingForIdleSessionTimeoutName,
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [],
@@ -418,7 +505,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>How long a session may stay in a pool partition.</summary>
     internal static readonly DsnParam<TimeSpan> ExpirationTimeout = new(
-        Name: "EXPIRATIONTIMEOUT",
+        Name: ExpirationTimeoutName,
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [],
@@ -427,7 +514,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>Whether a pool partition pools sessions.</summary>
     internal static readonly DsnParam<bool> PoolingEnabled = new(
-        Name: "POOLINGENABLED",
+        Name: PoolingEnabledName,
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [DisablePoolingForRestrictedAuthentication.Instance],
@@ -441,7 +528,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     /// sf_core's default.
     /// </remarks>
     internal static readonly DsnParam<TimeSpan> LoginTimeout = new(
-        Name: "LOGIN_TIMEOUT",
+        Name: LoginTimeoutName,
         Forwarding: DsnParamForwarding.Forwarded,
         WriteHandlers: [],
         ReadHandlers: [InfiniteUnlessPositive.Instance, MinOfLoginTimeouts.Instance],
@@ -456,7 +543,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     /// this stack applies it.
     /// </remarks>
     internal static readonly DsnParam<TimeSpan> ConnectionTimeout = new(
-        Name: "CONNECTION_TIMEOUT",
+        Name: ConnectionTimeoutName,
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [InfiniteUnlessPositive.Instance, NotAboveRetryTimeout.Instance],
@@ -471,12 +558,115 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
     /// this stack applies it.
     /// </remarks>
     internal static readonly DsnParam<TimeSpan> RetryTimeout = new(
-        Name: "RETRY_TIMEOUT",
+        Name: RetryTimeoutName,
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [new WarnDeprecated<TimeSpan>(LoginTimeout.Name), new AtLeast(TimeSpan.FromSeconds(300)), InfiniteUnlessPositive.Instance],
         Validators: [],
         Default: TimeSpan.FromSeconds(300));
+
+    /// <summary>The number of retries after the first attempt of an HTTP request, as the old driver counted them.</summary>
+    /// <remarks>
+    /// The value is read as at least 7 when it is positive; see <see cref="ClampMaxHttpRetries"/>. Zero and negative
+    /// values mean no limit. It is not sent; <see cref="RetryMaxAttempts"/> is read from it.
+    /// </remarks>
+    internal static readonly DsnParam<int> MaxHttpRetries = new(
+        Name: MaxHttpRetriesName,
+        Forwarding: DsnParamForwarding.WrapperOnly,
+        WriteHandlers: [],
+        ReadHandlers: [ClampMaxHttpRetries.Instance],
+        Validators: [],
+        Default: ClampMaxHttpRetries.MinimumRetries);
+
+    /// <summary>Whether a failed HTTP request is not retried.</summary>
+    /// <remarks>
+    /// <c>true</c> reads <see cref="RetryMaxAttempts"/> as 1. The old driver still retried requests that failed without
+    /// an HTTP response. It is not sent.
+    /// </remarks>
+    internal static readonly DsnParam<bool> DisableRetry = new(
+        Name: DisableRetryName,
+        Forwarding: DsnParamForwarding.WrapperOnly,
+        WriteHandlers: [],
+        ReadHandlers: [],
+        Validators: [],
+        Default: false);
+
+    /// <summary>Whether a request that gets HTTP status 404 is retried.</summary>
+    /// <remarks><c>true</c> adds 404 to <see cref="RetryExtraStatusCodes"/>; see <see cref="ForceRetryOn404"/>.</remarks>
+    internal static readonly DsnParam<bool> ForceRetryOn404 = new(
+        Name: ForceRetryOn404Name,
+        Forwarding: DsnParamForwarding.Transposed,
+        WriteHandlers: [Handlers.ForceRetryOn404.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: false);
+
+    /// <summary>The HTTP status codes, besides the ones sf_core always retries, that make a request retry.</summary>
+    internal static readonly DsnParam<string> RetryExtraStatusCodes = new(
+        Name: RetryExtraStatusCodesName,
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [Handlers.ForceRetryOn404.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null);
+
+    /// <summary>The number of attempts an HTTP request gets, the first included.</summary>
+    /// <remarks>
+    /// When the caller sets none of this, DISABLERETRY and MAXHTTPRETRIES, it is 8, the old driver's 7 retries after
+    /// the first attempt, not sf_core's default; see <see cref="AttemptsFromLegacyRetryKeys"/>.
+    /// </remarks>
+    internal static readonly DsnParam<int> RetryMaxAttempts = new(
+        Name: "RETRY_MAX_ATTEMPTS",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [AttemptsFromLegacyRetryKeys.Instance],
+        Validators: [],
+        Default: ClampMaxHttpRetries.MinimumRetries + 1);
+
+    /// <summary>How many seconds the external browser and OAuth authorization code flows wait for the browser's response.</summary>
+    /// <remarks>It is not sent; <see cref="AuthenticationTimeout"/> is read from it for those authenticators.</remarks>
+    internal static readonly DsnParam<int> BrowserResponseTimeout = new(
+        Name: BrowserResponseTimeoutName,
+        Forwarding: DsnParamForwarding.WrapperOnly,
+        WriteHandlers: [],
+        ReadHandlers: [],
+        Validators: [Range<int>.NonNegative],
+        Default: 120);
+
+    /// <summary>The bound on the interactive part of logging in, sent to sf_core as <c>authentication_timeout</c>.</summary>
+    /// <remarks>See <see cref="AuthenticationTimeoutForAuthenticator"/>.</remarks>
+    internal static readonly DsnParam<TimeSpan> AuthenticationTimeout = new(
+        Name: "AUTHENTICATION_TIMEOUT",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [AuthenticationTimeoutForAuthenticator.Instance],
+        Validators: [],
+        Default: TimeSpan.FromSeconds(120));
+
+    /// <summary>How long cancelling a query waits for the request that aborts it.</summary>
+    /// <remarks>
+    /// Zero returns at once, and the default, as for a negative value, waits until the request ends, as the old driver
+    /// did.
+    /// </remarks>
+    internal static readonly DsnParam<TimeSpan> CleanupWait = new(
+        Name: "CLEANUP_WAIT",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [WholeSecondsKeepingInfinite.Instance],
+        Validators: [],
+        Default: Timeout.InfiniteTimeSpan);
+
+    /// <summary>How long the request that aborts a cancelled query may take.</summary>
+    /// <remarks>
+    /// A negative value reads as 120 seconds, the bound the old driver left on the request, rather than as no bound.
+    /// </remarks>
+    internal static readonly DsnParam<TimeSpan> AbortRequestTimeout = new(
+        Name: "ABORT_REQUEST_TIMEOUT",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [new InfiniteUsesDefault(TimeSpan.FromSeconds(120))],
+        Validators: [],
+        Default: TimeSpan.FromSeconds(120));
 
     /// <summary>How long a downloaded CRL stays valid, in seconds.</summary>
     /// <remarks>
@@ -539,6 +729,8 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Host,
         AllowUnderscoresInHost,
         Scheme,
+        Protocol,
+        Ssl,
         SecondaryRoles,
         Application,
         ValidateDefaultParameters,
@@ -576,6 +768,15 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         LoginTimeout,
         ConnectionTimeout,
         RetryTimeout,
+        MaxHttpRetries,
+        DisableRetry,
+        ForceRetryOn404,
+        RetryExtraStatusCodes,
+        RetryMaxAttempts,
+        BrowserResponseTimeout,
+        AuthenticationTimeout,
+        CleanupWait,
+        AbortRequestTimeout,
         CrlValidityTime,
         CrlOnDiskCacheRemovalDelay,
         CrlCacheStartCleanup,
@@ -597,4 +798,21 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         foreach (var param in _params)
             param.Accept(visitor);
     }
+
+    /// <summary>Gets the parameter named <paramref name="name"/> when it holds values of type <typeparamref name="T"/>.</summary>
+    /// <returns>The parameter, or <see langword="null"/> when the table does not hold it.</returns>
+    /// <exception cref="SnowflakeDriverException"><see cref="SFError.INTERNAL_ERROR"/> when the parameter does not hold <typeparamref name="T"/> values.</exception>
+    internal DsnParam<T>? Find<T>(string name)
+    {
+        if (!_byName.TryGetValue(name, out var param))
+            return null;
+
+        return param as DsnParam<T>
+            ?? throw new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, $"Parameter {name} does not hold {typeof(T).Name} values.");
+    }
+
+    /// <summary>Gets the parameter named <paramref name="name"/>, which the caller expects the table to hold.</summary>
+    /// <exception cref="SnowflakeDriverException"><see cref="SFError.INTERNAL_ERROR"/> when the table does not hold it.</exception>
+    internal DsnParam<T> Get<T>(string name) => Find<T>(name)
+        ?? throw new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, $"Parameter {name} is not in the table.");
 }

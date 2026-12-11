@@ -15,22 +15,19 @@ namespace Snowflake.Data.Core.Dsn.Validators;
 /// </remarks>
 internal sealed class ApplicationName : IDsnParamValidator<string>
 {
+    private readonly string _defaultName;
     private static readonly Regex Format = new(@"^[A-Za-z]([A-Za-z0-9.\-_]){1,50}$", RegexOptions.CultureInvariant);
 
-    private ApplicationName()
+    internal ApplicationName(string defaultName)
     {
+        _defaultName = defaultName;
     }
-
-    /// <summary>The shared instance.</summary>
-    internal static ApplicationName Instance { get; } = new();
 
     public bool TryValidate(DsnParamContext context, IReadOnlyDsnParamStore store, string read, [NotNullWhen(false)] out SnowflakeDriverException? error)
     {
-        error = read == DsnParamsRegistry.Application.Default || Format.IsMatch(read)
+        error = string.Equals(_defaultName, read) || Format.IsMatch(read)
             ? null
             : new SnowflakeDriverException(SFError.INVALID_CONNECTION_PARAMETER_VALUE, null, read, context.ParamName);
         return error is null;
     }
-
-    public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
 }

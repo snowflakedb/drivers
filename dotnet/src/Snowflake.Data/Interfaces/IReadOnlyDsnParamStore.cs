@@ -11,6 +11,9 @@ internal interface IReadOnlyDsnParamStore
     /// <summary>Gets the logger that <see cref="TryRead{T}"/> and the read handlers log to.</summary>
     ILogger Logger { get; }
 
+    /// <summary>Gets the table of parameters the store's values belong to, which the rules look up their dependencies in.</summary>
+    DsnParamsRegistry Registry { get; }
+
     /// <summary>Gets the keys that are set.</summary>
     IEnumerable<string> Keys { get; }
 
@@ -38,8 +41,7 @@ internal interface IReadOnlyDsnParamStore
     /// </param>
     /// <param name="failures">
     /// Receives an invalid-value failure when the value does not parse; otherwise the failure of every validator that
-    /// rejects the value, or, when the value is absent or empty, the failure of every validator whose
-    /// <see cref="IDsnParamValidator{T}.TryValidateEmpty"/> rejects it. A rejection does not stop the validators after it.
+    /// rejects the value. A rejection does not stop the validators after it.
     /// </param>
     /// <returns>
     /// <see langword="true"/> when a value was read and nothing was added to <paramref name="failures"/>;
@@ -59,10 +61,25 @@ internal interface IReadOnlyDsnParamStore
     /// </returns>
     bool TryReadValue<T>(DsnParam<T> param, [MaybeNullWhen(false)] out T read, List<SnowflakeDriverException> failures);
 
-    /// <summary>Whether store sets a key that is sent to sf_core.</summary>
+    /// <summary>Copies the store with the value of every forwarded parameter as sf_core takes it.</summary>
     /// <remarks>
-    /// Keys the wrapper reads itself, such as the pool settings, or does not support do not count, so a connection
-    /// string that sets only those keys reads its connection from <c>connections.toml</c>.
+    /// <para>
+    /// A forwarded parameter without read handlers that the store leaves absent or empty gets its default, written
+    /// through its write handlers. Then each forwarded parameter with read handlers gets what those handlers read, which
+    /// falls back to its default when the store leaves it absent. Both are formatted by
+    /// <see cref="DsnParser.FormatForCore{T}"/>.
+    /// </para>
+    /// <para>
+    /// The defaults are written first, so a read handler sees them. A parameter with read handlers gets no default
+    /// written, so its own read handlers still see whether the caller set it. The copy keeps the outcome of each read
+    /// along the way, so no read handler runs again when the copy is read.
+    /// </para>
+    /// <para>
+    /// Nothing is written when the store sets no key that is sent to sf_core: sf_core then reads the connection from
+    /// <c>connections.toml</c>, and a value sent with the options would override the file. The store itself does not
+    /// change.
+    /// </para>
     /// </remarks>
-    bool HasConnectionDetails();
+    /// <returns>A writable copy that uses the same <see cref="Logger"/> and <see cref="Registry"/>.</returns>
+    DsnParamStore Copy();
 }

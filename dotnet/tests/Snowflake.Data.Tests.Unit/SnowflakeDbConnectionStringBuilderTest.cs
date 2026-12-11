@@ -23,25 +23,30 @@ public sealed class SnowflakeDbConnectionStringBuilderTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void RemovingKeyAppliesHandlersAfterRemoval()
+    public void RemovingKeyRunsNoHandlers()
     {
         var builder = Builder();
         builder["mykey"] = "1";
         _handler.ClearReceivedCalls();
-        _handler.When(processor => processor.ApplyHandlers(Arg.Any<string>(), Arg.Any<IDsnParamStore>()))
-            .Do(call => Assert.Null(StoredValue(call.Arg<IDsnParamStore>(), "mykey")));
 
         var removed = builder.Remove("MyKey");
-        builder["MYKEY"] = null;
 
         Assert.True(removed);
         Assert.False(builder.Remove("MyKey"));
-        Received.InOrder(() =>
-        {
-            _handler.ApplyHandlers("MyKey", Arg.Any<IDsnParamStore>());
-            _handler.ApplyHandlers("MYKEY", Arg.Any<IDsnParamStore>());
-            _handler.ApplyHandlers("MyKey", Arg.Any<IDsnParamStore>());
-        });
+        _handler.DidNotReceive().ApplyHandlers(Arg.Any<string>(), Arg.Any<IDsnParamStore>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ChangingAccountNeverLeavesHostBehind()
+    {
+        var builder = new SnowflakeDbConnectionStringBuilder();
+
+        builder["account"] = "a.us-east-1";
+        builder["account"] = "c";
+        builder.Remove("account");
+
+        Assert.False(builder.ContainsKey("host"));
+        Assert.False(builder.ContainsKey("account"));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]

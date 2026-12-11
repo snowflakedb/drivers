@@ -61,7 +61,7 @@ public class ProcessEnvironmentVariableTest : IDisposable
     }
 
     [SnowflakeFact]
-    public void DisposeRestoresTheValueBeforeEachNestedSet()
+    public void DisposeRestoresValueBeforeEachNestedSet()
     {
         Skip.When(!NativeEnvironment.IsSupported, "the native environment is read through libc");
         using var outer = ProcessEnvironmentVariable.Set(Name, "first");

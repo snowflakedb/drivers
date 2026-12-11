@@ -209,8 +209,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldReturnCancelWithinCleanupWaitWhenPostHangsAsync()
     {
-        Skip.OnNewDriver("BD#cancel-cleanup-wait-and-abort-timeout-not-configurable", "cleanup_wait has no effect");
-
         const int CleanupWaitSeconds = 2;
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await StartWiremockWithHangingAbortAsync(ct).ConfigureAwait(false);
@@ -227,8 +225,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldReturnCancelImmediatelyWhenCleanupWaitIsZeroAsync()
     {
-        Skip.OnNewDriver("BD#cancel-cleanup-wait-and-abort-timeout-not-configurable", "cleanup_wait has no effect");
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await StartWiremockWithHangingAbortAsync(ct).ConfigureAwait(false);
 
@@ -242,8 +238,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldApplyAbortRequestTimeoutToCancelRequestAsync()
     {
-        Skip.OnNewDriver("BD#cancel-cleanup-wait-and-abort-timeout-not-configurable", "abort_request_timeout has no effect");
-
         const int AbortTimeoutSeconds = 3;
         const int CleanupWaitSeconds = 5;
         var ct = TestContext.Current.CancellationToken;
@@ -256,21 +250,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
         // The token fires after 1 s and the abort request hangs, so the cancel returns when abort_request_timeout
         // expires (about 1 + AbortTimeoutSeconds); cleanup_wait alone would return after 1 + CleanupWaitSeconds.
         Assert.InRange(elapsed.TotalSeconds, AbortTimeoutSeconds, CleanupWaitSeconds);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldReturnCancelAfterFixedCleanupWaitWhenAbortHangsAsync()
-    {
-        Skip.OnOldDriver("BD#cancel-cleanup-wait-and-abort-timeout-not-configurable", "The old driver honors cleanup_wait");
-        // TODO(SNOW-4382591): SnowflakeDbException constructors throw NotImplementedException
-        Skip.FutureMilestone();
-
-        var ct = TestContext.Current.CancellationToken;
-        using var wiremock = await StartWiremockWithHangingAbortAsync(ct).ConfigureAwait(false);
-
-        var elapsed = await CancelHangingQueryAsync(wiremock, "cleanup_wait=0", ct).ConfigureAwait(false);
-
-        Assert.InRange(elapsed.TotalSeconds, 1 + 5, 1 + 30);
     }
 
     [SnowflakeFact]
@@ -517,9 +496,7 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     }
 
     private static string MaxHttpRetriesSetting(int retries) =>
-        BehaviorDifference.OldDriverOnly("BD#max-http-retries-key-not-recognized")
-            ? $"maxHttpRetries={retries}"
-            : $"retry_max_attempts={retries + 1}";
+        $"maxHttpRetries={retries}";
 
     private static void AssertHasErrorCodeInExceptionChain(Exception exception, int expectedErrorCode) =>
         Assert.Contains(

@@ -48,7 +48,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         SetEnvironmentDays(days);
 
-        var options = Handler().ToCoreOptions(_store);
+        var options = CoreOptions(_store);
 
         Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName] = expectedSeconds }, StringValues(options));
     }
@@ -61,7 +61,7 @@ public sealed class EnvironmentDaysInSecondsTest
         SetEnvironmentDays(10);
         _store.SetValue(connectionStringKey, "120");
 
-        var options = Handler().ToCoreOptions(_store);
+        var options = CoreOptions(_store);
 
         Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName] = "120" }, StringValues(options));
     }
@@ -71,7 +71,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         _store.SetValue("crl_validity_time", "120");
 
-        Handler().ToCoreOptions(_store);
+        CoreOptions(_store);
 
         _environment.DidNotReceiveWithAnyArgs().GetNullableInt(default);
     }
@@ -83,7 +83,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         SetEnvironmentDays(days);
 
-        var options = Handler().ToCoreOptions(_store);
+        var options = CoreOptions(_store);
 
         Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
         var warning = Assert.Single(LogCalls(NegativeEnvironmentVariableIgnoredEventId));
@@ -99,7 +99,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         SetEnvironmentDays(days);
 
-        var options = Handler().ToCoreOptions(_store);
+        var options = CoreOptions(_store);
 
         Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
         var warning = Assert.Single(LogCalls(EnvironmentVariableAboveMaximumIgnoredEventId));
@@ -111,7 +111,7 @@ public sealed class EnvironmentDaysInSecondsTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void UnsetEnvironmentVariableIsNotSent()
     {
-        var options = Handler().ToCoreOptions(_store);
+        var options = CoreOptions(_store);
 
         Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
     }
@@ -121,7 +121,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         _store.SetValue("crl_validity_time", "120");
 
-        var options = Handler().ToCoreOptions(_store);
+        var options = CoreOptions(_store);
 
         Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName] = "120" }, StringValues(options));
     }
@@ -132,7 +132,7 @@ public sealed class EnvironmentDaysInSecondsTest
         SetEnvironmentDays(1);
         _store.SetValue("crl_validity_time", string.Empty);
 
-        var options = Handler().ToCoreOptions(_store);
+        var options = CoreOptions(_store);
 
         Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName] = "86400" }, StringValues(options));
     }
@@ -142,7 +142,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         _store.SetValue("crl_validity_time", string.Empty);
 
-        var options = Handler().ToCoreOptions(_store);
+        var options = CoreOptions(_store);
 
         Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
     }
@@ -153,7 +153,7 @@ public sealed class EnvironmentDaysInSecondsTest
         SetEnvironmentDays(10);
         var empty = new DsnParamStore(NullLogger.Instance);
 
-        Handler().ToCoreOptions(empty);
+        CoreOptions(empty);
 
         Assert.Empty(empty.Keys);
     }
@@ -167,7 +167,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         _store.SetValue("crl_validity_time", written);
 
-        var exception = Assert.Throws<SnowflakeDriverException>(() => Handler().ToCoreOptions(_store));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => CoreOptions(_store));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
         _environment.DidNotReceiveWithAnyArgs().GetNullableInt(default);
@@ -181,7 +181,7 @@ public sealed class EnvironmentDaysInSecondsTest
         SetEnvironmentDays(10);
         _store.SetValue(key, "-5");
 
-        var exception = Assert.Throws<SnowflakeDriverException>(() => ProductionHandler().ToCoreOptions(_store));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => ProductionCoreOptions(_store));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
         Assert.Equal($"Invalid value of parameter {key.ToUpperInvariant()}.", Assert.Single(exception.Args));
@@ -194,7 +194,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         _store.SetValue(key, "3153600001");
 
-        var exception = Assert.Throws<SnowflakeDriverException>(() => ProductionHandler().ToCoreOptions(_store));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => ProductionCoreOptions(_store));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
         Assert.Equal($"Invalid value of parameter {key.ToUpperInvariant()}.", Assert.Single(exception.Args));
@@ -209,7 +209,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         _store.SetValue(key, written);
 
-        var options = StringValues(ProductionHandler().ToCoreOptions(_store));
+        var options = StringValues(ProductionCoreOptions(_store));
 
         Assert.Equal(written, options[sentKey]);
     }
@@ -219,7 +219,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         SetEnvironmentDays(-5);
 
-        var options = StringValues(ProductionHandler().ToCoreOptions(_store));
+        var options = StringValues(ProductionCoreOptions(_store));
 
         Assert.False(options.ContainsKey(ParamName));
         Assert.Single(LogCalls(NegativeEnvironmentVariableIgnoredEventId));
@@ -292,9 +292,20 @@ public sealed class EnvironmentDaysInSecondsTest
         Assert.DoesNotContain(_logger.ReceivedCalls(), call => call.GetMethodInfo().Name == nameof(ILogger.Log));
     }
 
-    private DsnHandler Handler() => new(new DsnParamsRegistry([Param()]), _logger);
+    private MapField<string, ConfigSetting> CoreOptions(DsnParamStore store) =>
+        CoreOptions(store, new DsnParamsRegistry([Param()]));
 
-    private DsnHandler ProductionHandler() => new(ProductionDsnRegistry.WithEnvironment(_environment), _logger);
+    private MapField<string, ConfigSetting> ProductionCoreOptions(DsnParamStore store) =>
+        CoreOptions(store, ProductionDsnRegistry.WithEnvironment(_environment));
+
+    private MapField<string, ConfigSetting> CoreOptions(DsnParamStore store, DsnParamsRegistry registry)
+    {
+        var withRegistry = new DsnParamStore(store.Logger, registry);
+        foreach (var key in store.Keys)
+            withRegistry.SetValue(key, store.TryGetValue(key, out var value) ? value : string.Empty);
+
+        return new DsnHandler(_logger).ToCoreOptions(withRegistry);
+    }
 
     private DsnParam<long?> Param() => new(
         Name: ParamName,

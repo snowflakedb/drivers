@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security;
 using Microsoft.Extensions.Logging;
@@ -20,6 +21,7 @@ namespace Snowflake.Data.Client;
 public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConnectionHandleWrapper
 {
     private const string UnableToCloseMessage = "Unable to close connection.";
+    private const int DefaultConnectionTimeoutSeconds = 300;
 
     private readonly IDatabaseDriverService _driver;
     private readonly ILogger<SnowflakeDbConnection> _logger;
@@ -31,6 +33,7 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
     private readonly TransactionFactory _transactionFactory;
     private readonly LockObject _transactionLock = new();
     private SnowflakeDbTransaction? _activeTransaction;
+    private int _connectionTimeout = DefaultConnectionTimeoutSeconds;
 
     public SnowflakeDbConnection()
         : this(string.Empty)
@@ -128,6 +131,14 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
 
     ConnectionHandle? IConnectionHandleWrapper.ConnHandle => _session?.ConnHandle;
 
+    /// <summary>Gets the login timeout in seconds; 0 when the login has no time limit.</summary>
+    /// <remarks>
+    /// Before the connection opens, the value is the default of 300 seconds, whatever the connection string says.
+    /// After it opens, the value is the timeout the connection string resolved to, which the login timeout and the
+    /// connection and retry timeouts decide.
+    /// </remarks>
+    public override int ConnectionTimeout => _connectionTimeout;
+
     /// <summary>The session checked out by <see cref="Open"/>, or null when the connection is closed.</summary>
     internal PooledSession? Session => _session;
 
@@ -147,14 +158,16 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
     {
         ThrowIfOpen();
         _state = ConnectionState.Connecting;
+        SessionOptions? options = null;
         try
         {
-            var options = LoadOptions();
+            options = SessionOptions.Load(_dsnHandler, _connectionString, _logger);
             _session = Partition(options).Acquire(_driver, options);
+            _connectionTimeout = ConnectionTimeoutSeconds(options);
         }
         catch (Exception exception)
         {
-            throw FailOpen(exception);
+            throw FailOpen(exception, options);
         }
 
         _state = ConnectionState.Open;
@@ -171,10 +184,12 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
             return;
 
         _state = ConnectionState.Connecting;
+        SessionOptions? options = null;
         try
         {
-            var options = LoadOptions();
+            options = SessionOptions.Load(_dsnHandler, _connectionString, _logger);
             _session = await Partition(options).AcquireAsync(_driver, options, cancellationToken).ConfigureAwait(false);
+            _connectionTimeout = ConnectionTimeoutSeconds(options);
         }
         catch (Exception exception) when (IsCancellation(exception, cancellationToken))
         {
@@ -182,7 +197,7 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         }
         catch (Exception exception)
         {
-            throw FailOpen(exception);
+            throw FailOpen(exception, options);
         }
 
         _state = ConnectionState.Open;
@@ -327,11 +342,24 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
             throw PublicExceptionFactory.Create(SFError.CONNECTION_ALREADY_OPEN);
     }
 
+    // A failure that is not a driver error, such as a malformed sf_core response, is kept as the cause
+    // of an INTERNAL_ERROR, as the old driver keeps it. The options are null when they could not be resolved.
+    private static SnowflakeException ToCarrier(Exception exception, SessionOptions? options) => exception switch
+    {
+        SnowflakeException carrier => carrier,
+        ServiceException { Error.Kind: not ErrorKind.Cancelled } service => ConnectionErrorMapper.FromCore(
+            service,
+            options is null ? null : AuthenticationTimeoutSeconds(options)),
+        ServiceException service => SnowflakeException.FromCore(service),
+        TransportException transport => SnowflakeException.FromCore(transport),
+        _ => new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, exception, exception.Message),
+    };
+
     // Built in the catch block rather than an exception filter: an exception thrown inside a filter
     // is swallowed, which would let the internal carrier escape to the caller.
-    private SnowflakeDbException FailOpen(Exception exception)
+    private SnowflakeDbException FailOpen(Exception exception, SessionOptions? options)
     {
-        var carrier = SnowflakeException.ToCarrier(exception);
+        var carrier = ToCarrier(exception, options);
         _logger.OpenFailed(carrier);
         AbandonFailedOpen();
         return PublicExceptionFactory.CreateForFailedOpen(carrier);
@@ -355,9 +383,18 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         _state = ConnectionState.Closed;
     }
 
-    /// <summary>Loads the connection string and resolves the options to send to sf_core, before any handle is created.</summary>
-    /// <exception cref="SnowflakeDriverException">The connection string is malformed or a parameter is invalid.</exception>
-    private SessionOptions LoadOptions() => SessionOptions.Load(_dsnHandler, _connectionString, _logger);
+    private static int ConnectionTimeoutSeconds(SessionOptions options) =>
+        options.CoreOptions
+            .Where(option => string.Equals(option.Key, "login_timeout", StringComparison.OrdinalIgnoreCase))
+            .Select(option => int.TryParse(option.Value.StringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds) ? seconds : DefaultConnectionTimeoutSeconds)
+            .DefaultIfEmpty(DefaultConnectionTimeoutSeconds)
+            .First();
+
+    private static string? AuthenticationTimeoutSeconds(SessionOptions options) =>
+        options.CoreOptions
+            .Where(option => string.Equals(option.Key, "authentication_timeout", StringComparison.OrdinalIgnoreCase))
+            .Select(option => option.Value.StringValue)
+            .FirstOrDefault();
 
     /// <exception cref="SnowflakeDriverException">A pool setting in the connection string is invalid.</exception>
     private SnowflakeDbConnectionPool Partition(SessionOptions options) =>

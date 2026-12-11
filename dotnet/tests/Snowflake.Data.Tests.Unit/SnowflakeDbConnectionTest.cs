@@ -392,7 +392,7 @@ public sealed partial class SnowflakeDbConnectionTest
         _beginGate.Reset();
 
         var attempts = Enumerable.Range(0, Callers)
-            .Select(_ => Task.Run(() => Record(connection)))
+            .Select(_ => Task.Factory.StartNew(() => Record(connection), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default))
             .ToList();
         var losersFinished = SpinWait.SpinUntil(() => attempts.Count(attempt => attempt.IsCompleted) >= Callers - 1, TimeSpan.FromSeconds(5));
         _beginGate.Set();
@@ -410,7 +410,7 @@ public sealed partial class SnowflakeDbConnectionTest
         using var connection = NewOpenConnection();
         _beginGate.Reset();
 
-        var begin = Task.Run(connection.BeginTransaction);
+        var begin = Task.Factory.StartNew(connection.BeginTransaction, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         var started = SpinWait.SpinUntil(connection.HasActiveExplicitTransaction, TimeSpan.FromSeconds(5));
         var second = Record(connection);
         _beginGate.Set();

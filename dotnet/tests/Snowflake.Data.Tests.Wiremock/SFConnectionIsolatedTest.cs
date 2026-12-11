@@ -60,9 +60,7 @@ public sealed class SFConnectionIsolatedTest : E2ETestBase
     }
 
     private static string MaxHttpRetriesSetting(int retries) =>
-        BehaviorDifference.OldDriverOnly("BD#max-http-retries-key-not-recognized")
-            ? $"maxHttpRetries={retries}"
-            : $"retry_max_attempts={retries + 1}";
+        $"maxHttpRetries={retries}";
 
     private static DbException AssertThrowsSnowflakeDbException(Action action) =>
         TestDriver.Current == TestDriver.Kind.Old

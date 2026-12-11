@@ -1,0 +1,17 @@
+name: "Exhausted HTTP retries fail with a driver error instead of a cancelled task"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  When a request keeps failing without an HTTP response and maxHttpRetries is
+  reached, the pending command fails with a TaskCanceledException.
+new_driver_behavior: |
+  maxHttpRetries is honored: it is read as maxHttpRetries + 1 attempts (at least
+  8 when it is positive; 0 or a negative number is no limit). When the attempts
+  are exhausted, sf_core reports the failure and the command throws a
+  SnowflakeDbException.
+rationale: |
+  The shared core retries and reports exhaustion for every wrapper; the .NET
+  wrapper only translates the retry limit.

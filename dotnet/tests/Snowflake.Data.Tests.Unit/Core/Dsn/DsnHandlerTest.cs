@@ -26,7 +26,7 @@ public sealed class DsnHandlerTest
 
     private readonly ILogger _logger = Substitute.For<ILogger>();
     private readonly IEnvironmentFacade _environment = Substitute.For<IEnvironmentFacade>();
-    private readonly DsnParamStore _store = new(NullLogger.Instance);
+    private DsnParamStore _store = new(NullLogger.Instance);
 
     public DsnHandlerTest()
     {
@@ -194,7 +194,7 @@ public sealed class DsnHandlerTest
             });
         var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [recorder], ReadHandlers: [], Validators: [], Default: null));
 
-        Parallel.For(0, 200, i => handler.Load($"MYKEY=v{i}", new DsnParamStore(NullLogger.Instance)));
+        Parallel.For(0, 200, i => handler.Load($"MYKEY=v{i}", new DsnParamStore(NullLogger.Instance, _store.Registry)));
 
         Assert.Equal(200, seen.Count);
         Assert.All(seen, entry => Assert.Equal(entry.Stored, entry.Raw));
@@ -540,9 +540,19 @@ public sealed class DsnHandlerTest
         Skip.OnOldDriver("BD#oauth-scope-or-role-not-required", "pins the new driver's behavior");
         Handler().Load("account=a;authenticator=oauth", _store);
 
-        var exception = Record.Exception(() => Handler().Resolve(_store));
+        var options = Handler().ToCoreOptions(_store);
 
-        Assert.Null(exception);
+        Assert.Equal("oauth", options["authenticator"].StringValue);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void LoadReportsKeysBeforeHandlersRemoveThem()
+    {
+        var store = new DsnParamStore(_logger);
+
+        Assert.False(Handler(DsnParamsRegistry.Instance).Load(string.Empty, store));
+        Assert.True(Handler(DsnParamsRegistry.Instance).Load("host=", store));
+        Assert.Empty(store.Keys);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -643,7 +653,16 @@ public sealed class DsnHandlerTest
 
     private DsnHandler Handler(params DsnParam<string>[] dsnParams) => Handler(new DsnParamsRegistry(dsnParams));
 
-    private DsnHandler Handler(DsnParamsRegistry dsnParamsRegistry) => new(dsnParamsRegistry, _logger);
+    /// <summary>Creates a handler, and moves the store to the table of <paramref name="dsnParamsRegistry"/> keeping its values.</summary>
+    private DsnHandler Handler(DsnParamsRegistry dsnParamsRegistry)
+    {
+        var store = new DsnParamStore(_store.Logger, dsnParamsRegistry);
+        foreach (var key in _store.Keys.ToList())
+            store.SetValue(key, _store.TryGetValue(key, out var value) ? value : throw new KeyNotFoundException(key));
+
+        _store = store;
+        return new DsnHandler(_logger);
+    }
 
     private DsnParamsRegistry ProductionRegistry() => ProductionDsnRegistry.WithEnvironment(_environment);
 
@@ -679,7 +698,6 @@ public sealed class DsnHandlerTest
             return error is null;
         }
 
-        public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
     }
 
     private sealed class CopyRawValue : IDsnParamReadHandler<string>

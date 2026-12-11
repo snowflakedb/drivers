@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Snowflake.Data.Core.Dsn;
 
 namespace Snowflake.Data.Interfaces;
 
@@ -6,6 +7,9 @@ namespace Snowflake.Data.Interfaces;
 /// <remarks>Writes through this interface do not run handlers, so a handler cannot trigger itself.</remarks>
 internal interface IDsnParamStore
 {
+    /// <summary>Gets the table of parameters the store's values belong to.</summary>
+    DsnParamsRegistry Registry { get; }
+
     /// <summary>Gets the keys that are set.</summary>
     IEnumerable<string> Keys { get; }
 

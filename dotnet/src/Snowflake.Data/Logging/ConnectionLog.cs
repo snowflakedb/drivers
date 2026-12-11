@@ -92,6 +92,16 @@ internal static partial class ConnectionLog
         Message = "Parameter {Parameter} is deprecated. Use {Replacement}.")]
     internal static partial void DeprecatedParameter(this ILogger logger, string parameter, string replacement);
 
+    /// <summary>The retry count is zero, which the driver reads as no limit.</summary>
+    [LoggerMessage(EventId = EventIdBase + 22, Level = LogLevel.Warning,
+        Message = "Parameter {Parameter} is 0. Retry count will be infinite")]
+    internal static partial void MaxHttpRetriesIsZero(this ILogger logger, string parameter);
+
+    /// <summary>The retry count is below its minimum, so the driver uses the minimum.</summary>
+    [LoggerMessage(EventId = EventIdBase + 23, Level = LogLevel.Warning,
+        Message = "Parameter {Parameter} is less than the allowed minimum value of {Minimum}. Using the minimum")]
+    internal static partial void MaxHttpRetriesRaisedToMinimum(this ILogger logger, string parameter, int minimum);
+
     /// <summary>sf_core reported a warning while it applied the connection options.</summary>
     [LoggerMessage(EventId = EventIdBase + 2, Level = LogLevel.Warning,
         Message = "Connection option {Parameter}: {Warning}")]

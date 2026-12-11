@@ -19,16 +19,4 @@ internal interface IDsnParamValidator<in T>
     /// </param>
     /// <returns><see langword="true"/> when the value is accepted.</returns>
     bool TryValidate(DsnParamContext context, IReadOnlyDsnParamStore store, T read, [NotNullWhen(false)] out SnowflakeDriverException? error);
-
-    /// <summary>Checks a parameter that is absent or empty and has no default.</summary>
-    /// <param name="context">The parameter being read; <see cref="DsnParamContext.RawValue"/> is <see langword="null"/>.</param>
-    /// <param name="store">The parameters being read.</param>
-    /// <param name="error">
-    /// When the parameter must be set, the failure to report; otherwise left unchanged.
-    /// </param>
-    /// <returns><see langword="true"/> when the parameter may be left unset.</returns>
-    /// <remarks>
-    /// Not called when the parameter has a value, or when reading its value already reported a failure.
-    /// </remarks>
-    bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error);
 }

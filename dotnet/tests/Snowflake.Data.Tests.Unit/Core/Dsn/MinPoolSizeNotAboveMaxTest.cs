@@ -66,7 +66,7 @@ public sealed class MinPoolSizeNotAboveMaxTest
         _store.SetValue("MINPOOLSIZE", "5");
         _store.SetValue("MAXPOOLSIZE", "4");
 
-        var failure = Assert.Single(DsnValidator.Instance.RunValidators(_store));
+        var failure = Assert.Single(new DsnValidator().RunValidators(_store));
 
         Assert.Equal(Message, Assert.Single(failure.Args));
     }

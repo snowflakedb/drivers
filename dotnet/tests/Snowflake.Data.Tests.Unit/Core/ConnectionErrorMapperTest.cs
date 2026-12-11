@@ -70,6 +70,35 @@ public sealed class ConnectionErrorMapperTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AuthenticatorParameterNameIgnoresCase()
+    {
+        var exception = ConnectionErrorMapper.FromCore(new ServiceException(new DriverException
+        {
+            Kind = ErrorKind.InvalidParameterValue,
+            Message = "not supported",
+            Parameter = "AUTHENTICATOR",
+            ParameterValue = "Unknown_Auth",
+        }));
+
+        Assert.Equal(SFError.UNKNOWN_AUTHENTICATOR, Assert.IsType<SnowflakeDriverException>(exception).Error);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void InvalidAuthenticatorWithoutValueNamesLowerCasedMessage()
+    {
+        var exception = ConnectionErrorMapper.FromCore(new ServiceException(new DriverException
+        {
+            Kind = ErrorKind.InvalidParameterValue,
+            Message = "Not Supported",
+            Parameter = "authenticator",
+        }));
+
+        var carrier = Assert.IsType<SnowflakeDriverException>(exception);
+        Assert.Equal(SFError.UNKNOWN_AUTHENTICATOR, carrier.Error);
+        Assert.Equal(["not supported"], carrier.Args);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void OtherKindsAreMappedAsAnyCoreError()
     {
         var exception = ConnectionErrorMapper.FromCore(
@@ -80,7 +109,7 @@ public sealed class ConnectionErrorMapperTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void InvalidAuthenticatorIsUnknownAuthenticatorNamingTheLowerCasedValue()
+    public void InvalidAuthenticatorIsUnknownAuthenticatorNamingLowerCasedValue()
     {
         var exception = ConnectionErrorMapper.FromCore(new ServiceException(new DriverException
         {
@@ -110,6 +139,34 @@ public sealed class ConnectionErrorMapperTest
         var carrier = Assert.IsType<SnowflakeDriverException>(exception);
         Assert.Equal(SFError.JWT_ERROR_READING_PK, carrier.Error);
         Assert.Equal([parameter, "could not decode"], carrier.Args);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AuthenticationTimeoutIsBrowserResponseTimeoutNamingTheSeconds()
+    {
+        var exception = ConnectionErrorMapper.FromCore(
+            new ServiceException(new DriverException
+            {
+                Kind = ErrorKind.AuthenticationError,
+                Message = "Authentication timeout exceeded",
+                Parameter = "authentication_timeout",
+            }),
+            "10");
+
+        var carrier = Assert.IsType<SnowflakeDriverException>(exception);
+        Assert.Equal(SFError.BROWSER_RESPONSE_TIMEOUT, carrier.Error);
+        Assert.Equal(["10"], carrier.Args);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AuthenticationErrorWithoutParameterIsMappedAsAnyCoreError()
+    {
+        var exception = ConnectionErrorMapper.FromCore(
+            new ServiceException(new DriverException { Kind = ErrorKind.AuthenticationError, Message = "denied" }),
+            "10");
+
+        var carrier = Assert.IsType<SnowflakeDriverException>(exception);
+        Assert.NotEqual(SFError.BROWSER_RESPONSE_TIMEOUT, carrier.Error);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]

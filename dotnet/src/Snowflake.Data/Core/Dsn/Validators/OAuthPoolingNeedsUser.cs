@@ -18,29 +18,31 @@ namespace Snowflake.Data.Core.Dsn.Validators;
 /// </remarks>
 internal sealed class OAuthPoolingNeedsUser : IDsnParamValidator<string>
 {
-    /// <summary>The authenticator the rule applies to.</summary>
-    internal const string Authenticator = "oauth_authorization_code";
-
     private const string Message =
         "You cannot enable pooling for oauth authorization code authentication without specifying a user in the connection string.";
+
+    private OAuthPoolingNeedsUser()
+    {
+    }
+
+    /// <summary>The shared instance.</summary>
+    internal static OAuthPoolingNeedsUser Instance { get; } = new();
 
     public bool TryValidate(DsnParamContext context, IReadOnlyDsnParamStore store, string read, [NotNullWhen(false)] out SnowflakeDriverException? error)
     {
         error = null;
 
-        if (!Authenticator.Equals(read, StringComparison.OrdinalIgnoreCase))
+        if (!Authenticators.OAuthAuthorizationCode.Equals(read, StringComparison.OrdinalIgnoreCase))
             return true;
 
-        if (!store.TryReadValue(DsnParamsRegistry.PoolingEnabled, out var enabled, []) || !enabled)
+        if (!store.TryReadNamed<bool>(DsnParamsRegistry.PoolingEnabledName, out var enabled) || !enabled)
             return true;
 
-        if (store.TryGetValue(DsnParamsRegistry.User.Name, out var user) && !string.IsNullOrEmpty(user))
+        if (store.TryGetValue(DsnParamsRegistry.UserName, out var user) && !string.IsNullOrEmpty(user))
             return true;
 
         error = new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, null, Message);
 
         return false;
     }
-
-    public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
 }

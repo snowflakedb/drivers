@@ -18,6 +18,8 @@ public sealed class DefaultTableOptionsTest
     private const int PrivateKeyIgnoredForFileEventId = 2019;
     private const int ConsoleLoginNotSupportedEventId = 2020;
     private const int DeprecatedParameterEventId = 2021;
+    private const int MaxHttpRetriesIsZeroEventId = 2022;
+    private const int MaxHttpRetriesRaisedToMinimumEventId = 2023;
 
     private readonly ILogger _logger = Substitute.For<ILogger>();
 
@@ -27,7 +29,7 @@ public sealed class DefaultTableOptionsTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void UnsetParametersGetTheOldDriverDefaults()
+    public void UnsetParametersGetOldDriverDefaults()
     {
         var options = Options("account=myacc;user=u;password=p");
 
@@ -39,6 +41,10 @@ public sealed class DefaultTableOptionsTest
                 ["password"] = "p",
                 ["APPLICATION"] = DriverMetadata.ProcessName,
                 ["LOGIN_TIMEOUT"] = "300",
+                ["RETRY_MAX_ATTEMPTS"] = "8",
+                ["AUTHENTICATION_TIMEOUT"] = "120",
+                ["CLEANUP_WAIT"] = "0",
+                ["ABORT_REQUEST_TIMEOUT"] = "120",
                 ["VALIDATE_DEFAULT_PARAMETERS"] = "true",
                 ["CLIENT_STORE_TEMPORARY_CREDENTIAL"] = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "true" : "false",
             },
@@ -61,7 +67,11 @@ public sealed class DefaultTableOptionsTest
     [InlineData("login_timeout=0;connection_timeout=100", "100")]
     [InlineData("login_timeout=500;retry_timeout=400", "400")]
     [InlineData("login_timeout=\"\";connection_timeout=100", "100")]
-    public void LoginTimeoutIsTheSmallestSetValueInSeconds(string timeouts, string expected)
+    [InlineData("login_timeout=600", "600")]
+    [InlineData("login_timeout=60;connection_timeout=0", "60")]
+    [InlineData("login_timeout=100ms", "1")]
+    [InlineData("login_timeout=1100ms", "2")]
+    public void LoginTimeoutIsSmallestSetValueInSeconds(string timeouts, string expected)
     {
         var options = Options($"account=myacc;{timeouts}");
 
@@ -83,10 +93,131 @@ public sealed class DefaultTableOptionsTest
         AssertLogged(DeprecatedParameterEventId, warnings);
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("", "8")]
+    [InlineData("maxhttpretries=7", "8")]
+    [InlineData("maxhttpretries=10", "11")]
+    [InlineData("maxhttpretries=3", "8")]
+    [InlineData("maxhttpretries=0", "2147483647")]
+    [InlineData("maxhttpretries=-1", "2147483647")]
+    [InlineData("maxhttpretries=2147483647", "2147483647")]
+    [InlineData("maxhttpretries=\"\"", "8")]
+    [InlineData("disableretry=true", "1")]
+    [InlineData("disableretry=true;maxhttpretries=10", "1")]
+    [InlineData("disableretry=false;maxhttpretries=10", "11")]
+    [InlineData("disableretry=true;retry_max_attempts=4", "1")]
+    [InlineData("retry_max_attempts=4", "4")]
+    [InlineData("retry_max_attempts=4;maxhttpretries=10", "4")]
+    public void RetryMaxAttemptsCountsAttemptsFromTheOldRetryKeys(string retries, string expected)
+    {
+        var options = Options($"account=myacc;{retries}");
+
+        Assert.Equal(expected, options["retry_max_attempts"]);
+        Assert.DoesNotContain(options.Keys, key => key.Equals("maxhttpretries", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(options.Keys, key => key.Equals("disableretry", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("", 0, 0)]
+    [InlineData("maxhttpretries=7", 0, 0)]
+    [InlineData("maxhttpretries=0", 1, 0)]
+    [InlineData("maxhttpretries=3", 0, 1)]
+    [InlineData("maxhttpretries=10", 0, 0)]
+    [InlineData("maxhttpretries=-1", 0, 0)]
+    public void MaxHttpRetriesLogsWarningsForZeroAndBelowTheMinimum(string retries, int zero, int raised)
+    {
+        Options($"account=myacc;{retries}");
+
+        AssertLogged(MaxHttpRetriesIsZeroEventId, zero);
+        AssertLogged(MaxHttpRetriesRaisedToMinimumEventId, raised);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("maxhttpretries=many")]
+    [InlineData("disableretry=maybe")]
+    [InlineData("forceretryon404=maybe")]
+    public void InvalidRetryValueFailsWithInvalidConnectionString(string pair)
+    {
+        var exception = Assert.Throws<SnowflakeDriverException>(() => Options($"account=myacc;{pair}"));
+
+        Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("", null)]
+    [InlineData("forceretryon404=false", null)]
+    [InlineData("forceretryon404=true", "404")]
+    [InlineData("forceretryon404=on", "404")]
+    [InlineData("forceretryon404=true;retry_extra_status_codes=403", "403,404")]
+    [InlineData("retry_extra_status_codes=403;forceretryon404=true", "403,404")]
+    [InlineData("retry_extra_status_codes=404,403;forceretryon404=true", "404,403")]
+    [InlineData("retry_extra_status_codes=403;forceretryon404=false", "403")]
+    public void ForceRetryOn404AddsItToTheExtraStatusCodes(string pairs, string? expected)
+    {
+        var options = Options($"account=myacc;{pairs}");
+
+        Assert.Equal(expected, options.TryGetValue("retry_extra_status_codes", out var codes) ? codes : null);
+        Assert.DoesNotContain(options.Keys, key => key.Equals("forceretryon404", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("", "120")]
+    [InlineData("authenticator=externalbrowser", "120")]
+    [InlineData("authenticator=externalbrowser;browser_response_timeout=10", "10")]
+    [InlineData("authenticator=EXTERNALBROWSER;browser_response_timeout=0", "0")]
+    [InlineData("authenticator=oauth_authorization_code;browser_response_timeout=45", "45")]
+    [InlineData("authenticator=snowflake;browser_response_timeout=10", "120")]
+    [InlineData("authenticator=https://okta.snowflake.com;browser_response_timeout=10", "300")]
+    [InlineData("authenticator=https://okta.snowflake.com;login_timeout=40", "40")]
+    [InlineData("authenticator=oauth_client_credentials;connection_timeout=50", "50")]
+    [InlineData("authenticator=oauth_client_credentials;login_timeout=0", "2147483647")]
+    [InlineData("authenticator=externalbrowser;browser_response_timeout=10;authentication_timeout=30", "30")]
+    [InlineData("authenticator=https://okta.snowflake.com;authentication_timeout=30", "30")]
+    public void AuthenticationTimeoutDependsOnTheAuthenticator(string pairs, string expected)
+    {
+        var options = Options($"account=myacc;{pairs}");
+
+        Assert.Equal(expected, options["authentication_timeout"]);
+        Assert.DoesNotContain(options.Keys, key => key.Equals("browser_response_timeout", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("browser_response_timeout=-1")]
+    [InlineData("browser_response_timeout=soon")]
+    public void InvalidBrowserResponseTimeoutFailsWithInvalidConnectionString(string pair)
+    {
+        var exception = Assert.Throws<SnowflakeDriverException>(() => Options($"account=myacc;{pair}"));
+
+        Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("", "0")]
+    [InlineData("cleanup_wait=0", "-1")]
+    [InlineData("cleanup_wait=2", "2")]
+    [InlineData("cleanup_wait=1500ms", "2")]
+    [InlineData("cleanup_wait=1m", "60")]
+    [InlineData("cleanup_wait=-1", "0")]
+    public void CleanupWaitIsSentInSecondsAndNegativeMeansUntilTheAbortEnds(string pair, string expected)
+    {
+        Assert.Equal(expected, Options($"account=myacc;{pair}")["cleanup_wait"]);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("", "120")]
+    [InlineData("abort_request_timeout=3", "3")]
+    [InlineData("abort_request_timeout=2500ms", "3")]
+    [InlineData("abort_request_timeout=0", "0")]
+    [InlineData("abort_request_timeout=-1", "120")]
+    public void AbortRequestTimeoutIsSentInSecondsAndNegativeIsTheOldBound(string pair, string expected)
+    {
+        Assert.Equal(expected, Options($"account=myacc;{pair}")["abort_request_timeout"]);
+    }
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void RetryTimeoutSetThroughBuilderLogsDeprecationWarningOnce()
     {
-        var handler = new DsnHandler(DsnParamsRegistry.Instance, _logger);
+        var handler = new DsnHandler(_logger);
         var builder = new SnowflakeDbConnectionStringBuilder(handler) { ["account"] = "myacc", ["retry_timeout"] = "500" };
         var reparsed = new SnowflakeDbConnectionStringBuilder(handler) { ConnectionString = builder.ConnectionString };
 
@@ -100,7 +231,7 @@ public sealed class DefaultTableOptionsTest
     [InlineData("login_timeout=1500ms", 1500, "2")]
     public void LoginTimeoutReadsAsTimeoutAndIsSentInWholeSeconds(string timeouts, int milliseconds, string expected)
     {
-        var handler = new DsnHandler(DsnParamsRegistry.Instance, _logger);
+        var handler = new DsnHandler(_logger);
         var store = new DsnParamStore(_logger);
         handler.Load($"account=myacc;{timeouts}", store);
 
@@ -116,18 +247,29 @@ public sealed class DefaultTableOptionsTest
         Assert.Empty(Options(string.Empty));
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void EmptyQuotedHostIsNotSent()
+    {
+        var options = Options("account=myacc;host=\"\"");
+
+        Assert.False(options.ContainsKey("host"));
+    }
+
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
-    [InlineData("account=myacc.us-east-1", "myacc", "myacc.us-east-1.snowflakecomputing.com")]
-    [InlineData("account=myacc.us-east-1;host=", "myacc", "myacc.us-east-1.snowflakecomputing.com")]
-    [InlineData("host= ;account=my_acc.eu-west-1.aws", "my_acc", "my_acc.eu-west-1.aws.snowflakecomputing.com")]
-    [InlineData("host=h.snowflake.com;account=myacc.us-east-1", "myacc", "h.snowflake.com")]
-    [InlineData("account=myacc.us-east-1;host=h.snowflake.com", "myacc", "h.snowflake.com")]
-    public void AccountWithRegionIsCutAndKeepsRegionInHost(string connectionString, string account, string host)
+    [InlineData("account=myacc.us-east-1", "myacc.us-east-1", null)]
+    [InlineData("account=myacc.us-east-1;host=", "myacc.us-east-1", null)]
+    [InlineData("host= ;account=my_acc.eu-west-1.aws", "my_acc.eu-west-1.aws", null)]
+    [InlineData("host=h.snowflake.com;account=myacc.us-east-1", "myacc.us-east-1", "h.snowflake.com")]
+    [InlineData("account=myacc.us-east-1;host=h.snowflake.com", "myacc.us-east-1", "h.snowflake.com")]
+    public void AccountWithRegionIsSentWhole(string connectionString, string account, string? host)
     {
         var options = Options(connectionString);
 
         Assert.Equal(account, options["account"]);
-        Assert.Equal(host, options["host"]);
+        if (host is null)
+            Assert.False(options.ContainsKey("host"));
+        else
+            Assert.Equal(host, options["host"]);
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -145,6 +287,8 @@ public sealed class DefaultTableOptionsTest
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData(" true ", "true")]
     [InlineData("FALSE", "FALSE")]
+    [InlineData("1", "1")]
+    [InlineData("on", "on")]
     public void BooleanAllowUnderscoresInHostIsTrimmedAndSent(string value, string expected)
     {
         var options = Options($"account=myacc;allowUnderscoresInHost={value}");
@@ -155,8 +299,7 @@ public sealed class DefaultTableOptionsTest
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("yes")]
-    [InlineData("1")]
-    [InlineData("on")]
+    [InlineData("2")]
     public void InvalidAllowUnderscoresInHostIsDroppedWithWarning(string value)
     {
         var options = Options($"account=myacc;allowUnderscoresInHost={value}");
@@ -167,9 +310,9 @@ public sealed class DefaultTableOptionsTest
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("validate_default_parameters", "yes")]
-    [InlineData("validate_default_parameters", "1")]
-    [InlineData("client_store_temporary_credential", "on")]
-    [InlineData("client_store_temporary_credential", "0")]
+    [InlineData("validate_default_parameters", "2")]
+    [InlineData("client_store_temporary_credential", "maybe")]
+    [InlineData("client_store_temporary_credential", "-1")]
     public void InvalidBooleanWithDefaultIsReplacedByDefaultWithWarning(string key, string value)
     {
         var expected = Options("account=myacc")[key];
@@ -182,7 +325,7 @@ public sealed class DefaultTableOptionsTest
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("yes")]
-    [InlineData("1")]
+    [InlineData("2")]
     public void InvalidOAuthEnableSingleUseRefreshTokensIsDroppedWithWarning(string value)
     {
         var options = Options($"account=myacc;oauthEnableSingleUseRefreshTokens={value}");
@@ -200,6 +343,21 @@ public sealed class DefaultTableOptionsTest
         var options = Options($"account=myacc;scheme={scheme}");
 
         Assert.Equal(scheme, options["scheme"]);
+        AssertLogged(InsecureSchemeEventId, warnings);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("protocol=http", 1)]
+    [InlineData("protocol=https", 0)]
+    [InlineData("ssl=false", 1)]
+    [InlineData("ssl=true", 0)]
+    [InlineData("protocol=http;ssl=true", 0)]
+    [InlineData("protocol=https;ssl=false", 1)]
+    [InlineData("protocol=http;ssl=maybe", 1)]
+    public void PlainHttpLogsWarningForProtocolSfCoreUses(string pairs, int warnings)
+    {
+        Options($"account=myacc;{pairs}");
+
         AssertLogged(InsecureSchemeEventId, warnings);
     }
 
@@ -264,6 +422,15 @@ public sealed class DefaultTableOptionsTest
         Assert.Equal(expected, Options($"account=myacc;{pair}")[key]);
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void PrivateKeyIsSentWhenPrivateKeyFileIsEmpty()
+    {
+        var options = Options("account=myacc;private_key=KEY;private_key_file=\"\"");
+
+        Assert.Equal("KEY", options["private_key"]);
+        AssertLogged(PrivateKeyIgnoredForFileEventId, 0);
+    }
+
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("account=myacc;private_key=KEY;private_key_file=/k.p8")]
     [InlineData("account=myacc;private_key_file=/k.p8;private_key=KEY")]
@@ -286,6 +453,8 @@ public sealed class DefaultTableOptionsTest
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("false", 1)]
     [InlineData(" FALSE ", 1)]
+    [InlineData("off", 1)]
+    [InlineData("0", 1)]
     [InlineData("true", 0)]
     public void DisableConsoleLoginIsNotSentAndFalseLogsWarning(string value, int warnings)
     {
@@ -297,7 +466,7 @@ public sealed class DefaultTableOptionsTest
 
     private Dictionary<string, string> Options(string connectionString)
     {
-        var handler = new DsnHandler(DsnParamsRegistry.Instance, _logger);
+        var handler = new DsnHandler(_logger);
         var store = new DsnParamStore(_logger);
         handler.Load(connectionString, store);
         return handler.ToCoreOptions(store).ToDictionary(option => option.Key, option => option.Value.StringValue, StringComparer.OrdinalIgnoreCase);

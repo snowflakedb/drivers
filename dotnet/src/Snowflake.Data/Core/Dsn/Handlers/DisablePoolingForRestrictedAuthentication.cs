@@ -1,4 +1,3 @@
-using Snowflake.Data.Core.Dsn.Validators;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Logging;
 
@@ -14,9 +13,6 @@ namespace Snowflake.Data.Core.Dsn.Handlers;
 /// </remarks>
 internal sealed class DisablePoolingForRestrictedAuthentication : IDsnParamReadHandler<bool>
 {
-    private const string ExternalBrowserAuthenticator = "externalbrowser";
-    private const string KeyPairAuthenticator = "snowflake_jwt";
-
     private DisablePoolingForRestrictedAuthentication()
     {
     }
@@ -30,7 +26,7 @@ internal sealed class DisablePoolingForRestrictedAuthentication : IDsnParamReadH
         if (restricted is null || !read)
             return read;
 
-        if (!IsSet(store, DsnParamsRegistry.PoolingEnabled.Name))
+        if (!IsSet(store, DsnParamsRegistry.PoolingEnabledName))
         {
             context.Logger.PoolingDisabledForAuthentication(restricted);
             return false;
@@ -42,16 +38,16 @@ internal sealed class DisablePoolingForRestrictedAuthentication : IDsnParamReadH
 
     private static string? RestrictedAuthentication(IReadOnlyDsnParamStore store)
     {
-        store.TryGetValue(DsnParamsRegistry.Authenticator.Name, out var authenticator);
-        if (ExternalBrowserAuthenticator.Equals(authenticator, StringComparison.OrdinalIgnoreCase))
+        store.TryGetValue(DsnParamsRegistry.AuthenticatorName, out var authenticator);
+        if (Authenticators.ExternalBrowser.Equals(authenticator, StringComparison.OrdinalIgnoreCase))
             return "external browser";
 
-        if (KeyPairAuthenticator.Equals(authenticator, StringComparison.OrdinalIgnoreCase)
-            && IsSet(store, DsnParamsRegistry.PrivateKeyFile.Name)
-            && !IsSet(store, DsnParamsRegistry.PrivateKeyPassword.Name))
+        if (Authenticators.SnowflakeJwt.Equals(authenticator, StringComparison.OrdinalIgnoreCase)
+            && IsSet(store, DsnParamsRegistry.PrivateKeyFileName)
+            && !IsSet(store, DsnParamsRegistry.PrivateKeyPasswordName))
             return "key pair with private key in a file";
 
-        return OAuthPoolingNeedsUser.Authenticator.Equals(authenticator, StringComparison.OrdinalIgnoreCase)
+        return Authenticators.OAuthAuthorizationCode.Equals(authenticator, StringComparison.OrdinalIgnoreCase)
             ? "oauth authorization code"
             : null;
     }

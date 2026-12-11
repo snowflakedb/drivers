@@ -200,9 +200,7 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
             });
 
     private static string MaxHttpRetriesSetting(int retries) =>
-        BehaviorDifference.OldDriverOnly("BD#max-http-retries-key-not-recognized")
-            ? $"maxHttpRetries={retries}"
-            : $"retry_max_attempts={retries + 1}";
+        $"maxHttpRetries={retries}";
 
     private static void AssertHasErrorCodeInExceptionChain(Exception exception, int expectedErrorCode) =>
         Assert.Contains(

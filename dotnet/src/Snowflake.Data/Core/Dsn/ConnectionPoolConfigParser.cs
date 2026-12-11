@@ -57,17 +57,20 @@ internal sealed class ConnectionPoolConfigParser : IConnectionPoolConfigParser
     public ConnectionPoolConfig Parse(IReadOnlyDsnParamStore store)
     {
         var resolved = _handler.Resolve(store);
-        var waiting = resolved.Read(DsnParamsRegistry.WaitingForIdleSessionTimeout);
+        var waiting = Read<TimeSpan>(resolved, DsnParamsRegistry.WaitingForIdleSessionTimeoutName);
         if (waiting == TimeSpan.Zero)
             _logger.IdleSessionWaitIsZero();
 
         return new ConnectionPoolConfig(
-            MaxPoolSize: resolved.Read(DsnParamsRegistry.MaxPoolSize),
-            MinPoolSize: resolved.Read(DsnParamsRegistry.MinPoolSize),
-            ChangedSession: resolved.Read(DsnParamsRegistry.ChangedSession),
+            MaxPoolSize: Read<int>(resolved, DsnParamsRegistry.MaxPoolSizeName),
+            MinPoolSize: Read<int>(resolved, DsnParamsRegistry.MinPoolSizeName),
+            ChangedSession: Read<ChangedSessionBehavior>(resolved, DsnParamsRegistry.ChangedSessionName),
             WaitingForIdleSessionTimeout: waiting,
-            ExpirationTimeout: resolved.Read(DsnParamsRegistry.ExpirationTimeout),
-            PoolingEnabled: resolved.Read(DsnParamsRegistry.PoolingEnabled),
-            ConnectionTimeout: resolved.Read(DsnParamsRegistry.ConnectionTimeout));
+            ExpirationTimeout: Read<TimeSpan>(resolved, DsnParamsRegistry.ExpirationTimeoutName),
+            PoolingEnabled: Read<bool>(resolved, DsnParamsRegistry.PoolingEnabledName),
+            ConnectionTimeout: Read<TimeSpan>(resolved, DsnParamsRegistry.ConnectionTimeoutName));
     }
+
+    /// <summary>Reads the parameter named <paramref name="name"/>, which the table of <paramref name="store"/> must hold.</summary>
+    private static T Read<T>(IReadOnlyDsnParamStore store, string name) => store.Read(store.Registry.Get<T>(name));
 }

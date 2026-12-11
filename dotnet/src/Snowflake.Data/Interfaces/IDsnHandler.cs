@@ -18,6 +18,11 @@ internal interface IDsnHandler
     /// Parses <paramref name="connectionString"/> and writes each key to <paramref name="store"/>, running its handlers
     /// with the value as written.
     /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when <paramref name="connectionString"/> has at least one key that is sent to sf_core, even
+    /// one with an empty value. Keys the wrapper reads itself, such as the pool settings, or does not support do not
+    /// count. Write handlers may remove keys from <paramref name="store"/> afterwards, so this is decided before they run.
+    /// </returns>
     /// <remarks>
     /// <paramref name="store"/> is expected to be empty; nothing is written when parsing fails. A key written more than
     /// once keeps its last value, and an error naming the key is logged.
@@ -25,7 +30,7 @@ internal interface IDsnHandler
     /// <exception cref="SnowflakeDriverException">
     /// <see cref="SFError.INVALID_CONNECTION_STRING"/> when <paramref name="connectionString"/> is malformed.
     /// </exception>
-    void Load(string connectionString, IDsnParamStore store);
+    bool Load(string connectionString, IDsnParamStore store);
 
     /// <summary>Adds the defaults <paramref name="store"/> lacks and runs every parameter's validators.</summary>
     /// <returns>
@@ -34,10 +39,8 @@ internal interface IDsnHandler
     /// validation or at the first read after it.
     /// </returns>
     /// <remarks>
-    /// <paramref name="store"/> itself does not change. When <see cref="HasConnectionDetails"/> is <see langword="false"/>,
-    /// no default is added, so the settings sf_core reads from <c>connections.toml</c> are not overridden. A store this
-    /// handler already returned from <see cref="Resolve"/> is returned as is, so its validators and read handlers, and
-    /// their warnings, do not run again.
+    /// <paramref name="store"/> itself does not change. When <paramref name="store"/> sets no key that is sent to sf_core,
+    /// no default is added, so the settings sf_core reads from <c>connections.toml</c> are not overridden.
     /// </remarks>
     /// <exception cref="SnowflakeDriverException">The first failure of the wrapper's validators.</exception>
     IReadOnlyDsnParamStore Resolve(IReadOnlyDsnParamStore store);
@@ -46,11 +49,4 @@ internal interface IDsnHandler
     /// <remarks><paramref name="store"/> itself does not change.</remarks>
     /// <exception cref="SnowflakeDriverException">The first failure of the wrapper's validators.</exception>
     MapField<string, ConfigSetting> ToCoreOptions(IReadOnlyDsnParamStore store);
-
-    /// <summary>Whether <paramref name="store"/> sets a key that is sent to sf_core.</summary>
-    /// <remarks>
-    /// Keys the wrapper reads itself, such as the pool settings, or does not support do not count, so a connection
-    /// string that sets only those keys reads its connection from <c>connections.toml</c>.
-    /// </remarks>
-    bool HasConnectionDetails(IReadOnlyDsnParamStore store);
 }

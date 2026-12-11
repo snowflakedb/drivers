@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.Dsn;
+using Snowflake.Data.Core.Dsn.Validators;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Interfaces;
 
@@ -26,12 +27,12 @@ public sealed class DsnValidatorTest
     public void RunValidatorsCollectsEveryFailureInTableOrder()
     {
         var other = new SnowflakeDriverException(SFError.MISSING_CONNECTION_PROPERTY, null, "PROXYHOST");
-        var validator = Validator(
+        var store = Store(Table(
             Checked("APPLICATION", new Rejecting(ApplicationFailure), Accepting.Instance),
             Checked("NOFAILURE", Accepting.Instance),
-            Checked("USEPROXY", new Rejecting(other)));
+            Checked("USEPROXY", new Rejecting(other))));
 
-        var failures = validator.RunValidators(_store);
+        var failures = new DsnValidator().RunValidators(store);
 
         Assert.Equal([ApplicationFailure, other], failures);
     }
@@ -40,9 +41,9 @@ public sealed class DsnValidatorTest
     public void EveryRejectingValidatorOfOneParamIsReported()
     {
         var other = new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, null, "other");
-        var validator = Validator(Checked("APPLICATION", new Rejecting(ApplicationFailure), new Rejecting(other)));
+        var store = Store(Table(Checked("APPLICATION", new Rejecting(ApplicationFailure), new Rejecting(other))));
 
-        var failures = validator.RunValidators(_store);
+        var failures = new DsnValidator().RunValidators(store);
 
         Assert.Equal([ApplicationFailure, other], failures);
     }
@@ -59,7 +60,7 @@ public sealed class DsnValidatorTest
     {
         _store.SetValue(key, value);
 
-        var failure = Assert.Single(DsnValidator.Instance.RunValidators(_store));
+        var failure = Assert.Single(new DsnValidator().RunValidators(_store));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, failure.Error);
         Assert.Equal(message, Assert.Single(failure.Args));
@@ -70,7 +71,7 @@ public sealed class DsnValidatorTest
     {
         _store.SetValue("maxPoolSize", "0");
 
-        var failures = DsnValidator.Instance.RunValidators(_store);
+        var failures = new DsnValidator().RunValidators(_store);
 
         Assert.Equal(
             ["Invalid value of parameter MAXPOOLSIZE.", "MinPoolSize cannot be greater than MaxPoolSize."],
@@ -84,7 +85,7 @@ public sealed class DsnValidatorTest
         _store.SetValue("maxPoolSize", "abc");
         _store.SetValue("expirationTimeout", "1h");
 
-        var failures = DsnValidator.Instance.RunValidators(_store);
+        var failures = new DsnValidator().RunValidators(_store);
 
         Assert.Equal(
             ["Invalid value of parameter MAXPOOLSIZE.", "Invalid value of parameter EXPIRATIONTIMEOUT."],
@@ -96,14 +97,13 @@ public sealed class DsnValidatorTest
     {
         var paramValidator = Substitute.For<IDsnParamValidator<int>>();
         paramValidator.TryValidate(default!, default!, default, out _).ReturnsForAnyArgs(true);
-        var param = Checked("MYKEY", paramValidator);
-        _store.SetValue("MYKEY", "7");
+        var store = Store(Table(Checked("MYKEY", paramValidator)), ("MYKEY", "7"));
 
-        Validator(param).RunValidators(_store);
+        new DsnValidator().RunValidators(store);
 
         paramValidator.Received(1).TryValidate(
             Arg.Is<DsnParamContext>(context => context.ParamName == "MYKEY" && context.RawValue == null),
-            _store,
+            store,
             7,
             out Arg.Any<SnowflakeDriverException?>());
     }
@@ -112,9 +112,9 @@ public sealed class DsnValidatorTest
     public void RunValidatorsReportsUnparsedValueWithoutRunningValidators()
     {
         var paramValidator = Substitute.For<IDsnParamValidator<int>>();
-        _store.SetValue("MYKEY", "seven");
+        var store = Store(Table(Checked("MYKEY", paramValidator)), ("MYKEY", "seven"));
 
-        var failure = Assert.Single(Validator(Checked("MYKEY", paramValidator)).RunValidators(_store));
+        var failure = Assert.Single(new DsnValidator().RunValidators(store));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, failure.Error);
         Assert.Equal("Invalid value of parameter MYKEY.", Assert.Single(failure.Args));
@@ -122,26 +122,62 @@ public sealed class DsnValidatorTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void RunValidatorsReportsEmptyValidatorFailureOnlyForParamWithoutValueOrDefault()
+    public void RunValidatorsUsesTheTableOfTheStore()
     {
-        var failure = new SnowflakeDriverException(SFError.MISSING_CONNECTION_PROPERTY, null, "NODEFAULT");
-        var noDefault = Text("NODEFAULT", null, failure);
-        var withDefault = Text("WITHDEFAULT", "fallback", failure);
-        var set = Text("SET", null, failure);
-        _store.SetValue("SET", "value");
+        var failure = new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, null, "custom");
+        var store = Store(Table(Checked("MYKEY", new Rejecting(failure))), ("MYKEY", "1"));
 
-        var failures = new DsnValidator(new DsnParamsRegistry([noDefault, withDefault, set])).RunValidators(_store);
-
-        Assert.Same(failure, Assert.Single(failures));
+        Assert.Same(failure, Assert.Single(new DsnValidator().RunValidators(store)));
     }
 
-    private static DsnParam<string> Text(string name, string? defaultValue, SnowflakeDriverException emptyFailure) =>
-        new(name, DsnParamForwarding.Forwarded, [], [], [new RejectingEmpty<string>(emptyFailure)], defaultValue);
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ApplicationDefaultIsNotCheckedAgainstTheFormat()
+    {
+        var application = Application("1bad");
+        var store = new DsnParamStore(NullLogger.Instance, new DsnParamsRegistry([application]));
+        store.SetValue(application.Name, "1bad");
+
+        Assert.Empty(new DsnValidator().RunValidators(store));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ApplicationOtherThanTheDefaultIsCheckedAgainstTheFormat()
+    {
+        var application = Application("1bad");
+        var store = new DsnParamStore(NullLogger.Instance, new DsnParamsRegistry([application]));
+        store.SetValue(application.Name, "2bad");
+
+        var failure = Assert.Single(new DsnValidator().RunValidators(store));
+
+        Assert.Equal(SFError.INVALID_CONNECTION_PARAMETER_VALUE, failure.Error);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void LookupOfAParamWithAnotherValueTypeFailsWithInternalError()
+    {
+        var store = new DsnParamStore(NullLogger.Instance, new DsnParamsRegistry([Checked("MYKEY", Accepting.Instance)]));
+
+        var exception = Assert.Throws<SnowflakeDriverException>(() => store.Registry.Find<string>("MYKEY"));
+
+        Assert.Equal(SFError.INTERNAL_ERROR, exception.Error);
+    }
+
+    private static DsnParam<string> Application(string defaultValue) =>
+        new(Name: DsnParamsRegistry.ApplicationParamName, Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [new ApplicationName(defaultValue)], Default: defaultValue);
+
+    private static DsnParamsRegistry Table(params DsnParam<int>[] dsnParams) => new(dsnParams);
+
+    private static DsnParamStore Store(DsnParamsRegistry registry, params (string Key, string Value)[] values)
+    {
+        var store = new DsnParamStore(NullLogger.Instance, registry);
+        foreach (var (key, value) in values)
+            store.SetValue(key, value);
+
+        return store;
+    }
 
     private static DsnParam<int> Checked(string name, params IDsnParamValidator<int>[] validators) =>
         new(Name: name, Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: validators, Default: 1);
-
-    private static DsnValidator Validator(params DsnParam<int>[] dsnParams) => new(new DsnParamsRegistry(dsnParams));
 
     private sealed class Accepting : IDsnParamValidator<int>
     {
@@ -156,8 +192,6 @@ public sealed class DsnValidatorTest
             error = null;
             return true;
         }
-
-        public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
     }
 
     private sealed class Rejecting : IDsnParamValidator<int>
@@ -167,27 +201,6 @@ public sealed class DsnValidatorTest
         public Rejecting(SnowflakeDriverException failure) => _failure = failure;
 
         public bool TryValidate(DsnParamContext context, IReadOnlyDsnParamStore store, int read, [NotNullWhen(false)] out SnowflakeDriverException? error)
-        {
-            error = _failure;
-            return false;
-        }
-
-        public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
-    }
-
-    private sealed class RejectingEmpty<T> : IDsnParamValidator<T>
-    {
-        private readonly SnowflakeDriverException _failure;
-
-        public RejectingEmpty(SnowflakeDriverException failure) => _failure = failure;
-
-        public bool TryValidate(DsnParamContext context, IReadOnlyDsnParamStore store, T read, [NotNullWhen(false)] out SnowflakeDriverException? error)
-        {
-            error = null;
-            return true;
-        }
-
-        public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error)
         {
             error = _failure;
             return false;

@@ -21,8 +21,8 @@ internal sealed class PreferPrivateKeyFile : IDsnParamWriteHandler
 
     public void OnWrite(DsnParamContext context, IDsnParamStore store)
     {
-        var fileName = DsnParamsRegistry.PrivateKeyFile.Name;
-        var keyName = DsnParamsRegistry.PrivateKey.Name;
+        var fileName = DsnParamsRegistry.PrivateKeyFileName;
+        var keyName = DsnParamsRegistry.PrivateKeyName;
         if (!store.TryGetValue(fileName, out var file) || file.Length == 0 || !store.TryGetValue(keyName, out _))
             return;
 

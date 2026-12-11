@@ -34,6 +34,7 @@ public sealed class PublicApiTest
         $"P:get_{nameof(DbConnection.Database)}()",
         $"P:get_{nameof(DbConnection.DataSource)}()",
         $"P:get_{nameof(DbConnection.ServerVersion)}()",
+        $"P:get_{nameof(DbConnection.ConnectionTimeout)}()",
         $"P:get_{nameof(DbConnection.State)}()",
         $"P:get_{nameof(SnowflakeDbConnection.SessionId)}()",
         $"M:{nameof(DbConnection.ChangeDatabase)}({nameof(String)})",

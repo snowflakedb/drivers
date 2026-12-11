@@ -45,7 +45,7 @@ public sealed class OAuthPoolingNeedsUserTest
     {
         Set("AUTHENTICATOR", "oauth_authorization_code");
         Set("POOLINGENABLED", "true");
-        var failure = Assert.Single(DsnValidator.Instance.RunValidators(_store));
+        var failure = Assert.Single(new DsnValidator().RunValidators(_store));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, failure.Error);
         Assert.Equal(Message, Assert.Single(failure.Args));

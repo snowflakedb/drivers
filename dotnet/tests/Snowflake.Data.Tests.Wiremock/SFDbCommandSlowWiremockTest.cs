@@ -24,7 +24,7 @@ public sealed class SFDbCommandSlowWiremockTest : E2ETestBase
     public async Task ShouldTimeOutWhenMaxRetryIsReachedAsync()
     {
         Skip.OnNewDriver(
-            "BD#max-http-retries-key-not-recognized",
+            "BD#max-http-retries-exhausted-error",
             "The new driver ignores maxHttpRetries and reads the limit from retry_max_attempts");
 
         var ct = TestContext.Current.CancellationToken;
@@ -45,7 +45,7 @@ public sealed class SFDbCommandSlowWiremockTest : E2ETestBase
     public async Task ShouldThrowTaskCanceledWithinRetryBudgetWhenMaxRetryIsReachedAsync()
     {
         Skip.OnNewDriver(
-            "BD#max-http-retries-key-not-recognized",
+            "BD#max-http-retries-exhausted-error",
             "The new driver ignores maxHttpRetries and reads the limit from retry_max_attempts");
 
         const int MillisecondsDifferenceToAccept = 5;
@@ -70,7 +70,7 @@ public sealed class SFDbCommandSlowWiremockTest : E2ETestBase
     public async Task ShouldThrowSnowflakeDbExceptionWithinRetryBudgetWhenRetryMaxAttemptsIsReachedAsync()
     {
         Skip.OnOldDriver(
-            "BD#max-http-retries-key-not-recognized",
+            "BD#max-http-retries-exhausted-error",
             "The old driver reads the HTTP retry limit from maxHttpRetries");
         // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
         Skip.FutureMilestone();

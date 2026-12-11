@@ -18,7 +18,7 @@ internal sealed class WarnConsoleLoginNotSupported : IDsnParamReadHandler<string
 
     public string OnRead(DsnParamContext context, IReadOnlyDsnParamStore store, string read)
     {
-        if (bool.TryParse(read, out var disabled) && !disabled)
+        if (!string.IsNullOrEmpty(read) && DsnParser.Instance.TryParse<bool>(read, out var disabled) && !disabled)
             context.Logger.ConsoleLoginNotSupported(context.ParamName);
 
         return read;

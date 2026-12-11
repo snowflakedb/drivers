@@ -28,12 +28,12 @@ internal sealed class MinOfLoginTimeouts : IDsnParamReadHandler<TimeSpan>
         var isSet = IsSet(store, context.ParamName);
         var result = isSet ? read : (TimeSpan?)null;
 
-        if (IsSet(store, DsnParamsRegistry.ConnectionTimeout.Name)
-            && store.TryReadValue(DsnParamsRegistry.ConnectionTimeout, out var connection, []))
+        if (IsSet(store, DsnParamsRegistry.ConnectionTimeoutName)
+            && store.TryReadNamed<TimeSpan>(DsnParamsRegistry.ConnectionTimeoutName, out var connection))
             result = Smaller(result, connection);
 
-        if (IsSet(store, DsnParamsRegistry.RetryTimeout.Name)
-            && store.TryReadValue(DsnParamsRegistry.RetryTimeout, out var retry, []))
+        if (IsSet(store, DsnParamsRegistry.RetryTimeoutName)
+            && store.TryReadNamed<TimeSpan>(DsnParamsRegistry.RetryTimeoutName, out var retry))
             result = Smaller(result, retry);
 
         return result ?? read;

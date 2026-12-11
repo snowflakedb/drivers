@@ -1,0 +1,16 @@
+name: "disableRetry also stops retries after requests that get no HTTP response"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  disableRetry=true stops retrying only a request that got a non-success HTTP
+  response. A request that failed without a response, such as a timeout or a
+  connection reset, was still retried up to maxHttpRetries.
+new_driver_behavior: |
+  disableRetry=true limits every request to one attempt, so a request that fails
+  without a response is not retried either.
+rationale: |
+  sf_core has no switch that skips only the retries of HTTP statuses, so the
+  wrapper sends retry_max_attempts=1.

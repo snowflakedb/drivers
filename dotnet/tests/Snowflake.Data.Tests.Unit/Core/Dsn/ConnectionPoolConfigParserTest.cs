@@ -72,6 +72,7 @@ public sealed class ConnectionPoolConfigParserTest
     [InlineData("connection_timeout=600;retry_timeout=400", LogLevel.Warning, ConnectionTimeoutCappedByRetryTimeoutEventId)]
     [InlineData("authenticator=externalbrowser", LogLevel.Information, PoolingDisabledForAuthenticationEventId)]
     [InlineData("authenticator=oauth_authorization_code", LogLevel.Information, PoolingDisabledForAuthenticationEventId)]
+    [InlineData("authenticator=externalbrowser ", LogLevel.Information, PoolingDisabledForAuthenticationEventId)]
     public void ParseLogsEachReadEventOnce(string connectionString, LogLevel level, int eventId)
     {
         Parser().Parse($"account=acct;{connectionString}");
@@ -365,8 +366,16 @@ public sealed class ConnectionPoolConfigParserTest
         Assert.False(config.PoolingEnabled);
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void PoolKeysWithoutAccountParseAndLeaveAccountToCore()
+    {
+        var config = ConnectionPoolConfigParser.Instance.Parse("maxPoolSize=4");
+
+        Assert.Equal(4, config.MaxPoolSize);
+    }
+
     private ConnectionPoolConfigParser Parser() =>
-        new(new DsnHandler(ProductionDsnRegistry.WithEnvironment(_environment), _logger), _logger);
+        new(new RegistryDsnHandler(ProductionDsnRegistry.WithEnvironment(_environment), new DsnHandler(_logger)), _logger);
 
     private void AssertLogged(int eventId, int times, LogLevel level = LogLevel.Warning) =>
         _logger.Received(times).Log(

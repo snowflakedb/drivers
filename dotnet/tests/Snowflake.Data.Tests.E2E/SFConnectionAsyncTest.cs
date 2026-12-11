@@ -33,9 +33,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldOpenBasicConnectionAsync()
     {
-        // TODO(SNOW-4382580): ConnectionTimeout defaults to the DbConnection base value and DataSource/ServerVersion are placeholders
-        Skip.FutureMilestone();
-
         using var conn = CreateDbConnection(BaseConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         Assert.Equal(ConnectionState.Open, conn.State);

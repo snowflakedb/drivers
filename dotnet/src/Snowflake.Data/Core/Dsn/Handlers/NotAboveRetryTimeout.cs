@@ -22,7 +22,7 @@ internal sealed class NotAboveRetryTimeout : IDsnParamReadHandler<TimeSpan>
 
     public TimeSpan OnRead(DsnParamContext context, IReadOnlyDsnParamStore store, TimeSpan read)
     {
-        if (!store.TryReadValue(DsnParamsRegistry.RetryTimeout, out var retryTimeout, []))
+        if (!store.TryReadNamed<TimeSpan>(DsnParamsRegistry.RetryTimeoutName, out var retryTimeout))
             return read;
 
         if (retryTimeout == Timeout.InfiniteTimeSpan || retryTimeout >= read)
