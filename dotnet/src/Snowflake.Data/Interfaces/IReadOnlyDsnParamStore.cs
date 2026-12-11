@@ -33,8 +33,8 @@ internal interface IReadOnlyDsnParamStore
     /// <remarks>An empty value that falls back to the default is logged as a warning to <see cref="Logger"/>.</remarks>
     /// <param name="param">The parameter to read.</param>
     /// <param name="read">
-    /// The value read; <see langword="null"/> when the value is absent or empty and the parameter has no default, or
-    /// when the value does not parse.
+    /// The value read; <see langword="null"/> when the value is absent or empty and the parameter has no default and its
+    /// read handlers, if any, return <see langword="null"/>, or when the value does not parse.
     /// </param>
     /// <param name="failures">
     /// Receives an invalid-value failure when the value does not parse; otherwise the failure of every validator that

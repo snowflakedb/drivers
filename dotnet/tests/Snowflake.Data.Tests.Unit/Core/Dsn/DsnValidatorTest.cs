@@ -51,6 +51,8 @@ public sealed class DsnValidatorTest
     [InlineData("changedSession", "recycle", "Invalid value of parameter CHANGEDSESSION.")]
     [InlineData("connection_timeout", "1h", "Invalid value of parameter CONNECTION_TIMEOUT.")]
     [InlineData("minPoolSize", "-1", "Invalid value of parameter MINPOOLSIZE.")]
+    [InlineData("crl_validity_time", "-1", "Invalid value of parameter CRL_VALIDITY_TIME.")]
+    [InlineData("crl_on_disk_cache_removal_delay", "-1", "Invalid value of parameter CRL_ON_DISK_CACHE_REMOVAL_DELAY.")]
     [InlineData("minPoolSize", "11", "MinPoolSize cannot be greater than MaxPoolSize.")]
     [InlineData("maxPoolSize", "1", "MinPoolSize cannot be greater than MaxPoolSize.")]
     public void DefaultTableRejectsInvalidPoolAndTimeoutValues(string key, string value, string message)

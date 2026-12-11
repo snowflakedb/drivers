@@ -11,6 +11,9 @@ internal abstract record DsnParam(
     DsnParamForwarding Forwarding,
     IReadOnlyList<IDsnParamWriteHandler> WriteHandlers)
 {
+    /// <summary>Whether reading the parameter runs read handlers, which can supply a value when the caller set none.</summary>
+    internal abstract bool HasReadHandlers { get; }
+
     /// <summary>Passes this parameter to <paramref name="visitor"/> with the type of its value.</summary>
     internal abstract void Accept(IDsnParamVisitor visitor);
 }
@@ -24,7 +27,10 @@ internal abstract record DsnParam(
 /// <param name="Validators">Check the parsed value after the read handlers.</param>
 /// <param name="Default">
 /// The value used when the caller did not set the parameter or set it to an empty value. For a reference type,
-/// <see langword="null"/> means there is none; a value type always has one. <see cref="DsnHandler"/> also sends it to
+/// <see langword="null"/> means there is none; a value type always has one, except a nullable one such as <c>long?</c>,
+/// where <see langword="null"/> also means there is none. A parameter with no default but with read handlers still runs
+/// them when it is absent or empty, passing <see langword="null"/>; it has no value when they return <see langword="null"/>.
+/// <see cref="DsnHandler"/> also sends it to
 /// sf_core for a <see cref="DsnParamForwarding.Forwarded"/> parameter the caller did not set.
 /// </param>
 internal sealed record DsnParam<T>(
@@ -35,6 +41,8 @@ internal sealed record DsnParam<T>(
     IReadOnlyList<IDsnParamValidator<T>> Validators,
     T? Default) : DsnParam(Name, Forwarding, WriteHandlers)
 {
+    internal override bool HasReadHandlers => ReadHandlers.Count > 0;
+
     /// <inheritdoc />
     internal override void Accept(IDsnParamVisitor visitor) => visitor.Visit(this);
 }

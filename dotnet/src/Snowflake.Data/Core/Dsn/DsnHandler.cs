@@ -74,31 +74,80 @@ internal sealed class DsnHandler : IDsnHandler
         var options = new MapField<string, ConfigSetting>();
         foreach (var key in resolved.Keys)
         {
-            if (resolved.TryGetValue(key, out var value) && IsForwarded(key))
+            if (!_dsnParamsRegistry.TryGet(key, out _) && resolved.TryGetValue(key, out var value))
                 options[key] = new ConfigSetting { StringValue = value };
         }
 
+        _dsnParamsRegistry.Accept(new RegisteredValueForwarder(resolved, HasConnectionDetails(resolved), options, _logger));
         return options;
     }
 
-    private bool IsForwarded(string key)
+    /// <summary>
+    /// Sends each <see cref="DsnParamForwarding.Forwarded"/> parameter of the registry under the parameter's name: the
+    /// value its read handlers return, or the value the caller wrote when it has none. A parameter that is set but not
+    /// forwarded is logged. An empty value is not sent, and no forwarded parameter is sent when the store sets no key sent
+    /// to sf_core, so sf_core reads the connection from <c>connections.toml</c>.
+    /// </summary>
+    private sealed class RegisteredValueForwarder : IDsnParamVisitor
     {
-        if (!_dsnParamsRegistry.TryGet(key, out var param))
-            return true;
+        private readonly IReadOnlyDsnParamStore _resolved;
+        private readonly bool _hasConnectionDetails;
+        private readonly MapField<string, ConfigSetting> _options;
+        private readonly ILogger _log;
 
-        switch (param.Forwarding)
+        internal RegisteredValueForwarder(IReadOnlyDsnParamStore resolved, bool hasConnectionDetails,
+            MapField<string, ConfigSetting> options, ILogger log)
         {
-            case DsnParamForwarding.Unsupported:
-                _logger.UnsupportedParameterIgnored(key);
-                return false;
-            case DsnParamForwarding.Transposed:
-                _logger.TransposedParameterNotSent(key);
-                return false;
-            case DsnParamForwarding.WrapperOnly:
-                _logger.WrapperOnlyParameterNotSent(key);
-                return false;
-            default:
-                return true;
+            _resolved = resolved;
+            _hasConnectionDetails = hasConnectionDetails;
+            _options = options;
+            _log = log;
+        }
+
+        public void Visit<T>(DsnParam<T> param)
+        {
+            var isSet = _resolved.TryGetValue(param.Name, out var written);
+            if (param.Forwarding != DsnParamForwarding.Forwarded)
+            {
+                if (isSet)
+                    LogNotForwarded(param);
+
+                return;
+            }
+
+            if (!_hasConnectionDetails)
+                return;
+
+            if (!param.HasReadHandlers)
+            {
+                if (isSet && written!.Length > 0)
+                    _options[param.Name] = new ConfigSetting { StringValue = written };
+
+                return;
+            }
+
+            if (!_resolved.TryReadValue(param, out var read, []))
+                return;
+
+            var value = DsnParser.Instance.FormatForCore(read);
+            if (value.Length > 0)
+                _options[param.Name] = new ConfigSetting { StringValue = value };
+        }
+
+        private void LogNotForwarded(DsnParam param)
+        {
+            switch (param.Forwarding)
+            {
+                case DsnParamForwarding.Unsupported:
+                    _log.UnsupportedParameterIgnored(param.Name);
+                    break;
+                case DsnParamForwarding.Transposed:
+                    _log.TransposedParameterNotSent(param.Name);
+                    break;
+                case DsnParamForwarding.WrapperOnly:
+                    _log.WrapperOnlyParameterNotSent(param.Name);
+                    break;
+            }
         }
     }
 }

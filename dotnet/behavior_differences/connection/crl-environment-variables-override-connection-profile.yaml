@@ -1,0 +1,22 @@
+name: "SF_CRL_VALIDITY_TIME and SF_CRL_CACHE_REMOVAL_DELAY override the same settings in a connections.toml profile"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  The profile is turned into a connection string, so a `crl_validity_time` or
+  `crl_on_disk_cache_removal_delay` value in the profile is the connection string value, and
+  the environment variables apply only when the profile does not set it.
+new_driver_behavior: |
+  The environment variable fills in a value the connection string does not set, and the
+  driver sends the result to sf_core as an explicit option. sf_core merges explicit options
+  over the `connections.toml` profile, so when the connection uses a profile (a
+  `connection_name`, or no connection details at all) `SF_CRL_VALIDITY_TIME` replaces
+  `crl_validity_time` and `SF_CRL_CACHE_REMOVAL_DELAY` replaces
+  `crl_on_disk_cache_removal_delay` from the profile. The order, highest first, is the
+  connection string, the environment variable, the profile, then sf_core's default.
+rationale: |
+  The variables are read by the .NET wrapper, not by sf_core, and sf_core has no layer for a
+  wrapper-supplied default below a profile. Giving the variables a place below the profile
+  needs a change to the shared core that every wrapper would take.

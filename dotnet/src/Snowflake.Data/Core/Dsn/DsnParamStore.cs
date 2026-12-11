@@ -182,7 +182,7 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
             if (raw is not null && param.Default is not null)
                 Logger.EmptyParameterUsesDefault(param.Name);
 
-            if (param.Default is null)
+            if (param.Default is null && !param.HasReadHandlers)
                 return false;
 
             read = param.Default;
@@ -198,9 +198,9 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
         }
 
         var context = new DsnParamContext(param.Name, null, Logger);
-        read = param.ReadHandlers.Aggregate(read, (current, handler) => handler.OnRead(context, this, current));
+        read = param.ReadHandlers.Aggregate(read!, (current, handler) => handler.OnRead(context, this, current));
 
-        return true;
+        return read is not null;
     }
 
     /// <summary>The outcome of reading one parameter.</summary>

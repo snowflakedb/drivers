@@ -1,0 +1,24 @@
+name: "Negative or over-100-year CRL validity time and cache removal delay are rejected in the connection string and ignored in the environment"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  `SF_CRL_VALIDITY_TIME` and `SF_CRL_CACHE_REMOVAL_DELAY` are used as a number of days. A
+  negative value is a negative duration, and a value past the range of `TimeSpan` (about
+  10.6 million days) throws an `OverflowException` when the CRL parser is created. The driver has no
+  `crl_validity_time` or `crl_on_disk_cache_removal_delay` connection-string parameter.
+new_driver_behavior: |
+  A `crl_validity_time` or `crl_on_disk_cache_removal_delay` in the connection string that is
+  negative or above 3153600000 seconds (36500 days) makes opening the connection fail with an
+  invalid connection string error. A `SF_CRL_VALIDITY_TIME` or `SF_CRL_CACHE_REMOVAL_DELAY`
+  that is negative or above 36500 days is ignored and logged as a warning, and the
+  connection uses sf_core's default for that setting.
+rationale: |
+  sf_core ignores a negative value of either setting and uses its default without reporting
+  it, and it panics when the current time plus a very large value is past the range of its
+  timestamps. The wrapper rejects an out-of-range connection-string value so a mistyped
+  duration is neither silently replaced nor passed on to panic. An out-of-range environment
+  variable is skipped rather than rejected because it applies to every connection in the
+  process.

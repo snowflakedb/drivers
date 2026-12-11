@@ -1730,7 +1730,6 @@ class DotnetMatrixTests(unittest.TestCase):
         self.assertEqual(
             self._keys("pr", "e2e"),
             [
-                ("e2e", "macos-latest", "arm", "gcp", "net11.0"),
                 ("e2e", "ubuntu-latest", "x64", "aws", "net11.0"),
                 ("e2e", "windows-latest", "x64", "azure", "net481"),
                 ("e2e", "windows-latest", "x86", "azure", "net481"),
@@ -1747,7 +1746,6 @@ class DotnetMatrixTests(unittest.TestCase):
         self.assertEqual(
             self._keys("merge_queue"),
             [
-                ("e2e", "macos-latest", "arm", "gcp", "net11.0"),
                 ("e2e", "ubuntu-latest", "x64", "aws", "net11.0"),
                 ("e2e", "windows-latest", "x64", "azure", "net481"),
                 ("e2e_old", "ubuntu-latest", "x64", "aws", "net11.0"),
@@ -1821,11 +1819,14 @@ class DotnetMatrixTests(unittest.TestCase):
                 level,
             )
 
-    def test_nightly_e2e_matches_unit_os_tfm_and_spreads_clouds(self) -> None:
+    def test_nightly_e2e_matches_unit_os_tfm_except_macos_net11_and_spreads_clouds(self) -> None:
         unit = [r for r in gm.filter_active(self.gha, "nightly") if r["mode"] == "unit"]
         e2e = [r for r in gm.filter_active(self.gha, "nightly") if r["mode"] == "e2e"]
         self.assertEqual(
-            sorted((r["os"], r["arch"], r["dotnet_version"]) for r in unit),
+            sorted(
+                (r["os"], r["arch"], r["dotnet_version"]) for r in unit
+                if (r["os"], r["dotnet_version"]) != ("macos-latest", "net11.0")
+            ),
             sorted((r["os"], r["arch"], r["dotnet_version"]) for r in e2e),
         )
         for os_ in self.OSES:
@@ -1894,6 +1895,12 @@ class DotnetMatrixTests(unittest.TestCase):
         for mode in ("unit", "e2e"):
             tfms = {r["dotnet_version"] for r in nightly if r["arch"] == "x86" and r["mode"] == mode}
             self.assertEqual(tfms, {"net472", "net481", "net8.0", "net9.0", "net10.0", "net11.0"}, mode)
+
+    def test_macos_net11_has_no_e2e_cell(self) -> None:
+        self.assertFalse(
+            [r for r in self.gha
+             if r["mode"] == "e2e" and r["os"] == "macos-latest" and r["dotnet_version"] == "net11.0"]
+        )
 
     def test_net11_runs_on_every_os_at_pr_or_merge(self) -> None:
         rows = [r for r in gm.filter_active(self.gha, "merge") if r["dotnet_version"] == "net11.0"]

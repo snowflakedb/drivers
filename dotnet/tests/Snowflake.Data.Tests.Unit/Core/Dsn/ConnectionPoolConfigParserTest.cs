@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using Snowflake.Data.Configuration;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Core.Errors;
@@ -31,16 +32,18 @@ public sealed class ConnectionPoolConfigParserTest
         ConnectionTimeout: TimeSpan.FromSeconds(300));
 
     private readonly ILogger _logger = Substitute.For<ILogger>();
+    private readonly IEnvironmentFacade _environment = Substitute.For<IEnvironmentFacade>();
 
     public ConnectionPoolConfigParserTest()
     {
         _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        _environment.GetNullableInt(Arg.Any<EnvVar<int?>>()).Returns((int?)null);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void AbsentKeysUseDefaults()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse("account=acct");
+        var config = Parser().Parse("account=acct");
 
         Assert.Equal(Defaults, config);
         Assert.Equal(Defaults, ConnectionPoolConfigParser.Default);
@@ -49,7 +52,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void EmptyValuesUseDefaults()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse("account=acct;maxPoolSize=\"\";minPoolSize=\"\";poolingEnabled=\"\"");
+        var config = Parser().Parse("account=acct;maxPoolSize=\"\";minPoolSize=\"\";poolingEnabled=\"\"");
 
         Assert.Equal(Defaults, config);
     }
@@ -121,7 +124,7 @@ public sealed class ConnectionPoolConfigParserTest
     [InlineData("0", false)]
     public void PoolingEnabledAcceptsSameBooleanTokensAsCore(string raw, bool expected)
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse($"account=acct;poolingEnabled={raw}");
+        var config = Parser().Parse($"account=acct;poolingEnabled={raw}");
 
         Assert.Equal(expected, config.PoolingEnabled);
     }
@@ -129,7 +132,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void KeysAndEnumValuesAreCaseInsensitive()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse(
+        var config = Parser().Parse(
             "account=acct;maxpoolsize=4;MINPOOLSIZE=0;changedSession=originalpool;poolingenabled=FALSE;expirationTimeout=2m;waitingForIdleSessionTimeout=1500ms;connection_timeout=12s");
 
         Assert.Equal(4, config.MaxPoolSize);
@@ -148,7 +151,7 @@ public sealed class ConnectionPoolConfigParserTest
     [InlineData("0", ChangedSessionBehavior.OriginalPool)]
     public void ChangedSessionAcceptsNamesAndLegacyNumbers(string raw, ChangedSessionBehavior expected)
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse($"account=acct;changedSession={raw}");
+        var config = Parser().Parse($"account=acct;changedSession={raw}");
 
         Assert.Equal(expected, config.ChangedSession);
     }
@@ -161,7 +164,7 @@ public sealed class ConnectionPoolConfigParserTest
     [InlineData("500ms", 0.5)]
     public void TimeoutsAcceptLegacyUnits(string raw, double seconds)
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse($"account=acct;expirationTimeout={raw}");
+        var config = Parser().Parse($"account=acct;expirationTimeout={raw}");
 
         Assert.Equal(TimeSpan.FromSeconds(seconds), config.ExpirationTimeout);
     }
@@ -169,7 +172,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void NegativeExpirationAndConnectionTimeoutNeverElapse()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse("account=acct;expirationTimeout=-1;connection_timeout=-5s");
+        var config = Parser().Parse("account=acct;expirationTimeout=-1;connection_timeout=-5s");
 
         Assert.Equal(Timeout.InfiniteTimeSpan, config.ExpirationTimeout);
         Assert.Equal(Timeout.InfiniteTimeSpan, config.ConnectionTimeout);
@@ -178,7 +181,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ZeroConnectionTimeoutNeverElapses()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse("account=acct;connection_timeout=0");
+        var config = Parser().Parse("account=acct;connection_timeout=0");
 
         Assert.Equal(Timeout.InfiniteTimeSpan, config.ConnectionTimeout);
     }
@@ -186,7 +189,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ZeroIdleWaitIsKept()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse("account=acct;waitingForIdleSessionTimeout=0");
+        var config = Parser().Parse("account=acct;waitingForIdleSessionTimeout=0");
 
         Assert.Equal(TimeSpan.Zero, config.WaitingForIdleSessionTimeout);
     }
@@ -208,7 +211,7 @@ public sealed class ConnectionPoolConfigParserTest
     [InlineData("retry_timeout=1h", "Invalid value of parameter RETRY_TIMEOUT.")]
     public void InvalidValuesNameKey(string connectionString, string message)
     {
-        var exception = Assert.Throws<SnowflakeDriverException>(() => ConnectionPoolConfigParser.Instance.Parse($"account=acct;{connectionString}"));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => Parser().Parse($"account=acct;{connectionString}"));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
         Assert.Equal(message, Assert.Single(exception.Args));
@@ -219,7 +222,7 @@ public sealed class ConnectionPoolConfigParserTest
     public void MinPoolSizeAboveMaxPoolSizeNamesBothKeys()
     {
         var exception = Assert.Throws<SnowflakeDriverException>(() =>
-            ConnectionPoolConfigParser.Instance.Parse("account=acct;minPoolSize=5;maxPoolSize=4"));
+            Parser().Parse("account=acct;minPoolSize=5;maxPoolSize=4"));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
         Assert.Equal("MinPoolSize cannot be greater than MaxPoolSize.", Assert.Single(exception.Args));
@@ -228,7 +231,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void MinPoolSizeEqualToMaxPoolSizeIsAccepted()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse("account=acct;minPoolSize=4;maxPoolSize=4");
+        var config = Parser().Parse("account=acct;minPoolSize=4;maxPoolSize=4");
 
         Assert.Equal(4, config.MinPoolSize);
         Assert.Equal(4, config.MaxPoolSize);
@@ -241,7 +244,7 @@ public sealed class ConnectionPoolConfigParserTest
     [InlineData("authenticator=snowflake_jwt;private_key_file=/tmp/key.p8")]
     public void RestrictedAuthenticatorsDisablePoolingWhenKeyIsAbsent(string connectionString)
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse($"account=acct;{connectionString}");
+        var config = Parser().Parse($"account=acct;{connectionString}");
 
         Assert.False(config.PoolingEnabled);
     }
@@ -249,7 +252,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ExplicitPoolingStaysEnabledForRestrictedAuthenticator()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse("account=acct;authenticator=externalbrowser;poolingEnabled=true");
+        var config = Parser().Parse("account=acct;authenticator=externalbrowser;poolingEnabled=true");
 
         Assert.True(config.PoolingEnabled);
     }
@@ -257,7 +260,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void KeyPairWithPasswordKeepsPoolingDefault()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse(
+        var config = Parser().Parse(
             "account=acct;authenticator=snowflake_jwt;private_key_file=/tmp/key.p8;private_key_pwd=secret");
 
         Assert.True(config.PoolingEnabled);
@@ -268,7 +271,7 @@ public sealed class ConnectionPoolConfigParserTest
     public void OAuthAuthorizationCodeWithPoolingAndNoUserFails()
     {
         var exception = Assert.Throws<SnowflakeDriverException>(() =>
-            ConnectionPoolConfigParser.Instance.Parse("account=acct;authenticator=oauth_authorization_code;poolingEnabled=true"));
+            Parser().Parse("account=acct;authenticator=oauth_authorization_code;poolingEnabled=true"));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
         Assert.Equal(
@@ -279,7 +282,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void OAuthAuthorizationCodeWithPoolingDisabledAndNoUserSucceeds()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse("account=acct;authenticator=oauth_authorization_code;poolingEnabled=false");
+        var config = Parser().Parse("account=acct;authenticator=oauth_authorization_code;poolingEnabled=false");
 
         Assert.False(config.PoolingEnabled);
     }
@@ -288,7 +291,7 @@ public sealed class ConnectionPoolConfigParserTest
     public void OAuthWithoutUserFailsBeforePoolSizeError()
     {
         var exception = Assert.Throws<SnowflakeDriverException>(() =>
-            ConnectionPoolConfigParser.Instance.Parse(
+            Parser().Parse(
                 "account=acct;authenticator=oauth_authorization_code;poolingEnabled=true;minPoolSize=5;maxPoolSize=4"));
 
         Assert.Equal(
@@ -304,7 +307,7 @@ public sealed class ConnectionPoolConfigParserTest
     [InlineData("connection_timeout=100", 100)]
     public void ConnectionTimeoutIsCappedByRetryTimeout(string connectionString, int seconds)
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse($"account=acct;{connectionString}");
+        var config = Parser().Parse($"account=acct;{connectionString}");
 
         Assert.Equal(TimeSpan.FromSeconds(seconds), config.ConnectionTimeout);
     }
@@ -312,7 +315,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void EmptyKeyPairPasswordRestrictsPooling()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse(
+        var config = Parser().Parse(
             "account=acct;authenticator=snowflake_jwt;private_key_file=/tmp/key.p8;private_key_pwd=\"\"");
 
         Assert.False(config.PoolingEnabled);
@@ -321,7 +324,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ExplicitFalseKeepsPoolingDisabledForRestrictedAuthenticator()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse("account=acct;authenticator=externalbrowser;poolingEnabled=false");
+        var config = Parser().Parse("account=acct;authenticator=externalbrowser;poolingEnabled=false");
 
         Assert.False(config.PoolingEnabled);
     }
@@ -329,7 +332,7 @@ public sealed class ConnectionPoolConfigParserTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void OAuthAuthorizationCodeWithPoolingAndUserSucceeds()
     {
-        var config = ConnectionPoolConfigParser.Instance.Parse(
+        var config = Parser().Parse(
             "account=acct;authenticator=oauth_authorization_code;poolingEnabled=true;user=alice");
 
         Assert.True(config.PoolingEnabled);
@@ -340,7 +343,7 @@ public sealed class ConnectionPoolConfigParserTest
     {
         const string connectionString = "password=\"hidden";
 
-        var exception = Assert.Throws<SnowflakeDriverException>(() => ConnectionPoolConfigParser.Instance.Parse(connectionString));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => Parser().Parse(connectionString));
 
         Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
         Assert.IsType<ArgumentException>(exception.InnerException);
@@ -356,13 +359,14 @@ public sealed class ConnectionPoolConfigParserTest
         store.SetValue("maxPoolSize", "4");
         store.SetValue("authenticator", "externalbrowser");
 
-        var config = ConnectionPoolConfigParser.Instance.Parse(store);
+        var config = Parser().Parse(store);
 
         Assert.Equal(4, config.MaxPoolSize);
         Assert.False(config.PoolingEnabled);
     }
 
-    private ConnectionPoolConfigParser Parser() => new(DsnHandler.Instance, _logger);
+    private ConnectionPoolConfigParser Parser() =>
+        new(new DsnHandler(ProductionDsnRegistry.WithEnvironment(_environment), _logger), _logger);
 
     private void AssertLogged(int eventId, int times, LogLevel level = LogLevel.Warning) =>
         _logger.Received(times).Log(

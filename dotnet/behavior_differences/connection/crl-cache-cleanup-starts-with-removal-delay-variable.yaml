@@ -1,0 +1,28 @@
+name: "CRL cache cleanup starts only with SF_CRL_CACHE_REMOVAL_DELAY or crl_cache_start_cleanup"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  The driver starts the periodic CRL cache cleanup whenever the in-memory or the disk CRL
+  cache is enabled (`enableCRLInMemoryCaching` or `enableCRLDiskCaching`, both `true` by
+  default), and runs it every `SF_CRL_CACHE_REMOVAL_DELAY` days, 7 when unset. The driver has
+  no `crl_cache_start_cleanup` or `crl_on_disk_cache_removal_delay` connection-string
+  parameter.
+new_driver_behavior: |
+  sf_core removes expired CRL files only after its cache cleanup has started, and it does not
+  start it by default. When `SF_CRL_CACHE_REMOVAL_DELAY` supplies the removal delay, the
+  driver also sends `crl_cache_start_cleanup=true`, and the cleanup interval stays at
+  sf_core's default. sf_core merges that option over a `connections.toml` profile, so it also
+  replaces a `crl_cache_start_cleanup=false` set in the profile. The driver sends nothing extra
+  when the variable is unset, negative, or above 36500 days, when the connection string sets
+  `crl_cache_start_cleanup` (that value is sent as written), or when the connection string
+  sets `crl_on_disk_cache_removal_delay`. A connection string
+  that sets only `crl_on_disk_cache_removal_delay` therefore starts no cleanup, and expired
+  CRL files stay on disk until it also sets `crl_cache_start_cleanup=true`.
+rationale: |
+  The cleanup is started by sf_core's `crl_cache_start_cleanup` setting, which defaults to
+  off for every wrapper. The .NET wrapper turns it on only for the variable it carries over
+  from the old driver; a removal delay in the connection string is a new-driver parameter
+  and is passed to sf_core with sf_core's semantics.

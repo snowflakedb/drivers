@@ -8,7 +8,8 @@ namespace Snowflake.Data.Core.Dsn;
 /// <remarks>
 /// <list type="bullet">
 /// <item><see cref="string"/>: the value as written.</item>
-/// <item><see cref="int"/>: a decimal integer with optional surrounding whitespace and sign.</item>
+/// <item><see cref="int"/> and <see cref="long"/>: a decimal integer with optional surrounding whitespace and sign.</item>
+/// <item><see cref="Nullable{T}"/> of <see cref="int"/> or <see cref="long"/>: parsed like the integer; an absent value is <see langword="null"/> rather than a parse failure.</item>
 /// <item>
 /// <see cref="bool"/>: <c>true</c>, <c>1</c> or <c>on</c>, and <c>false</c>, <c>0</c> or <c>off</c>, in any casing and
 /// with optional surrounding whitespace; the tokens sf_core accepts for its own boolean settings.
@@ -32,7 +33,7 @@ internal sealed class DsnParser
     internal static DsnParser Instance { get; } = new();
 
     /// <summary>Parses a non-empty <paramref name="raw"/> value as <typeparamref name="T"/>.</summary>
-    /// <typeparam name="T"><see cref="string"/>, <see cref="int"/>, <see cref="bool"/>, <see cref="TimeSpan"/> or an enum.</typeparam>
+    /// <typeparam name="T"><see cref="string"/>, <see cref="int"/>, <see cref="long"/>, <see cref="bool"/>, <see cref="TimeSpan"/>, a nullable <see cref="int"/>, <see cref="long"/> or <see cref="bool"/>, or an enum.</typeparam>
     /// <returns><see langword="false"/> when <paramref name="raw"/> is not a valid value.</returns>
     /// <exception cref="NotSupportedException">Thrown when <typeparamref name="T"/> is not one of the supported types.</exception>
     internal bool TryParse<T>(string raw, [MaybeNullWhen(false)] out T value)
@@ -41,10 +42,13 @@ internal sealed class DsnParser
         if (typeof(T) == typeof(string))
             return Box(TryParse(raw, out string text), text, out value);
 
-        if (typeof(T) == typeof(int))
+        if (typeof(T) == typeof(int) || typeof(T) == typeof(int?))
             return Box(TryParse(raw, out int number), number, out value);
 
-        if (typeof(T) == typeof(bool))
+        if (typeof(T) == typeof(long) || typeof(T) == typeof(long?))
+            return Box(TryParse(raw, out long wide), wide, out value);
+
+        if (typeof(T) == typeof(bool) || typeof(T) == typeof(bool?))
             return Box(TryParse(raw, out bool flag), flag, out value);
 
         if (typeof(T) == typeof(TimeSpan))
@@ -63,6 +67,7 @@ internal sealed class DsnParser
         {
             string text => Format(text),
             int number => Format(number),
+            long wide => Format(wide),
             bool flag => Format(flag),
             TimeSpan timeout => Format(timeout),
             Enum member => member.ToString(),
@@ -96,6 +101,11 @@ internal sealed class DsnParser
         int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
 
     private static string Format(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+    private static bool TryParse(string raw, out long value) =>
+        long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+
+    private static string Format(long value) => value.ToString(CultureInfo.InvariantCulture);
 
     private static bool TryParse(string raw, out bool value)
     {
@@ -186,12 +196,10 @@ internal sealed class DsnParser
     private static class EnumMembers<T>
     {
         internal static readonly (string Name, long Number, object Member)[] All =
-        [
-            .. Enum.GetNames(typeof(T)).Select(name =>
+            Enum.GetNames(typeof(T)).Select(name =>
             {
                 var member = Enum.Parse(typeof(T), name);
                 return (name, Convert.ToInt64(member, CultureInfo.InvariantCulture), member);
-            }),
-        ];
+            }).ToArray();
     }
 }

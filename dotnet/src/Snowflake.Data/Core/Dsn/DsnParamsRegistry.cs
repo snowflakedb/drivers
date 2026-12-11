@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using Snowflake.Data.Configuration;
 using Snowflake.Data.Core.Dsn.Handlers;
 using Snowflake.Data.Core.Dsn.Validators;
 using Snowflake.Data.Core.Session;
@@ -385,7 +386,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [],
-        Validators: [IntRange.Positive],
+        Validators: [Range<int>.AtLeast(1)],
         Default: 10);
 
     /// <summary>The minimum number of sessions in a pool partition.</summary>
@@ -394,7 +395,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [],
-        Validators: [IntRange.NonNegative, MinPoolSizeNotAboveMax.Instance, PasscodePoolingNeedsMfa.Instance],
+        Validators: [Range<int>.NonNegative, MinPoolSizeNotAboveMax.Instance, PasscodePoolingNeedsMfa.Instance],
         Default: 2);
 
     /// <summary>How a pooled session is treated after its session context changes.</summary>
@@ -477,6 +478,49 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Validators: [],
         Default: TimeSpan.FromSeconds(300));
 
+    /// <summary>How long a downloaded CRL stays valid, in seconds.</summary>
+    /// <remarks>
+    /// When unset or blank, the value sent comes from <c>SF_CRL_VALIDITY_TIME</c>, in days. A negative value is rejected as
+    /// an invalid connection string.
+    /// </remarks>
+    internal static readonly DsnParam<long?> CrlValidityTime = new(
+        Name: "CRL_VALIDITY_TIME",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [new EnvironmentDaysInSeconds(EnvVars.CrlValidityTime, 36_500, EnvironmentFacade.Instance)],
+        Validators: [Range<long>.Between(0, 36_500 * EnvironmentDaysInSeconds.SecondsPerDay)],
+        Default: null);
+
+    private static readonly EnvironmentDaysInSeconds CrlCacheRemovalDelayFromEnvironment =
+        new(EnvVars.CrlCacheRemovalDelay, 36_500, EnvironmentFacade.Instance);
+
+    /// <summary>How long an expired CRL stays in the disk cache, in seconds.</summary>
+    /// <remarks>
+    /// When unset or blank, the value sent comes from <c>SF_CRL_CACHE_REMOVAL_DELAY</c>, in days. A negative value is
+    /// rejected as an invalid connection string. A value set here does not start sf_core's cache cleanup; see
+    /// <see cref="CrlCacheStartCleanup"/>.
+    /// </remarks>
+    internal static readonly DsnParam<long?> CrlOnDiskCacheRemovalDelay = new(
+        Name: "CRL_ON_DISK_CACHE_REMOVAL_DELAY",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [CrlCacheRemovalDelayFromEnvironment],
+        Validators: [Range<long>.Between(0, 36_500 * EnvironmentDaysInSeconds.SecondsPerDay)],
+        Default: null);
+
+    /// <summary>Whether sf_core starts its CRL cache cleanup, which removes expired CRL files.</summary>
+    /// <remarks>
+    /// When unset or blank, the value sent is <c>true</c> if <c>SF_CRL_CACHE_REMOVAL_DELAY</c> supplies the removal delay,
+    /// and nothing otherwise. The cleanup interval is not sent.
+    /// </remarks>
+    internal static readonly DsnParam<bool?> CrlCacheStartCleanup = new(
+        Name: "CRL_CACHE_START_CLEANUP",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [new StartCrlCleanupWithEnvironmentRemovalDelay(CrlCacheRemovalDelayFromEnvironment, CrlOnDiskCacheRemovalDelay.Name)],
+        Validators: [],
+        Default: null);
+
     private readonly List<DsnParam> _params;
     private readonly Dictionary<string, DsnParam> _byName;
 
@@ -532,6 +576,9 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         LoginTimeout,
         ConnectionTimeout,
         RetryTimeout,
+        CrlValidityTime,
+        CrlOnDiskCacheRemovalDelay,
+        CrlCacheStartCleanup,
     ]);
 
     /// <summary>Returns the parameters, in the order they were given.</summary>

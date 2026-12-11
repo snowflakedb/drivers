@@ -34,8 +34,8 @@ public sealed class DefaultTableOptionsTest
         Assert.Equal(
             new Dictionary<string, string>
             {
-                ["account"] = "myacc",
-                ["user"] = "u",
+                ["ACCOUNT"] = "myacc",
+                ["USER"] = "u",
                 ["password"] = "p",
                 ["APPLICATION"] = DriverMetadata.ProcessName,
                 ["LOGIN_TIMEOUT"] = "300",
