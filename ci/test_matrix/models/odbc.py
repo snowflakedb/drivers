@@ -32,11 +32,9 @@ CONSTRAINTS = [is_valid]
 def merge_valid(c):
     """Pairwise-only block-list: combos returning False run at nightly only.
 
-    macOS runner availability is scarce. Hold MQ macOS load to a single
-    job (the explicit PR_CELL macos-arm-gcp, which still runs at merge
-    cumulatively) by blocking macOS from the pairwise pool entirely.
-    Other (macos, Cloud) cells run at nightly via the unfiltered cartesian
-    product.
+    There is no macOS PR or merge-queue cell. macOS stays off the pairwise
+    merge cover, so both unixodbc and iodbc macOS cells run only in the
+    nightly cartesian product.
     """
     if c["OS"] == "macos": return False
 
@@ -47,10 +45,8 @@ MERGE_VALID = [merge_valid]
 
 PR_CELLS = [
     {"OS": "ubuntu",  "Arch": "x64", "Cloud": "aws",   "DM": "unixodbc"},
-    {"OS": "macos",   "Arch": "arm", "Cloud": "gcp",   "DM": "unixodbc"},
     {"OS": "windows", "Arch": "x64", "Cloud": "azure", "DM": "unixodbc"},
     {"OS": "windows", "Arch": "x86", "Cloud": "aws",   "DM": "unixodbc"},
-    {"OS": "macos",   "Arch": "arm", "Cloud": "aws",   "DM": "iodbc"},
 ]
 
 # Any Windows row also enables build_odbc_tests_cpp in _test-odbc.yml,

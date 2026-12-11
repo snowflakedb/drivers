@@ -118,10 +118,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: targets
+        env:
+          # pull_request (and a Buildkite PR dispatch) omits macos_* so this
+          # workflow does not queue the macOS nightly hosts that Driver CI
+          # defers. Schedule and a manual dispatch keep the full set.
+          STRIP_MACOS: ${{ github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != '' }}
         run: |
           python ci/test_matrix/generate_matrix.py \
             --driver python --event schedule --emit-build-targets --level nightly \
-            >> "$GITHUB_OUTPUT"
+            | python3 -c '
+          import json, os, sys
+          line = sys.stdin.read().strip()
+          prefix = "targets="
+          if not line.startswith(prefix):
+              raise SystemExit("expected targets= from generate_matrix.py")
+          targets = json.loads(line[len(prefix):])
+          if os.environ.get("STRIP_MACOS") == "true":
+              targets = {k: v for k, v in targets.items() if not k.startswith("macos_")}
+          print(prefix + json.dumps(targets))
+          ' >> "$GITHUB_OUTPUT"
 
   build_wheels:
     needs: load-targets

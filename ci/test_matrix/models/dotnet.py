@@ -36,8 +36,7 @@ _E2E_CLOUD = {
     ("ubuntu",  "net10.0"): "aws",
     ("ubuntu",  "net8.0"):  "azure",
     ("ubuntu",  "net9.0"):  "gcp",
-# temp disable - gha runners issue blocking development    
-#     ("macos",   "net11.0"): "gcp",
+    ("macos",   "net11.0"): "gcp",
     ("macos",   "net10.0"): "gcp",
     ("macos",   "net8.0"):  "aws",
     ("macos",   "net9.0"):  "azure",
@@ -101,15 +100,12 @@ PR_CELLS = [
 ]
 
 # OS × kind for unit; remaining OS × cloud cells for E2E (including windows x86).
+# macOS unit and e2e cells stay off PR / merge / merge-queue and run at nightly.
 MERGE_CELLS = [
-    {"OS": "macos",   "Arch": "arm", "Cloud": "aws",   "DotnetVersion": "net11.0", "Mode": "unit"},
     {"OS": "windows", "Arch": "x64", "Cloud": "aws",   "DotnetVersion": "net11.0", "Mode": "unit"},
     {"OS": "windows", "Arch": "x86", "Cloud": "aws",   "DotnetVersion": "net11.0", "Mode": "unit"},
     {"OS": "ubuntu",  "Arch": "x64", "Cloud": "azure", "DotnetVersion": "net8.0",  "Mode": "e2e"},
     {"OS": "ubuntu",  "Arch": "x64", "Cloud": "gcp",   "DotnetVersion": "net9.0",  "Mode": "e2e"},
-    {"OS": "macos",   "Arch": "arm", "Cloud": "aws",   "DotnetVersion": "net8.0",  "Mode": "e2e"},
-    {"OS": "macos",   "Arch": "arm", "Cloud": "gcp",   "DotnetVersion": "net10.0", "Mode": "e2e"},
-    {"OS": "macos",   "Arch": "arm", "Cloud": "azure", "DotnetVersion": "net9.0",  "Mode": "e2e"},
     {"OS": "windows", "Arch": "x64", "Cloud": "aws",   "DotnetVersion": "net8.0",  "Mode": "e2e"},
     {"OS": "windows", "Arch": "x64", "Cloud": "gcp",   "DotnetVersion": "net11.0", "Mode": "e2e"},
     {"OS": "windows", "Arch": "x86", "Cloud": "aws",   "DotnetVersion": "net8.0",  "Mode": "e2e"},

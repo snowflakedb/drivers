@@ -33,9 +33,22 @@ def is_valid(c):
 
 CONSTRAINTS = [is_valid]
 
+
+def merge_valid(c):
+    """Pairwise-only block-list: combos returning False run at nightly only.
+
+    There is no macOS PR or merge-queue cell. macOS stays off the pairwise
+    merge cover, so macos-arm runs only in the nightly cartesian product.
+    """
+    if c["OS"] == "macos":
+        return False
+    return True
+
+
+MERGE_VALID = [merge_valid]
+
 PR_CELLS = [
     {"OS": "ubuntu",  "Arch": "x64", "Cloud": "aws"},
-    {"OS": "macos",   "Arch": "arm", "Cloud": "aws"},
     {"OS": "windows", "Arch": "arm", "Cloud": "aws"},
     {"OS": "windows", "Arch": "x86", "Cloud": "aws"},
 ]

@@ -123,8 +123,13 @@ so PR, push-to-main and nightly run all four lanes; the merge queue runs only
 `MERGE_QUEUE_CELLS` (macOS + iODBC).
 
 The `core_fips` model runs smoke tests on Linux GNU x86_64/aarch64, macOS
-x86_64/arm64, and Windows x64 MSVC. All five hosts are PR cells and therefore
-also run on pushes to main and nightly. The merge queue runs only Linux x86_64.
+x86_64/arm64, and Windows x64 MSVC. Linux and Windows are PR cells (and
+therefore also run on pushes to main and nightly). Both macOS hosts are
+nightly-only (`MERGE_VALID` keeps them out of the pairwise merge cover).
+The merge queue runs only Linux x86_64.
+
+Python has no macOS PR or merge-queue cell. Both macOS hosts (arm on
+`macos-latest` and x64 on `macos-15-intel`) are nightly-only.
 
 Adding a scope-up label cancels the in-flight run (via the workflow's
 `concurrency` group) and starts a fresh one at the upgraded scope. This

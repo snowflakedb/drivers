@@ -534,6 +534,8 @@ jobs:
     uses: ./.github/workflows/test-jdbc.yml
     secrets: inherit
     with:
+      ci_event: ${{ needs.plan.outputs.ci_event }}
+      ci_labels: ${{ needs.plan.outputs.ci_labels }}
       run_jdbc: ${{ needs.plan.outputs.jdbc == 'true' }}
       run_jdbc_linux: ${{ needs.plan.outputs.jdbc_linux == 'true' }}
       run_jdbc_reference: ${{ needs.plan.outputs.jdbc_reference == 'true' }}

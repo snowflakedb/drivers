@@ -16,7 +16,7 @@ on:
         required: false
         default: false
       run_python_fips:
-        description: "Run the Python FIPS sdist install on Linux, macOS, and Windows."
+        description: "Run the Python FIPS sdist install. Linux and Windows run at every scope; macOS runs on nightly only."
         type: boolean
         required: false
         default: false
@@ -388,7 +388,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        # macOS is nightly-only (PR, merge queue, and push-to-main omit it).
+        os: ${{ ((inputs.ci_event || github.event_name) == 'schedule' || (inputs.ci_event || github.event_name) == 'workflow_dispatch' || ((inputs.ci_event || github.event_name) == 'push' && startsWith(github.ref, 'refs/heads/release/')) || contains(github.event.pull_request.labels.*.name, 'ci:scope-nightly') || contains(format(',{0},', inputs.ci_labels), ',ci:scope-nightly,')) && fromJSON('["ubuntu-latest","ubuntu-24.04-arm","macos-latest","windows-latest"]') || fromJSON('["ubuntu-latest","ubuntu-24.04-arm","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     name: packaging_tests_fips (${{ matrix.os }})
     timeout-minutes: 180

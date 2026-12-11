@@ -36,17 +36,30 @@ def is_valid(c):
 
 CONSTRAINTS = [is_valid]
 
+
+def merge_valid(c):
+    """Pairwise-only block-list: combos returning False run at nightly only.
+
+    There is no macOS PR or merge-queue cell. macOS stays off the pairwise
+    merge cover, so both unixodbc and iodbc reference lanes run only in the
+    nightly cartesian product.
+    """
+    if c["OS"] == "macos":
+        return False
+    return True
+
+
+MERGE_VALID = [merge_valid]
+
 PR_CELLS = [
     {"OS": "ubuntu",  "Arch": "x64", "DM": "unixodbc"},
-    {"OS": "macos",   "Arch": "arm", "DM": "unixodbc"},
     {"OS": "windows", "Arch": "x64", "DM": "unixodbc"},
-    {"OS": "macos",   "Arch": "arm", "DM": "iodbc"},
 ]
 
 # Windows x64 takes ~50 min (p50), longer than the rest of the merge queue
-# combined, so the queue runs only the macOS iODBC lane (~15 min).
+# combined, so the queue keeps the Linux x64 lane only.
 MERGE_QUEUE_CELLS = [
-    {"OS": "macos", "Arch": "arm", "DM": "iodbc"},
+    {"OS": "ubuntu", "Arch": "x64", "DM": "unixodbc"},
 ]
 
 JSON_CELLS = {"pr": [], "merge": [], "nightly": []}

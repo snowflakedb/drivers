@@ -51,24 +51,12 @@ CONSTRAINTS = [is_valid]
 def merge_valid(c):
     """Pairwise-only block-list: combos returning False run at nightly only.
 
-    macOS runner availability is the binding constraint on merge-queue
-    throughput. There is no macOS PR cell — all macOS coverage is deferred
-    to the merge queue. macos-15-intel (x64) runs via Rosetta 2 on GitHub
-    workers and is very slow, so x64 is deferred entirely to nightly. Only
-    one macOS ARM job runs at merge:
-
-      * macos-arm: gcp + py3.11 + test-pandas  (gcp is the cloud for 3.11)
-
-    Every other macOS combo (including all x64) runs at nightly via the
-    unfiltered cartesian product.
+    There is no macOS PR or merge-queue cell. Both macOS hosts stay off
+    the pairwise merge cover, so they run only in the nightly cartesian
+    product.
     """
     if c["OS"] == "macos":
-        if c["Arch"] == "x64":
-            return False  # Rosetta 2 simulation on GHA workers — deferred to nightly
-        if c["Arch"] == "arm":
-            if c["PyVersion"] != "3.11":        return False
-            if c["HatchEnv"] != "test-pandas":  return False
-
+        return False
     return True
 
 

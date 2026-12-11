@@ -20,6 +20,16 @@ on:
         type: boolean
         required: false
         default: false
+      ci_event:
+        description: "Event the matrix and event gates resolve for. Driver CI sets pull_request for a Buildkite PR dispatch; empty means this run's own event."
+        type: string
+        required: false
+        default: ''
+      ci_labels:
+        description: "Comma-separated PR labels for a Buildkite PR dispatch; empty means the pull_request payload's labels."
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   # Group by PR number for PRs; fall back to run ID for push-to-main,
@@ -447,7 +457,7 @@ jobs:
           key: ${{ runner.os }}-gradle-jdbc-${{ hashFiles('jdbc/**/*.gradle*', 'jdbc/**/gradle-wrapper.properties', 'jdbc/gradle.properties') }}
 
   jdbc_tests_macos:
-    if: inputs.run_jdbc
+    if: inputs.run_jdbc && ((inputs.ci_event || github.event_name) == 'schedule' || (inputs.ci_event || github.event_name) == 'workflow_dispatch' || ((inputs.ci_event || github.event_name) == 'push' && startsWith(github.ref, 'refs/heads/release/')) || contains(github.event.pull_request.labels.*.name, 'ci:scope-nightly') || contains(format(',{0},', inputs.ci_labels), ',ci:scope-nightly,'))
     name: JDBC Tests (macOS, Java 21, aws)
     runs-on: macos-latest
     timeout-minutes: 60
