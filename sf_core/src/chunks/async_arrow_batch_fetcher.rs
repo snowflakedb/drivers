@@ -233,7 +233,7 @@ mod tests {
     fn chunk_at(url: &str) -> ChunkDownloadData {
         ChunkDownloadData {
             url: url.to_owned(),
-            row_count: 1,
+            row_count: Some(1),
             uncompressed_size: 64,
             compressed_size: 64,
             headers: Default::default(),

@@ -159,7 +159,7 @@ mod tests {
     fn chunk_with_headers() -> ChunkDownloadData {
         ChunkDownloadData {
             url: "https://chunk.test/c1".to_string(),
-            row_count: 1,
+            row_count: Some(1),
             uncompressed_size: 10,
             compressed_size: 10,
             headers: HashMap::from([("x-chunk-token".to_string(), "secret".to_string())]),

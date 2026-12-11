@@ -2,4 +2,5 @@
 category: bugfix
 ---
 
-- Fixed JSON chunks silently dropping truncated rows or accepting garbage, missing row separators, leading commas, or repeated commas between rows. Invalid UTF-8 values now use replacement characters, and downloaded JSON chunks reject mismatched row counts. (snowflakedb/drivers#1398)
+- Fixed JSON chunks silently dropping truncated rows or accepting garbage, missing row separators, leading commas, or repeated commas between rows. Downloaded JSON chunks now reject a row count that differs from the advertised one, and a JSON chunk that has rows but no column metadata is rejected instead of decoding to an empty result. `ResultChunk.row_count` is now `optional`: `DatabaseFetchChunk` checks the count only when the caller sets it. (snowflakedb/drivers#1398)
+- Fixed a result chunk that downloads completely but fails to decode failing the query at once: it is now downloaded and decoded one more time first. (snowflakedb/drivers#1398)
