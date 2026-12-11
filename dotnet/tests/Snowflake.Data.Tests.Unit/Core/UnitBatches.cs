@@ -16,6 +16,9 @@ internal static class UnitBatches
     internal static ColumnMetadata TextColumn(string name = "C1") =>
         new() { Name = name, Type = "text", Nullable = true };
 
+    internal static ColumnMetadata TimestampNtzColumn(string name = "C1", long scale = 9) =>
+        new() { Name = name, Type = "timestamp_ntz", Scale = scale, Nullable = true };
+
     internal static ColumnMetadata TimeColumn(string name = "C1", long scale = 9) =>
         new() { Name = name, Type = "time", Scale = scale, Nullable = true };
 
@@ -41,6 +44,31 @@ internal static class UnitBatches
         }
 
         return builder.Build();
+    }
+
+    /// <summary>
+    /// A TIMESTAMP_NTZ or TIMESTAMP_LTZ array for scale 8 or 9: a struct of whole <c>epoch</c> seconds and
+    /// <c>fraction</c> nanoseconds.
+    /// </summary>
+    internal static StructArray EpochFractions(params (long Epoch, int Fraction)?[] values)
+    {
+        var epochs = new Int64Array.Builder();
+        var fractions = new Int32Array.Builder();
+        var validity = new ArrowBuffer.BitmapBuilder();
+        foreach (var value in values)
+        {
+            epochs.Append(value?.Epoch ?? 0);
+            fractions.Append(value?.Fraction ?? 0);
+            validity.Append(value is not null);
+        }
+
+        var type = new StructType(
+        [
+            new Field("epoch", Int64Type.Default, nullable: false),
+            new Field("fraction", Int32Type.Default, nullable: false),
+        ]);
+        var nullCount = values.Count(value => value is null);
+        return new StructArray(type, values.Length, [epochs.Build(), fractions.Build()], validity.Build(), nullCount);
     }
 
     /// <summary>A DATE array holding <paramref name="days"/> since 1 January 1970.</summary>

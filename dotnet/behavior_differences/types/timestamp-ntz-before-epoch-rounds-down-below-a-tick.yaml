@@ -1,0 +1,19 @@
+name: "A TIMESTAMP_NTZ before 1970 with digits below 100 ns rounds down to a tick"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  A TIMESTAMP_NTZ value before the Unix epoch with 8 or 9 fractional digits reads from a JSON
+  result with the digits below 100 ns dropped toward the epoch, so `1969-12-31 23:59:59.123456789` reads as `23:59:59.1234568` and
+  `1969-12-31 23:59:59.999999999` as `1970-01-01 00:00:00`. From an Arrow result the same value
+  reads as `23:59:59.1234567` and `23:59:59.9999999`.
+new_driver_behavior: |
+  The value rounds down to a 100 ns tick for both result formats, so it reads as
+  `23:59:59.1234567` and `23:59:59.9999999`, the digits written before the cut. With
+  `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1`, a JSON result reads as in the old driver.
+rationale: |
+  Rounding down keeps the wall-clock digits the server returned and matches the old driver's
+  Arrow results. Dropping digits toward the epoch moves a value before 1970 forward, up to a
+  different second or day.

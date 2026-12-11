@@ -484,9 +484,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [MemberData(nameof(TimestampNtzCases))]
     public async Task ShouldReadInsertedTimestampNtzValuesAsync(string? inputTimeStr, int? precision)
     {
-        // TODO(SNOW-4483010): TIMESTAMP_NTZ conversion
-        Skip.FutureMilestone();
-
         await AssertGetDateAndOrTimeAsync(ResultFormat, inputTimeStr, precision, "TIMESTAMP_NTZ", TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
@@ -1498,9 +1495,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [MemberData(nameof(TimestampNtzValueCases))]
     public async Task ShouldReadTimestampNtzAsync(string testValue, int scale)
     {
-        // TODO(SNOW-4483010): TIMESTAMP_NTZ conversion
-        Skip.FutureMilestone();
-
         using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         using var cmd = conn.CreateCommand();
