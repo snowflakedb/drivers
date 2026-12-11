@@ -1386,15 +1386,28 @@ fn on_download_file_error(
 
 /// GET path guard layer 1 (SNOW-3663590; mirrors JDBC
 /// `extractSafeDestFileName`): reduce the server-controlled `src_location` to a
-/// single basename, rejecting empty / `.` / `..` / NUL / separators / `:`.
+/// single basename, rejecting empty / `.` / `..` / NUL / separators, plus `:` on
+/// Windows hosts, where it forms drive-relative paths and alternate data streams.
 fn safe_download_file_name(src_location: &str) -> Result<&str, FileManagerError> {
+    safe_download_file_name_on_host(src_location, cfg!(windows))
+}
+
+/// `is_windows` is parameterized rather than read from `cfg!(windows)` so the
+/// unit tests can exercise both branches on any host.
+fn safe_download_file_name_on_host(
+    src_location: &str,
+    is_windows: bool,
+) -> Result<&str, FileManagerError> {
     let name = match src_location.rfind(['/', '\\']) {
         Some(idx) => &src_location[idx + 1..],
         None => src_location,
     };
 
-    let rejected =
-        name.is_empty() || name == "." || name == ".." || name.contains(['\0', '/', '\\', ':']);
+    let rejected = name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['\0', '/', '\\'])
+        || (is_windows && name.contains(':'));
     if rejected {
         return DownloadPathRejectedSnafu {
             src_location: src_location.to_string(),
@@ -4920,12 +4933,23 @@ mod tests {
         for bad in ["evil\0.csv", "C:evil", "stream:ads"] {
             assert!(
                 matches!(
-                    safe_download_file_name(bad),
+                    safe_download_file_name_on_host(bad, true),
                     Err(FileManagerError::DownloadPathRejected { .. })
                 ),
                 "expected {bad:?} to be rejected",
             );
         }
+    }
+
+    #[test]
+    fn safe_download_file_name_accepts_colon_off_windows() {
+        for name in ["app:1.0.tar.gz", "DEV NOTES:.md", "@sha256:abc_x.json"] {
+            assert_eq!(safe_download_file_name_on_host(name, false).unwrap(), name);
+        }
+        assert!(matches!(
+            safe_download_file_name_on_host("evil\0.csv", false),
+            Err(FileManagerError::DownloadPathRejected { .. })
+        ));
     }
 
     // SNOW-3704981 — GET warns when two or more `src_locations` collapse to
