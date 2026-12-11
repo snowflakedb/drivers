@@ -394,7 +394,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Forwarding: DsnParamForwarding.WrapperOnly,
         WriteHandlers: [],
         ReadHandlers: [],
-        Validators: [IntRange.NonNegative, MinPoolSizeNotAboveMax.Instance],
+        Validators: [IntRange.NonNegative, MinPoolSizeNotAboveMax.Instance, PasscodePoolingNeedsMfa.Instance],
         Default: 2);
 
     /// <summary>How a pooled session is treated after its session context changes.</summary>

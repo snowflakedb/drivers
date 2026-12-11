@@ -47,7 +47,10 @@ internal sealed class DsnHandler : IDsnHandler
 
     public IReadOnlyDsnParamStore Resolve(IReadOnlyDsnParamStore store)
     {
-        var resolved = DsnParamStore.Copy(store, _dsnParamsRegistry).Freeze();
+        if (store is DsnParamStore { ResolvedBy: { } resolvedBy } && ReferenceEquals(resolvedBy, this))
+            return store;
+
+        var resolved = DsnParamStore.Copy(store, _dsnParamsRegistry).Freeze(this);
         var failures = _validator.RunValidators(resolved);
         return failures.Count == 0 ? resolved : throw failures[0];
     }

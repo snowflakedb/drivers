@@ -3,12 +3,13 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Security;
-using Google.Protobuf.Collections;
 using Microsoft.Extensions.Logging;
+using Snowflake.Data.Compatibility;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
+using Snowflake.Data.Core.Session;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Interop;
 using Snowflake.Data.Logging;
@@ -18,52 +19,83 @@ namespace Snowflake.Data.Client;
 
 public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConnectionHandleWrapper
 {
+    private const string UnableToCloseMessage = "Unable to close connection.";
+
     private readonly IDatabaseDriverService _driver;
     private readonly ILogger<SnowflakeDbConnection> _logger;
     private readonly IDsnHandler _dsnHandler;
+    private readonly SnowflakeDbConnectionPool.PartitionRegistry _registry;
     private string _connectionString = string.Empty;
     private ConnectionState _state = ConnectionState.Closed;
-    private DatabaseHandle? _dbHandle;
-    private ConnectionHandle? _connHandle;
+    private PooledSession? _session;
     private readonly TransactionFactory _transactionFactory;
     private readonly LockObject _transactionLock = new();
     private SnowflakeDbTransaction? _activeTransaction;
 
     public SnowflakeDbConnection()
-        : this(SfCoreTransport.Instance)
+        : this(string.Empty)
     {
     }
 
     public SnowflakeDbConnection(string connectionString)
-        : this(SfCoreTransport.Instance)
-    {
-        _connectionString = connectionString;
-    }
-
-    internal SnowflakeDbConnection(ICoreTransport transport)
-        : this(transport, LoggerProvider.GetLogger<SnowflakeDbConnection>(), null)
+        : this(new DatabaseDriverServiceClient(SfCoreTransport.Instance), connectionString, SnowflakeDbConnectionPool.Default)
     {
     }
 
     internal SnowflakeDbConnection(
-        ICoreTransport transport,
-        ILogger<SnowflakeDbConnection> logger,
-        TransactionFactory? transactionFactory) : this(new DatabaseDriverServiceClient(transport), DsnHandler.Instance, logger, transactionFactory)
+        IDatabaseDriverService driver,
+        string connectionString,
+        SnowflakeDbConnectionPool.PartitionRegistry registry)
+        : this(driver, connectionString, registry, LoggerProvider.GetLogger<SnowflakeDbConnection>())
     {
     }
 
-    internal SnowflakeDbConnection(IDatabaseDriverService driver, IDsnHandler dsnHandler, ILogger<SnowflakeDbConnection> logger, TransactionFactory? transactionFactory)
+    internal SnowflakeDbConnection(
+        IDatabaseDriverService driver,
+        string connectionString,
+        SnowflakeDbConnectionPool.PartitionRegistry registry,
+        ILogger<SnowflakeDbConnection> logger)
+        : this(driver, connectionString, DsnHandler.Instance, registry, logger)
     {
+    }
+
+    internal SnowflakeDbConnection(
+        IDatabaseDriverService driver,
+        string connectionString,
+        IDsnHandler dsnHandler,
+        SnowflakeDbConnectionPool.PartitionRegistry registry,
+        ILogger<SnowflakeDbConnection> logger)
+        : this(driver, connectionString, dsnHandler, registry, logger, null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a connection that loads its connection string with <paramref name="dsnHandler"/>, acquires sessions
+    /// from <paramref name="registry"/>, and begins transactions with <paramref name="transactionFactory"/>, or with
+    /// the sf_core transaction when it is null.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="driver"/>, <paramref name="dsnHandler"/>, <paramref name="registry"/>, or
+    /// <paramref name="logger"/> is null.
+    /// </exception>
+    internal SnowflakeDbConnection(
+        IDatabaseDriverService driver,
+        string connectionString,
+        IDsnHandler dsnHandler,
+        SnowflakeDbConnectionPool.PartitionRegistry registry,
+        ILogger<SnowflakeDbConnection> logger,
+        TransactionFactory? transactionFactory)
+    {
+        ArgumentNullExceptionHelper.ThrowIfNull(driver, nameof(driver));
+        ArgumentNullExceptionHelper.ThrowIfNull(dsnHandler, nameof(dsnHandler));
+        ArgumentNullExceptionHelper.ThrowIfNull(registry, nameof(registry));
+        ArgumentNullExceptionHelper.ThrowIfNull(logger, nameof(logger));
         _driver = driver;
+        _connectionString = connectionString ?? string.Empty;
         _dsnHandler = dsnHandler;
+        _registry = registry;
         _logger = logger;
         _transactionFactory = transactionFactory ?? ((connection, isolationLevel) => new SnowflakeTransaction(connection, () => new SnowflakeStatement(connection), _driver, LoggerProvider.GetLogger<SnowflakeTransaction>(), isolationLevel));
-    }
-
-    internal SnowflakeDbConnection(ICoreTransport transport, string connectionString)
-        : this(transport)
-    {
-        _connectionString = connectionString;
     }
 
     internal delegate ISnowflakeTransaction TransactionFactory(SnowflakeDbConnection connection, IsolationLevel isolationLevel);
@@ -94,7 +126,10 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
 
     public SecureString Token { get; set => throw new NotImplementedException(SecretSetterNotSupported()); } = null!;
 
-    ConnectionHandle? IConnectionHandleWrapper.ConnHandle => _connHandle;
+    ConnectionHandle? IConnectionHandleWrapper.ConnHandle => _session?.ConnHandle;
+
+    /// <summary>The session checked out by <see cref="Open"/>, or null when the connection is closed.</summary>
+    internal PooledSession? Session => _session;
 
     protected override DbProviderFactory DbProviderFactory => new SnowflakeDbFactory();
 
@@ -114,7 +149,8 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         _state = ConnectionState.Connecting;
         try
         {
-            OpenSession();
+            var options = LoadOptions();
+            _session = Partition(options).Acquire(_driver, options);
         }
         catch (Exception exception)
         {
@@ -137,7 +173,8 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         _state = ConnectionState.Connecting;
         try
         {
-            await OpenSessionAsync(cancellationToken).ConfigureAwait(false);
+            var options = LoadOptions();
+            _session = await Partition(options).AcquireAsync(_driver, options, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (IsCancellation(exception, cancellationToken))
         {
@@ -151,6 +188,14 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         _state = ConnectionState.Open;
     }
 
+    /// <summary>Closes the connection and releases its session through the partition that created it.</summary>
+    /// <remarks>
+    /// An active transaction is rolled back first. When that rollback fails, the failure is logged and the session is
+    /// excluded from pooling.
+    /// </remarks>
+    /// <exception cref="SnowflakeDbException">
+    /// Closing the session failed. The connection is closed anyway, after every release of the session's handles has run.
+    /// </exception>
     public override void Close()
     {
         if (_state == ConnectionState.Closed)
@@ -158,8 +203,10 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
             return;
         }
 
-        TakeActiveTransaction()?.EndOnConnectionClose();
-        ReleaseHandles();
+        if (TakeActiveTransaction()?.EndOnConnectionClose() == true)
+            ExcludeSessionFromPooling();
+
+        ReleaseSession();
     }
 
     public bool IsOpen() => _state == ConnectionState.Open;
@@ -168,11 +215,13 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
     /// <exception cref="Exception">Thrown when no session has been created for this connection.</exception>
     public void PreventPooling()
     {
-        if (_connHandle is null)
+        if (_session is null)
         {
             throw new Exception(
                 "Session not yet created for this connection. Unable to prevent the session from pooling");
         }
+
+        _session.PreventPooling = true;
     }
 
     public async Task CloseAsync(CancellationToken cancellationToken)
@@ -184,10 +233,10 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
             return;
 
         var transaction = TakeActiveTransaction();
-        if (transaction is not null)
-            await transaction.EndOnConnectionCloseAsync(cancellationToken).ConfigureAwait(false);
+        if (transaction is not null && await transaction.EndOnConnectionCloseAsync(cancellationToken).ConfigureAwait(false))
+            ExcludeSessionFromPooling();
 
-        ReleaseHandles();
+        ReleaseSession();
     }
 
     public bool IsStillRunning(QueryStatus status) => status.IsStillRunning();
@@ -198,6 +247,23 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
     {
         lock (_transactionLock)
             return _activeTransaction?.IsOpen == true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            try
+            {
+                Close();
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, UnableToCloseMessage);
+            }
+        }
+
+        base.Dispose(disposing);
     }
 
     protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => SyncOverAsync.Wait(token => BeginDbTransactionAsync(isolationLevel, false, token).AsTask());
@@ -261,34 +327,24 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
             throw PublicExceptionFactory.Create(SFError.CONNECTION_ALREADY_OPEN);
     }
 
-    // A failure that is not a driver error, such as a malformed sf_core response, is kept as the cause
-    // of an INTERNAL_ERROR, as the old driver keeps it.
-    private static SnowflakeException ToCarrier(Exception exception) => exception switch
-    {
-        SnowflakeException carrier => carrier,
-        ServiceException service => SnowflakeException.FromCore(service),
-        TransportException transport => SnowflakeException.FromCore(transport),
-        _ => new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, exception, exception.Message),
-    };
-
     // Built in the catch block rather than an exception filter: an exception thrown inside a filter
     // is swallowed, which would let the internal carrier escape to the caller.
     private SnowflakeDbException FailOpen(Exception exception)
     {
-        var carrier = ToCarrier(exception);
+        var carrier = SnowflakeException.ToCarrier(exception);
         _logger.OpenFailed(carrier);
-        ReleaseHandlesOfFailedOpen();
+        AbandonFailedOpen();
         return PublicExceptionFactory.CreateForFailedOpen(carrier);
     }
 
     // A ServiceException is not kept as the cause, for the reason given on SnowflakeException.FromCore.
     private TaskCanceledException CancelOpen(Exception cause)
     {
-        ReleaseHandlesOfFailedOpen();
+        AbandonFailedOpen();
         return new TaskCanceledException("Connecting was cancelled", cause is ServiceException ? null : cause);
     }
 
-    private void ReleaseHandlesOfFailedOpen()
+    private void AbandonFailedOpen()
     {
         lock (_transactionLock)
         {
@@ -296,114 +352,19 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
             _activeTransaction = null;
         }
 
-        if (_connHandle is not null)
-        {
-            TryRelease(() => _driver.ConnectionRelease(new ConnectionReleaseRequest { ConnHandle = _connHandle }), "connection");
-            _connHandle = null;
-        }
-
-        if (_dbHandle is not null)
-        {
-            TryRelease(() => _driver.DatabaseRelease(new DatabaseReleaseRequest { DbHandle = _dbHandle }), "database");
-            _dbHandle = null;
-        }
-
         _state = ConnectionState.Closed;
-    }
-
-    private void TryRelease(Action release, string handleKind)
-    {
-        try
-        {
-            release();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(SnowflakeException.ToCarrier(ex), "Failed to release the {HandleKind} handle of a connection that did not open", handleKind);
-        }
-    }
-
-    private void OpenSession()
-    {
-        var options = ResolveOptions();
-
-        try
-        {
-            _dbHandle = _driver.DatabaseNew(new DatabaseNewRequest()).DbHandle;
-            _driver.DatabaseInit(new DatabaseInitRequest { DbHandle = _dbHandle });
-            _connHandle = _driver.ConnectionNew(new ConnectionNewRequest()).ConnHandle;
-            var setOptionsResponse = _driver.ConnectionSetOptions(BuildSetOptionsRequest(_connHandle, options));
-            LogWarnings(setOptionsResponse);
-            var initRequest = BuildInitRequest(_connHandle, _dbHandle);
-            _driver.ConnectionInit(initRequest);
-        }
-        catch (ServiceException exception) when (exception.Error.Kind != ErrorKind.Cancelled)
-        {
-            throw ConnectionErrorMapper.FromCore(exception);
-        }
-        catch (TransportException exception)
-        {
-            throw SnowflakeException.FromCore(exception);
-        }
-    }
-
-    private async Task OpenSessionAsync(CancellationToken cancellationToken)
-    {
-        var options = ResolveOptions();
-
-        try
-        {
-            _dbHandle = (await _driver.DatabaseNewAsync(new DatabaseNewRequest(), cancellationToken).ConfigureAwait(false)).DbHandle;
-            await _driver.DatabaseInitAsync(new DatabaseInitRequest { DbHandle = _dbHandle }, cancellationToken).ConfigureAwait(false);
-            _connHandle = (await _driver.ConnectionNewAsync(new ConnectionNewRequest(), cancellationToken).ConfigureAwait(false)).ConnHandle;
-            var setOptionsResponse = await _driver.ConnectionSetOptionsAsync(BuildSetOptionsRequest(_connHandle, options), cancellationToken)
-                .ConfigureAwait(false);
-            LogWarnings(setOptionsResponse);
-            var initRequest = BuildInitRequest(_connHandle, _dbHandle);
-            await _driver.ConnectionInitAsync(initRequest, cancellationToken).ConfigureAwait(false);
-        }
-        catch (ServiceException exception) when (exception.Error.Kind != ErrorKind.Cancelled)
-        {
-            throw ConnectionErrorMapper.FromCore(exception);
-        }
-        catch (TransportException exception)
-        {
-            throw SnowflakeException.FromCore(exception);
-        }
     }
 
     /// <summary>Loads the connection string and resolves the options to send to sf_core, before any handle is created.</summary>
     /// <exception cref="SnowflakeDriverException">The connection string is malformed or a parameter is invalid.</exception>
-    private ResolvedOptions ResolveOptions()
-    {
-        var store = new DsnParamStore(_logger);
-        _dsnHandler.Load(_connectionString, store);
-        return new ResolvedOptions(_dsnHandler.ToCoreOptions(store), !store.HasConnectionDetails());
-    }
+    private SessionOptions LoadOptions() => SessionOptions.Load(_dsnHandler, _connectionString, _logger);
 
-    private static ConnectionSetOptionsRequest BuildSetOptionsRequest(ConnectionHandle connHandle, ResolvedOptions options)
-    {
-        var request = new ConnectionSetOptionsRequest { ConnHandle = connHandle, NoConnectionDetails = options.NoConnectionDetails };
-        request.Options.Add(options.Options);
-        return request;
-    }
-
-    private void LogWarnings(ConnectionSetOptionsResponse response)
-    {
-        foreach (var warning in response.Warnings)
-            _logger.CoreOptionWarning(warning.Parameter, warning.Message);
-    }
-
-    private static ConnectionInitRequest BuildInitRequest(ConnectionHandle connHandle, DatabaseHandle dbHandle) => new()
-    {
-        ConnHandle = connHandle,
-        DbHandle = dbHandle,
-        WrapperIdentity = DriverMetadata.WrapperIdentity,
-    };
+    /// <exception cref="SnowflakeDriverException">A pool setting in the connection string is invalid.</exception>
+    private SnowflakeDbConnectionPool Partition(SessionOptions options) =>
+        _registry.GetOrCreate(PoolKeyFactory.From(_connectionString), options.Parameters);
 
     private static string SecretSetterNotSupported([CallerMemberName] string? propertyName = null) =>
         $"Setting {propertyName} is not supported yet; supply it in the connection string.";
-
 
     private SnowflakeDbTransaction? TakeActiveTransaction()
     {
@@ -415,23 +376,27 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         }
     }
 
-    private void ReleaseHandles()
+    private void ReleaseSession()
     {
-        if (_connHandle is not null)
+        var session = _session;
+        try
         {
-            _driver.ConnectionClose(new ConnectionCloseRequest { ConnHandle = _connHandle });
-            _driver.ConnectionRelease(new ConnectionReleaseRequest { ConnHandle = _connHandle });
-            _connHandle = null;
+            session?.Partition.Release(session);
         }
-
-        if (_dbHandle is not null)
+        catch (Exception exception)
         {
-            _driver.DatabaseRelease(new DatabaseReleaseRequest { DbHandle = _dbHandle });
-            _dbHandle = null;
+            throw PublicExceptionFactory.Create(SnowflakeException.ToCarrier(exception));
         }
-
-        _state = ConnectionState.Closed;
+        finally
+        {
+            _session = null;
+            _state = ConnectionState.Closed;
+        }
     }
 
-    private sealed record ResolvedOptions(MapField<string, ConfigSetting> Options, bool NoConnectionDetails);
+    private void ExcludeSessionFromPooling()
+    {
+        if (_session is { } session)
+            session.PreventPooling = true;
+    }
 }

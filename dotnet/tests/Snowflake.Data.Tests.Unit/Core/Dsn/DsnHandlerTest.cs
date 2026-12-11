@@ -424,6 +424,24 @@ public sealed class DsnHandlerTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ResolveReturnsAStoreItResolvedWithoutValidatingItAgain()
+    {
+        var validator = new RecordingValidator();
+        var param = new DsnParam<string>(Name: "WITHDEFAULT", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [validator], Default: "7");
+        var handler = Handler(param);
+        var resolved = handler.Resolve(_store);
+
+        var again = handler.Resolve(resolved);
+        var byOtherHandler = Handler(param).Resolve(resolved);
+
+        Assert.Same(resolved, again);
+        Assert.NotSame(resolved, byOtherHandler);
+        Assert.Equal(2, validator.Stores.Count);
+        Assert.Same(resolved, validator.Stores[0]);
+        Assert.Same(byOtherHandler, validator.Stores[1]);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ResolveRejectsWithFailureOfFirstParamInTable()
     {
         var first = new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, null, "first");

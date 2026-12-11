@@ -7,6 +7,7 @@ using NSubstitute;
 using NSubstitute.Extensions;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Interfaces;
@@ -192,7 +193,7 @@ public sealed partial class SnowflakeDbConnectionTest
     [InlineData("account='unterminated")]
     public async Task MalformedConnectionStringIsAConfigurationExceptionBeforeAnyCoreCallAsync(string connectionString)
     {
-        using var connection = new SnowflakeDbConnection(_transport, NullLogger<SnowflakeDbConnection>.Instance, null) { ConnectionString = connectionString };
+        using var connection = Connection(connectionString);
 
         var sync = Assert.Throws<SnowflakeConfigurationException>(connection.Open);
         var async = await Assert.ThrowsAsync<SnowflakeConfigurationException>(() => connection.OpenAsync(CancellationToken.None)).ConfigureAwait(false);
@@ -518,8 +519,19 @@ public sealed partial class SnowflakeDbConnectionTest
     private static TransportResponse Success(IMessage response) =>
         new(TransportResponse.CodeSuccess, new ArraySegment<byte>(response.ToByteArray()), null!);
 
-    private SnowflakeDbConnection NewConnection() =>
-        new(_transport, NullLogger<SnowflakeDbConnection>.Instance, CreateTransaction) { ConnectionString = ConnectionString };
+    private SnowflakeDbConnection NewConnection() => Connection(ConnectionString);
+
+    private SnowflakeDbConnection Connection(string connectionString) =>
+        new(
+            new DatabaseDriverServiceClient(_transport),
+            string.Empty,
+            DsnHandler.Instance,
+            new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance),
+            NullLogger<SnowflakeDbConnection>.Instance,
+            CreateTransaction)
+        {
+            ConnectionString = connectionString,
+        };
 
     private ISnowflakeTransaction CreateTransaction(SnowflakeDbConnection connection, IsolationLevel isolationLevel)
     {

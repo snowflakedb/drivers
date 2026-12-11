@@ -36,15 +36,17 @@ internal interface ISnowflakeTransaction
 
     /// <summary>
     /// Rolls back an active transaction while the connection is open and abandons it otherwise. Never throws;
-    /// the transaction stays active when the rollback fails.
+    /// the transaction is abandoned when the rollback fails.
     /// </summary>
-    void RollbackOrAbandon();
+    /// <returns>True when the rollback failed, so the session may still hold the transaction.</returns>
+    bool RollbackOrAbandon();
 
     /// <summary>
     /// Rolls back an active transaction while the connection is open and abandons it otherwise. Never throws;
-    /// the transaction stays active when the rollback fails.
+    /// the transaction is abandoned when the rollback fails.
     /// </summary>
-    Task RollbackOrAbandonAsync(CancellationToken cancellationToken);
+    /// <returns>True when the rollback failed, so the session may still hold the transaction.</returns>
+    Task<bool> RollbackOrAbandonAsync(CancellationToken cancellationToken);
 
     /// <summary>Marks the transaction finished without sending anything to sf_core.</summary>
     void Abandon();

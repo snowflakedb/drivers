@@ -1,0 +1,23 @@
+name: "Closed sessions are not kept in the pool"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+rationale: |
+  Session reuse is not implemented yet (TODO(SNOW-4382598)), and the pool does
+  not create sessions before Open. A connection that closes therefore leaves
+  no idle session for a later Open to take.
+old_driver_behavior: |
+  When pooling is enabled, closing a connection returns its session to the pool
+  as idle. The pool also creates sessions until it reaches MinPoolSize, which
+  defaults to 2, so GetCurrentPoolSize stays at least at that minimum after
+  close. Clearing a pool resets the count of checked-out sessions to 0 while
+  sessions are still checked out. A session opened while pooling is disabled is
+  not counted.
+new_driver_behavior: |
+  Open checks out a new session and Close closes it. When pooling is enabled,
+  CurrentPoolSize counts sessions that are checked out and not yet released, so
+  it is 0 after every connection that was opened has closed. Clear and
+  ClearAllPools leave that count unchanged while a session is still checked
+  out. A session opened while pooling is disabled is not counted.

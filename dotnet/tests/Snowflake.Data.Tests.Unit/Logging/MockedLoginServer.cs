@@ -1,3 +1,6 @@
+using Snowflake.Data.Core.Dsn;
+using Snowflake.Data.Interop;
+using Snowflake.Data.Proto;
 using Snowflake.Data.Tests.Wiremock;
 
 namespace Snowflake.Data.Tests.Logging;
@@ -28,7 +31,10 @@ public sealed class MockedLoginServer : IDisposable
             "scheme=http",
             extraSettings);
 
-        using var connection = new SnowflakeDbConnection(connectionString);
+        using var connection = new SnowflakeDbConnection(
+            new DatabaseDriverServiceClient(SfCoreTransport.Instance),
+            connectionString,
+            new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         Assert.Equal(ConnectionState.Open, connection.State);
     }

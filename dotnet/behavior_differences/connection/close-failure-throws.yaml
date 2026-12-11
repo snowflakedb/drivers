@@ -1,0 +1,19 @@
+name: "A failed Close throws SnowflakeDbException"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  Close does not throw when the logout request fails. The failure is logged,
+  the session is dropped, and the connection is closed.
+new_driver_behavior: |
+  Close throws SnowflakeDbException when closing the session or releasing one
+  of its sf_core handles fails. Every release is attempted first, the session
+  leaves the pool count, and the connection is closed, so it can be opened
+  again. Dispose does not throw; it logs the failure as a warning.
+rationale: |
+  A failed close can leave the Snowflake session open on the server until it
+  expires. Close reports that to the caller with the same exception type as
+  every other driver failure; Dispose keeps the ADO.NET expectation that it
+  does not throw.

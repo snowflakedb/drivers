@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Interfaces;
@@ -21,7 +22,7 @@ public sealed partial class SnowflakeDbTransactionTest
         _transport.HandleMessageAsync(default!, default!, default!, default).ReturnsForAnyArgs(call => Task.FromResult(Respond(call.ArgAt<string>(1))));
         _inner.CommitAsync(Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
         _inner.RollbackAsync(Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
-        _inner.RollbackOrAbandonAsync(Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+        _inner.RollbackOrAbandonAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(false));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -268,7 +269,11 @@ public sealed partial class SnowflakeDbTransactionTest
         new(connection, _inner);
 
     private SnowflakeDbConnection NewConnection() =>
-        new(_transport, NullLogger<SnowflakeDbConnection>.Instance, null) { ConnectionString = ConnectionString };
+        new(
+            new DatabaseDriverServiceClient(_transport),
+            ConnectionString,
+            new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance),
+            NullLogger<SnowflakeDbConnection>.Instance);
 
     private SnowflakeDbConnection NewOpenConnection()
     {

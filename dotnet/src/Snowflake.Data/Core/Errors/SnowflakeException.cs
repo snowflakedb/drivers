@@ -99,6 +99,22 @@ internal abstract class SnowflakeException : Exception, ISnowflakeException
         _ => new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, exception, internalMessage ?? exception.Message),
     };
 
+    /// <summary>
+    /// Maps a <see cref="ServiceException"/> or a <see cref="TransportException"/> onto a carrier as the overloads that
+    /// take them do, and returns any other exception unchanged.
+    /// </summary>
+    /// <remarks>
+    /// The places that log or rethrow an exception from an sf_core call pass it through this method first, so a
+    /// <see cref="ServiceException"/> message, which is the whole <see cref="DriverException"/>, reaches neither the log
+    /// nor the caller.
+    /// </remarks>
+    internal static Exception FromCoreOrOriginal(Exception exception) => exception switch
+    {
+        ServiceException service => FromCore(service),
+        TransportException transport => FromCore(transport),
+        _ => exception,
+    };
+
     private static SnowflakeException Build(DriverException error, string message, string? queryId, ErrorTraits traits) =>
         error.HasVendorCode
             ? new SnowflakeServerException(error.HasSqlState ? error.SqlState : null, error.VendorCode, message, queryId, traits)

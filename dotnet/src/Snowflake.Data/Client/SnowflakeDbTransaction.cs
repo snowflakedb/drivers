@@ -67,16 +67,22 @@ public sealed class SnowflakeDbTransaction : DbTransaction
 
     internal void Abandon() => _inner.Abandon();
 
-    internal void EndOnConnectionClose()
+    /// <summary>Rolls back the transaction if it is active and ends it. Never throws.</summary>
+    /// <returns>True when the rollback failed, so the session may still hold the transaction.</returns>
+    internal bool EndOnConnectionClose()
     {
-        _inner.RollbackOrAbandon();
+        var rollbackFailed = _inner.RollbackOrAbandon();
         _inner.Abandon();
+        return rollbackFailed;
     }
 
-    internal async Task EndOnConnectionCloseAsync(CancellationToken cancellationToken)
+    /// <summary>Rolls back the transaction if it is active and ends it. Never throws.</summary>
+    /// <returns>True when the rollback failed, so the session may still hold the transaction.</returns>
+    internal async Task<bool> EndOnConnectionCloseAsync(CancellationToken cancellationToken)
     {
-        await _inner.RollbackOrAbandonAsync(cancellationToken).ConfigureAwait(false);
+        var rollbackFailed = await _inner.RollbackOrAbandonAsync(cancellationToken).ConfigureAwait(false);
         _inner.Abandon();
+        return rollbackFailed;
     }
 
     protected override void Dispose(bool disposing)

@@ -13,5 +13,6 @@ new_driver_behavior: |
   session stays open until the server expires it.
 rationale: |
   The new driver closes the session and releases the sf_core handle only from
-  Close; SnowflakeDbConnection does not override Dispose(bool), so finalization
-  does not reach that path.
+  Close. The finalizer inherited from Component calls Dispose(false), and
+  Dispose(bool) calls Close only when disposing is true, so finalization does
+  not reach that path.

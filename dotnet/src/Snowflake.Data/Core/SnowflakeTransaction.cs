@@ -71,9 +71,9 @@ internal sealed class SnowflakeTransaction : ISnowflakeTransaction
 
     public Task RollbackAsync(CancellationToken cancellationToken) => RollbackCoreAsync(true, cancellationToken);
 
-    public Task RollbackOrAbandonAsync(CancellationToken cancellationToken) => RollbackOrAbandonCoreAsync(true, cancellationToken);
+    public Task<bool> RollbackOrAbandonAsync(CancellationToken cancellationToken) => RollbackOrAbandonCoreAsync(true, cancellationToken);
 
-    public void RollbackOrAbandon() => SyncOverAsync.Wait(token => RollbackOrAbandonCoreAsync(false, token));
+    public bool RollbackOrAbandon() => SyncOverAsync.Wait(token => RollbackOrAbandonCoreAsync(false, token));
 
     public void Abandon() => TransactionStateEnvelope.TransitionUnlessFinished(ref _stateEnvelope, TransactionState.Abandoned);
 
@@ -156,25 +156,27 @@ internal sealed class SnowflakeTransaction : ISnowflakeTransaction
             return DispatchAsync(isAsync, () => _driver.ConnectionRollback(request), () => _driver.ConnectionRollbackAsync(request, token), token);
         }, cancellationToken);
 
-    private async Task RollbackOrAbandonCoreAsync(bool isAsync, CancellationToken cancellationToken)
+    private async Task<bool> RollbackOrAbandonCoreAsync(bool isAsync, CancellationToken cancellationToken)
     {
         if (State != TransactionState.Active)
-            return;
+            return false;
 
         if (_connection.ConnHandle is null)
         {
             Abandon();
-            return;
+            return false;
         }
 
         try
         {
             await RollbackCoreAsync(isAsync, cancellationToken).ConfigureAwait(false);
+            return false;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Rolling back the transaction while releasing it failed; the transaction is abandoned");
             Abandon();
+            return true;
         }
     }
 

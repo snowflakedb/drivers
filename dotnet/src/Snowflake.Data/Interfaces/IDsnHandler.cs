@@ -35,7 +35,9 @@ internal interface IDsnHandler
     /// </returns>
     /// <remarks>
     /// <paramref name="store"/> itself does not change. When <see cref="HasConnectionDetails"/> is <see langword="false"/>,
-    /// no default is added, so the settings sf_core reads from <c>connections.toml</c> are not overridden.
+    /// no default is added, so the settings sf_core reads from <c>connections.toml</c> are not overridden. A store this
+    /// handler already returned from <see cref="Resolve"/> is returned as is, so its validators and read handlers, and
+    /// their warnings, do not run again.
     /// </remarks>
     /// <exception cref="SnowflakeDriverException">The first failure of the wrapper's validators.</exception>
     IReadOnlyDsnParamStore Resolve(IReadOnlyDsnParamStore store);

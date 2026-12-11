@@ -1,5 +1,6 @@
 using Snowflake.Data.Client;
 using Snowflake.Data.Core.Session;
+using Snowflake.Data.Proto;
 
 #pragma warning disable CS0618
 
@@ -102,6 +103,14 @@ public sealed class SnowflakeDbSessionPoolTest : IDisposable
         public int ClearCount { get; private set; }
 
         public void Clear() => ClearCount++;
+
+        public PooledSession Acquire(IDatabaseDriverService driver, SessionOptions options) =>
+            throw new NotImplementedException();
+
+        public Task<PooledSession> AcquireAsync(IDatabaseDriverService driver, SessionOptions options, CancellationToken cancellationToken) =>
+            throw new NotImplementedException();
+
+        public void Release(PooledSession session) => throw new NotImplementedException();
     }
 }
 

@@ -41,6 +41,9 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
 
     public IEnumerable<string> Keys => _values.Keys;
 
+    /// <summary>The handler that resolved and validated this store, or null when no handler did.</summary>
+    internal IDsnHandler? ResolvedBy { get; private set; }
+
     public bool TryGetValue(string key, [NotNullWhen(true)] out string? value) => _values.TryGetValue(key, out value);
 
     /// <exception cref="SnowflakeDriverException"><see cref="SFError.INTERNAL_ERROR"/> when the store is read-only.</exception>
@@ -152,12 +155,14 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
     }
 
     /// <summary>Makes this store read-only and returns this same instance.</summary>
+    /// <param name="resolvedBy">The store's <see cref="ResolvedBy"/>.</param>
     /// <remarks>
     /// Every later <see cref="SetValue"/> or <see cref="RemoveKey"/> on this store throws, and each parameter's first read
     /// is kept for the reads after it.
     /// </remarks>
-    internal IReadOnlyDsnParamStore Freeze()
+    internal IReadOnlyDsnParamStore Freeze(IDsnHandler? resolvedBy = null)
     {
+        ResolvedBy = resolvedBy;
         _isReadOnly = true;
         return this;
     }

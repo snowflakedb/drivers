@@ -1,3 +1,5 @@
+using Snowflake.Data.Proto;
+
 namespace Snowflake.Data.Core.Session;
 
 /// <summary>One connection-pool partition.</summary>
@@ -9,7 +11,10 @@ internal interface ISnowflakeDbConnectionPoolPartition
     /// <summary>Configured minimum number of sessions.</summary>
     int MinPoolSize { get; }
 
-    /// <summary>Number of sessions the partition holds.</summary>
+    /// <summary>
+    /// Number of pooled sessions checked out and not yet released.
+    /// A session opened while pooling is disabled is not included.
+    /// </summary>
     int CurrentPoolSize { get; }
 
     /// <summary>Whether the partition pools sessions.</summary>
@@ -27,6 +32,19 @@ internal interface ISnowflakeDbConnectionPoolPartition
     /// <summary>How a session is treated after its session context changes.</summary>
     ChangedSessionBehavior ChangedSession { get; }
 
-    /// <summary>Releases every session this partition holds.</summary>
+    /// <summary>Does not close a session that is checked out.</summary>
     void Clear();
+
+    /// <summary>Opens a new session. A failure releases any handle this call created and leaves the count unchanged.</summary>
+    PooledSession Acquire(IDatabaseDriverService driver, SessionOptions options);
+
+    /// <summary>Opens a new session. A failure releases any handle this call created and leaves the count unchanged.</summary>
+    Task<PooledSession> AcquireAsync(IDatabaseDriverService driver, SessionOptions options, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Closes <paramref name="session"/>. A counted session leaves the live count.
+    /// A second call does nothing.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Thrown when <paramref name="session"/> belongs to another partition.</exception>
+    void Release(PooledSession session);
 }

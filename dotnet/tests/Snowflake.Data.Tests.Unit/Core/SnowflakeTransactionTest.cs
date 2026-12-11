@@ -396,8 +396,9 @@ public sealed class SnowflakeTransactionTest
     {
         _transaction.Begin();
 
-        _transaction.RollbackOrAbandon();
+        var rollbackFailed = _transaction.RollbackOrAbandon();
 
+        Assert.False(rollbackFailed);
         Assert.Equal(TransactionState.Finished, _transaction.State);
         _driver.Received(1).ConnectionRollback(Arg.Is<ConnectionRollbackRequest>(request => request.ConnHandle == ConnHandle));
     }
@@ -407,8 +408,9 @@ public sealed class SnowflakeTransactionTest
     {
         _transaction.Begin();
 
-        await _transaction.RollbackOrAbandonAsync(CancellationToken.None).ConfigureAwait(false);
+        var rollbackFailed = await _transaction.RollbackOrAbandonAsync(CancellationToken.None).ConfigureAwait(false);
 
+        Assert.False(rollbackFailed);
         Assert.Equal(TransactionState.Finished, _transaction.State);
         await _driver.Received(1).ConnectionRollbackAsync(Arg.Is<ConnectionRollbackRequest>(request => request.ConnHandle == ConnHandle), Arg.Any<CancellationToken>()).ConfigureAwait(false);
     }
@@ -416,9 +418,11 @@ public sealed class SnowflakeTransactionTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task RollbackOrAbandonOnInactiveTransactionSendsNothingAsync()
     {
-        _transaction.RollbackOrAbandon();
-        await _transaction.RollbackOrAbandonAsync(CancellationToken.None).ConfigureAwait(false);
+        var syncRollbackFailed = _transaction.RollbackOrAbandon();
+        var asyncRollbackFailed = await _transaction.RollbackOrAbandonAsync(CancellationToken.None).ConfigureAwait(false);
 
+        Assert.False(syncRollbackFailed);
+        Assert.False(asyncRollbackFailed);
         AssertNothingSent();
     }
 
@@ -428,8 +432,9 @@ public sealed class SnowflakeTransactionTest
         _transaction.Begin();
         _connection.ConnHandle.Returns((ConnectionHandle?)null);
 
-        _transaction.RollbackOrAbandon();
+        var rollbackFailed = _transaction.RollbackOrAbandon();
 
+        Assert.False(rollbackFailed);
         Assert.Equal(TransactionState.Abandoned, _transaction.State);
         AssertNothingSent();
     }
@@ -440,8 +445,9 @@ public sealed class SnowflakeTransactionTest
         _transaction.Begin();
         _connection.ConnHandle.Returns((ConnectionHandle?)null);
 
-        await _transaction.RollbackOrAbandonAsync(CancellationToken.None).ConfigureAwait(false);
+        var rollbackFailed = await _transaction.RollbackOrAbandonAsync(CancellationToken.None).ConfigureAwait(false);
 
+        Assert.False(rollbackFailed);
         Assert.Equal(TransactionState.Abandoned, _transaction.State);
         AssertNothingSent();
     }
@@ -452,8 +458,9 @@ public sealed class SnowflakeTransactionTest
         _transaction.Begin();
         _driver.ConnectionRollback(Arg.Any<ConnectionRollbackRequest>()).Returns(_ => throw new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, "boom"));
 
-        _transaction.RollbackOrAbandon();
+        var rollbackFailed = _transaction.RollbackOrAbandon();
 
+        Assert.True(rollbackFailed);
         Assert.Equal(TransactionState.Abandoned, _transaction.State);
         _driver.Received(1).ConnectionRollback(Arg.Any<ConnectionRollbackRequest>());
     }
@@ -465,8 +472,9 @@ public sealed class SnowflakeTransactionTest
         _driver.ConnectionRollbackAsync(Arg.Any<ConnectionRollbackRequest>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<ConnectionRollbackResponse>(new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, "boom")));
 
-        await _transaction.RollbackOrAbandonAsync(CancellationToken.None).ConfigureAwait(false);
+        var rollbackFailed = await _transaction.RollbackOrAbandonAsync(CancellationToken.None).ConfigureAwait(false);
 
+        Assert.True(rollbackFailed);
         Assert.Equal(TransactionState.Abandoned, _transaction.State);
         await _driver.Received(1).ConnectionRollbackAsync(Arg.Any<ConnectionRollbackRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
     }
@@ -477,8 +485,9 @@ public sealed class SnowflakeTransactionTest
         _transaction.Begin();
         _driver.ConnectionRollback(Arg.Any<ConnectionRollbackRequest>()).Returns(_ => throw new OperationCanceledException());
 
-        _transaction.RollbackOrAbandon();
+        var rollbackFailed = _transaction.RollbackOrAbandon();
 
+        Assert.True(rollbackFailed);
         Assert.Equal(TransactionState.Abandoned, _transaction.State);
     }
 
@@ -488,8 +497,9 @@ public sealed class SnowflakeTransactionTest
         _transaction.Begin();
         _driver.ConnectionRollback(Arg.Any<ConnectionRollbackRequest>()).Returns(_ => throw new TransportException("transport down"));
 
-        _transaction.RollbackOrAbandon();
+        var rollbackFailed = _transaction.RollbackOrAbandon();
 
+        Assert.True(rollbackFailed);
         Assert.Equal(TransactionState.Abandoned, _transaction.State);
     }
 

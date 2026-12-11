@@ -1,0 +1,16 @@
+name: "Dispose closes a connection that was opened again after Dispose"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  Dispose closes the connection only the first time it is called. A connection
+  that is opened again after Dispose stays open, with its session, when Dispose
+  is called again.
+new_driver_behavior: |
+  Every Dispose closes an open connection. A connection opened again after
+  Dispose is closed, and its session released, by the next Dispose.
+rationale: |
+  A connection object reused across using blocks releases its session at the
+  end of each block instead of keeping it until the server expires it.

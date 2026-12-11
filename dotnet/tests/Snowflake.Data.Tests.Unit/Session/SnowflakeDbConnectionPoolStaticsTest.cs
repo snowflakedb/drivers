@@ -1,8 +1,11 @@
+using Google.Protobuf;
+using NSubstitute;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Core.Session;
+using Snowflake.Data.Proto;
 using Snowflake.Data.Tests.Compatibility;
 
 namespace Snowflake.Data.Tests.Session;
@@ -179,6 +182,35 @@ public sealed class SnowflakeDbConnectionPoolStaticsTest : IDisposable
         var exception = Assert.Throws<SnowflakeDbException>(() => SnowflakeDbConnectionPool.GetMaxPoolSize());
 
         Assert.Equal(SFError.INCONSISTENT_RESULT_ERROR.GetErrorCode(), exception.ErrorCode);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void OpenOnTheDefaultRegistryIsCountedByThePublicStatics()
+    {
+        const string connectionString = "account=default-registry";
+        var transport = Substitute.For<ICoreTransport>();
+        transport.HandleMessage(default!, default!, default!).ReturnsForAnyArgs(call => Success(call.ArgAt<string>(1)));
+        var connection = new SnowflakeDbConnection(new DatabaseDriverServiceClient(transport), connectionString, SnowflakeDbConnectionPool.Default);
+
+        connection.Open();
+
+        Assert.Equal(1, SnowflakeDbConnectionPool.GetCurrentPoolSize(connectionString));
+
+        connection.Close();
+
+        Assert.Equal(0, SnowflakeDbConnectionPool.GetCurrentPoolSize(connectionString));
+    }
+
+    private static TransportResponse Success(string method)
+    {
+        IMessage response = method switch
+        {
+            "database_new" => new DatabaseNewResponse { DbHandle = new DatabaseHandle { Id = 11, Magic = 1 } },
+            "connection_new" => new ConnectionNewResponse { ConnHandle = new ConnectionHandle { Id = 22, Magic = 2 } },
+            _ => new ConnectionCloseResponse(),
+        };
+        var bytes = response.ToByteArray();
+        return new TransportResponse(TransportResponse.CodeSuccess, new ArraySegment<byte>(bytes), null!);
     }
 
     private static void AssertNullConnectionString(Action call)

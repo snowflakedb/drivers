@@ -6,6 +6,7 @@ using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Session;
 using Snowflake.Data.Interfaces;
+using Snowflake.Data.Proto;
 
 namespace Snowflake.Data.Client;
 
@@ -17,8 +18,8 @@ namespace Snowflake.Data.Client;
 /// The static members delegate to <see cref="Default"/>.
 /// <see cref="GetPool"/> and <see cref="SnowflakeDbSessionPool"/> remain for callers of the legacy
 /// connector and are obsolete. A null connection string throws <see cref="ArgumentNullException"/>.
-/// A new partition reads its pool settings from the connection string. Opening a connection does not
-/// take a session from a partition; acquiring and releasing sessions is planned.
+/// A new partition reads its pool settings from the connection string. Opening a connection acquires a
+/// new session from the partition, and closing it releases that session. Sessions are not reused.
 /// </remarks>
 public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
 {
@@ -33,6 +34,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
 
     private readonly PoolKey _key;
     private readonly ConnectionPoolConfig _config;
+    private int _liveSessions;
 
     /// <summary>Creates a partition for <paramref name="key"/> with <paramref name="config"/>.</summary>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="config"/> is null.</exception>
@@ -49,8 +51,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     /// <summary>Configured minimum number of sessions.</summary>
     public int MinPoolSize => _config.MinPoolSize;
 
-    /// <summary>Number of sessions this partition holds. No sessions are held.</summary>
-    public int CurrentPoolSize => 0;
+    public int CurrentPoolSize => Volatile.Read(ref _liveSessions);
 
     /// <summary>Whether this partition pools sessions.</summary>
     public bool PoolingEnabled => _config.PoolingEnabled;
@@ -287,9 +288,64 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         SecureString? token = null) =>
         GetPoolPartition(connectionString, password, oauthClientSecret, token).ChangedSession;
 
-    /// <summary>Releases every session this partition holds. The partition holds none.</summary>
     public void Clear()
     {
+    }
+
+    PooledSession ISnowflakeDbConnectionPoolPartition.Acquire(IDatabaseDriverService driver, SessionOptions options) =>
+        Acquire(driver, options);
+
+    Task<PooledSession> ISnowflakeDbConnectionPoolPartition.AcquireAsync(
+        IDatabaseDriverService driver,
+        SessionOptions options,
+        CancellationToken cancellationToken) =>
+        AcquireAsync(driver, options, cancellationToken);
+
+    void ISnowflakeDbConnectionPoolPartition.Release(PooledSession session) => Release(session);
+
+    internal PooledSession Acquire(IDatabaseDriverService driver, SessionOptions options)
+    {
+        var opened = SessionOpener.Open(driver, options);
+        return Track(driver, opened.DbHandle, opened.ConnHandle);
+    }
+
+    internal async Task<PooledSession> AcquireAsync(
+        IDatabaseDriverService driver,
+        SessionOptions options,
+        CancellationToken cancellationToken)
+    {
+        var opened = await SessionOpener.OpenAsync(driver, options, cancellationToken).ConfigureAwait(false);
+        return Track(driver, opened.DbHandle, opened.ConnHandle);
+    }
+
+    internal void Release(PooledSession session)
+    {
+        ArgumentNullExceptionHelper.ThrowIfNull(session, nameof(session));
+        if (!ReferenceEquals(session.Partition, this))
+            throw new InvalidOperationException("A session is released by the partition that created it.");
+
+        if (!session.TryBeginRelease())
+            return;
+
+        // TODO(SNOW-4382598): sessions are closed here; returning an idle session to the partition is not implemented.
+        try
+        {
+            SessionOpener.Close(session.Driver, session.DbHandle, session.ConnHandle);
+        }
+        finally
+        {
+            if (session.Counted)
+                Interlocked.Decrement(ref _liveSessions);
+        }
+    }
+
+    private PooledSession Track(IDatabaseDriverService driver, DatabaseHandle dbHandle, ConnectionHandle connHandle)
+    {
+        var counted = PoolingEnabled;
+        var session = new PooledSession(this, driver, dbHandle, connHandle, DateTimeOffset.UtcNow, counted);
+        if (counted)
+            Interlocked.Increment(ref _liveSessions);
+        return session;
     }
 
     /// <summary>Maps pool keys to partitions and answers the questions that span every partition.</summary>
@@ -319,6 +375,14 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         /// </exception>
         internal SnowflakeDbConnectionPool GetOrCreate(PoolKey key) =>
             GetOrCreate(key, () => _configParser.Parse(key.ConnectionString));
+
+        /// <summary>
+        /// Returns the partition for <paramref name="key"/>. The pool settings are read from
+        /// <paramref name="parameters"/> only when the key is new, and a failed read registers nothing.
+        /// </summary>
+        /// <exception cref="SnowflakeDriverException">A pool setting in <paramref name="parameters"/> is invalid.</exception>
+        internal SnowflakeDbConnectionPool GetOrCreate(PoolKey key, IReadOnlyDsnParamStore parameters) =>
+            GetOrCreate(key, () => _configParser.Parse(parameters));
 
         /// <summary>
         /// Returns the partition for <paramref name="key"/>. A key that is already registered keeps
