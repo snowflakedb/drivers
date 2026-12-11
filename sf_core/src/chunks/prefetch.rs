@@ -108,13 +108,15 @@ impl PrefetchChunkReader {
         config: &PrefetchConfig,
     ) -> Result<(Self, AbortHandle), ChunkError> {
         let initial = initial.map(AbortOnDrop::new);
-        let prefetch_concurrency = config.prefetch_threads.max(1);
-        let (tx, rx) = tokio::sync::mpsc::channel(prefetch_concurrency);
+        // ChunkPipeline already buffers 2 * prefetch_threads chunks in flight; a single
+        // channel slot is enough to hand off the next ready chunk without stacking a
+        // second buffer in front of the consumer.
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
         let mut pipeline = ChunkPipeline::new(
             downloader,
             parser,
             chunks,
-            prefetch_concurrency,
+            config.prefetch_threads.max(1),
             config.memory_limit_mb,
         );
         pipeline.fill().await;
@@ -489,5 +491,28 @@ mod tests {
         .await
         .expect("all chunks arrive once consumed");
         assert_eq!(downloader.state.lock().unwrap().finished.len(), 6);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_consumer_bounds_prefetched_chunks_to_pipeline_window() {
+        let downloader = DelayedDownloader::default();
+        let config = PrefetchConfig {
+            prefetch_threads: 4,
+            memory_limit_mb: 0,
+            ..PrefetchConfig::default()
+        };
+
+        let (_reader, _abort) = PrefetchChunkReader::open(
+            None,
+            (0..20).map(chunk).collect(),
+            downloader.clone(),
+            EmptyParser,
+            &config,
+        )
+        .await
+        .unwrap();
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(downloader.state.lock().unwrap().finished.len(), 8);
     }
 }
