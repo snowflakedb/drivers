@@ -85,9 +85,16 @@ abstract class LoaderTestBase extends SnowflakeIntegrationTestBase {
 
   Loader createLoader(Map<LoaderProperty, Object> properties, RecordingLoadResultListener listener)
       throws SQLException {
-    Loader loader = LoaderFactory.createLoader(properties, openConnection(), openConnection());
+    Loader loader =
+        LoaderFactory.createLoader(properties, openConnection(), openLoaderProcessingConnection());
     loader.setListener(listener);
     return loader;
+  }
+
+  Connection openLoaderProcessingConnection() throws SQLException {
+    // Loader metadata lookups use literal table names. Match those names even when they contain
+    // underscores so the lookup can stay scoped to the target table.
+    return openConnection("ENABLE_WILDCARDS_IN_SHOW_METADATA_COMMANDS", "false");
   }
 
   /** Inserts {@code rows} rows of the form {i, "foo_i", i * 1.5, now, {"bar": i}}. */

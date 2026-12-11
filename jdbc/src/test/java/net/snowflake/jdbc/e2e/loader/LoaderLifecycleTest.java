@@ -62,7 +62,7 @@ public class LoaderLifecycleTest extends LoaderTestBase {
   public void shouldCloseBothConnectionsOnClose() throws Exception {
     // Given a loader built on two open connections
     try (Connection uploadConnection = openConnection();
-        Connection processingConnection = openConnection()) {
+        Connection processingConnection = openLoaderProcessingConnection()) {
       Loader loader =
           LoaderFactory.createLoader(
               loaderProperties(targetTable, Operation.INSERT, DEFAULT_COLUMNS, null),
