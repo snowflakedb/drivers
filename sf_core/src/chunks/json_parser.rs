@@ -684,7 +684,9 @@ impl ColumnBuilder {
                 // promote the entire column to Decimal128 and stay there for all
                 // subsequent values in this chunk.
                 FixedStorage::I64 { builder } => {
-                    if cell.len() <= 18 {
+                    // U+FFFD standing in for a damaged byte is not ASCII, and the
+                    // unchecked parser would read its bytes as digits.
+                    if cell.len() <= 18 && cell.is_ascii() {
                         let v = parse_i64_fixed_unchecked(cell, *scale);
                         builder.append_value(v);
                     } else {
@@ -1741,6 +1743,34 @@ mod tests {
             .parse_chunk(b"[\xff\"1\"]".to_vec(), None)
             .unwrap_err();
         assert!(matches!(err, ArrowError::JsonError(_)), "{err}");
+    }
+
+    #[test]
+    fn invalid_utf8_in_a_numeric_cell_is_rejected() {
+        // The scaled parser reports the part of the cell it could not read.
+        for (row_type, data, digits) in [
+            (
+                RowType::fixed("n", true, 10, 0),
+                b"[\"1\xff\"]".as_slice(),
+                "1\u{fffd}",
+            ),
+            (
+                RowType::fixed("n", true, 10, 2),
+                b"[\"1.\xff\"]".as_slice(),
+                "\u{fffd}",
+            ),
+        ] {
+            let parser = JsonChunkParser {
+                row_types: vec![row_type],
+            };
+            assert_eq!(
+                parser
+                    .parse_chunk(data.to_vec(), None)
+                    .unwrap_err()
+                    .to_string(),
+                format!("Invalid argument error: invalid digit in numeric value: {digits:?}"),
+            );
+        }
     }
 
     #[test]
