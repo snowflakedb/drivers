@@ -21,6 +21,7 @@ from .._common.extras import pandas
 from ..cursor import SnowflakeCursor
 from ..errors import ProgrammingError
 from .logging import get_logger
+from .snowpark_backcompat_helpers import in_stored_procedure
 
 
 if TYPE_CHECKING:
@@ -117,13 +118,6 @@ def generate_scoped_temp_name(object_type: str) -> str:
     """
     suffix = "".join(secrets.choice(_SCOPED_TEMP_NAME_ALPHABET) for _ in range(10))
     return f"SNOWPARK_TEMP_{object_type}_{suffix}"
-
-
-def _in_stored_procedure() -> bool:
-    # XP overrides this attribute in every stored procedure; read it at call time to see that.
-    from .. import description
-
-    return description.PLATFORM == "XP"
 
 
 def _parameter_enabled(value: Any, default: bool) -> bool:
@@ -236,7 +230,7 @@ class WritePandasConfig:
         """
         if requested is not None:
             return requested
-        if not _in_stored_procedure():
+        if not in_stored_procedure():
             return False
         return _parameter_enabled(conn._session_parameters.get(USE_SCOPED_TEMP_OBJECTS_PARAMETER), True)
 

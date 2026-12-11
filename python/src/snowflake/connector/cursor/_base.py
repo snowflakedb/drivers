@@ -57,6 +57,12 @@ from .._internal.protobuf_gen.database_driver_v1_pb2 import (
     StatementHandle,
     UploadStreamHandle,
 )
+from .._internal.snowpark_backcompat_helpers import (
+    in_stored_procedure,
+    prepare_stored_procedure_download_directory,
+    stage_transfer_options,
+    unquoted_stage_ref,
+)
 from .._internal.statement_utils import statement
 from .._internal.utils import (
     _attach_query,
@@ -366,8 +372,6 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         _do_reset: bool = True,
     ) -> None:
         """Upload what ``session.file.put`` names; the core driver decides how the PUT is carried out."""
-        from .._internal.snowpark_backcompat_helpers import stage_transfer_options
-
         if _do_reset:
             self.reset()
         response = core_driver.stage_upload(
@@ -390,10 +394,10 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         _do_reset: bool = True,
     ) -> None:
         """Download what ``session.file.get`` names; the core driver decides how the GET is carried out."""
-        from .._internal.snowpark_backcompat_helpers import stage_transfer_options
-
         if _do_reset:
             self.reset()
+        if in_stored_procedure():
+            prepare_stored_procedure_download_directory(target_directory)
         response = core_driver.stage_download(
             conn_handle=self._connection.conn_handle,  # type: ignore[arg-type]
             stage_location=stage_location,
@@ -414,8 +418,6 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         _do_reset: bool = True,
     ) -> None:
         """Stream-upload to the file named by *stage_location* (a file, not a directory)."""
-        from .._internal.snowpark_backcompat_helpers import stage_transfer_options
-
         if _do_reset:
             self.reset()
         input_stream.seek(0)
@@ -443,8 +445,6 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
     @backward_compatibility
     def _download_stream(self, stage_location: str, decompress: bool = False) -> BinaryIO:
         """Delegate to :meth:`download_stream`, adding the ``@`` prefix Snowpark omits."""
-        from .._internal.snowpark_backcompat_helpers import unquoted_stage_ref
-
         return self.download_stream(unquoted_stage_ref(stage_location), decompress)
 
     def _execute_query(

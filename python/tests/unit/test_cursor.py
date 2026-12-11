@@ -4,8 +4,10 @@ Unit tests for PEP 249 Cursor class.
 
 import asyncio
 import ctypes
+import errno
 import io
 import json
+import os
 import uuid
 import warnings
 
@@ -5162,6 +5164,54 @@ class TestSnowparkDirectFileTransfer:
         assert request.stage_location == stage_location
         assert request.target_directory == target_directory
         assert dict(request.options) == expected_options
+
+    @pytest.mark.parametrize(
+        "target_directory",
+        [
+            pytest.param("file:///", id="existing"),
+            pytest.param("file:///test_invalid_path", id="missing"),
+        ],
+    )
+    def test_download_in_a_stored_procedure_rejects_a_read_only_directory(
+        self, cursor, mock_core_client, monkeypatch, target_directory
+    ):
+        from snowflake.connector import description
+
+        monkeypatch.setattr(description, "PLATFORM", "XP")
+        monkeypatch.setattr(os, "access", lambda path, mode: False)
+        monkeypatch.setattr(os, "makedirs", MagicMock(side_effect=OSError(errno.EROFS, "Read-only file system")))
+        expected_path = target_directory[len("file://") :]
+
+        with pytest.raises(ValueError, match=f"^Only /tmp is writable, received {expected_path}$"):
+            cursor._download("@test_stage/add_one.py", target_directory, {"parallel": 10})
+
+        mock_core_client.connection_stage_download.assert_not_called()
+
+    def test_download_in_a_stored_procedure_creates_a_missing_directory(
+        self, cursor, mock_core_client, monkeypatch, tmp_path
+    ):
+        from snowflake.connector import description
+
+        monkeypatch.setattr(description, "PLATFORM", "XP")
+        target = tmp_path / "my target"
+
+        with patch.object(SnowflakeCursor, "_apply_result_set"):
+            cursor._download("@stage", f"'file://{target}'", {})
+
+        assert target.is_dir()
+        mock_core_client.connection_stage_download.assert_called_once()
+
+    def test_download_outside_a_stored_procedure_leaves_the_directory_to_the_core_driver(
+        self, cursor, mock_core_client, monkeypatch
+    ):
+        makedirs = MagicMock()
+        monkeypatch.setattr(os, "makedirs", makedirs)
+
+        with patch.object(SnowflakeCursor, "_apply_result_set"):
+            cursor._download("@stage", "file:///test_invalid_path", {})
+
+        makedirs.assert_not_called()
+        mock_core_client.connection_stage_download.assert_called_once()
 
     @pytest.mark.parametrize(
         ("stage_location", "decompress", "expected_stage_location"),
