@@ -97,12 +97,6 @@ impl ParseChunk for JsonChunkParser {
         let (row_count, replaced_rows) = parse_json_rows(&data, &mut builders)?;
         check_row_count(expected_rows, row_count)?;
 
-        if row_count == 0 {
-            return Ok(empty_batch_from_row_types(&self.row_types)?
-                .into_iter()
-                .collect());
-        }
-
         let batches = builders_to_batches(builders, &self.row_types)?;
         // Last, so a chunk that is rejected and downloaded again warns once.
         if replaced_rows > 0 {
@@ -1238,61 +1232,36 @@ fn append_digits(digits: &[u8], mut value: i64, bad: &mut bool) -> i64 {
     value
 }
 
-/// Fast i64 parser for FIXED values. Caller guarantees the value fits in i64
-/// (cell.len() <= 18, so at most 18 digit bytes). `None` when a byte that
-/// should be a digit is not one.
+/// Fast i64 parser for FIXED cells of at most 18 bytes, whose digits fit in
+/// i64. `None` sends the cell to the checked parser: it has no digits, has a
+/// byte that should be a digit and is not, or does not fit once scaled.
 #[inline]
 fn parse_i64_fixed(bytes: &[u8], scale: u32) -> Option<i64> {
-    let mut bad = false;
-    let value = if scale == 0 {
-        let (negative, digits) = if !bytes.is_empty() && bytes[0] == b'-' {
-            (true, &bytes[1..])
-        } else {
-            (false, bytes)
-        };
-        let result = append_digits(digits, 0, &mut bad);
-        if negative {
-            result.wrapping_neg()
-        } else {
-            result
-        }
-    } else {
-        let dot_pos = memchr::memchr(b'.', bytes);
-        let (int_part, frac_part) = match dot_pos {
-            Some(pos) => (&bytes[..pos], &bytes[pos + 1..]),
-            None => (bytes, &[] as &[u8]),
-        };
-        let negative = !int_part.is_empty() && int_part[0] == b'-';
-        let digits = if negative { &int_part[1..] } else { int_part };
-
-        let abs_int = append_digits(digits, 0, &mut bad);
-
-        let frac_scaled: i64 = if frac_part.is_empty() {
-            0
-        } else {
-            let scale_usize = scale as usize;
-            let take = frac_part.len().min(scale_usize);
-            let mut frac = append_digits(&frac_part[..take], 0, &mut bad);
-            // Digits past the scale are dropped, but only digits.
-            append_digits(&frac_part[take..], 0, &mut bad);
-            if frac_part.len() < scale_usize {
-                for _ in 0..(scale_usize - frac_part.len()) {
-                    frac *= 10;
-                }
-            }
-            frac
-        };
-
-        let unscaled = abs_int
-            .wrapping_mul(10i64.pow(scale))
-            .wrapping_add(frac_scaled);
-        if negative {
-            unscaled.wrapping_neg()
-        } else {
-            unscaled
-        }
+    let (negative, unsigned) = match bytes.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, bytes),
     };
-    (!bad).then_some(value)
+    let mut bad = false;
+    let abs = if scale == 0 {
+        bad |= unsigned.is_empty();
+        append_digits(unsigned, 0, &mut bad)
+    } else {
+        let (int_part, frac_part) = match memchr::memchr(b'.', unsigned) {
+            Some(pos) => (&unsigned[..pos], &unsigned[pos + 1..]),
+            None => (unsigned, &[] as &[u8]),
+        };
+        bad |= int_part.is_empty() && frac_part.is_empty();
+        let abs_int = append_digits(int_part, 0, &mut bad);
+        let take = frac_part.len().min(scale as usize);
+        let frac = append_digits(&frac_part[..take], 0, &mut bad);
+        // Digits past the scale are dropped, but only digits.
+        append_digits(&frac_part[take..], 0, &mut bad);
+        let frac_scaled = frac.checked_mul(10i64.checked_pow(scale - take as u32)?)?;
+        abs_int
+            .checked_mul(10i64.checked_pow(scale)?)?
+            .checked_add(frac_scaled)?
+    };
+    (!bad).then(|| if negative { -abs } else { abs })
 }
 
 #[inline]
@@ -1306,6 +1275,11 @@ fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
     };
     let negative = !int_part.is_empty() && int_part[0] == b'-';
     let digits = if negative { &int_part[1..] } else { int_part };
+    if digits.is_empty() && frac_part.is_empty() {
+        return Err(ArrowError::InvalidArgumentError(
+            "empty numeric value".into(),
+        ));
+    }
     let abs_int: i128 = parse_uint_bytes(digits)?;
 
     let frac_scaled: i128 = if frac_part.is_empty() {
@@ -1347,16 +1321,15 @@ where
         + std::ops::Neg<Output = T>
         + Copy,
 {
-    if bytes.is_empty() {
+    let (negative, digits) = match bytes.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, bytes),
+    };
+    if digits.is_empty() {
         return Err(ArrowError::InvalidArgumentError(
             "empty numeric value".into(),
         ));
     }
-    let (negative, digits) = if bytes[0] == b'-' {
-        (true, &bytes[1..])
-    } else {
-        (false, bytes)
-    };
     let v: T = parse_uint_bytes(digits)?;
     Ok(if negative { -v } else { v })
 }
@@ -1821,6 +1794,11 @@ mod tests {
                 "",
             ),
             (
+                RowType::fixed("n", true, 38, 18),
+                b"[\"1.\xff\"]".as_slice(),
+                "\u{fffd}",
+            ),
+            (
                 RowType::timestamp_ntz("ts", true, 3),
                 b"[\"1609459200.123\xff\"]".as_slice(),
                 "123\u{fffd}",
@@ -1861,6 +1839,36 @@ mod tests {
                 format!("Invalid argument error: invalid digit in numeric value: {digits:?}"),
             );
         }
+    }
+
+    #[test]
+    fn numeric_cells_without_digits_are_rejected() {
+        for scale in [0, 2] {
+            let parser = JsonChunkParser {
+                row_types: vec![RowType::fixed("n", true, 10, scale)],
+            };
+            for data in [r#"[""]"#, r#"["-"]"#] {
+                assert_eq!(
+                    parser
+                        .parse_chunk(data.as_bytes().to_vec(), None)
+                        .unwrap_err()
+                        .to_string(),
+                    "Invalid argument error: empty numeric value",
+                    "{data} at scale {scale}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn short_fixed_cell_that_overflows_i64_once_scaled_is_promoted() {
+        let batches = parse(vec![RowType::fixed("n", true, 38, 18)], br#"["10.5"]"#);
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::Decimal128Array>()
+            .unwrap();
+        assert_eq!(col.value(0), 10_500_000_000_000_000_000);
     }
 
     #[test]
