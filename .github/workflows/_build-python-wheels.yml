@@ -397,6 +397,10 @@ jobs:
             "$HOME/.cargo/bin" "$HOME/.rustup" 2>/dev/null || true
 
       # ── python_bridge build: macOS / Windows (direct, no container) ──
+      - name: Ensure Rust toolchain is cleanly installed
+        if: runner.os != 'Linux'
+        uses: ./.github/actions/ensure-rust-toolchain
+
       - name: Restore Rust cache
         if: ${{ runner.os != 'Linux' && !inputs.cold_cache }}
         id: rust-cache
@@ -668,6 +672,9 @@ jobs:
         run: bash ./scripts/ci/uv-python-install.sh "cpython-${{ matrix.py }}-windows-aarch64-none"
 
       # ── python_bridge build (per-CPython ABI, same as cibuildwheel Windows path) ──
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
+
       - name: Restore Rust cache
         if: ${{ !inputs.cold_cache }}
         id: rust-cache

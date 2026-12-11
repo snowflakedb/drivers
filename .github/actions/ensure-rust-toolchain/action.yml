@@ -1,14 +1,15 @@
 name: Ensure Rust toolchain is cleanly installed
 description: >
   Install the toolchain pinned in rust-toolchain.toml before any later step
-  runs rustc. ubuntu-latest and ubuntu-24.04-arm images ship a rustup
-  toolchain that already contains cargo-clippy, so an implicit install
-  reports a binary conflict and leaves the toolchain half-installed.
-  macOS ARM images can fail that same implicit install while downloading
-  clippy, after which rustc and cargo are missing. A failed install removes
-  the toolchain — both via rustup and by deleting the toolchain directory,
-  since the conflicting bin/cargo-clippy is untracked by rustup and survives
-  `toolchain uninstall` — and tries once more.
+  runs rustc or cargo. An implicit rustup install can stop after a partial
+  download, or hit a binary conflict with cargo-clippy already present on
+  the runner image, and leave the toolchain without rustc or cargo.
+  A toolchain that already passes verification is left untouched.
+  Verification runs after every install. A non-zero install status is kept
+  when rustc, cargo, and the components in rust-toolchain.toml are present.
+  A failed verification removes that toolchain and retries. `toolchain uninstall`
+  leaves an untracked bin/cargo-clippy in the toolchain directory, so the
+  retry deletes that directory before installing again.
 
 runs:
   using: composite
@@ -17,25 +18,124 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+        if [ ! -f rust-toolchain.toml ]; then
+          echo "::error::rust-toolchain.toml is not in the workspace"
+          exit 1
+        fi
+        channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml | head -n 1 | tr -d '\r')
         if [ -z "$channel" ]; then
           echo "::error::could not read [toolchain].channel from rust-toolchain.toml"
           exit 1
         fi
-        toolchain_ready() {
-          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
-          rustc --version
-          cargo --version
-        }
-        if ! toolchain_ready; then
-          echo "rustup left a partial '$channel' toolchain — removing and retrying"
+
+        # rust-toolchain.toml has no targets, so uninstall drops any target
+        # added earlier in the job.
+        saved_targets=""
+
+        remove_partial() {
+          echo "removing partial toolchain '$channel'"
+          local listed rustup_home
+          listed=$(rustup target list --installed --toolchain "$channel" 2>/dev/null || true)
+          listed=${listed//$'\r'/}
+          # A later uninstall can fail to list targets. An empty result leaves
+          # the earlier list in place.
+          if [ -n "$listed" ]; then
+            saved_targets="$listed"
+          fi
           rustup toolchain uninstall "$channel" || true
           # `toolchain uninstall` only removes files rustup tracks. The stray
-          # bin/cargo-clippy that triggers "detected conflict" is untracked, so
-          # delete the toolchain directory outright before reinstalling.
-          # Names are <channel>-<host>. Skip `rustup show`: the pinned toolchain
-          # is already gone, so it fails. `show home` falls back if it fails too.
+          # bin/cargo-clippy that triggers "detected conflict" is untracked and
+          # survives uninstall, so this also deletes the toolchain directory.
+          # Names are <channel>-<host>. `show home` falls back if it fails.
           rustup_home=$(rustup show home 2>/dev/null || echo "${RUSTUP_HOME:-$HOME/.rustup}")
+          # `rustup show home` is a backslash path on Windows. Git Bash rm
+          # does not delete through that form.
+          if command -v cygpath >/dev/null 2>&1; then
+            rustup_home=$(cygpath -u "$rustup_home")
+          fi
           rm -rf "$rustup_home/toolchains/${channel}-"* || true
-          toolchain_ready
+        }
+
+        read_components() {
+          local line
+          line=$(sed -n 's/^components *= *\[\(.*\)\]/\1/p' rust-toolchain.toml | head -n 1 | tr -d '\r')
+          if [ -z "$line" ]; then
+            return 0
+          fi
+          printf '%s\n' "$line" | grep -o '"[^"]*"' | tr -d '"'
+        }
+
+        # RUSTUP_AUTO_INSTALL=0 makes a missing rustc fail this check. With
+        # auto-install left on, rustc starts another implicit download.
+        toolchain_ok() {
+          RUSTUP_AUTO_INSTALL=0 rustc -vV || return 1
+          RUSTUP_AUTO_INSTALL=0 cargo -V || return 1
+          local installed names name line found
+          installed=$(rustup component list --installed --toolchain "$channel") || return 1
+          names=$(read_components || true)
+          if [ -z "$names" ]; then
+            return 0
+          fi
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            found=0
+            while IFS= read -r line; do
+              case "$line" in
+                "$name"|"$name"-*) found=1 ;;
+              esac
+            done <<< "$installed"
+            if [ "$found" -ne 1 ]; then
+              echo "component '${name}' is not installed for toolchain '${channel}'"
+              return 1
+            fi
+          done <<< "$names"
+          return 0
+        }
+
+        restore_targets() {
+          [ -n "$saved_targets" ] || return 0
+          local target
+          local -a args
+          args=()
+          while IFS= read -r target; do
+            target=${target%$'\r'}
+            [ -n "$target" ] || continue
+            args+=("$target")
+          done <<< "$saved_targets"
+          [ "${#args[@]}" -gt 0 ] || return 0
+          echo "restoring targets for toolchain '$channel'"
+          rustup target add --toolchain "$channel" "${args[@]}"
+        }
+
+        if toolchain_ok; then
+          echo "toolchain '$channel' is already installed and verified"
+          exit 0
         fi
+
+        attempts=3
+        attempt=1
+        while [ "$attempt" -le "$attempts" ]; do
+          echo "installing toolchain from rust-toolchain.toml (attempt ${attempt}/${attempts})"
+          # Install can exit non-zero on a re-run, for example a network
+          # error, while the toolchain already on disk is complete.
+          if ! rustup toolchain install --no-self-update; then
+            echo "::warning::rustup toolchain install exited non-zero (attempt ${attempt}/${attempts}); verifying the toolchain that is already present"
+          fi
+          if toolchain_ok; then
+            restore_targets
+            echo "toolchain '$channel' has rustc, cargo, and the components from rust-toolchain.toml"
+            rustup component list --installed
+            exit 0
+          fi
+          echo "verification failed (attempt ${attempt}/${attempts})"
+          if [ "$attempt" -eq "$attempts" ]; then
+            echo "::error::Rust toolchain '${channel}' failed verification after ${attempts} attempts"
+            RUSTUP_AUTO_INSTALL=0 rustc -vV || true
+            RUSTUP_AUTO_INSTALL=0 cargo -V || true
+            rustup component list --installed --toolchain "$channel" || true
+            exit 1
+          fi
+          remove_partial
+          sleep 5
+          attempt=$((attempt + 1))
+        done

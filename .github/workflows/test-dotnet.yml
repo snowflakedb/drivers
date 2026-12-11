@@ -126,6 +126,9 @@ jobs:
           dotnet --info | grep -Eq '^\s*RID:\s*win-${{ matrix.dotnet_arch }}\s*$' \
             || { echo "::error::expected a win-${{ matrix.dotnet_arch }} .NET SDK on PATH"; exit 1; }
 
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
+
       - name: Add Rust target
         if: matrix.cargo_target
         run: rustup target add ${{ matrix.cargo_target }}

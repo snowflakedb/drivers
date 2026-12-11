@@ -74,11 +74,31 @@ outputs:
 runs:
   using: composite
   steps:
+    # Save mode runs after cargo, so the toolchain is already installed.
+    - name: Install pinned Rust toolchain
+      if: inputs.mode == 'restore'
+      uses: ./.github/actions/ensure-rust-toolchain
+
     # ── Shared: compute keys (runs in both modes) ──
+    # Refuses empty `rustc -vV` output and the empty-input hash e3b0c44298fc1c14.
     - name: Hash rustc version
       id: rustc
       shell: bash
-      run: echo "hash=$(rustc -vV | (sha256sum 2>/dev/null || shasum -a 256) | cut -d' ' -f1 | head -c 16)" >> $GITHUB_OUTPUT
+      run: |
+        set -euo pipefail
+        tmp=$(mktemp)
+        trap 'rm -f "$tmp"' EXIT
+        rustc -vV > "$tmp"
+        if [ ! -s "$tmp" ]; then
+          echo "::error::rustc -vV produced no output; refusing to write a cache key for a missing compiler"
+          exit 1
+        fi
+        hash=$( (sha256sum "$tmp" 2>/dev/null || shasum -a 256 "$tmp") | cut -d' ' -f1 | head -c 16)
+        if [ -z "$hash" ] || [ "$hash" = "e3b0c44298fc1c14" ]; then
+          echo "::error::refusing cache key hash '${hash:-empty}' from rustc -vV"
+          exit 1
+        fi
+        echo "hash=${hash}" >> "$GITHUB_OUTPUT"
 
     # CACHE_VERSION is a hard kill-switch. Bumping this string invalidates EVERY
     # existing Rust cache produced by this action across all repos and branches,

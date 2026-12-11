@@ -211,6 +211,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path .cargo-cache/git | Out-Null
           New-Item -ItemType Directory -Force -Path .cargo-target-msi | Out-Null
 
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
+
       - name: Install Rust target
         if: matrix.arch == 'x86'
         run: rustup target add ${{ matrix.cargo_target }}
@@ -668,6 +671,9 @@ jobs:
 
       - name: Prepare cache directories
         run: mkdir -p .cargo-cache/registry .cargo-cache/git .cargo-target-pkg
+
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
 
       - name: Install Rust targets
         run: |

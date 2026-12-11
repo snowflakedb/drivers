@@ -148,6 +148,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
+
       - name: Install rustfmt
         run: rustup component add rustfmt && cargo fmt --version
 
@@ -163,6 +166,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
 
       - name: Run sf_params_spec tests
         run: cargo test --locked --package sf_params_spec
@@ -376,12 +382,9 @@ jobs:
         with:
           msvc-arch: ${{ matrix.msvc_arch || 'x64' }}
 
-      # ubuntu-x64 and ubuntu-arm ship a rustup toolchain that already contains
-      # cargo-clippy, so the first rustc leaves the pinned toolchain
-      # half-installed. macOS ARM can fail that same install while downloading
-      # clippy. This job's first rustc is "Configure release artifact paths".
+      # This job's first rustc is the artifact-path step, so this step
+      # installs the toolchain before it.
       - name: Ensure Rust toolchain is cleanly installed
-        if: startsWith(matrix.name, 'ubuntu-') || matrix.name == 'macos-arm'
         uses: ./.github/actions/ensure-rust-toolchain
 
       - name: Install unixODBC development files
@@ -1219,6 +1222,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
 
       - name: Add i686 target
         run: rustup target add i686-pc-windows-msvc

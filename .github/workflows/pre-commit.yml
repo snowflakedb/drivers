@@ -141,6 +141,10 @@ jobs:
           git update-ref refs/remotes/origin/main HEAD
           echo "BD_BASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
+      - name: Ensure Rust toolchain is cleanly installed
+        if: steps.mirror-preview.outputs.no_changes != 'true'
+        uses: ./.github/actions/ensure-rust-toolchain
+
       - name: Add Rust components (rustfmt, clippy)
         if: steps.mirror-preview.outputs.no_changes != 'true'
         run: |
