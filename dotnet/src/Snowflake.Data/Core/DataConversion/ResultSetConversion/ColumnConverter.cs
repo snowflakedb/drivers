@@ -96,14 +96,19 @@ internal abstract class ColumnConverter
     /// <see cref="GetValue"/>: the natural CLR type, or <see cref="DBNull.Value"/>. Any other
     /// <typeparamref name="T"/> is read through the converter's <see cref="IValueReader{T}"/>, which, being
     /// covariant, also serves a base type or interface of a type the converter reads; a
-    /// <typeparamref name="T"/> the column cannot be read as throws <see cref="ConversionNotSupported"/>.
+    /// <typeparamref name="T"/> the column cannot be read as throws <see cref="ConversionNotSupported"/>, or the NULL
+    /// error when the value is NULL.
     /// </summary>
     internal T? Get<T>(int row)
     {
         if (typeof(T) == typeof(object))
             return (T)GetValue(row);
 
-        return this is IValueReader<T> reader ? reader.Read(row) : throw ConversionNotSupported(typeof(T));
+        if (this is IValueReader<T> reader)
+            return reader.Read(row);
+
+        ThrowIfNull(row, typeof(T));
+        throw ConversionNotSupported(typeof(T));
     }
 
     /// <summary>

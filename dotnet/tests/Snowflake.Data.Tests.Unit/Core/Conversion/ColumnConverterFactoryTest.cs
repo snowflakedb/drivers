@@ -27,6 +27,23 @@ public sealed class ColumnConverterFactoryTest
         Assert.IsType<FixedColumnConverter>(converter);
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("boolean", false, true)]
+    [InlineData("BOOLEAN", false, false)]
+    [InlineData("Boolean", true, false)]
+    [InlineData("BOOLEAN", true, true)]
+    public void BooleanColumnsGetTheBooleanConverterWithTheResultOptions(string type, bool old, bool arrow)
+    {
+        var options = new ConversionOptions(old, arrow ? ResultShape.Arrow : ResultShape.Json);
+
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), options);
+
+        var boolean = Assert.IsType<BooleanColumnConverter>(converter);
+        Assert.Equal(options, boolean.Options);
+        Assert.Equal("BOOLEAN", boolean.SnowflakeType);
+        Assert.Equal(typeof(bool), boolean.FieldType);
+    }
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void FixedColumnsWithAScaleGetTheStub()
     {
@@ -83,7 +100,6 @@ public sealed class ColumnConverterFactoryTest
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("real")]
-    [InlineData("boolean")]
     [InlineData("timestamp_ltz")]
     [InlineData("variant")]
     [InlineData("geography")]

@@ -35,9 +35,11 @@ HTTP-mocked tests belong in `Snowflake.Data.Tests.Wiremock`.
 The new driver reads `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS` from the process environment when it builds a result.
 The test assembly clears it at start, so every test class runs with it off unless it asks otherwise.
 
-- Gherkin-scenario classes run with the flag off and assert the scenario. The old driver is skipped when its output for the
-  current `QUERY_RESULT_FORMAT` differs from the scenario.
-- Getter-matrix classes exist in two copies that share an abstract base. The default copy runs with the flag off and is
-  skipped on the old driver. The `*OldConversionsTest` copy holds `OldConversionsFlag.Enable()` for the life of the class
-  and sits in `OldConversionsCollection`, which disables parallelization because the variable is process-wide. Both
-  drivers run it and nothing in it is skipped for the old driver.
+- Gherkin-scenario classes assert the scenario. The old driver is skipped when its output for the current
+  `QUERY_RESULT_FORMAT` differs from the scenario. A scenario class whose type has an old-conversions mode also has a
+  flag-on copy built the same way as the getter-matrix copies below, as `BooleanTest` and `BooleanOldConversionsTest` do.
+- Getter-matrix classes exist in two copies that share an abstract base. The default copy runs with the flag off. The
+  `*OldConversionsTest` copy holds `OldConversionsFlag.Enable()` for the life of the class and sits in
+  `OldConversionsCollection`, which disables parallelization because the variable is process-wide. Both drivers run
+  both copies. Where the old driver's result differs from the new driver's flag-off result, the test asserts the old
+  result behind a `BehaviorDifference` marker that names the registered `BD#` entry, as `BooleanGetterMatrixTest` does.

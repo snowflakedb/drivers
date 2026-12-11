@@ -1,0 +1,16 @@
+name: "GetChar on BOOLEAN throws"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetChar` on a non-NULL BOOLEAN value returns `'1'` or `'0'` for a JSON result and throws
+  `InvalidCastException` for an Arrow result.
+new_driver_behavior: |
+  Default mode throws error 270003 (`INVALID_DATA_CONVERSION`) for a non-NULL BOOLEAN value
+  on both result shapes. Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's
+  shape where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  `'1'` and the first character of `"True"` are different readings of the same value, and
+  neither matches both old shapes. Default mode rejects `GetChar` on a BOOLEAN column.

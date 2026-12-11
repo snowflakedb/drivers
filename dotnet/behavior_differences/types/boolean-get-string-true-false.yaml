@@ -1,0 +1,19 @@
+name: "GetString on BOOLEAN is True or False"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetString` on a BOOLEAN value is `"1"` or `"0"` for a JSON result and `"True"` or `"False"`
+  for an Arrow result. `GetChars`, `GetBytes`, `GetTextReader`, and `GetStream` follow that
+  text. A JSON value is one character and one byte (`0x31` for true, `0x30` for false). An
+  Arrow value is the four or five characters of `"True"` or `"False"` and their UTF-8 bytes.
+new_driver_behavior: |
+  Default mode reads a BOOLEAN value as `"True"` or `"False"` for both result shapes.
+  `GetChars`, `GetBytes`, `GetTextReader`, and `GetStream` follow that text.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's
+  shape where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  The two old result formats disagree on the text of a BOOLEAN value. Default mode uses
+  the text of a .NET `bool`, which is the Arrow text, for both shapes.

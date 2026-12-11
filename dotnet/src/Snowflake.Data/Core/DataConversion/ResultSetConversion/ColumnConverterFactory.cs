@@ -27,6 +27,7 @@ internal sealed class ColumnConverterFactory : IColumnConverterFactory
                 column.HasScale ? column.Scale : EpochTimestampArray.MaxScale, options),
             SFDataType.DATE => new DateColumnConverter(options),
             SFDataType.TIME => new TimeColumnConverter(column.HasScale ? column.Scale : TimeDefaultScale, options),
+            SFDataType.BOOLEAN => new BooleanColumnConverter(options),
             _ => new NotImplementedColumnConverter(column.Type.ToUpperInvariant(), options)
         };
     }
