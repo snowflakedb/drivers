@@ -72,7 +72,7 @@ public class SnowflakeDriver implements Driver {
   // sf_core sends this value as CLIENT_APP_VERSION and derives
   // CLIENT_ENVIRONMENT.RELEASE_TYPE from the suffix. A GA version has no suffix, so
   // RELEASE_TYPE is omitted.
-  public static final String CLIENT_APP_VERSION = "5.0.0";
+  public static final String CLIENT_APP_VERSION = "5.0.1";
 
   public static final int MAJOR_VERSION = parseVersionComponent(DRIVER_VERSION, 0);
   public static final int MINOR_VERSION = parseVersionComponent(DRIVER_VERSION, 1);

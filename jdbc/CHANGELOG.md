@@ -4,6 +4,43 @@
 
 In-progress notes are files under `changelog/unreleased/`.
 
+## 5.0.1 (December 11, 2026)
+
+New features:
+
+- Added the `cleanup_wait` (default 5 seconds) and `abort_request_timeout` (default 30 seconds) connection parameters; `cleanup_wait` bounds how long a cancelled operation waits for its cleanup, such as the query abort request, and `abort_request_timeout` bounds that abort request itself, with `0` removing the limit. (snowflakedb/drivers#3912)
+- Added the `SNOWFLAKE_JDBC_RESTRICT_AUTO_URL_OVERRIDES` environment variable and `net.snowflake.jdbc.restrict_auto_url_overrides` system property, which make a `jdbc:snowflake:auto` URL reject parameters such as `host`, `authenticator` and `proxyHost`. (snowflakedb/drivers#4065)
+
+Changes:
+
+- Changed cancellation so that a cancelled operation waits at most `cleanup_wait` for its registered cleanup before reporting the cancellation; this covers query aborts, PUT and stage upload multipart aborts, and get-objects. (snowflakedb/drivers#3912)
+- Changed a login that runs past its browser-flow budget to report `authentication_timeout` as the parameter its error names, instead of no parameter. (snowflakedb/drivers#3912)
+- Changed query submission to stop starting retries after 300 seconds by
+  default or after a longer request_timeout when neither the queryTimeout
+  connection property nor Statement.setQueryTimeout is set; with either set,
+  that timeout ends the retries and aborts the query. The networkTimeout connection
+  property specifies request_timeout in milliseconds and caps general HTTP calls.
+  The last retry starts at a random point in the last half of the remaining
+  window, up to 30 seconds before it closes with default backoff. The default
+  window covers about 270 seconds of retryable failures. Set query_timeout
+  to limit total query execution time. (snowflakedb/drivers#3964)
+- Changed polls of an accepted query to keep retrying through outages
+  until query_timeout or cancellation. Previously each poll stopped
+  after 6 attempts; retry_max_attempts no longer limits polls.
+  (snowflakedb/drivers#3964)
+- Changed `HTTP_CLIENT_SOCKET_TIMEOUT` to apply only to query submission and result polling, where it limits the wait for response headers and gaps between body reads, with a default of 60,000 ms. (snowflakedb/drivers#4099)
+- Changed query submission and result polling to retry interrupted response bodies and allow active responses to continue past 300 seconds when no per-attempt timeout is set. (snowflakedb/drivers#4099)
+- Fixed ignored `Statement.setQueryTimeout` and `PreparedStatement.setQueryTimeout` calls so a Snowflake timeout reports vendor code 630 and SQLSTATE 57014 (legacy server cancellation was 604 / 57014), and a client deadline reports vendor code 0 and SQLSTATE HYT00 and sends an abort (legacy client cancellation was 200005 / 57014). (snowflakedb/drivers#4098)
+
+Bug fixes:
+
+- Fixed virtual thread carrier pinning while awaiting asynchronous JDBC RPCs by parking on a `CompletableFuture` in Java instead of blocking inside JNI. (snowflakedb/drivers#3919)
+- Fixed a panic on macOS when the system configuration store is unavailable during proxy detection. (snowflakedb/drivers#3860)
+- Fixed the background refresh of cached certificate revocation lists (CRLs) stopping after its first scheduled refresh with an "invalid key" panic, which left cached CRLs to expire; background refresh now restarts when the driver next sets up a new HTTPS client with CRL checking enabled. (snowflakedb/drivers#3496)
+- Fixed GET rejecting files whose name contains `:` on Linux and macOS; `:` is now rejected only on Windows, where it can form drive-relative paths or alternate data streams. (snowflakedb/drivers#4172)
+- Improved retry recovery when an HTTP/2 connection silently stops responding. (snowflakedb/drivers#4094)
+- Fixed results fetched by query ID, including multi-statement child results, failing when Snowflake held a result request after about two minutes of retries. (snowflakedb/drivers#4108)
+
 ## 5.0.0 (December 1, 2026)
 
 New features:
