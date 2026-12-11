@@ -500,6 +500,17 @@ jobs:
           brew install unixodbc libiodbc ccache ninja go
           echo "ODBC_PREFIX=$(brew --prefix unixodbc)" >> $GITHUB_ENV
 
+      # The cargo-cache restore below runs `rustc -vV` to compute its key, which
+      # triggers rustup's implicit install of the toolchain pinned in
+      # rust-toolchain.toml. On macOS ARM runners that install intermittently
+      # fails ("detected conflict: 'bin/cargo-clippy'" or "'rustc' is not
+      # installed for the toolchain") and, because the restore step is
+      # continue-on-error, the failure only surfaces in `cargo build`.
+      # Install the toolchain explicitly (with retry) before anything runs rustc.
+      - name: Ensure Rust toolchain is cleanly installed (macOS)
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/ensure-rust-toolchain
+
       - name: Cache Rust dependencies (macOS)
         id: rust-cache
         if: runner.os == 'macOS'
