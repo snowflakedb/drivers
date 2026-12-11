@@ -46,8 +46,8 @@ pub trait ParseChunk: Send + Sync + Clone + 'static {
 /// Downloads and parses one chunk, holding a `downloads` permit only while
 /// downloading.
 ///
-/// A chunk that fails to parse is downloaded and parsed once more, as
-/// gosnowflake does for decode errors: the downloader's own retries cover
+/// A chunk that fails to inflate or parse is downloaded and parsed once more,
+/// as gosnowflake does for decode errors: the downloader's own retries cover
 /// transport failures, not a body that arrived whole but damaged.
 pub(super) async fn download_and_parse(
     downloader: &impl DownloadChunk,
@@ -57,6 +57,9 @@ pub(super) async fn download_and_parse(
 ) -> Result<Vec<RecordBatch>, ArrowError> {
     let expected_rows = data.row_count;
     let mut retry = Some(data.clone());
+    // `spawn_blocking` leaves a scoped subscriber behind, and the driver's log
+    // sink is one.
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
     loop {
         let permit = match downloads {
             Some(downloads) => Some(
@@ -67,14 +70,25 @@ pub(super) async fn download_and_parse(
             ),
             None => None,
         };
-        let bytes = downloader.download_chunk(data).await?;
+        let downloaded = downloader.download_chunk(data).await;
         drop(permit);
-        // Arrow IPC / JSON→Arrow decode is CPU-bound; run it on the blocking pool so
-        // it doesn't occupy this runtime worker (result chunks are routinely multi-MB).
-        let parser = parser.clone();
-        let parsed = tokio::task::spawn_blocking(move || parser.parse_chunk(bytes, expected_rows))
-            .await
-            .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+        let parsed = match downloaded {
+            Ok(bytes) => {
+                // Arrow IPC / JSON→Arrow decode is CPU-bound; run it on the blocking pool so
+                // it doesn't occupy this runtime worker (result chunks are routinely multi-MB).
+                let parser = parser.clone();
+                let dispatch = dispatch.clone();
+                tokio::task::spawn_blocking(move || {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        parser.parse_chunk(bytes, expected_rows)
+                    })
+                })
+                .await
+                .map_err(|e| ArrowError::ExternalError(Box::new(e)))?
+            }
+            Err(e) if is_corrupt_body(&e) => Err(e),
+            Err(e) => return Err(e),
+        };
         match (parsed, retry.take()) {
             // The error is not logged: a cell that fails conversion is quoted in it.
             (Err(_), Some(again)) => {
@@ -84,6 +98,18 @@ pub(super) async fn download_and_parse(
             (parsed, _) => return parsed,
         }
     }
+}
+
+/// Whether a download failed on a body that arrived whole and would not inflate.
+fn is_corrupt_body(error: &ArrowError) -> bool {
+    matches!(
+        error,
+        ArrowError::ExternalError(source)
+            if matches!(
+                source.downcast_ref::<ChunkError>(),
+                Some(ChunkError::ChunkDecompression { .. })
+            )
+    )
 }
 
 /// Channel message carrying all record batches from a single chunk.

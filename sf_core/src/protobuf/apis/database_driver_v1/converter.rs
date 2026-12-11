@@ -502,13 +502,12 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
                 .sum();
             let inline_row_count = descriptor
                 .rows_affected
-                .map(|total| (total as i32).saturating_sub(remote_rows))
-                .unwrap_or(0);
+                .map(|total| (total as i32).saturating_sub(remote_rows));
 
             chunks.push(ResultChunk {
                 format: ChunkFormat::ArrowIpc as i32,
                 data: Some(result_chunk::Data::Inline(base64_data)),
-                row_count: Some(inline_row_count),
+                row_count: inline_row_count,
             });
         }
 
@@ -868,8 +867,8 @@ mod tests {
                 .await
                 .unwrap();
             let stream: *mut FFI_ArrowArrayStream = response.stream.unwrap().into();
-            // SAFETY: the response hands over the stream the driver allocated.
-            let stream = unsafe { FFI_ArrowArrayStream::from_raw(stream) };
+            // SAFETY: the response hands over the boxed stream the driver allocated.
+            let stream = *unsafe { Box::from_raw(stream) };
             let rows: usize = tokio::task::spawn_blocking(move || {
                 ArrowArrayStreamReader::try_new(stream)
                     .unwrap()

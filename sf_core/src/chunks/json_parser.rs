@@ -70,6 +70,14 @@ impl ParseChunk for JsonChunkParser {
         expected_rows: Option<i32>,
     ) -> Result<Vec<RecordBatch>, ArrowError> {
         let expected_cols = self.row_types.len();
+        // Checked before the builders exist: a VECTOR column reserves its whole
+        // dimension per row of capacity.
+        if data.is_empty() {
+            check_row_count(expected_rows, 0)?;
+            return Ok(empty_batch_from_row_types(&self.row_types)?
+                .into_iter()
+                .collect());
+        }
         // A DatabaseFetchChunk request that omits `columns` reaches here with rows
         // and no builders to decode them into.
         if expected_cols == 0 && !data.iter().copied().all(is_row_padding) {
@@ -85,14 +93,17 @@ impl ParseChunk for JsonChunkParser {
             .map(|rt| ColumnBuilder::new(rt, capacity_hint))
             .collect();
 
-        let row_count = parse_json_rows(&data, &mut builders)?;
+        let (row_count, replaced_rows) = parse_json_rows(&data, &mut builders)?;
+        check_row_count(expected_rows, row_count)?;
 
-        if let Some(expected_rows) = expected_rows
-            && usize::try_from(expected_rows).ok() != Some(row_count)
-        {
-            return Err(malformed(format_args!(
-                "expected {expected_rows} rows but got {row_count}",
-            )));
+        // After validation, so a chunk that is rejected and downloaded again
+        // warns once.
+        if replaced_rows > 0 {
+            tracing::warn!(
+                replaced_rows,
+                row_count,
+                "Replaced invalid UTF-8 in a JSON result chunk with U+FFFD"
+            );
         }
 
         if row_count == 0 {
@@ -107,6 +118,21 @@ impl ParseChunk for JsonChunkParser {
 
 fn malformed(detail: impl std::fmt::Display) -> ArrowError {
     ArrowError::JsonError(format!("Malformed JSON chunk: {detail}"))
+}
+
+fn check_row_count(expected_rows: Option<i32>, row_count: usize) -> Result<(), ArrowError> {
+    match expected_rows {
+        Some(expected_rows) if usize::try_from(expected_rows).ok() != Some(row_count) => {
+            Err(malformed(format_args!(
+                "expected {expected_rows} rows but got {row_count}"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn row_syntax_error(e: impl std::fmt::Display) -> ArrowError {
+    ArrowError::JsonError(e.to_string())
 }
 
 fn column_count_error(expected: usize, actual: usize) -> ArrowError {
@@ -138,7 +164,12 @@ fn is_row_padding(b: u8) -> bool {
 /// Rows are scanned on the original bytes and replaced one at a time, so
 /// reported offsets are offsets into `data` and a chunk full of invalid bytes
 /// never exists in memory in its expanded form.
-fn parse_json_rows(data: &[u8], builders: &mut [ColumnBuilder]) -> Result<usize, ArrowError> {
+///
+/// Returns the number of rows, and how many of them had bytes replaced.
+fn parse_json_rows(
+    data: &[u8],
+    builders: &mut [ColumnBuilder],
+) -> Result<(usize, usize), ArrowError> {
     enum DelimiterState {
         RowOnly,
         CommaOnly,
@@ -216,15 +247,7 @@ fn parse_json_rows(data: &[u8], builders: &mut [ColumnBuilder]) -> Result<usize,
         return Err(malformed("truncated row"));
     }
 
-    if replaced_rows > 0 {
-        tracing::warn!(
-            replaced_rows,
-            row_count,
-            "Replaced invalid UTF-8 in a JSON result chunk with U+FFFD"
-        );
-    }
-
-    Ok(row_count)
+    Ok((row_count, replaced_rows))
 }
 
 /// Parses a single JSON row `["v1","v2",null]` from validated UTF-8.
@@ -247,7 +270,7 @@ fn scan_json_row_sonic(line: &str, builders: &mut [ColumnBuilder]) -> Result<(),
     let expected_cols = builders.len();
     let mut col_idx = 0;
     for elem in sonic_rs::to_array_iter(line) {
-        let value = elem.map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+        let value = elem.map_err(row_syntax_error)?;
         if col_idx >= expected_cols {
             return Err(column_count_error(expected_cols, col_idx + 1));
         }
@@ -278,8 +301,7 @@ fn scan_json_row_sonic(line: &str, builders: &mut [ColumnBuilder]) -> Result<(),
 
 #[cfg(not(feature = "sonic-json"))]
 fn scan_json_row_serde(line: &str, builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
-    let arr: Vec<serde_json::Value> =
-        serde_json::from_str(line).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+    let arr: Vec<serde_json::Value> = serde_json::from_str(line).map_err(row_syntax_error)?;
 
     if arr.len() != builders.len() {
         return Err(column_count_error(builders.len(), arr.len()));
@@ -1476,7 +1498,7 @@ mod tests {
     /// gosnowflake replaces a lone surrogate escape with U+FFFD; both scanners
     /// here reject it, along with every other malformed `\u` escape. An error
     /// raised by the JSON library itself is pinned by variant only, because its
-    /// text belongs to the library.
+    /// text belongs to the library and sonic's quotes the row.
     #[test]
     fn malformed_unicode_escapes_are_rejected() {
         let parser = JsonChunkParser {
@@ -1498,12 +1520,12 @@ mod tests {
                 "{data}",
             );
             #[cfg(not(feature = "sonic-json"))]
-            assert!(matches!(err, ArrowError::ExternalError(_)), "{data}: {err}");
+            assert!(matches!(err, ArrowError::JsonError(_)), "{data}: {err}");
         }
         let err = parser
             .parse_chunk(br#"["\u12"]"#.to_vec(), None)
             .unwrap_err();
-        assert!(matches!(err, ArrowError::ExternalError(_)), "{err}");
+        assert!(matches!(err, ArrowError::JsonError(_)), "{err}");
         let batches = parse(
             vec![RowType::text("t", true, 64, 256)],
             br#"["\ud83d\ude00"]"#,
@@ -1718,7 +1740,7 @@ mod tests {
         let err = parser
             .parse_chunk(b"[\xff\"1\"]".to_vec(), None)
             .unwrap_err();
-        assert!(matches!(err, ArrowError::ExternalError(_)), "{err}");
+        assert!(matches!(err, ArrowError::JsonError(_)), "{err}");
     }
 
     #[test]

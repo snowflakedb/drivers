@@ -1386,16 +1386,22 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_chunks_reader_downloads_an_undecodable_json_chunk_again() {
+        let json_body = br#"["1"],["2"]"#;
+        let mut cut_gzip = gzip_compress(json_body);
+        cut_gzip.truncate(cut_gzip.len() - 9);
+        for bad_body in [br#"["1"],["2"#.to_vec(), cut_gzip] {
+            json_chunk_is_downloaded_again_after(bad_body, json_body).await;
+        }
+    }
+
+    async fn json_chunk_is_downloaded_again_after(bad_body: Vec<u8>, json_body: &[u8]) {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_raw(br#"["1"],["2"#, "application/json"),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_raw(bad_body, "application/json"))
             .up_to_n_times(1)
             .expect(1)
             .mount(&server)
             .await;
-        let json_body = br#"["1"],["2"]"#;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(json_body, "application/json"))
             .expect(1)
