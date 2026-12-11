@@ -70,6 +70,7 @@ export const getFipsStatus = core.getFipsStatus;
 // Everything below is only for use inside the driver.
 // Names must start with `Core` or `core`, so they are not confused with public names.
 export const CoreConnection = core.Connection;
+export const CoreRowStream = core.RowStream;
 export const CoreStatement = core.Statement;
 export const coreInitBridge = core.initBridge;
 export const CoreColumn = core.Column;
@@ -81,6 +82,7 @@ export const coreSetLogLevel = core.setLogLevel;
 export const coreNormalizeConnectionOptionKey = core.normalizeConnectionOptionKey;
 
 export type CoreConnectionInstance = InstanceType<typeof CoreConnection>;
+export type CoreRowStreamInstance = InstanceType<typeof CoreRowStream>;
 export type CoreStatementInstance = InstanceType<typeof CoreStatement>;
 export type CoreColumnInstance = InstanceType<typeof CoreColumn>;
 export type CoreQueryBindings = CoreBinary.QueryBindings;

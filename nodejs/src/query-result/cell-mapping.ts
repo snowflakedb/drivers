@@ -9,7 +9,7 @@ interface RowFormatterOptions {
   rowOptions: RowOptions;
 }
 
-type RowFormatter = (rawRow: unknown[]) => unknown[] | Record<string, unknown>;
+export type RowFormatter = (rawRow: unknown[]) => unknown[] | Record<string, unknown>;
 
 export function createRowFormatter({ columns, rowOptions }: RowFormatterOptions): RowFormatter {
   const columnNames = columns.map((column) => column.getName());

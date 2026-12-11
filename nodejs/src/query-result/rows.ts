@@ -1,11 +1,15 @@
 import { Readable } from 'node:stream';
-import type { CoreConnectionInstance, CoreStatementInstance } from '../core/index.js';
+import type {
+  CoreConnectionInstance,
+  CoreRowStreamInstance,
+  CoreStatementInstance,
+} from '../core/index.js';
 import { tryWithErrorReporter } from '../error.js';
 import { logger } from '../logging/index.js';
-import { createRowFormatter } from './cell-mapping.js';
+import { createRowFormatter, type RowFormatter } from './cell-mapping.js';
 import { shouldRenameDuplicateColumns, type RowOptions } from './types.js';
 
-const precisionLossWarning = (queryId: string | null, columnIndex: number) =>
+const precisionLossWarning = (queryId: string, columnIndex: number) =>
   `
 Query ${queryId}: Query result precision loss detected when converting a value in column at index ${columnIndex} to a JavaScript Number.
 
@@ -16,40 +20,78 @@ https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-consume#fetc
 This will throw an error in future driver versions.
 `.trim();
 
-function createStatementRowReader(
+function createPrecisionLossHandler(
   connection: CoreConnectionInstance,
-  coreStatement: CoreStatementInstance,
-  rowOptions: RowOptions,
-): () => unknown {
-  const queryId = coreStatement.getQueryId();
-  // each handler fires per affected value, but its telemetry event is sent once per query
-  const reportedEventTypes = new Set<string>();
-  const sendTelemetryEventOnce = (eventType: string) => {
-    if (reportedEventTypes.has(eventType)) {
+  queryId: string,
+): (columnIndex: number) => void {
+  // the handler fires per affected value, but its telemetry event is sent once per stream
+  let reported = false;
+  return (columnIndex) => {
+    logger.warn(precisionLossWarning(queryId, columnIndex));
+    if (reported) {
       return;
     }
-    reportedEventTypes.add(eventType);
+    reported = true;
     // telemetry is best-effort: a failed send does not reject into the user's process
     connection
-      .sendTelemetryEvent(eventType, queryId)
-      .catch((err: Error) => logger.debug(`Failed to send ${eventType} telemetry: ${err}`));
+      .sendTelemetryEvent('selecting_with_precision_loss', queryId)
+      .catch((err: Error) =>
+        logger.debug(`Failed to send selecting_with_precision_loss telemetry: ${err}`),
+      );
   };
+}
 
-  const onPrecisionLoss = (columnIndex: number) => {
-    logger.warn(precisionLossWarning(queryId, columnIndex));
-    sendTelemetryEventOnce('selecting_with_precision_loss');
-  };
-  const formatRow = createRowFormatter({
-    columns: coreStatement.getColumns(shouldRenameDuplicateColumns(rowOptions.rowMode))!,
-    rowOptions,
-  });
+// Reads the rows of one native row stream and formats them for the user.
+// - `loadNextBatch()` opens the stream on its first call. `true` means at least one row
+//   is ready, because the bridge skips empty batches.
+// - `nextRow()` returns the next row of the loaded batch, or `null` when the batch is used up.
+class RowReader {
+  readonly #connection: CoreConnectionInstance;
+  readonly #rowStream: CoreRowStreamInstance;
+  readonly #rowOptions: RowOptions;
+  #opened: { formatRow: RowFormatter; onPrecisionLoss: (columnIndex: number) => void } | null =
+    null;
 
-  return () => {
-    const row = coreStatement.getNextRow(onPrecisionLoss);
+  constructor(
+    connection: CoreConnectionInstance,
+    coreStatement: CoreStatementInstance,
+    rowOptions: RowOptions,
+  ) {
+    this.#connection = connection;
+    this.#rowStream = coreStatement.createRowStream();
+    this.#rowOptions = rowOptions;
+  }
+
+  async loadNextBatch(): Promise<boolean> {
+    if (this.#opened === null) {
+      const metadata = await this.#rowStream.open(
+        shouldRenameDuplicateColumns(this.#rowOptions.rowMode),
+      );
+      if (!metadata) {
+        return false;
+      }
+      this.#opened = {
+        formatRow: createRowFormatter({ columns: metadata.columns, rowOptions: this.#rowOptions }),
+        onPrecisionLoss: createPrecisionLossHandler(this.#connection, metadata.queryId),
+      };
+    }
+    return this.#rowStream.fetchNextBatch(this.#rowOptions);
+  }
+
+  nextRow(): unknown {
+    if (this.#opened === null) {
+      return null;
+    }
+    const { formatRow, onPrecisionLoss } = this.#opened;
+    const row = this.#rowStream.getNextRow(onPrecisionLoss);
     return row === null
       ? null
-      : tryWithErrorReporter(connection, 'data_conversion', () => formatRow(row));
-  };
+      : tryWithErrorReporter(this.#connection, 'data_conversion', () => formatRow(row));
+  }
+
+  close(): void {
+    this.#rowStream.close();
+  }
 }
 
 export async function collectRows(
@@ -57,20 +99,18 @@ export async function collectRows(
   coreStatement: CoreStatementInstance,
   rowOptions: RowOptions,
 ): Promise<unknown[]> {
+  const reader = new RowReader(connection, coreStatement, rowOptions);
   try {
-    const readRow = createStatementRowReader(connection, coreStatement, rowOptions);
-
     const rows: unknown[] = [];
-    while (await coreStatement.fetchNextBatch(rowOptions)) {
+    while (await reader.loadNextBatch()) {
       let row: unknown = null;
-      while ((row = readRow()) !== null) {
+      while ((row = reader.nextRow()) !== null) {
         rows.push(row);
       }
     }
-
     return rows;
   } finally {
-    coreStatement.close();
+    reader.close();
   }
 }
 
@@ -79,42 +119,27 @@ export function createRowStream(
   coreStatement: CoreStatementInstance,
   rowOptions: RowOptions,
 ): Readable {
-  const readRow = createStatementRowReader(connection, coreStatement, rowOptions);
-
-  const pushNextRow = (stream: Readable): boolean => {
-    const row = readRow();
-    if (row === null) {
-      return false;
-    }
-    stream.push(row);
-    return true;
-  };
+  const reader = new RowReader(connection, coreStatement, rowOptions);
 
   return new Readable({
     objectMode: true,
     highWaterMark: rowOptions.rowStreamHighWaterMark,
+    // Node calls read() again only after push(). Pushing one row per call means
+    // loadNextBatch() never runs while rows are left, and rows from a loaded batch
+    // are pushed without a promise.
     read() {
-      if (pushNextRow(this)) {
+      const row = reader.nextRow();
+      if (row !== null) {
+        this.push(row);
         return;
       }
-
-      coreStatement
-        .fetchNextBatch(rowOptions)
-        .then((hasRows) => {
-          if (hasRows) {
-            pushNextRow(this);
-          } else {
-            this.push(null);
-          }
-        })
-        .catch((err: Error) => {
-          this.destroy(err);
-        });
+      reader
+        .loadNextBatch()
+        .then((loaded) => this.push(loaded ? reader.nextRow() : null))
+        .catch((err: Error) => this.destroy(err));
     },
     destroy(err, callback) {
-      if (!coreStatement.hasNext()) {
-        coreStatement.close();
-      }
+      reader.close();
       callback(err);
     },
   });

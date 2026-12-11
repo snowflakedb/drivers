@@ -1,12 +1,13 @@
 mod column;
 mod result;
+mod row_stream;
 
 pub use column::Column;
-use column::column_names;
+use column::{build_columns, column_names};
+pub use row_stream::RowStream;
 
 use crate::BRIDGE;
 use crate::error::{BridgeError, ToJsError, async_to_js};
-use crate::rows::RowOptions;
 use crate::session::Session;
 use crate::session_params::KnownSessionParameters;
 use crate::session_state::SessionState;
@@ -132,45 +133,11 @@ impl Statement {
         })
     }
 
-    /// Loads the next batch of rows. Returns `false` when the result set is
-    /// exhausted. Drain the loaded batch with
-    /// [`get_next_row`](Self::get_next_row) before calling this again.
+    /// Creates an independent row stream over the statement's current result
+    /// set. Call [`RowStream::open`] before fetching batches.
     #[napi]
-    pub fn fetch_next_batch(&self, env: &Env, row_options: RowOptions) -> Result<AsyncBlock<bool>> {
-        let result = self.result.clone();
-        async_to_js(env, Some(self.session.clone()), async move {
-            let Some(query_result) = result.ready().await?.query_result() else {
-                return Ok(false);
-            };
-            query_result
-                .current()
-                .stream_state
-                .fetch_next_batch(&query_result.session_params, &row_options)
-                .await
-        })
-    }
-
-    /// Returns the next row of the current batch, or `null` once that batch
-    /// is drained. Call [`fetch_next_batch`](Self::fetch_next_batch) to load
-    /// another.
-    #[napi]
-    pub fn get_next_row<'env>(
-        &self,
-        env: &'env Env,
-        on_precision_loss: Option<Function<'env, u32, ()>>,
-    ) -> Result<Option<Array<'env>>> {
-        match self.result.get() {
-            None => Ok(None),
-            Some(Err(error)) => Err(error.to_js_error(*env, Some(&self.session))),
-            Some(Ok(value)) => match value.query_result() {
-                Some(query_result) => query_result.current().stream_state.next_row(
-                    env,
-                    &self.session,
-                    on_precision_loss,
-                ),
-                None => Ok(None),
-            },
-        }
+    pub fn create_row_stream(&self) -> RowStream {
+        RowStream::new(self.result.clone(), self.session.clone())
     }
 
     #[napi]
@@ -270,15 +237,8 @@ impl Statement {
 
     #[napi]
     pub fn get_columns(&self, rename_duplicates: bool) -> Option<Vec<Column>> {
-        self.current_result_set().map(|current| {
-            let columns = &current.descriptor.columns;
-            columns
-                .iter()
-                .zip(column_names(columns, rename_duplicates))
-                .enumerate()
-                .map(|(i, (meta, name))| Column::from_metadata(i as u32, meta, name))
-                .collect()
-        })
+        self.current_result_set()
+            .map(|current| build_columns(&current.descriptor.columns, rename_duplicates))
     }
 
     #[napi]
@@ -300,16 +260,6 @@ impl Statement {
             meta,
             names.swap_remove(index),
         ))
-    }
-
-    // TODO: instead of Node calling close, maybe we should call it when the result set is
-    // processed from the bridge
-    #[napi]
-    pub fn close(&self) -> Result<()> {
-        if let Some(query_result) = self.successful_query_result() {
-            query_result.close();
-        }
-        Ok(())
     }
 
     #[napi]

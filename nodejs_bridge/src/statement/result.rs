@@ -5,9 +5,7 @@ use crate::session::Session;
 use crate::session_params::KnownSessionParameters;
 use napi::bindgen_prelude::spawn;
 use napi::tokio::sync::{Mutex as AsyncMutex, Notify, OnceCell};
-use sf_core::apis::database_driver_v1::{
-    AsyncArrowBatchFetcher, ExecuteQueryResult, ResultSetDescriptor, ResultSetInfo,
-};
+use sf_core::apis::database_driver_v1::{ExecuteQueryResult, ResultSetDescriptor, ResultSetInfo};
 use sf_core::handle_manager::Handle;
 use sf_core::utils::sync::MutexRecoverExt;
 use std::future::Future;
@@ -43,7 +41,6 @@ pub(crate) struct QueryResult {
 pub(crate) struct CoreResultSet {
     handle: Mutex<Option<Handle>>,
     pub(crate) descriptor: ResultSetDescriptor,
-    pub(crate) stream_state: Arc<StreamState>,
 }
 
 struct MultiStatementCursor {
@@ -97,6 +94,16 @@ impl StatementResult {
                 .map_err(|e| BridgeError::Reported(Arc::new(e.clone())))
         })
     }
+
+    #[cfg(test)]
+    pub(super) fn from_ready(result: Result<ResultValue, BridgeError>) -> Self {
+        let cell = Arc::new(OnceCell::new());
+        let _ = cell.set(result);
+        Self {
+            cell,
+            ready: Arc::new(Notify::new()),
+        }
+    }
 }
 
 impl ResultValue {
@@ -124,24 +131,19 @@ impl ResultValue {
 }
 
 impl CoreResultSet {
-    fn new(info: ResultSetInfo, stream: AsyncArrowBatchFetcher) -> Self {
+    fn new(info: ResultSetInfo) -> Self {
         Self {
             handle: Mutex::new(Some(info.handle)),
-            stream_state: Arc::new(StreamState::new(stream, &info.descriptor.columns)),
             descriptor: info.descriptor,
         }
     }
 
-    async fn open(info: ResultSetInfo) -> Result<Self, BridgeError> {
-        let handle = info.handle;
-        let stream = BRIDGE
-            .driver
-            .result_set_get_async_stream(handle)
-            .await
-            .inspect_err(|_| {
-                let _ = BRIDGE.driver.result_set_release(handle);
-            })?;
-        Ok(Self::new(info, stream))
+    pub(crate) async fn open_stream(&self) -> Result<Option<StreamState>, BridgeError> {
+        let Some(handle) = *self.handle.lock_recover() else {
+            return Ok(None);
+        };
+        let stream = BRIDGE.driver.result_set_get_async_stream(handle).await?;
+        Ok(Some(StreamState::new(stream, &self.descriptor.columns)))
     }
 
     fn release(&self) {
@@ -151,6 +153,10 @@ impl CoreResultSet {
     }
 }
 
+/// Releases the `sf_core` result set when the JS `Statement` (and any open
+/// `RowStream` holding an `Arc` to this result set) is garbage-collected.
+/// Multi-statement `next_result()` releases the previous result set eagerly in
+/// [`QueryResult::install`].
 impl Drop for CoreResultSet {
     fn drop(&mut self) {
         self.release();
@@ -176,20 +182,13 @@ impl QueryResult {
                 )
             }
         };
-        let (session_params, stream) = async {
-            let session_params = KnownSessionParameters::from_connection(conn_handle).await?;
-            let stream = BRIDGE
-                .driver
-                .result_set_get_async_stream(info.handle)
-                .await?;
-            Ok::<_, BridgeError>((session_params, stream))
-        }
-        .await
-        .inspect_err(|_| {
-            let _ = BRIDGE.driver.result_set_release(info.handle);
-        })?;
+        let session_params = KnownSessionParameters::from_connection(conn_handle)
+            .await
+            .inspect_err(|_| {
+                let _ = BRIDGE.driver.result_set_release(info.handle);
+            })?;
         Ok(Self {
-            current: Mutex::new(Arc::new(CoreResultSet::new(info, stream))),
+            current: Mutex::new(Arc::new(CoreResultSet::new(info))),
             session_params: Arc::new(session_params),
             multi,
             conn_handle,
@@ -219,10 +218,6 @@ impl QueryResult {
             .and_then(|multi| u32::try_from(multi.current_index()).ok())
     }
 
-    pub(crate) fn close(&self) {
-        self.current().release();
-    }
-
     /// advances the cursor and query ID before fetching
     /// `cancel()` during the fetch targets the next child statement
     pub(crate) async fn next_result(&self) -> Result<bool, BridgeError> {
@@ -234,7 +229,7 @@ impl QueryResult {
             return Ok(false);
         };
         let info = result_set_info(self.conn_handle, &query_id).await?;
-        self.install(CoreResultSet::open(info).await?);
+        self.install(CoreResultSet::new(info));
         Ok(true)
     }
 
@@ -297,7 +292,12 @@ mod tests {
     use arrow::datatypes::{DataType, Field, Schema};
 
     fn result_set() -> ResultSetInfo {
-        let schema = Arc::new(Schema::new(vec![Field::new("N", DataType::Int32, false)]));
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("logicalType".to_string(), "FIXED".to_string());
+        metadata.insert("scale".to_string(), "0".to_string());
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("N", DataType::Int32, false).with_metadata(metadata),
+        ]));
         let batch =
             RecordBatch::try_new(schema, vec![Arc::new(Int32Array::from(vec![1]))]).unwrap();
         BRIDGE
@@ -326,13 +326,10 @@ mod tests {
         (query_result, handle)
     }
 
-    async fn open_result_set() -> (CoreResultSet, Handle) {
+    fn open_result_set() -> (CoreResultSet, Handle) {
         let info = result_set();
         let handle = info.handle;
-        let Ok(current) = CoreResultSet::open(info).await else {
-            panic!("result set should open");
-        };
-        (current, handle)
+        (CoreResultSet::new(info), handle)
     }
 
     #[tokio::test]
@@ -343,32 +340,6 @@ mod tests {
         drop(query_result);
 
         assert!(is_released(handle));
-        BRIDGE.driver.connection_release(conn).unwrap();
-    }
-
-    #[tokio::test]
-    async fn close_releases_the_result_set() {
-        let conn = BRIDGE.driver.connection_new();
-        let (query_result, handle) = open_query_result(conn).await;
-
-        query_result.close();
-
-        assert!(is_released(handle));
-        BRIDGE.driver.connection_release(conn).unwrap();
-    }
-
-    #[tokio::test]
-    async fn close_twice_then_drop_is_a_no_op() {
-        let conn = BRIDGE.driver.connection_new();
-        let (query_result, handle) = open_query_result(conn).await;
-        query_result.close();
-        let unrelated = result_set();
-
-        query_result.close();
-        drop(query_result);
-
-        assert!(is_released(handle));
-        assert!(!is_released(unrelated.handle));
         BRIDGE.driver.connection_release(conn).unwrap();
     }
 
@@ -392,7 +363,7 @@ mod tests {
     async fn install_swaps_the_current_result_and_releases_the_previous_one() {
         let conn = BRIDGE.driver.connection_new();
         let (query_result, first) = open_query_result(conn).await;
-        let (next, second) = open_result_set().await;
+        let (next, second) = open_result_set();
 
         query_result.install(next);
 
@@ -407,11 +378,52 @@ mod tests {
         let (query_result, _) = open_query_result(conn).await;
         let held = query_result.current();
 
-        let (next, _) = open_result_set().await;
+        let (next, _) = open_result_set();
         query_result.install(next);
 
         assert!(!Arc::ptr_eq(&held, &query_result.current()));
         assert_eq!(Arc::strong_count(&held), 1);
+        BRIDGE.driver.connection_release(conn).unwrap();
+    }
+
+    #[tokio::test]
+    async fn open_stream_can_be_called_multiple_times() {
+        let conn = BRIDGE.driver.connection_new();
+        let (query_result, _handle) = open_query_result(conn).await;
+        let current = query_result.current();
+
+        let first = current
+            .open_stream()
+            .await
+            .unwrap()
+            .expect("first stream should open");
+        let second = current
+            .open_stream()
+            .await
+            .unwrap()
+            .expect("second stream should open");
+
+        assert!(
+            first
+                .fetch_next_batch(
+                    &query_result.session_params,
+                    &crate::rows::RowOptions::default()
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            second
+                .fetch_next_batch(
+                    &query_result.session_params,
+                    &crate::rows::RowOptions::default()
+                )
+                .await
+                .unwrap()
+        );
+
+        drop(current);
+        drop(query_result);
         BRIDGE.driver.connection_release(conn).unwrap();
     }
 

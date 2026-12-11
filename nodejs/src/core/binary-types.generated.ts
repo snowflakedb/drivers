@@ -52,6 +52,30 @@ export declare class Connection {
   destroy(): Promise<undefined>
 }
 
+export declare class RowStream {
+  /**
+   * Waits for statement execution to complete and opens the underlying
+   * result stream, returning its query ID and column metadata. Returns
+   * `null` if the statement has no result set or the stream is closed.
+   */
+  open(renameDuplicates: boolean): Promise<RowStreamMetadata | undefined | null>
+  /**
+   * Loads the next batch of rows. Returns `false` when the result set is
+   * exhausted or the stream is closed. Call [`open`](Self::open) first, and
+   * drain the loaded batch with [`get_next_row`](Self::get_next_row) before
+   * calling this again.
+   */
+  fetchNextBatch(rowOptions: RowOptions): Promise<boolean>
+  /**
+   * Returns the next row of the current batch, or `null` once that batch is
+   * drained (or if the stream is not open). Call
+   * [`fetch_next_batch`](Self::fetch_next_batch) to load another.
+   */
+  getNextRow(onPrecisionLoss?: ((arg: number) => void) | undefined | null): unknown[] | null
+  /** Releases the underlying stream. Subsequent reads return `null` / `false`. */
+  close(): void
+}
+
 export declare class SessionState {
   getCurrentRole(): string | null
   getCurrentWarehouse(): string | null
@@ -62,17 +86,10 @@ export declare class SessionState {
 export declare class Statement {
   waitForCompletion(): Promise<undefined>
   /**
-   * Loads the next batch of rows. Returns `false` when the result set is
-   * exhausted. Drain the loaded batch with
-   * [`get_next_row`](Self::get_next_row) before calling this again.
+   * Creates an independent row stream over the statement's current result
+   * set. Call [`RowStream::open`] before fetching batches.
    */
-  fetchNextBatch(rowOptions: RowOptions): Promise<boolean>
-  /**
-   * Returns the next row of the current batch, or `null` once that batch
-   * is drained. Call [`fetch_next_batch`](Self::fetch_next_batch) to load
-   * another.
-   */
-  getNextRow(onPrecisionLoss?: ((arg: number) => void) | undefined | null): unknown[] | null
+  createRowStream(): RowStream
   getRequestId(): string | null
   getStatus(): StatementStatus
   getQueryId(): string | null
@@ -86,7 +103,6 @@ export declare class Statement {
   getSessionParametersSnapshot(): KnownSessionParameters
   getColumns(renameDuplicates: boolean): Array<Column> | null
   getColumn(identifier: string | number, renameDuplicates: boolean): Column | null
-  close(): void
   hasNext(): boolean
   getMultiStatementIndex(): number | null
   nextResult(): Promise<boolean>
@@ -231,6 +247,11 @@ export type QueryStatus = 'RUNNING' | 'ABORTING' | 'SUCCESS' | 'FAILED_WITH_ERRO
 export interface RowOptions {
   fetchAsString: Array<FetchAsStringType>
   representNullAsStringNull: boolean
+}
+
+export interface RowStreamMetadata {
+  queryId: string
+  columns: Array<Column>
 }
 
 export declare function setCustomCredentialManager(manager: CustomCredentialManager | null): void

@@ -166,6 +166,15 @@ impl Column {
     }
 }
 
+pub(super) fn build_columns(columns: &[ColumnMetadata], rename_duplicates: bool) -> Vec<Column> {
+    columns
+        .iter()
+        .zip(column_names(columns, rename_duplicates))
+        .enumerate()
+        .map(|(i, (meta, name))| Column::from_metadata(i as u32, meta, name))
+        .collect()
+}
+
 pub(super) fn column_names(columns: &[ColumnMetadata], rename_duplicates: bool) -> Vec<String> {
     let names: Vec<&str> = columns.iter().map(|meta| meta.name.as_str()).collect();
     if rename_duplicates {

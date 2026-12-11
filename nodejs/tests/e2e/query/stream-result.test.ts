@@ -42,6 +42,89 @@ describe('streamResult', () => {
         }
       },
     );
+
+    // These tests rely on row count and payload size to trigger multi-chunk responses and do not
+    // verify that the server actually returned more than one chunk.
+    it('should allow calling streamRows multiple times sequentially across multiple chunks', async () => {
+      const connection = await createLiveConnection({ streamResult: true });
+      const { statement } = await executeAsync(
+        connection,
+        "SELECT seq4() AS ID, repeat('a', 100) AS PAYLOAD FROM table(generator(rowCount => 10000)) ORDER BY ID",
+      );
+
+      const first = (await statement.streamRows().toArray()) as Array<{
+        ID: number;
+        PAYLOAD: string;
+      }>;
+      const second = (await statement.streamRows().toArray()) as Array<{
+        ID: number;
+        PAYLOAD: string;
+      }>;
+
+      expect(first).toHaveLength(10000);
+      expect(first[0]!.ID).toBe(0);
+      expect(first[9999]!.ID).toBe(9999);
+      expect(second).toEqual(first);
+    });
+
+    it('should allow calling streamRows multiple times concurrently across multiple chunks', async () => {
+      const connection = await createLiveConnection({ streamResult: true });
+      const { statement } = await executeAsync(
+        connection,
+        "SELECT seq4() AS ID, repeat('a', 100) AS PAYLOAD FROM table(generator(rowCount => 10000)) ORDER BY ID",
+      );
+
+      const [first, second, third] = (await Promise.all([
+        statement.streamRows().toArray(),
+        statement.streamRows().toArray(),
+        statement.streamRows().toArray(),
+      ])) as Array<Array<{ ID: number; PAYLOAD: string }>>;
+
+      expect(first).toHaveLength(10000);
+      expect(first[0]!.ID).toBe(0);
+      expect(first[9999]!.ID).toBe(9999);
+      expect(second).toEqual(first);
+      expect(third).toEqual(first);
+    });
+
+    it('should allow calling streamRows again after destroying an earlier stream', async () => {
+      const connection = await createLiveConnection({ streamResult: true });
+      const { statement } = await executeAsync(connection, SQL);
+
+      const first = statement.streamRows();
+      const firstRows: unknown[] = [];
+      for await (const row of first) {
+        firstRows.push(row);
+        first.destroy();
+        break;
+      }
+      expect(firstRows).toEqual([EXPECTED_ROWS[0]]);
+
+      expect(await statement.streamRows().toArray()).toEqual(EXPECTED_ROWS);
+    });
+
+    it('should apply stream-level fetchAsString independently per streamRows call', async () => {
+      const connection = await createLiveConnection({ streamResult: true });
+      const { statement } = await executeAsync(connection, SQL);
+
+      const [asNumbers, asStrings] = await Promise.all([
+        statement.streamRows().toArray(),
+        statement.streamRows({ fetchAsString: ['Number'] }).toArray(),
+      ]);
+
+      expect(asNumbers).toEqual(EXPECTED_ROWS);
+      expect(asStrings).toEqual([{ ID: '0' }, { ID: '1' }, { ID: '2' }]);
+    });
+
+    // TODO(SNOW-4368795): decide how to handle a case where user didn't set streamResult: true
+    // and the result is already drained (see RowStatementImpl.streamRows).
+    it('should allow calling streamRows after execute without streamResult', async () => {
+      const connection = await createLiveConnection({ streamResult: false });
+      const { statement, rows } = await executeAsync(connection, SQL);
+
+      expect(rows).toEqual(EXPECTED_ROWS);
+      expect(await statement.streamRows().toArray()).toEqual(EXPECTED_ROWS);
+    });
   });
 
   describe.each<{
