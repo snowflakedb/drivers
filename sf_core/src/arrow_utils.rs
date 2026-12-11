@@ -540,7 +540,7 @@ mod tests {
 
         // FIXED column
         assert_eq!(fields[1].name(), "col_fixed");
-        assert_eq!(*fields[1].data_type(), DataType::Int64);
+        assert_eq!(*fields[1].data_type(), DataType::Decimal128(19, 0));
         let meta1 = fields[1].metadata();
         assert_eq!(meta1.get("logicalType"), Some(&"FIXED".to_string()));
         assert_eq!(meta1.get("scale"), Some(&"0".to_string()));
@@ -565,7 +565,7 @@ mod tests {
             let col1 = batch
                 .column(1)
                 .as_any()
-                .downcast_ref::<Int64Array>()
+                .downcast_ref::<arrow::array::Decimal128Array>()
                 .unwrap();
             assert_eq!(col1.value(0), 7);
             assert_eq!(col1.value(1), 123);
@@ -730,7 +730,7 @@ mod tests {
             vec![None],
             vec![Some("4000000000".to_string())],
         ];
-        let row_types = vec![RowType::fixed("col_fixed", true, 19, 0)];
+        let row_types = vec![RowType::fixed("col_fixed", true, 18, 0)];
 
         let mut reader = convert_string_rowset_to_arrow_reader(&rowset, &row_types).unwrap();
         if let Some(Ok(batch)) = reader.next() {
@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(batch.num_rows(), 2);
         let col = batch.column(0);
         assert_eq!(col.null_count(), 2);
-        assert_eq!(*col.data_type(), DataType::Int64);
+        assert_eq!(*col.data_type(), DataType::Decimal128(20, 0));
     }
 
     #[test]

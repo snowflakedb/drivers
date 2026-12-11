@@ -49,6 +49,9 @@ pub struct ResultSetDescriptor {
     pub columns: Vec<ColumnMetadata>,
     pub rows_affected: Option<i64>,
     pub row_count: Option<i64>,
+    /// Rows the response carries across its inline and remote chunks. Unlike
+    /// `row_count` it is never the uncapped total a wrapper reports instead.
+    pub payload_rows: Option<i64>,
     pub statement_type_id: Option<i64>,
     pub sql_state: Option<String>,
     pub stats: Option<Stats>,
@@ -169,6 +172,7 @@ impl From<&RowsetData> for ChunkData {
             RowsetData::Upload(_)
             | RowsetData::Download(_)
             | RowsetData::SchemaOnly { .. }
+            | RowsetData::MissingRowtype
             | RowsetData::NoData => ChunkData {
                 format: ChunkFormatKind::ArrowIpc,
                 inline: InlineData::None,
@@ -344,6 +348,7 @@ pub(super) fn response_to_descriptor(
         columns,
         rows_affected,
         row_count: cursor_reported_rows(data, &wrapper_presets.put_get_resultset_flavor),
+        payload_rows: data.returned.or(data.total),
         statement_type_id,
         sql_state: data.sql_state.clone(),
         stats: data.stats.clone(),
@@ -694,6 +699,9 @@ impl DatabaseDriverV1 {
             })?;
         let result_set = rs_ptr.lock().await;
 
+        if matches!(result_set.data, RowsetData::MissingRowtype) {
+            return super::query::missing_rowtype().context(QueryResponseProcessSnafu);
+        }
         let chunk_data = (&result_set.data).into();
 
         Ok(ChunkDataWithDescriptor {
@@ -787,6 +795,7 @@ impl DatabaseDriverV1 {
             columns,
             rows_affected: Some(-1),
             row_count: None,
+            payload_rows: None,
             statement_type_id: None,
             sql_state: None,
             stats: None,
@@ -853,7 +862,7 @@ mod tests {
         "queryResultFormat": "json",
         "rowset": [["1", "alice"], ["2", "bob"]],
         "rowtype": [
-            {"name": "ID", "type": "FIXED", "nullable": false, "precision": 38, "scale": 0},
+            {"name": "ID", "type": "FIXED", "nullable": false, "precision": 18, "scale": 0},
             {"name": "NAME", "type": "TEXT", "nullable": true, "length": 100, "byteLength": 400}
         ]
     }"#;
@@ -862,7 +871,7 @@ mod tests {
     const ARROW_DATA: &str = r#"{
         "queryResultFormat": "arrow",
         "rowtype": [
-            {"name": "ID", "type": "FIXED", "nullable": false, "precision": 38, "scale": 0},
+            {"name": "ID", "type": "FIXED", "nullable": false, "precision": 18, "scale": 0},
             {"name": "NAME", "type": "TEXT", "nullable": true, "length": 100, "byteLength": 400}
         ]
     }"#;
@@ -1199,6 +1208,7 @@ mod tests {
             columns,
             rows_affected: Some(-1),
             row_count: None,
+            payload_rows: None,
             statement_type_id: None,
             sql_state: None,
             stats: None,

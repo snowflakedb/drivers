@@ -477,23 +477,21 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
         let mut chunks = Vec::new();
 
         // An inline JSON rowset is counted. Inline Arrow is not decoded here, so
-        // its count is what remains of the rows the result reports once the
-        // remote chunks are taken out; `rows_affected` is an update count and
-        // says nothing about the payload.
+        // its count is what remains of the rows the response carries once the
+        // remote chunks are taken out, and is known only when each of those
+        // counts is. `rows_affected` is an update count and `row_count` can be
+        // an uncapped total; neither describes the payload.
         let inline_row_count = match &chunk_data.inline {
             InlineData::Json(rowset) => i32::try_from(rowset.len()).ok(),
-            InlineData::ArrowIpc(_) => {
-                let remote_rows: i64 = chunk_data
-                    .remote_chunks
-                    .iter()
-                    .filter_map(|c| c.row_count)
-                    .map(i64::from)
-                    .sum();
-                descriptor
-                    .row_count
-                    .and_then(|total| i32::try_from(total - remote_rows).ok())
-                    .filter(|rows| *rows >= 0)
-            }
+            InlineData::ArrowIpc(_) => chunk_data
+                .remote_chunks
+                .iter()
+                .try_fold(0i64, |rows, chunk| Some(rows + i64::from(chunk.row_count?)))
+                .zip(descriptor.payload_rows)
+                .and_then(|(remote_rows, payload_rows)| {
+                    i32::try_from(payload_rows - remote_rows).ok()
+                })
+                .filter(|rows| *rows >= 0),
             InlineData::None => None,
         };
         let inline_base64 = match &chunk_data.inline {
@@ -863,12 +861,12 @@ mod tests {
         };
         let remote = |row_count| ChunkDownloadData {
             url: "https://example.com/chunk".to_owned(),
-            row_count: Some(row_count),
+            row_count,
             uncompressed_size: 1,
             compressed_size: 1,
             headers: Default::default(),
         };
-        let inline_count = |inline, remote_chunks, rows_affected, row_count| {
+        let inline_count = |inline, remote_chunks, rows_affected, reported_rows, payload_rows| {
             let response = ResultSetGetChunksResponse::try_from(ChunkDataWithDescriptor {
                 chunk_data: ChunkData {
                     format: ChunkFormatKind::ArrowIpc,
@@ -879,7 +877,8 @@ mod tests {
                     query_id: String::new(),
                     columns: vec![column.clone()],
                     rows_affected,
-                    row_count,
+                    row_count: reported_rows,
+                    payload_rows,
                     statement_type_id: None,
                     sql_state: None,
                     stats: None,
@@ -903,20 +902,35 @@ mod tests {
 
         // COPY and UNLOAD: two status rows whatever the update count says.
         assert_eq!(
-            inline_count(status_rows(), vec![], Some(5), Some(2)),
+            inline_count(status_rows(), vec![], Some(5), Some(2), Some(2)),
             Some(2)
         );
-        assert_eq!(inline_count(status_rows(), vec![], Some(0), None), Some(2));
         assert_eq!(
-            inline_count(InlineData::Json(vec![]), vec![], None, None),
+            inline_count(status_rows(), vec![], Some(0), None, None),
+            Some(2)
+        );
+        assert_eq!(
+            inline_count(InlineData::Json(vec![]), vec![], None, None, None),
             Some(0)
         );
         assert_eq!(
-            inline_count(arrow(), vec![remote(7)], Some(99), Some(10)),
+            inline_count(arrow(), vec![remote(Some(7))], Some(99), Some(10), Some(10)),
             Some(3)
         );
-        assert_eq!(inline_count(arrow(), vec![], Some(-1), None), None);
-        assert_eq!(inline_count(arrow(), vec![remote(7)], None, Some(5)), None);
+        // A capped result: 100 rows produced, 30 returned.
+        assert_eq!(
+            inline_count(arrow(), vec![], Some(100), Some(100), Some(30)),
+            Some(30)
+        );
+        assert_eq!(inline_count(arrow(), vec![], Some(-1), None, None), None);
+        assert_eq!(
+            inline_count(arrow(), vec![remote(Some(7))], None, Some(5), Some(5)),
+            None
+        );
+        assert_eq!(
+            inline_count(arrow(), vec![remote(None)], None, Some(9), Some(9)),
+            None
+        );
     }
 
     /// A caller that builds `ResultChunk` itself may leave `row_count` unset,

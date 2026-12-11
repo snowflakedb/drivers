@@ -35,7 +35,7 @@ pub(crate) use error::ChunkReadSnafu;
 use error::*;
 pub use json_parser::convert_string_rowset_to_arrow_reader;
 pub(crate) use prefetch::PrefetchChunkReader;
-use prefetch::{ArrowChunkParser, DownloadChunk, JsonChunkParser};
+use prefetch::{ArrowChunkParser, JsonChunkParser};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method};
 use snafu::{IntoError, OptionExt, ResultExt, ensure};
@@ -247,15 +247,12 @@ pub(crate) async fn arrow_prefetch(
 }
 
 /// Builds the initial reader from either the inline base64 chunk (always Arrow
-/// IPC) or by popping and fetching the first remote chunk. Remote chunks are
-/// parsed according to `remote_format`: Arrow IPC goes through `StreamReader`,
-/// JSON goes through `JsonChunkParser`.
+/// IPC) or by popping and fetching the first remote chunk, which is JSON.
 async fn get_initial_chunk_reader(
     initial_base64_opt: Option<&str>,
     chunk_download_data: &mut VecDeque<ChunkDownloadData>,
     client: &Client,
     config: &PrefetchConfig,
-    remote_format: ChunkFormatKind,
     row_types: &[RowType],
     xp_backend: Option<Arc<dyn SnowflakeBackend>>,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ChunkError> {
@@ -275,34 +272,20 @@ async fn get_initial_chunk_reader(
             config.chunk_retry_policy.clone(),
             xp_backend,
         );
-        match remote_format {
-            ChunkFormatKind::ArrowIpc => {
-                let bytes = transport
-                    .download_chunk(first)
-                    .await
-                    .context(ChunkReadSnafu)?;
-                let cursor = io::Cursor::new(bytes);
-                Ok(Box::new(
-                    StreamReader::try_new(cursor, None).context(ChunkReadSnafu)?,
-                ))
-            }
-            ChunkFormatKind::Json => {
-                let parser = JsonChunkParser {
-                    row_types: row_types.to_vec(),
-                };
-                let batches = prefetch::download_and_parse(&transport, parser, first, None)
-                    .await
-                    .context(ChunkReadSnafu)?;
-                let schema = batches
-                    .first()
-                    .map(RecordBatch::schema)
-                    .unwrap_or_else(|| Arc::new(Schema::new(Fields::empty())));
-                Ok(Box::new(RecordBatchIterator::new(
-                    batches.into_iter().map(Ok::<_, arrow::error::ArrowError>),
-                    schema,
-                )))
-            }
-        }
+        let parser = JsonChunkParser {
+            row_types: row_types.to_vec(),
+        };
+        let batches = prefetch::download_and_parse(&transport, parser, first, None)
+            .await
+            .context(ChunkReadSnafu)?;
+        let schema = batches
+            .first()
+            .map(RecordBatch::schema)
+            .unwrap_or_else(|| Arc::new(Schema::new(Fields::empty())));
+        Ok(Box::new(RecordBatchIterator::new(
+            batches.into_iter().map(Ok::<_, arrow::error::ArrowError>),
+            schema,
+        )))
     }
 }
 
@@ -474,7 +457,6 @@ pub async fn fetch_chunks_reader(
                 &mut remote_chunks,
                 &client,
                 prefetch_config,
-                ChunkFormatKind::Json,
                 &row_types,
                 xp_backend.clone(),
             )
