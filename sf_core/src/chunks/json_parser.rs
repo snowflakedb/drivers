@@ -71,8 +71,9 @@ impl ParseChunk for JsonChunkParser {
     ) -> Result<Vec<RecordBatch>, ArrowError> {
         let expected_cols = self.row_types.len();
         // Checked before the builders exist: a VECTOR column reserves its whole
-        // dimension per row of capacity.
-        if data.is_empty() {
+        // dimension per row of capacity. A chunk with rows stops this scan at
+        // its first bracket.
+        if data.iter().copied().all(is_row_padding) {
             check_row_count(expected_rows, 0)?;
             return Ok(empty_batch_from_row_types(&self.row_types)?
                 .into_iter()
@@ -80,11 +81,11 @@ impl ParseChunk for JsonChunkParser {
         }
         // A DatabaseFetchChunk request that omits `columns` reaches here with rows
         // and no builders to decode them into.
-        if expected_cols == 0 && !data.iter().copied().all(is_row_padding) {
+        if expected_cols == 0 {
             return Err(malformed("chunk has data but no column metadata"));
         }
 
-        let capacity_hint = data.len() / (expected_cols.max(1) * 8);
+        let capacity_hint = data.len() / (expected_cols * 8);
         let capacity_hint = capacity_hint.max(64);
 
         let mut builders: Vec<ColumnBuilder> = self
@@ -683,10 +684,11 @@ impl ColumnBuilder {
                 // promote the entire column to Decimal128 and stay there for all
                 // subsequent values in this chunk.
                 FixedStorage::I64 { builder } => {
-                    // U+FFFD standing in for a damaged byte is not ASCII, and the
-                    // unchecked parser would read its bytes as digits.
-                    if cell.len() <= 18 && cell.is_ascii() {
-                        let v = parse_i64_fixed_unchecked(cell, *scale);
+                    // A malformed short cell falls through to the checked parser
+                    // for its error.
+                    if cell.len() <= 18
+                        && let Some(v) = parse_i64_fixed(cell, *scale)
+                    {
                         builder.append_value(v);
                     } else {
                         let v128 = parse_i128_from_bytes(cell, *scale)?;
@@ -1224,21 +1226,36 @@ fn minimal_twos_complement(bytes: &[u8]) -> Vec<u8> {
     bytes[start..].to_vec()
 }
 
-/// Fast i64 parser for FIXED values. Caller guarantees the value fits in i64
-/// (cell.len() <= 18, so at most 18 digit bytes).
+/// Appends decimal digits to `value` without branching on each one; `bad` is
+/// set when a byte is not a digit, and the value is then meaningless.
 #[inline]
-fn parse_i64_fixed_unchecked(bytes: &[u8], scale: u32) -> i64 {
-    if scale == 0 {
+fn append_digits(digits: &[u8], mut value: i64, bad: &mut bool) -> i64 {
+    for &b in digits {
+        let digit = b.wrapping_sub(b'0');
+        *bad |= digit > 9;
+        value = value.wrapping_mul(10).wrapping_add(digit as i64);
+    }
+    value
+}
+
+/// Fast i64 parser for FIXED values. Caller guarantees the value fits in i64
+/// (cell.len() <= 18, so at most 18 digit bytes). `None` when a byte that
+/// should be a digit is not one.
+#[inline]
+fn parse_i64_fixed(bytes: &[u8], scale: u32) -> Option<i64> {
+    let mut bad = false;
+    let value = if scale == 0 {
         let (negative, digits) = if !bytes.is_empty() && bytes[0] == b'-' {
             (true, &bytes[1..])
         } else {
             (false, bytes)
         };
-        let mut result: i64 = 0;
-        for &b in digits {
-            result = result * 10 + (b - b'0') as i64;
+        let result = append_digits(digits, 0, &mut bad);
+        if negative {
+            result.wrapping_neg()
+        } else {
+            result
         }
-        if negative { -result } else { result }
     } else {
         let dot_pos = memchr::memchr(b'.', bytes);
         let (int_part, frac_part) = match dot_pos {
@@ -1248,20 +1265,16 @@ fn parse_i64_fixed_unchecked(bytes: &[u8], scale: u32) -> i64 {
         let negative = !int_part.is_empty() && int_part[0] == b'-';
         let digits = if negative { &int_part[1..] } else { int_part };
 
-        let mut abs_int: i64 = 0;
-        for &b in digits {
-            abs_int = abs_int * 10 + (b - b'0') as i64;
-        }
+        let abs_int = append_digits(digits, 0, &mut bad);
 
         let frac_scaled: i64 = if frac_part.is_empty() {
             0
         } else {
             let scale_usize = scale as usize;
-            let mut frac: i64 = 0;
             let take = frac_part.len().min(scale_usize);
-            for &b in &frac_part[..take] {
-                frac = frac * 10 + (b - b'0') as i64;
-            }
+            let mut frac = append_digits(&frac_part[..take], 0, &mut bad);
+            // Digits past the scale are dropped, but only digits.
+            append_digits(&frac_part[take..], 0, &mut bad);
             if frac_part.len() < scale_usize {
                 for _ in 0..(scale_usize - frac_part.len()) {
                     frac *= 10;
@@ -1270,9 +1283,16 @@ fn parse_i64_fixed_unchecked(bytes: &[u8], scale: u32) -> i64 {
             frac
         };
 
-        let unscaled = abs_int * 10i64.pow(scale) + frac_scaled;
-        if negative { -unscaled } else { unscaled }
-    }
+        let unscaled = abs_int
+            .wrapping_mul(10i64.pow(scale))
+            .wrapping_add(frac_scaled);
+        if negative {
+            unscaled.wrapping_neg()
+        } else {
+            unscaled
+        }
+    };
+    (!bad).then_some(value)
 }
 
 #[inline]
@@ -1293,15 +1313,7 @@ fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
     } else {
         let scale_usize = scale as usize;
         if frac_part.len() >= scale_usize {
-            // Digits past the scale are dropped, but only digits.
-            let (kept, dropped) = frac_part.split_at(scale_usize);
-            if !dropped.iter().all(u8::is_ascii_digit) {
-                return Err(ArrowError::InvalidArgumentError(format!(
-                    "invalid digit in numeric value: {:?}",
-                    String::from_utf8_lossy(frac_part),
-                )));
-            }
-            parse_uint_bytes(kept)?
+            parse_uint_bytes(fraction_within_scale(frac_part, scale_usize)?)?
         } else {
             let base: i128 = parse_uint_bytes(frac_part)?;
             base * 10i128.pow((scale_usize - frac_part.len()) as u32)
@@ -1310,6 +1322,20 @@ fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
 
     let unscaled = abs_int * 10i128.pow(scale) + frac_scaled;
     Ok(if negative { -unscaled } else { unscaled })
+}
+
+/// The first `scale` digits of a fraction at least that long. Digits past the
+/// scale are dropped, but only digits.
+#[inline]
+fn fraction_within_scale(frac_part: &[u8], scale: usize) -> Result<&[u8], ArrowError> {
+    let (kept, dropped) = frac_part.split_at(scale);
+    if !dropped.iter().all(u8::is_ascii_digit) {
+        return Err(ArrowError::InvalidArgumentError(format!(
+            "invalid digit in numeric value: {:?}",
+            String::from_utf8_lossy(frac_part),
+        )));
+    }
+    Ok(kept)
 }
 
 #[inline]
@@ -1382,7 +1408,7 @@ fn parse_epoch_fraction(bytes: &[u8], scale: u64) -> Result<(i64, i32), ArrowErr
     } else {
         let scale_usize = scale as usize;
         if frac_part.len() >= scale_usize {
-            parse_uint_bytes(&frac_part[..scale_usize])?
+            parse_uint_bytes(fraction_within_scale(frac_part, scale_usize)?)?
         } else {
             let base: i32 = parse_uint_bytes(frac_part)?;
             base * 10i32.pow((scale_usize - frac_part.len()) as u32)
@@ -1776,9 +1802,29 @@ mod tests {
     }
 
     #[test]
-    fn invalid_utf8_in_a_numeric_cell_is_rejected() {
-        // The scaled parser reports the part of the cell it could not read.
+    fn malformed_numeric_cells_are_rejected() {
+        // The scaled parsers report the part of the cell they could not read.
         for (row_type, data, digits) in [
+            (
+                RowType::fixed("n", true, 10, 0),
+                b"[\"1x\"]".as_slice(),
+                "1x",
+            ),
+            (
+                RowType::fixed("n", true, 10, 2),
+                b"[\"1.23x\"]".as_slice(),
+                "23x",
+            ),
+            (
+                RowType::fixed("n", true, 10, 2),
+                b"[\"1.2399\"]".as_slice(),
+                "",
+            ),
+            (
+                RowType::timestamp_ntz("ts", true, 3),
+                b"[\"1609459200.123\xff\"]".as_slice(),
+                "123\u{fffd}",
+            ),
             (
                 RowType::fixed("n", true, 10, 0),
                 b"[\"1\xff\"]".as_slice(),
@@ -1798,11 +1844,20 @@ mod tests {
             let parser = JsonChunkParser {
                 row_types: vec![row_type],
             };
+            let parsed = parser.parse_chunk(data.to_vec(), None);
+            // Extra digits past the scale are still dropped.
+            if digits.is_empty() {
+                let batches = parsed.unwrap();
+                let col = batches[0]
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                assert_eq!(col.value(0), 123);
+                continue;
+            }
             assert_eq!(
-                parser
-                    .parse_chunk(data.to_vec(), None)
-                    .unwrap_err()
-                    .to_string(),
+                parsed.unwrap_err().to_string(),
                 format!("Invalid argument error: invalid digit in numeric value: {digits:?}"),
             );
         }
