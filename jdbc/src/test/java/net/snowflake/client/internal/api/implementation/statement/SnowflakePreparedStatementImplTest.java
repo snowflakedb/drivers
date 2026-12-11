@@ -12,6 +12,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -115,7 +116,7 @@ public class SnowflakePreparedStatementImplTest {
     forceStageArrayBindingThreshold(1L);
 
     SnowflakePreparedStatementImpl ps = createPreparedStatement("INSERT INTO t VALUES (?)");
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenThrow(new CoreException(stageBindingDisabledError(), null))
         .thenReturn(completedFuture(insertResponse(1L)));
 
@@ -125,7 +126,7 @@ public class SnowflakePreparedStatementImplTest {
     assertArrayEquals(new int[] {1}, ps.executeBatch());
 
     ArgumentCaptor<QueryBindings> bindingsCaptor = ArgumentCaptor.forClass(QueryBindings.class);
-    verify(mockCoreApi, times(2)).statementExecuteQuery(any(), bindingsCaptor.capture());
+    verify(mockCoreApi, times(2)).statementExecuteQuery(any(), bindingsCaptor.capture(), eq(0));
     List<QueryBindings> attempts = bindingsCaptor.getAllValues();
     assertTrue(attempts.get(0).hasCsv(), "first attempt must use stage (CSV) bindings");
     assertFalse(attempts.get(0).hasJson());
@@ -136,7 +137,7 @@ public class SnowflakePreparedStatementImplTest {
   @Test
   void shouldNotRetryWhenStageBindingFailsOnTheInlineJsonPath() throws Exception {
     PreparedStatement ps = createDecoratedPreparedStatement("INSERT INTO t VALUES (?)");
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenThrow(new CoreException(stageBindingDisabledError(), null));
 
     ps.setInt(1, 1);
@@ -144,7 +145,7 @@ public class SnowflakePreparedStatementImplTest {
 
     BatchUpdateException ex = assertThrows(BatchUpdateException.class, ps::executeBatch);
     assertEquals(Statement.EXECUTE_FAILED, ex.getUpdateCounts()[0]);
-    verify(mockCoreApi, times(1)).statementExecuteQuery(any(), notNull(QueryBindings.class));
+    verify(mockCoreApi, times(1)).statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0));
   }
 
   @Test
@@ -152,7 +153,7 @@ public class SnowflakePreparedStatementImplTest {
     forceStageArrayBindingThreshold(1L);
 
     PreparedStatement ps = createDecoratedPreparedStatement("INSERT INTO t VALUES (?)");
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenThrow(driverExceptionWithVendorCode(7));
 
     ps.setInt(1, 1);
@@ -161,13 +162,13 @@ public class SnowflakePreparedStatementImplTest {
     BatchUpdateException ex = assertThrows(BatchUpdateException.class, ps::executeBatch);
     assertEquals(7, ex.getErrorCode());
     assertEquals(Statement.EXECUTE_FAILED, ex.getUpdateCounts()[0]);
-    verify(mockCoreApi, times(1)).statementExecuteQuery(any(), notNull(QueryBindings.class));
+    verify(mockCoreApi, times(1)).statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0));
   }
 
   @Test
   void executeBatchSendsSingleQueryAndExpandsAggregateUpdateCount() throws Exception {
     SnowflakePreparedStatementImpl ps = createPreparedStatement("INSERT INTO t VALUES (?)");
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenReturn(completedFuture(insertResponse(3L)));
 
     ps.setInt(1, 1);
@@ -180,13 +181,13 @@ public class SnowflakePreparedStatementImplTest {
     int[] counts = ps.executeBatch();
 
     assertArrayEquals(new int[] {1, 1, 1}, counts);
-    verify(mockCoreApi, times(1)).statementExecuteQuery(any(), notNull(QueryBindings.class));
+    verify(mockCoreApi, times(1)).statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0));
   }
 
   @Test
   void executeBatchReturnsSuccessNoInfoWhenServerCountDiffersFromBatchSize() throws Exception {
     SnowflakePreparedStatementImpl ps = createPreparedStatement("INSERT INTO t VALUES (?)");
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenReturn(completedFuture(insertResponse(7L)));
 
     ps.setInt(1, 1);
@@ -206,7 +207,7 @@ public class SnowflakePreparedStatementImplTest {
     SnowflakePreparedStatementImpl ps =
         createPreparedStatement("UPDATE t SET value = ? WHERE id = ?");
     when(mockCoreApi.statementPrepare(any())).thenReturn(prepareResponse(false));
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-update-1")))
         .thenReturn(completedFuture(insertResponse(2L, "qid-update-2")))
         .thenReturn(completedFuture(insertResponse(3L, "qid-update-3")));
@@ -218,7 +219,7 @@ public class SnowflakePreparedStatementImplTest {
     }
 
     assertArrayEquals(new int[] {1, 2, 3}, ps.executeBatch());
-    verify(mockCoreApi, times(3)).statementExecuteQuery(any(), notNull(QueryBindings.class));
+    verify(mockCoreApi, times(3)).statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0));
     assertArrayEquals(
         new String[] {"qid-update-1", "qid-update-2", "qid-update-3"},
         ps.getBatchQueryIDs().toArray(new String[0]));
@@ -230,7 +231,7 @@ public class SnowflakePreparedStatementImplTest {
         createPreparedStatement("UPDATE t SET value = ? WHERE id = ?");
     PreparedStatement ps = new DecoratedSnowflakePreparedStatementImpl(impl, Telemetry.NOOP);
     when(mockCoreApi.statementPrepare(any())).thenReturn(prepareResponse(false));
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-update-1")))
         .thenThrow(
             new CoreException(
@@ -252,7 +253,7 @@ public class SnowflakePreparedStatementImplTest {
     assertArrayEquals(new int[] {1, Statement.EXECUTE_FAILED, 3}, ex.getUpdateCounts());
     assertEquals("42000", ex.getSQLState());
     assertEquals(7, ex.getErrorCode());
-    verify(mockCoreApi, times(3)).statementExecuteQuery(any(), notNull(QueryBindings.class));
+    verify(mockCoreApi, times(3)).statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0));
     assertArrayEquals(
         new String[] {"qid-update-1", null, "qid-update-3"},
         impl.getBatchQueryIDs().toArray(new String[0]));
@@ -289,13 +290,13 @@ public class SnowflakePreparedStatementImplTest {
 
     int[] counts = ps.executeBatch();
     assertEquals(0, counts.length);
-    verify(mockCoreApi, times(0)).statementExecuteQuery(any(), any());
+    verify(mockCoreApi, times(0)).statementExecuteQuery(any(), any(), anyInt());
   }
 
   @Test
   void executeLargeBatchReturnsLongCountsExpandedFromAggregate() throws Exception {
     SnowflakePreparedStatementImpl ps = createPreparedStatement("INSERT INTO t VALUES (?)");
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenReturn(completedFuture(insertResponse(2L)));
 
     ps.setInt(1, 1);
@@ -334,7 +335,7 @@ public class SnowflakePreparedStatementImplTest {
       assertEquals("0A000", thrown.getSQLState());
       assertTrue(thrown.getMessage().endsWith("cannot be executed using current API."));
     }
-    verify(mockCoreApi, never()).statementExecuteQuery(any(), any());
+    verify(mockCoreApi, never()).statementExecuteQuery(any(), any(), anyInt());
   }
 
   @Test
@@ -366,7 +367,7 @@ public class SnowflakePreparedStatementImplTest {
         }) {
       assertThrows(SQLFeatureNotSupportedException.class, call::run);
     }
-    verify(mockCoreApi, never()).statementExecuteQuery(any(), any());
+    verify(mockCoreApi, never()).statementExecuteQuery(any(), any(), anyInt());
   }
 
   @Test
@@ -395,7 +396,7 @@ public class SnowflakePreparedStatementImplTest {
     // failure is seeded as a CoreException — what the real CoreDriverApi facade produces and the
     // only type the batch path catches.
     PreparedStatement ps = createDecoratedPreparedStatement("INSERT INTO t VALUES (?)");
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenThrow(
             new CoreException(
                 DriverException.newBuilder()
@@ -426,7 +427,7 @@ public class SnowflakePreparedStatementImplTest {
   @Test
   void executeBatchPopulatesAndResetsBatchQueryIds() throws Exception {
     SnowflakePreparedStatementImpl ps = createPreparedStatement("INSERT INTO t VALUES (?)");
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L)));
 
     ps.setInt(1, 1);
@@ -446,7 +447,7 @@ public class SnowflakePreparedStatementImplTest {
   @Test
   void getQueryIdReflectsLastSuccessfulExecuteQuery() throws Exception {
     SnowflakePreparedStatementImpl ps = createPreparedStatement("INSERT INTO t VALUES (?)");
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-prepared")));
 
     ps.setInt(1, 1);
@@ -458,7 +459,7 @@ public class SnowflakePreparedStatementImplTest {
   @Test
   void shouldReturnRowsAffectedFromPreparedExecuteLargeUpdate() throws Exception {
     long overflowCount = (long) Integer.MAX_VALUE + 5L;
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-prepared")))
         .thenReturn(completedFuture(insertResponse(overflowCount, "qid-overflow")));
 
@@ -519,7 +520,7 @@ public class SnowflakePreparedStatementImplTest {
     // The failure is a CoreException — the type the real CoreDriverApi facade surfaces (it wraps
     // the transport-layer ServiceException, preserving the server-side query id) and the type the
     // impl's execute path catches to capture that id.
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-prior")))
         .thenThrow(driverExceptionWithQueryId("qid-prepared-failed"));
 
@@ -683,7 +684,7 @@ public class SnowflakePreparedStatementImplTest {
   void shouldInvokeStatementExecuteQueryWhenClobIsBound() throws Exception {
     try (SnowflakePreparedStatementImpl ps =
         spy(createPreparedStatement("INSERT INTO t VALUES (?)"))) {
-      when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+      when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
           .thenReturn(completedFuture(insertResponse(1L)));
       Clob clob = new SnowflakeClob("pooling clob");
 
@@ -691,7 +692,8 @@ public class SnowflakePreparedStatementImplTest {
       ps.executeUpdate();
 
       verify(ps).setString(1, "pooling clob");
-      verify(mockCoreApi, times(1)).statementExecuteQuery(any(), notNull(QueryBindings.class));
+      verify(mockCoreApi, times(1))
+          .statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0));
     }
   }
 
@@ -706,7 +708,7 @@ public class SnowflakePreparedStatementImplTest {
   private void assertBareTimestampBindType(String mapping, String expectedType) throws Exception {
     forceClientTimestampTypeMapping(mapping);
     AtomicReference<String> json = new AtomicReference<>();
-    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
         .thenAnswer(
             invocation -> {
               json.set(utf8Json(invocation.getArgument(1)));

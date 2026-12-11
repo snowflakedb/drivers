@@ -1,0 +1,24 @@
+name: "Statement query timeout cancellation errors"
+status: allowed
+type: bugfix
+reviewed: true
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  When a statement reaches the timeout set by setQueryTimeout(N), the old
+  driver reports server cancellation with vendor code 604 and SQLSTATE 57014,
+  or client cancellation with vendor code 200005 (QUERY_CANCELED) and
+  SQLSTATE 57014.
+new_driver_behavior: |
+  With setQueryTimeout(N), the new driver reports Snowflake's statement
+  timeout with vendor code 630 and SQLSTATE 57014. If no answer arrives by
+  the client deadline, it sends an abort and throws a SQLException with
+  vendor code 0 and SQLSTATE HYT00. The client budget is N + 60 seconds,
+  capped by a smaller connection queryTimeout.
+description: |
+  The old driver starts a client timer that cancels the query. The new
+  driver sends STATEMENT_TIMEOUT_IN_SECONDS=N so Snowflake enforces the
+  statement timeout, and bounds the wait for a response on the client.
+status_rationale: |
+  Snowflake enforces the statement timeout, and the client bounds its wait.
+  The distinct errors identify which deadline expired.

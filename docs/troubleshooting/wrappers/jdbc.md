@@ -264,8 +264,11 @@ properties/URL parameters through to sf_core:
   reconnect; and `CLIENT_SESSION_KEEP_ALIVE` runs a heartbeat for long-idle
   connections. See
   [authentication.md § Session expiry & renewal](../core/authentication.md#session-expiry--renewal).
-- `Statement.setQueryTimeout(int)` maps to the core query timeout. The login
-  timeout comes from the `loginTimeout` connection property (or
+- For positive N, `Statement.setQueryTimeout(N)` sends
+  `STATEMENT_TIMEOUT_IN_SECONDS=N` to Snowflake and sets a client budget of
+  N + 60 seconds. A smaller connection `queryTimeout` takes precedence.
+  The driver aborts the query when the client budget expires.
+- The login timeout comes from the `loginTimeout` connection property (or
   `SnowflakeDataSource.setLoginTimeout`); `DriverManager.setLoginTimeout` is **not**
   read by the driver. Retry behavior and 503s are core-wide —
   [query-execution.md § Retries & 503s](../core/query-execution.md#retries--503s).
@@ -288,7 +291,7 @@ value handling that explains a setting "not taking":
 | Canonical `proxy` / `proxy_host` / `use_proxy_env` | If any of these is set, the legacy `useProxy` / `proxyHost` / `proxyPort` / … properties and the JVM proxy properties are **ignored** — the canonical settings are used as given. |
 | Proxy errors | `useProxy=true` with a missing host or port fails with `INVALID_PROXY_PROPERTIES` (vendor code `200051`, SQLSTATE `08000`): `Both proxy host and port values are needed.`; a non-numeric port gives `Could not parse proxy port number.` |
 | `workloadIdentityProvider` / `workloadIdentityEntraResource` / `workloadIdentityImpersonationPath` / `workloadIdentityAwsUseOutboundToken` / `wifHost` (or `workloadIdentityHost`) | JDBC names for the core workload-identity settings (`workload_identity_provider`, `workload_identity_entra_resource`, `workload_identity_impersonation_path`, `workload_identity_aws_use_outbound_token`, `wif_host`) — see [authentication.md](../core/authentication.md). A non-empty `workloadIdentityAwsExternalId` with `authenticator=WORKLOAD_IDENTITY` and the AWS provider is rejected: `Connection property workloadIdentityAwsExternalId is not enabled`. |
-| `loginTimeout` / `queryTimeoutSeconds` | Login and query time budgets (seconds) as connection properties. `Statement.setQueryTimeout(int)` sets the query budget per statement. |
+| `loginTimeout` / `queryTimeout` / `queryTimeoutSeconds` | Login and client query budgets in seconds. The connection query budget caps the N + 60-second client budget set by `Statement.setQueryTimeout(N)`. |
 | `maxHttpRetries` / `putGetMaxRetries` | Retry-count caps for query HTTP calls and for PUT/GET transfers, respectively. |
 | `allowUnderscoresInHost` | Permits `_` in the account host. Relevant to the SSO underscore→hyphen rule — see [authentication.md](../core/authentication.md). |
 | `min_tls_version` / `max_tls_version` | Pin the TLS window (`tls12` / `tls13`); an inverted window is rejected up front. See [tls-handshake.md](../core/crl-tls/tls-handshake.md). |

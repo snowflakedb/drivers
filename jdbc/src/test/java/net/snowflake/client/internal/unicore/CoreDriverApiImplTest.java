@@ -63,11 +63,26 @@ class CoreDriverApiImplTest {
     ArgumentCaptor<StatementExecuteQueryRequest> requests =
         ArgumentCaptor.forClass(StatementExecuteQueryRequest.class);
 
-    Future<ExecuteQueryResponse> returned = api.statementExecuteQuery(handle, null);
+    Future<ExecuteQueryResponse> returned = api.statementExecuteQuery(handle, null, 0);
 
     assertSame(inFlight, returned);
     verify(client).statementExecuteQuery(requests.capture());
     assertEquals(handle, requests.getValue().getStmtHandle());
     verify(inFlight, never()).get();
+  }
+
+  @Test
+  void shouldForwardStatementTimeoutInSeconds() {
+    DatabaseDriverService client = mock(DatabaseDriverService.class);
+    CoreDriverApiImpl api = new CoreDriverApiImpl(client);
+    StatementHandle handle = StatementHandle.newBuilder().setId(1).setMagic(2).build();
+    ArgumentCaptor<StatementExecuteQueryRequest> requests =
+        ArgumentCaptor.forClass(StatementExecuteQueryRequest.class);
+
+    api.statementExecuteQuery(handle, null, 10);
+
+    verify(client).statementExecuteQuery(requests.capture());
+    assertTrue(requests.getValue().hasTimeoutSeconds());
+    assertEquals(10, requests.getValue().getTimeoutSeconds());
   }
 }

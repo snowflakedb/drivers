@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.notNull;
@@ -177,7 +178,7 @@ public class SnowflakeStatementImplTest {
 
   @Test
   void shouldNotRetainPreviousResultSetDroppedByCallerWhileStatementStaysOpen() throws Exception {
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L)));
     SnowflakeResultSetMetaDataImpl metaData = mock(SnowflakeResultSetMetaDataImpl.class);
     when(metaData.getColumnNames()).thenReturn(Collections.emptyList());
@@ -256,7 +257,7 @@ public class SnowflakeStatementImplTest {
   @Test
   void executeBatchReturnsUpdateCountsForEachAddedSql() throws Exception {
     Statement stmt = createStatement();
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(
             completedFuture(insertResponse(1L)),
             completedFuture(insertResponse(2L)),
@@ -269,7 +270,7 @@ public class SnowflakeStatementImplTest {
     int[] counts = stmt.executeBatch();
 
     assertArrayEquals(new int[] {1, 2, 3}, counts);
-    verify(mockCoreApi, times(3)).statementExecuteQuery(any(), isNull());
+    verify(mockCoreApi, times(3)).statementExecuteQuery(any(), isNull(), eq(0));
   }
 
   @Test
@@ -282,7 +283,7 @@ public class SnowflakeStatementImplTest {
 
     int[] counts = stmt.executeBatch();
     assertEquals(0, counts.length);
-    verify(mockCoreApi, times(0)).statementExecuteQuery(any(), isNull());
+    verify(mockCoreApi, times(0)).statementExecuteQuery(any(), isNull(), anyInt());
   }
 
   @Test
@@ -291,7 +292,7 @@ public class SnowflakeStatementImplTest {
     // failure is seeded as a CoreException — the type the real CoreDriverApi facade produces and
     // the only type StatementBatch catches.
     Statement stmt = createDecoratedStatement();
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-ok-1")))
         .thenThrow(
             new CoreException(
@@ -329,7 +330,7 @@ public class SnowflakeStatementImplTest {
   @Test
   void executeLargeBatchReturnsExactLongCountsForEachAddedSql() throws Exception {
     Statement stmt = createStatement();
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(
             completedFuture(insertResponse(1L)),
             completedFuture(insertResponse(2L)),
@@ -342,7 +343,7 @@ public class SnowflakeStatementImplTest {
     long[] counts = stmt.executeLargeBatch();
 
     assertArrayEquals(new long[] {1L, 2L, 3L}, counts);
-    verify(mockCoreApi, times(3)).statementExecuteQuery(any(), isNull());
+    verify(mockCoreApi, times(3)).statementExecuteQuery(any(), isNull(), eq(0));
     assertNull(stmt.getResultSet());
     assertEquals(-1, stmt.getUpdateCount());
     assertEquals(0, stmt.executeLargeBatch().length, "batch is cleared after a successful call");
@@ -352,7 +353,7 @@ public class SnowflakeStatementImplTest {
   void executeLargeBatchPreservesCountAboveIntegerMaxWhileExecuteBatchNarrows() throws Exception {
     Statement stmt = createStatement();
     long largeCount = (long) Integer.MAX_VALUE + 1L;
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(
             completedFuture(insertResponse(largeCount)),
             completedFuture(insertResponse(Integer.MAX_VALUE)));
@@ -368,7 +369,7 @@ public class SnowflakeStatementImplTest {
 
     stmt.addBatch("INSERT INTO t SELECT * FROM big");
     stmt.addBatch("INSERT INTO t SELECT * FROM max_int");
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(
             completedFuture(insertResponse(largeCount)),
             completedFuture(insertResponse(Integer.MAX_VALUE)));
@@ -384,7 +385,7 @@ public class SnowflakeStatementImplTest {
   void executeLargeBatchContinuesAfterFailureAndPreservesLargeCounts() throws Exception {
     Statement stmt = createDecoratedStatement();
     long largeCount = (long) Integer.MAX_VALUE + 1L;
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(largeCount, "qid-ok-1")))
         .thenThrow(
             new CoreException(
@@ -427,7 +428,7 @@ public class SnowflakeStatementImplTest {
     long[] counts = stmt.executeLargeBatch();
 
     assertEquals(0, counts.length);
-    verify(mockCoreApi, times(0)).statementExecuteQuery(any(), isNull());
+    verify(mockCoreApi, times(0)).statementExecuteQuery(any(), isNull(), anyInt());
   }
 
   @Test
@@ -439,7 +440,7 @@ public class SnowflakeStatementImplTest {
   @Test
   void getQueryIdReflectsLastSuccessfulExecute() throws Exception {
     Statement stmt = createStatement();
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-A")))
         .thenReturn(completedFuture(insertResponse(1L, "qid-B")));
 
@@ -460,7 +461,7 @@ public class SnowflakeStatementImplTest {
     // field would not pass: the failed execute MUST overwrite the prior value. The failure is a
     // CoreException (what the real CoreDriverApi facade surfaces), carrying the server-side query
     // id.
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-prior-success")))
         .thenThrow(driverExceptionWithQueryId("qid-failed"));
 
@@ -478,7 +479,7 @@ public class SnowflakeStatementImplTest {
   void getQueryIdIsNullAfterFailedExecuteWithoutServerQueryId() throws Exception {
     Statement stmt = createStatement();
     // First a successful execute populates the field.
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-stale")))
         .thenThrow(
             new CoreException(
@@ -576,7 +577,7 @@ public class SnowflakeStatementImplTest {
 
   @Test
   void shouldExecuteLargeUpdateWhenGeneratedKeysFlagIsNone() throws Exception {
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-no-keys")));
 
     try (Statement decorated = createDecoratedStatement()) {
@@ -590,7 +591,7 @@ public class SnowflakeStatementImplTest {
   @Test
   void shouldDelegateExecuteQueryInternalToUnboundQueryWhenParametersAreNullOrEmpty()
       throws Exception {
-    when(mockCoreApi.statementExecuteQuery(eq(stmtHandle), isNull()))
+    when(mockCoreApi.statementExecuteQuery(eq(stmtHandle), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(0L, "qid-unbound")));
     when(mockCoreApi.resultSetGetStream(any()))
         .thenReturn(ResultSetGetStreamResponse.getDefaultInstance());
@@ -599,7 +600,7 @@ public class SnowflakeStatementImplTest {
       assertNull(stmt.executeQueryInternal("SELECT 1", null));
       assertEquals("qid-unbound", stmt.getQueryID());
       assertNull(stmt.executeQueryInternal("SELECT 1", Collections.emptyList()));
-      verify(mockCoreApi, times(2)).statementExecuteQuery(eq(stmtHandle), isNull());
+      verify(mockCoreApi, times(2)).statementExecuteQuery(eq(stmtHandle), isNull(), eq(0));
     }
   }
 
@@ -610,7 +611,7 @@ public class SnowflakeStatementImplTest {
     AtomicReference<String> capturedJson = new AtomicReference<>();
     when(mockCoreApi.resultSetGetStream(any()))
         .thenReturn(ResultSetGetStreamResponse.getDefaultInstance());
-    when(mockCoreApi.statementExecuteQuery(eq(stmtHandle), notNull(QueryBindings.class)))
+    when(mockCoreApi.statementExecuteQuery(eq(stmtHandle), notNull(QueryBindings.class), eq(0)))
         .thenAnswer(
             invocation -> {
               QueryBindings bindings = invocation.getArgument(1);
@@ -787,7 +788,7 @@ public class SnowflakeStatementImplTest {
   void shouldRejectUpdateCountExceedingJdbcIntRangeWithQueryIdAndArithmeticCause()
       throws Exception {
     long overflowCount = (long) Integer.MAX_VALUE + 5L;
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(overflowCount, "qid-overflow")));
 
     try (Statement decorated = createDecoratedStatement()) {
@@ -818,7 +819,7 @@ public class SnowflakeStatementImplTest {
   @Test
   void shouldReturnRowsAffectedFromExecuteLargeUpdateAndGetLargeUpdateCount() throws Exception {
     long overflowCount = (long) Integer.MAX_VALUE + 5L;
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L, "qid-insert")))
         .thenReturn(completedFuture(insertResponse(overflowCount, "qid-overflow")));
 
@@ -862,7 +863,7 @@ public class SnowflakeStatementImplTest {
                     .addStatementTypeIds(insertTypeId)
                     .build())
             .build();
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(emptyMulti))
         .thenReturn(completedFuture(twoChildMulti));
     when(mockCoreApi.connectionGetResultSet(connHandle, "qid-c1"))
@@ -926,7 +927,7 @@ public class SnowflakeStatementImplTest {
   void shouldRejectMultiStatementWhoseFirstResultDoesNotMatchTheCallingMethod() throws Exception {
     long insertTypeId = 0x3000L + 0x100L;
     long selectTypeId = 0x1000L;
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(multiOf(insertTypeId)))
         .thenReturn(completedFuture(multiOf(selectTypeId)))
         .thenReturn(completedFuture(multiOf(insertTypeId)));
@@ -965,7 +966,7 @@ public class SnowflakeStatementImplTest {
   @Test
   void shouldClearPreviousResultAfterRejectingMultiStatementWhoseFirstResultDoesNotMatch()
       throws Exception {
-    when(mockCoreApi.statementExecuteQuery(any(), isNull()))
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0)))
         .thenReturn(completedFuture(insertResponse(1L)))
         .thenReturn(completedFuture(multiOf(0x3000L + 0x100L)));
     SnowflakeResultSetMetaDataImpl metaData = mock(SnowflakeResultSetMetaDataImpl.class);
@@ -1068,6 +1069,31 @@ public class SnowflakeStatementImplTest {
   }
 
   @Test
+  void shouldPassConfiguredQueryTimeoutToCore() throws Exception {
+    when(mockCoreApi.statementExecuteQuery(eq(stmtHandle), isNull(), eq(2)))
+        .thenReturn(completedFuture(insertResponse(1L)));
+
+    try (Statement stmt = createStatement()) {
+      stmt.setQueryTimeout(2);
+      stmt.execute("INSERT INTO t VALUES (1)");
+    }
+
+    verify(mockCoreApi).statementExecuteQuery(stmtHandle, null, 2);
+  }
+
+  @Test
+  void shouldPassZeroQueryTimeoutToCoreByDefault() throws Exception {
+    when(mockCoreApi.statementExecuteQuery(eq(stmtHandle), isNull(), eq(0)))
+        .thenReturn(completedFuture(insertResponse(1L)));
+
+    try (Statement stmt = createStatement()) {
+      stmt.execute("INSERT INTO t VALUES (1)");
+    }
+
+    verify(mockCoreApi).statementExecuteQuery(stmtHandle, null, 0);
+  }
+
+  @Test
   @SuppressWarnings("unchecked")
   void shouldSetStatementTimeoutParameterAndResetQueryTimeoutOnSetAsyncQueryTimeout()
       throws Exception {
@@ -1117,7 +1143,7 @@ public class SnowflakeStatementImplTest {
               cancelled.countDown();
               return true;
             });
-    when(mockCoreApi.statementExecuteQuery(any(), isNull())).thenReturn(query);
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0))).thenReturn(query);
     Statement stmt = createStatement();
     ExecutorService executor = Executors.newSingleThreadExecutor();
     try {
@@ -1138,7 +1164,7 @@ public class SnowflakeStatementImplTest {
     @SuppressWarnings("unchecked")
     Future<ExecuteQueryResponse> query = mock(Future.class);
     when(query.get()).thenReturn(insertResponse(1L));
-    when(mockCoreApi.statementExecuteQuery(any(), isNull())).thenReturn(query);
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0))).thenReturn(query);
     Statement stmt = createStatement();
 
     stmt.cancel();

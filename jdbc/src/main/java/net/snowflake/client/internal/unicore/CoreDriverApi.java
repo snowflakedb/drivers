@@ -153,7 +153,7 @@ public interface CoreDriverApi {
    * CoreFutures#await(Future)}; cancelling it makes the core abort the running query.
    */
   Future<ExecuteQueryResponse> statementExecuteQuery(
-      StatementHandle stmtHandle, QueryBindings bindings);
+      StatementHandle stmtHandle, QueryBindings bindings, int timeoutSeconds);
 
   StatementExecuteAsyncResponse statementExecuteAsync(
       StatementHandle stmtHandle, QueryBindings bindings);

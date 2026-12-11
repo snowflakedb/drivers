@@ -385,11 +385,14 @@ class CoreDriverApiImpl implements CoreDriverApi {
   }
 
   public Future<ExecuteQueryResponse> statementExecuteQuery(
-      StatementHandle stmtHandle, QueryBindings bindings) {
+      StatementHandle stmtHandle, QueryBindings bindings, int timeoutSeconds) {
     StatementExecuteQueryRequest.Builder builder =
         StatementExecuteQueryRequest.newBuilder().setStmtHandle(stmtHandle);
     if (bindings != null) {
       builder.setBindings(bindings);
+    }
+    if (timeoutSeconds > 0) {
+      builder.setTimeoutSeconds(timeoutSeconds);
     }
     StatementExecuteQueryRequest request = builder.build();
     return client.statementExecuteQuery(request);

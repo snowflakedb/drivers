@@ -236,7 +236,7 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
     ExecuteQueryResponse response;
     try {
       Future<ExecuteQueryResponse> query =
-          coreDriverApi.statementExecuteQuery(statementHandle, bindings);
+          coreDriverApi.statementExecuteQuery(statementHandle, bindings, queryTimeout);
       runningQuery = query;
       response = CoreFutures.await(query);
     } catch (CoreException e) {
