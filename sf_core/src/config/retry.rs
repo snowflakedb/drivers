@@ -529,8 +529,9 @@ pub(crate) fn read_optional_duration_secs(
         .map(|v| Duration::from_secs(v as u64))
 }
 
-/// How long a cancelled caller waits for its registered cleanup before the
-/// cancellation is reported. `Bounded(Duration::ZERO)` does not wait.
+/// How long a cancelled or timed-out caller waits for its registered cleanup
+/// before the cancellation or timeout is reported. `Bounded(Duration::ZERO)`
+/// does not wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CleanupWait {
     Bounded(Duration),
@@ -604,7 +605,7 @@ pub struct TimeoutConfig {
     /// How long a result chunk download may receive no data before it is
     /// retried. `None` means no inactivity timer.
     pub chunk_read_timeout: Option<Duration>,
-    /// How long a cancelled caller waits for registered cleanup.
+    /// How long a cancelled or timed-out caller waits for registered cleanup.
     pub cleanup_wait: CleanupWait,
     /// Bound on the abort-request POST. `None` leaves it unbounded.
     pub abort_request_timeout: Option<Duration>,

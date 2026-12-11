@@ -8,7 +8,7 @@ use super::global_state::DatabaseDriverV1;
 use super::multistatement;
 use super::query::{StageInfoRefreshContext, perform_put_get_transfer};
 use super::query_submit::{
-    AbortReport, QueryTransport, SubmitDeadline, abort_on_cancel, abort_query_by_request_id,
+    AbortReport, QueryTransport, RequestAbort, SubmitDeadline, abort_query_by_request_id,
     query_context, run_reporting_abort, submit_query, update_caches,
 };
 use super::result_set::{
@@ -760,13 +760,13 @@ impl DatabaseDriverV1 {
             };
             let request_id = request_id.unwrap_or_else(uuid::Uuid::new_v4);
 
-            let abort_cleanup = abort_on_cancel(
+            let abort_cleanup = RequestAbort::new(
                 conn_arc.clone(),
                 request_id,
                 query.clone(),
-                &cleanup_report,
                 "async submission",
-            );
+            )
+            .on_cancel(&cleanup_report);
 
             let result = with_cleanup_opt(
                 operation_ctx,

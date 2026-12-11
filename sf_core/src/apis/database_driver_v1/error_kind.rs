@@ -111,6 +111,7 @@ impl ApiError {
     pub fn cancellation_abort_outcome(&self) -> Option<CancellationAbortResult> {
         match self {
             ApiError::Cancelled { abort, .. } => *abort,
+            ApiError::QueryTimeout { abort, .. } => Some(*abort),
             _ => None,
         }
     }

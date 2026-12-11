@@ -34,8 +34,8 @@ use super::error::*;
 use super::global_state::DatabaseDriverV1;
 use super::like_pattern;
 use super::query_submit::{
-    AbortReport, PollRefresh, abort_on_cancel, poll_until_complete, run_reporting_abort,
-    spawn_abort_after_timeout,
+    AbortReport, PollRefresh, RequestAbort, TimedOut, abort_after_timeout, poll_until_complete,
+    run_reporting_abort, wait_until,
 };
 use crate::apis::operation_ctx::{CleanupScope, CleanupWait, OperationCtx};
 use crate::chunks::PrefetchConfig;
@@ -797,6 +797,7 @@ async fn execute_rows(
         prefetch_config,
         xp_backend,
         request_budget,
+        cleanup_wait,
     ) = {
         let conn = conn_ptr.lock().await;
         let http_client = conn
@@ -814,12 +815,20 @@ async fn execute_rows(
             prefetch_config,
             conn.xp_backend_arc().context(QuerySnafu)?,
             conn.request_timeout_budget(),
+            conn.timeout_config.cleanup_wait,
         )
     };
 
     let sql_owned = sql.to_string();
     let query_input = QueryInput::new(sql_owned.clone());
     let request_id = uuid::Uuid::new_v4();
+    let abort = RequestAbort::new(
+        Arc::clone(conn_ptr),
+        request_id,
+        sql_owned.clone(),
+        "metadata SHOW",
+    );
+    let cancellation = show_cancel.as_ref().map(|(scope, report)| (scope, report));
 
     let submit = Box::pin(async {
         let http_client = http_client.clone();
@@ -853,24 +862,30 @@ async fn execute_rows(
                 }
             }
         });
-        let posted = match request_budget {
-            Some(budget) => match tokio::time::timeout(budget, post).await {
+        let posted = match request_budget
+            .and_then(|budget| Some((budget, tokio::time::Instant::now().checked_add(budget)?)))
+        {
+            Some((budget, expires)) => match tokio::time::timeout_at(expires, post).await {
                 Ok(result) => result,
-                Err(_) => {
-                    spawn_abort_after_timeout(conn_ptr, request_id, sql_owned.clone());
-                    return Err(QueryTimeoutSnafu {
-                        budget,
-                        statement_timeout: None,
-                        request_id,
-                    }
-                    .build());
+                Err(_elapsed) => {
+                    return Err(abort_after_timeout(
+                        cancellation,
+                        &abort,
+                        wait_until(expires, cleanup_wait),
+                        TimedOut {
+                            budget,
+                            statement_timeout: None,
+                            request_id,
+                        },
+                    )
+                    .await);
                 }
             },
             None => post.await,
-        }?;
+        };
         match posted {
-            Ok(response) => Ok(response),
-            Err(detached_ctx) => {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(detached_ctx)) => {
                 poll_until_complete(
                     conn_ptr,
                     &http_client,
@@ -881,23 +896,13 @@ async fn execute_rows(
                 )
                 .await
             }
+            Err(error) => Err(error),
         }
     });
-    let response = match show_cancel {
-        Some((scope, report)) => {
-            let cleanup = abort_on_cancel(
-                Arc::clone(conn_ptr),
-                request_id,
-                sql_owned.clone(),
-                &report,
-                "metadata SHOW",
-            );
-            scope.with_cleanup(cleanup, submit).await
-        }
+    let response = match cancellation {
+        Some((scope, report)) => scope.with_cleanup(abort.on_cancel(report), submit).await,
         None => submit.await,
-    };
-
-    let response = response?;
+    }?;
 
     // Reuse the canonical reader, which downloads and concatenates external
     // result chunks for every rowset shape (JSON/Arrow, single/multi-chunk).

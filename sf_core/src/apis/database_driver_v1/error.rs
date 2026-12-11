@@ -17,7 +17,8 @@ use crate::rest::snowflake::{
 use crate::tls::error::TlsError;
 use crate::token_cache::TokenCacheError;
 
-/// What the abort-request a cancelled operation fires on its own behalf achieved.
+/// What the abort-request an operation fires on its own behalf, when it is
+/// cancelled or reaches its client-side query deadline, achieved.
 ///
 /// "No abort was issued" is `Option::None`, not a variant here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +30,8 @@ pub enum CancellationAbortResult {
     /// abort.
     NotRunning,
     /// The abort was issued but its result is unknown: it failed, or it had not
-    /// finished when the cancelled caller was released (see `cleanup_wait`).
+    /// finished when the cancelled or timed-out caller was released (see
+    /// `cleanup_wait`).
     NotConfirmed,
 }
 
@@ -274,6 +276,7 @@ pub enum ApiError {
         budget: Duration,
         statement_timeout: Option<Duration>,
         request_id: String,
+        abort: CancellationAbortResult,
         #[snafu(implicit)]
         location: Location,
     },

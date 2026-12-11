@@ -81,19 +81,20 @@ message ErrorTraceEntry {
   string message = 4;
 }
 
-// What the abort-request the driver fired *because its operation was cancelled*
-// achieved. Only meaningful on a DriverException whose kind is
-// ERROR_KIND_CANCELLED; it is the answer to "did my cancel actually stop the
-// query on the server", delivered to the caller whose query was cancelled.
+// What the abort-request the driver fired *because its operation was cancelled
+// or reached its client-side query deadline* achieved. Only meaningful on a
+// DriverException whose kind is ERROR_KIND_CANCELLED, or ERROR_KIND_TIMEOUT from
+// a query deadline; it is the answer to "did the driver actually stop the query
+// on the server", delivered to the caller whose query was cancelled or timed out.
 //
 // Deliberately not AbortQueryOutcome: that enum answers an explicit abort RPC
 // and reserves failures for the RPC error, whereas here the abort is a side
-// effect of cancellation and its failure has nowhere else to surface.
+// effect of cancellation or a timeout and its failure has nowhere else to surface.
 enum CancellationAbortOutcome {
   // Required proto3 zero value; never sent. "No abort was issued" — because the
-  // error is not a cancellation, or the operation was cancelled before its query
-  // reached the server — is carried by the field being absent, so that state has
-  // exactly one encoding.
+  // error is neither a cancellation nor a query timeout, or the operation was
+  // cancelled before its query reached the server — is carried by the field
+  // being absent, so that state has exactly one encoding.
   CANCELLATION_ABORT_OUTCOME_UNSPECIFIED = 0;
   // The server acknowledged the abort. Means the abort request was *processed*,
   // NOT a guarantee the query had stopped by the time this was reported.
@@ -102,7 +103,7 @@ enum CancellationAbortOutcome {
   // abort (it had already finished, or never started).
   CANCELLATION_ABORT_OUTCOME_NOT_RUNNING = 2;
   // The abort was issued but its result is unknown: the request failed, or it
-  // had not finished by the time the cancelled caller was released.
+  // had not finished by the time the cancelled or timed-out caller was released.
   CANCELLATION_ABORT_OUTCOME_NOT_CONFIRMED = 3;
 }
 
@@ -137,8 +138,10 @@ message DriverException {
   // any, travels on vendor_code — the same channel every other error type
   // uses — not duplicated here.
   bool reauthentication_required = 12;
-  // What the abort-request fired on cancellation achieved. Set only when kind is
-  // ERROR_KIND_CANCELLED *and* an abort was actually issued; unset otherwise.
+  // What the abort-request fired on cancellation or on a client-side query
+  // deadline achieved. Set only when an abort was actually issued and kind is
+  // ERROR_KIND_CANCELLED, or ERROR_KIND_TIMEOUT from a query deadline (always
+  // set then); unset otherwise.
   optional CancellationAbortOutcome cancellation_abort_outcome = 13;
   // Present when kind is ERROR_KIND_IO and the failure has a legacy JDBC vendor code.
   optional IoClass io_class = 14;

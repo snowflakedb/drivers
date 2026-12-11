@@ -2386,7 +2386,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .default(DefaultValue::Int(DEFAULT_CLEANUP_WAIT_SECS as i64))
         .sensitive(false)
         .auth(false)
-        .description("How long in seconds a cancelled operation waits for its cleanup, such as the abort request of a query, before it reports the cancellation (0 = wait until the cleanup finishes, negative = do not wait)")
+        .description("How long in seconds a cancelled or timed-out operation waits for its cleanup, such as the abort request of a query, before it reports the cancellation or timeout (0 = wait until the cleanup finishes, negative = do not wait)")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),

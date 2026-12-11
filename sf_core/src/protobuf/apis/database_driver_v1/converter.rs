@@ -1267,6 +1267,7 @@ mod tests {
             budget: std::time::Duration::from_secs(1),
             statement_timeout: None,
             request_id: "req-123".to_owned(),
+            abort: CancellationAbortResult::Aborted,
         }
         .build();
         let exc = to_driver_exception(err);
@@ -1275,6 +1276,43 @@ mod tests {
         assert_eq!(exc.query_id, None);
         assert_eq!(exc.kind, ErrorKind::Timeout as i32);
         assert_eq!(exc.vendor_code, None);
+    }
+
+    #[test_case::test_case(
+        CancellationAbortResult::Aborted, CancellationAbortOutcome::Aborted; "aborted"
+    )]
+    #[test_case::test_case(
+        CancellationAbortResult::NotRunning, CancellationAbortOutcome::NotRunning; "not_running"
+    )]
+    #[test_case::test_case(
+        CancellationAbortResult::NotConfirmed, CancellationAbortOutcome::NotConfirmed;
+        "not_confirmed"
+    )]
+    fn query_timeout_carries_its_abort_outcome(
+        abort: CancellationAbortResult,
+        expected: CancellationAbortOutcome,
+    ) {
+        let err = crate::apis::database_driver_v1::error::QueryTimeoutSnafu {
+            budget: std::time::Duration::from_secs(8),
+            statement_timeout: None,
+            request_id: "req-timeout".to_owned(),
+            abort,
+        }
+        .build();
+        let exc = to_driver_exception(err);
+        assert_eq!(exc.kind, ErrorKind::Timeout as i32);
+        assert_eq!(exc.message, "Query timed out after 8s");
+        assert_eq!(exc.cancellation_abort_outcome, Some(expected as i32));
+    }
+
+    #[test]
+    fn cancel_timeout_carries_no_abort_outcome() {
+        let err = crate::apis::database_driver_v1::error::CancelTimeoutSnafu {
+            timeout: std::time::Duration::from_secs(30),
+            request_id: "req-cancel".to_owned(),
+        }
+        .build();
+        assert_eq!(to_driver_exception(err).cancellation_abort_outcome, None);
     }
 
     #[test]
