@@ -1080,15 +1080,18 @@ pub(super) fn builders_to_batches(
     Ok(vec![batch])
 }
 
+/// Finishes unused builders rather than deriving fields from `row_types`, so an
+/// empty chunk has the schema of a chunk with rows: a FIXED column's physical
+/// type is the builder's choice.
 fn empty_batch_from_row_types(row_types: &[RowType]) -> Result<Vec<RecordBatch>, ArrowError> {
-    let err = |e: crate::arrow_utils::ArrowUtilsError| ArrowError::ExternalError(Box::new(e));
-    let fields: Vec<Field> = row_types
+    if row_types.is_empty() {
+        return Ok(vec![RecordBatch::new_empty(Arc::new(Schema::empty()))]);
+    }
+    let builders = row_types
         .iter()
-        .map(|rt| create_field(rt).map_err(err))
-        .collect::<Result<Vec<_>, _>>()?;
-    let schema = Arc::new(Schema::new(fields));
-    let batch = RecordBatch::new_empty(schema);
-    Ok(vec![batch])
+        .map(|rt| ColumnBuilder::new(rt, 0))
+        .collect();
+    builders_to_batches(builders, row_types)
 }
 
 /// Appends `dimension` placeholder elements to the child buffer of a VECTOR column.
@@ -1425,6 +1428,26 @@ mod tests {
             parser.parse_chunk(vec![], Some(1)).unwrap_err().to_string(),
             "Json error: Malformed JSON chunk: expected 1 rows but got 0",
         );
+    }
+
+    #[test]
+    fn empty_chunk_has_the_schema_of_a_chunk_with_rows() {
+        let parser = JsonChunkParser {
+            row_types: vec![
+                RowType::fixed("n", true, 10, 0),
+                RowType::fixed("d", true, 10, 2),
+                RowType::text("t", true, 64, 256),
+            ],
+        };
+        let with_rows = parser
+            .parse_chunk(br#"["1","1.50","a"]"#.to_vec(), Some(1))
+            .unwrap();
+        for data in [&b""[..], b"\n"] {
+            let empty = parser.parse_chunk(data.to_vec(), Some(0)).unwrap();
+            assert_eq!(empty.len(), 1);
+            assert_eq!(empty[0].num_rows(), 0);
+            assert_eq!(empty[0].schema(), with_rows[0].schema());
+        }
     }
 
     #[test]
