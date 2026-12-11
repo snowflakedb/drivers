@@ -500,9 +500,12 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
                 .iter()
                 .filter_map(|c| c.row_count)
                 .sum();
+            // Derived from the total, not counted: zero also comes out when the
+            // total is an update count, so it is left unset.
             let inline_row_count = descriptor
                 .rows_affected
-                .map(|total| (total as i32).saturating_sub(remote_rows));
+                .map(|total| (total as i32).saturating_sub(remote_rows))
+                .filter(|rows| *rows != 0);
 
             chunks.push(ResultChunk {
                 format: ChunkFormat::ArrowIpc as i32,

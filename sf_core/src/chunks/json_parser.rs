@@ -1257,15 +1257,26 @@ fn parse_i64_fixed(bytes: &[u8], scale: u32) -> Option<i64> {
 
 #[inline]
 fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
-    if scale == 0 {
-        return parse_int_bytes::<i128>(bytes);
-    }
+    let too_wide = || {
+        ArrowError::InvalidArgumentError(format!(
+            "numeric value does not fit 38 digits at scale {scale}: {:?}",
+            String::from_utf8_lossy(bytes),
+        ))
+    };
     let (int_part, frac_part) = match memchr::memchr(b'.', bytes) {
-        Some(pos) => (&bytes[..pos], &bytes[pos + 1..]),
-        None => (bytes, &[] as &[u8]),
+        Some(pos) if scale != 0 => (&bytes[..pos], &bytes[pos + 1..]),
+        _ => (bytes, &[] as &[u8]),
     };
     let negative = !int_part.is_empty() && int_part[0] == b'-';
     let digits = if negative { &int_part[1..] } else { int_part };
+    // Every 38-digit number fits in i128; the unchecked accumulation below
+    // relies on it.
+    if digits.len() > 38 {
+        return Err(too_wide());
+    }
+    if scale == 0 {
+        return parse_int_bytes::<i128>(bytes);
+    }
     if digits.is_empty() && frac_part.is_empty() {
         return Err(ArrowError::InvalidArgumentError(
             "empty numeric value".into(),
@@ -1289,12 +1300,7 @@ fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
         .checked_pow(scale)
         .and_then(|unit| abs_int.checked_mul(unit))
         .and_then(|scaled| scaled.checked_add(frac_scaled))
-        .ok_or_else(|| {
-            ArrowError::InvalidArgumentError(format!(
-                "numeric value does not fit 38 digits at scale {scale}: {:?}",
-                String::from_utf8_lossy(bytes),
-            ))
-        })?;
+        .ok_or_else(too_wide)?;
     Ok(if negative { -unscaled } else { unscaled })
 }
 
@@ -1872,17 +1878,28 @@ mod tests {
     }
 
     #[test]
-    fn fixed_cell_that_overflows_once_scaled_is_rejected() {
-        let parser = JsonChunkParser {
-            row_types: vec![RowType::fixed("n", true, 38, 37)],
-        };
-        assert_eq!(
-            parser
-                .parse_chunk(br#"["100"]"#.to_vec(), None)
-                .unwrap_err()
-                .to_string(),
-            "Invalid argument error: numeric value does not fit 38 digits at scale 37: \"100\"",
-        );
+    fn fixed_cell_wider_than_38_digits_is_rejected() {
+        // 2^128 + 1, which wraps to 1 in an unchecked i128 accumulation.
+        const WRAPS_TO_ONE: &str = "340282366920938463463374607431768211457";
+        for (scale, cell) in [
+            (37, "100".to_string()),
+            (2, format!("{WRAPS_TO_ONE}.0")),
+            (0, WRAPS_TO_ONE.to_string()),
+            (0, format!("-{WRAPS_TO_ONE}")),
+        ] {
+            let parser = JsonChunkParser {
+                row_types: vec![RowType::fixed("n", true, 38, scale)],
+            };
+            assert_eq!(
+                parser
+                    .parse_chunk(format!(r#"["{cell}"]"#).into_bytes(), None)
+                    .unwrap_err()
+                    .to_string(),
+                format!(
+                    "Invalid argument error: numeric value does not fit 38 digits at scale {scale}: {cell:?}"
+                ),
+            );
+        }
     }
 
     #[test]
