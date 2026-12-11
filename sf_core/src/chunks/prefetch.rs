@@ -49,9 +49,9 @@ pub trait ParseChunk: Send + Sync + Clone + 'static {
 /// A chunk that fails to inflate or parse is downloaded and parsed once more,
 /// as gosnowflake does for decode errors: the downloader's own retries cover
 /// transport failures, not a body that arrived whole but damaged.
-pub(super) async fn download_and_parse(
+pub(super) async fn download_and_parse<P: ParseChunk>(
     downloader: &impl DownloadChunk,
-    parser: &impl ParseChunk,
+    mut parser: P,
     mut data: ChunkDownloadData,
     downloads: Option<&Semaphore>,
 ) -> Result<Vec<RecordBatch>, ArrowError> {
@@ -76,15 +76,19 @@ pub(super) async fn download_and_parse(
             Ok(bytes) => {
                 // Arrow IPC / JSON→Arrow decode is CPU-bound; run it on the blocking pool so
                 // it doesn't occupy this runtime worker (result chunks are routinely multi-MB).
-                let parser = parser.clone();
                 let dispatch = dispatch.clone();
-                tokio::task::spawn_blocking(move || {
-                    tracing::dispatcher::with_default(&dispatch, || {
+                // The parser rides through the closure so a second attempt
+                // needs no copy of it.
+                let parsed;
+                (parser, parsed) = tokio::task::spawn_blocking(move || {
+                    let parsed = tracing::dispatcher::with_default(&dispatch, || {
                         parser.parse_chunk(bytes, expected_rows)
-                    })
+                    });
+                    (parser, parsed)
                 })
                 .await
-                .map_err(|e| ArrowError::ExternalError(Box::new(e)))?
+                .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+                parsed
             }
             Err(e) if is_corrupt_body(&e) => Err(e),
             Err(e) => return Err(e),
@@ -360,7 +364,7 @@ async fn get_chunk(
     ticket: MemoryTicket,
     downloads: Arc<Semaphore>,
 ) -> Result<Chunk, ArrowError> {
-    let batches = download_and_parse(&downloader, &parser, data, Some(&downloads)).await?;
+    let batches = download_and_parse(&downloader, parser, data, Some(&downloads)).await?;
     Ok(Chunk {
         batches: batches.into(),
         ticket,

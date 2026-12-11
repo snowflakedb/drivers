@@ -922,7 +922,9 @@ message ResultChunk {
   // ResultSetGetChunksResponse sets it on every remote chunk, and on the inline
   // chunk when the result reports a total. When set on a JSON remote chunk,
   // DatabaseFetchChunk rejects a download that decodes to a different number of
-  // rows; unset skips that check, and 0 is a count like any other.
+  // rows; unset skips that check, and 0 is a count like any other. A chunk
+  // needed to open the stream fails the call; a later one fails the stream when
+  // it is read.
   optional int32 row_count = 4;
 }
 

@@ -290,7 +290,7 @@ async fn get_initial_chunk_reader(
                 let parser = JsonChunkParser {
                     row_types: row_types.to_vec(),
                 };
-                let batches = prefetch::download_and_parse(&transport, &parser, first, None)
+                let batches = prefetch::download_and_parse(&transport, parser, first, None)
                     .await
                     .context(ChunkReadSnafu)?;
                 let schema = batches
