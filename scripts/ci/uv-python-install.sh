@@ -5,10 +5,11 @@
 # can clear. CI-only. Does not change which CPython build is installed.
 set -euo pipefail
 
-request="${1:?usage: uv-python-install.sh <uv-python-request>}"
+request="${1:?usage: uv-python-install.sh <uv-python-request> [uv-install-options...]}"
+shift
 max=6
 for attempt in $(seq 1 "$max"); do
-  if uv python install "$request"; then
+  if uv python install "$request" "$@"; then
     exit 0
   fi
   if [ "$attempt" -eq "$max" ]; then
