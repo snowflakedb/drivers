@@ -846,6 +846,30 @@ def filter_active(rows: list[dict], level: str) -> list[dict]:
     return [r for r in rows if TRIGGER_LEVELS.index(r["trigger_level"]) <= cap]
 
 
+# The name `--skip-cells` matches a row by, per driver that supports it. A core
+# row's `name` is its platform alone (one row per cloud shares it), and the
+# prefix keeps the name apart from other drivers' rows.
+CELL_NAME = {
+    "core": lambda row: f"rust-core-{row['name']}-{row['cloud_provider']}",
+}
+
+# The rows `--skip-cells` may name, per driver: the rows of the matrixed `test`
+# job of test-rust-core.yml. Each Windows job runs the first row of its
+# platform, so leaving one of several clouds out would re-target the job to the
+# next cloud instead of skipping it; a Windows cell name is an error.
+SKIPPABLE = {
+    "core": lambda row: row["os"] in ("ubuntu-latest", "macos-latest"),
+}
+
+
+def skip_cells(driver: str, rows: list[dict], names: set[str]) -> list[dict]:
+    """Return `rows` without the rows whose cell name is in `names`; names of no row are ignored."""
+    if not names:
+        return rows
+    cell_name = CELL_NAME[driver]
+    return [r for r in rows if cell_name(r) not in names]
+
+
 # ---------------------------------------------------------------------------
 # File I/O helpers
 # ---------------------------------------------------------------------------
@@ -879,6 +903,7 @@ def emit_active(
     event: str | None,
     labels: list[str] | None = None,
     level_override: str | None = None,
+    skip: set[str] | None = None,
 ) -> None:
     """
     Print `matrix=<json>` for the rows active at the level implied by `event`,
@@ -888,12 +913,22 @@ def emit_active(
     When `level_override` is set it is used directly, bypassing event→level
     mapping and label escalation. Useful for release branches that should
     always run at nightly scope regardless of the triggering event.
+
+    Rows whose cell name (CELL_NAME) is in `skip` are left out; a name of a row
+    that is not SKIPPABLE exits with an error. For a driver in CELL_NAME,
+    `test_cells=<n>` also prints the number of active SKIPPABLE rows before the
+    skip.
     """
     model_path = MODELS_DIR / f"{driver}.py"
     gha_rows = generate(model_path, driver)
     level = level_override if level_override else level_for_event_and_labels(event, labels)
     active = filter_active(gha_rows, level)
-    print(f"matrix={json.dumps(active)}")
+    if driver in CELL_NAME:
+        unskippable = sorted((skip or set()) & {CELL_NAME[driver](r) for r in gha_rows if not SKIPPABLE[driver](r)})
+        if unskippable:
+            sys.exit(f"--skip-cells: {', '.join(unskippable)} are not cells of the test job and cannot be skipped")
+        print(f"test_cells={sum(1 for r in active if SKIPPABLE[driver](r))}")
+    print(f"matrix={json.dumps(skip_cells(driver, active, skip or set()))}")
 
 
 def build_targets(
@@ -1099,6 +1134,12 @@ def main() -> None:
              "Used inside CI workflow steps to feed strategy.matrix.include.",
     )
     parser.add_argument(
+        "--skip-cells",
+        default="",
+        help="Comma-separated cell names to leave out of --emit-active "
+             f"(drivers: {', '.join(CELL_NAME)}). A name of no row is ignored.",
+    )
+    parser.add_argument(
         "--emit-build-targets",
         action="store_true",
         help="Print 'targets=<json>' for the wheel-build targets active at the trigger "
@@ -1116,13 +1157,19 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    skip = {c for c in args.skip_cells.split(",") if c}
+    if skip and not args.emit_active:
+        parser.error("--skip-cells requires --emit-active")
+    if skip and args.driver not in CELL_NAME:
+        parser.error(f"--skip-cells is not supported for driver {args.driver!r}")
+
     if args.emit_active:
         if args.all or not args.driver:
             parser.error("--emit-active requires --driver and is incompatible with --all")
         if args.emit_build_targets or args.emit_build_matrix:
             parser.error("--emit-active is mutually exclusive with --emit-build-targets and --emit-build-matrix")
         labels = [l.strip() for l in args.labels.split(",") if l.strip()]
-        emit_active(args.driver, args.event, labels, level_override=args.level)
+        emit_active(args.driver, args.event, labels, level_override=args.level, skip=skip)
         return
 
     if args.emit_build_targets:

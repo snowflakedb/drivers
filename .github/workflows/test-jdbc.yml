@@ -35,6 +35,11 @@ on:
         type: boolean
         required: false
         default: true
+      skip_cells:
+        description: "Comma-separated cell names (jdbc_tests `name`) not to run; names of no cell here are ignored."
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   # Group by PR number for PRs; fall back to run ID for push-to-main,
@@ -73,7 +78,17 @@ jobs:
   # which added ~7 min before Linux tests and forced a cold Windows rebuild
   # (wall-clock ~27 min vs ~17.5 min warm baseline).
   jdbc_tests:
-    if: inputs.run_jdbc && inputs.run_jdbc_linux
+    # Skipped when skip_cells names every cell: an empty matrix fails the job.
+    if: >-
+      inputs.run_jdbc && inputs.run_jdbc_linux
+      && !(contains(format(',{0},', inputs.skip_cells), ',jdbc-java8-aws,')
+           && contains(format(',{0},', inputs.skip_cells), ',jdbc-java8-aws-json,')
+           && contains(format(',{0},', inputs.skip_cells), ',jdbc-java11-aws,')
+           && contains(format(',{0},', inputs.skip_cells), ',jdbc-java17-aws,')
+           && contains(format(',{0},', inputs.skip_cells), ',jdbc-java21-aws,')
+           && contains(format(',{0},', inputs.skip_cells), ',jdbc-java25-aws,')
+           && contains(format(',{0},', inputs.skip_cells), ',jdbc-java21-gcp,')
+           && contains(format(',{0},', inputs.skip_cells), ',jdbc-java21-azure,'))
     strategy:
       fail-fast: false
       matrix:
@@ -81,45 +96,34 @@ jobs:
         # sanity-check the current LTS (21) only. `cloud` selects which
         # parameters_${cloud}.json decode_secrets.sh decodes — the tests are
         # cloud-agnostic except for PUT/GET stage I/O (S3 vs GCS vs Azure Blob).
-        include:
-          # ── AWS: every LTS ─────────────────────────────────────────────
-          - os: ubuntu-latest
-            java-version: '8'
-            cloud: aws
-            result_format: default
-          - os: ubuntu-latest
-            java-version: '8'
-            cloud: aws
-            result_format: json
-          # Java 11/17/21/25 rows exercise wiremock-based tests in
-          # net.snowflake.jdbc.wiremock.* (the vendored WireMock 3.x JAR requires
-          # JRE 11+ to launch). Java 8 rows skip those cleanly via
-          # assumeTrue(WiremockClient.requiresJava11OrHigher()).
-          - os: ubuntu-latest
-            java-version: '11'
-            cloud: aws
-            result_format: default
-          - os: ubuntu-latest
-            java-version: '17'
-            cloud: aws
-            result_format: default
-          - os: ubuntu-latest
-            java-version: '21'
-            cloud: aws
-            result_format: default
-          - os: ubuntu-latest
-            java-version: '25'
-            cloud: aws
-            result_format: default
-          # ── GCP / Azure: current LTS (21) sanity check ─────────────────
-          - os: ubuntu-latest
-            java-version: '21'
-            cloud: gcp
-            result_format: default
-          - os: ubuntu-latest
-            java-version: '21'
-            cloud: azure
-            result_format: default
+        # Java 11/17/21/25 rows exercise wiremock-based tests in
+        # net.snowflake.jdbc.wiremock.* (the vendored WireMock 3.x JAR requires
+        # JRE 11+ to launch). Java 8 rows skip those cleanly via
+        # assumeTrue(WiremockClient.requiresJava11OrHigher()).
+        #
+        # `name` is the key of the native JDBC lane step that runs the same
+        # cell. Each row is wrapped as {"run": row} or {"skip": row}, by
+        # whether skip_cells names it, and `.*.run` keeps only the rows
+        # wrapped as run: an object filter leaves out elements without the key.
+        include: >-
+          ${{ fromJSON(format('[
+          {{"{0}": {{"name": "jdbc-java8-aws", "os": "ubuntu-latest", "java-version": "8", "cloud": "aws", "result_format": "default"}}}},
+          {{"{1}": {{"name": "jdbc-java8-aws-json", "os": "ubuntu-latest", "java-version": "8", "cloud": "aws", "result_format": "json"}}}},
+          {{"{2}": {{"name": "jdbc-java11-aws", "os": "ubuntu-latest", "java-version": "11", "cloud": "aws", "result_format": "default"}}}},
+          {{"{3}": {{"name": "jdbc-java17-aws", "os": "ubuntu-latest", "java-version": "17", "cloud": "aws", "result_format": "default"}}}},
+          {{"{4}": {{"name": "jdbc-java21-aws", "os": "ubuntu-latest", "java-version": "21", "cloud": "aws", "result_format": "default"}}}},
+          {{"{5}": {{"name": "jdbc-java25-aws", "os": "ubuntu-latest", "java-version": "25", "cloud": "aws", "result_format": "default"}}}},
+          {{"{6}": {{"name": "jdbc-java21-gcp", "os": "ubuntu-latest", "java-version": "21", "cloud": "gcp", "result_format": "default"}}}},
+          {{"{7}": {{"name": "jdbc-java21-azure", "os": "ubuntu-latest", "java-version": "21", "cloud": "azure", "result_format": "default"}}}}
+          ]',
+          contains(format(',{0},', inputs.skip_cells), ',jdbc-java8-aws,') && 'skip' || 'run',
+          contains(format(',{0},', inputs.skip_cells), ',jdbc-java8-aws-json,') && 'skip' || 'run',
+          contains(format(',{0},', inputs.skip_cells), ',jdbc-java11-aws,') && 'skip' || 'run',
+          contains(format(',{0},', inputs.skip_cells), ',jdbc-java17-aws,') && 'skip' || 'run',
+          contains(format(',{0},', inputs.skip_cells), ',jdbc-java21-aws,') && 'skip' || 'run',
+          contains(format(',{0},', inputs.skip_cells), ',jdbc-java25-aws,') && 'skip' || 'run',
+          contains(format(',{0},', inputs.skip_cells), ',jdbc-java21-gcp,') && 'skip' || 'run',
+          contains(format(',{0},', inputs.skip_cells), ',jdbc-java21-azure,') && 'skip' || 'run')).*.run }}
     runs-on: ${{ matrix.os }}
     name: JDBC Tests (Java ${{ matrix.java-version }}, ${{ matrix.cloud }}, ${{ matrix.result_format }} format)
     timeout-minutes: ${{ matrix.cloud == 'aws' && 60 || 45 }}

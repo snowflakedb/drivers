@@ -1577,6 +1577,98 @@ class CoreMatrixTests(unittest.TestCase):
                         "ubuntu-x64 is in MERGE_QUEUE_CELLS — merge_queue_cell must be True")
 
 
+class SkipCellsTests(unittest.TestCase):
+    """`--skip-cells`: rows left out of `--emit-active` by cell name."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.gha = gm.generate(CORE_PATH, "core")
+
+    def cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(Path(__file__).parent / "generate_matrix.py"), *args],
+            capture_output=True, text=True,
+        )
+
+    def outputs(self, event: str, skip: str) -> dict[str, str]:
+        result = self.cli("--driver", "core", "--event", event, "--labels", "", "--emit-active", "--skip-cells", skip)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pairs = [line.split("=", 1) for line in result.stdout.splitlines()]
+        self.assertEqual([k for k, _ in pairs], ["test_cells", "matrix"], result.stdout)
+        return dict(pairs)
+
+    def emitted(self, event: str, skip: str) -> list[dict]:
+        return json.loads(self.outputs(event, skip)["matrix"])
+
+    def job_rows(self, level: str) -> list[dict]:
+        return [r for r in gm.filter_active(self.gha, level) if r["os"] in ("ubuntu-latest", "macos-latest")]
+
+    def test_core_cell_names_are_unique_at_every_level(self) -> None:
+        for level in gm.TRIGGER_LEVELS:
+            names = [gm.CELL_NAME["core"](r) for r in gm.filter_active(self.gha, level)]
+            self.assertEqual(len(names), len(set(names)), level)
+        self.assertIn("rust-core-ubuntu-x64-gcp", [gm.CELL_NAME["core"](r) for r in self.gha])
+
+    def test_empty_value_emits_today_matrix(self) -> None:
+        for event in ("pull_request", "merge_group", "push", "schedule"):
+            with self.subTest(event=event):
+                self.assertEqual(self.emitted(event, ""),
+                                 gm.filter_active(self.gha, gm.level_for_event(event)))
+
+    def test_named_cells_are_dropped_exactly(self) -> None:
+        active = gm.filter_active(self.gha, "nightly")
+        cases = {
+            "rust-core-ubuntu-x64-aws": {("ubuntu-x64", "aws")},
+            "rust-core-ubuntu-x64-gcp,rust-core-macos-arm-azure": {("ubuntu-x64", "gcp"), ("macos-arm", "azure")},
+            # Unknown names, another driver's cell, a bare platform name and a prefix remove nothing.
+            "no-such-cell,jdbc-java8-aws,ubuntu-x64,ubuntu-x64-aws,rust-core-ubuntu-x64,rust-core-ubuntu": set(),
+        }
+        for skip, dropped in cases.items():
+            with self.subTest(skip=skip):
+                rows = self.emitted("schedule", skip)
+                self.assertEqual(rows, [r for r in active if (r["name"], r["cloud_provider"]) not in dropped])
+
+    def test_every_test_cell_named_leaves_only_windows_rows(self) -> None:
+        names = ",".join(gm.CELL_NAME["core"](r) for r in self.job_rows("pr"))
+        rows = self.emitted("pull_request", names)
+        self.assertEqual({r["name"] for r in rows}, {"windows-arm-nonfips", "windows-x86"})
+
+    def test_test_cells_counts_test_rows_before_the_skip(self) -> None:
+        for event, level in (("pull_request", "pr"), ("schedule", "nightly")):
+            with self.subTest(event=event):
+                rows = self.job_rows(level)
+                self.assertGreater(len(rows), 0)
+                self.assertEqual(self.outputs(event, "")["test_cells"], str(len(rows)))
+                self.assertEqual(self.outputs(event, gm.CELL_NAME["core"](rows[0]))["test_cells"], str(len(rows)))
+
+    def test_windows_cells_are_errors(self) -> None:
+        # At schedule scope each Windows platform has a row per cloud and its job
+        # runs the first; leaving the first out would re-target the job, not skip it.
+        windows_arm = [r["cloud_provider"] for r in gm.filter_active(self.gha, "nightly")
+                       if r["name"] == "windows-arm-nonfips"]
+        self.assertGreater(len(windows_arm), 1)
+        self.assertEqual(windows_arm[0], "aws")
+        for event, skip in (("schedule", "rust-core-windows-arm-nonfips-aws"),
+                            ("pull_request", "rust-core-ubuntu-x64-aws,rust-core-windows-x86-gcp")):
+            with self.subTest(event=event, skip=skip):
+                result = self.cli("--driver", "core", "--event", event, "--emit-active", "--skip-cells", skip)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn("matrix=", result.stdout)
+                self.assertIn(skip.split(",")[-1], result.stderr)
+                self.assertIn("cannot be skipped", result.stderr)
+
+    def test_unsupported_uses_are_errors(self) -> None:
+        for args in (("--driver", "python", "--event", "pull_request", "--emit-active", "--skip-cells", "x"),
+                     ("--driver", "core", "--event", "pull_request", "--emit-build-targets", "--skip-cells", "x")):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("--skip-cells", result.stderr)
+        # An empty value is no use of the option, whatever the driver.
+        result = self.cli("--driver", "python", "--event", "pull_request", "--emit-active", "--skip-cells", "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class CoreFipsMatrixTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

@@ -20,6 +20,11 @@ on:
         type: string
         required: false
         default: ''
+      skip_cells:
+        description: "Comma-separated cell names (rust-core-<name>-<cloud_provider> of `test` job rows) not to run; a Windows cell name is an error, names of no cell here are ignored."
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   # Group by PR number for PRs; fall back to run ID for push-to-main and
@@ -65,6 +70,7 @@ jobs:
     outputs:
       matrix: ${{ steps.read.outputs.matrix }}
       test_matrix: ${{ steps.split.outputs.test_matrix }}
+      test_cells: ${{ steps.read.outputs.test_cells }}
       windows_arm_active: ${{ steps.split.outputs.windows_arm_active }}
       windows_x86_active: ${{ steps.split.outputs.windows_x86_active }}
       windows_arm_cloud: ${{ steps.split.outputs.windows_arm_cloud }}
@@ -73,13 +79,18 @@ jobs:
       nightly-coverage-eligible: ${{ steps.coverage-plan.outputs.nightly-eligible }}
     steps:
       - uses: actions/checkout@v7
+      # Rows skip_cells names are left out here, so the test job and the
+      # coverage plan below see only the cells that run. test_cells counts the
+      # test job's rows before the skip; a Windows cell name fails this step.
       - id: read
         env:
           CI_EVENT: ${{ inputs.ci_event || github.event_name }}
           LABELS: ${{ inputs.ci_labels || join(github.event.pull_request.labels.*.name, ',') }}
+          SNOWFLAKE_SKIP_CELLS: ${{ inputs.skip_cells }}
         run: |
           python ci/test_matrix/generate_matrix.py \
             --driver core --event "$CI_EVENT" --labels "$LABELS" --emit-active \
+            --skip-cells="$SNOWFLAKE_SKIP_CELLS" \
             >> "$GITHUB_OUTPUT"
       - id: split
         env:
@@ -1399,11 +1410,15 @@ jobs:
             --parameter-path "${{ github.workspace }}/parameters.json"
 
   rust-core-status:
-    needs: [load-fips-matrix, format, test_sf_params_spec, test_rustls_webpki, fips_smoke, fips_artifacts, date_output_format_parity, test, test_windows_arm64_nonfips, test_windows_x86, cleanup_rust_core]
+    needs: [load-core-matrix, load-fips-matrix, format, test_sf_params_spec, test_rustls_webpki, fips_smoke, fips_artifacts, date_output_format_parity, test, test_windows_arm64_nonfips, test_windows_x86, cleanup_rust_core]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Check status
+        env:
+          SNOWFLAKE_SKIP_CELLS: ${{ inputs.skip_cells }}
+          SNOWFLAKE_TEST_MATRIX: ${{ needs.load-core-matrix.outputs.test_matrix }}
+          SNOWFLAKE_TEST_CELLS: ${{ needs.load-core-matrix.outputs.test_cells }}
         run: |
           echo "=== Rust Core CI Status ==="
           
@@ -1411,7 +1426,8 @@ jobs:
           # "tests skipped" check below: a failure in an upstream job can cause
           # a downstream job to be auto-skipped, which would otherwise be
           # misread as "no relevant changes detected" and pass.
-          if [[ "${{ needs.format.result }}" =~ ^(failure|cancelled)$ ]] || \
+          if [[ "${{ needs.load-core-matrix.result }}" =~ ^(failure|cancelled)$ ]] || \
+             [[ "${{ needs.format.result }}" =~ ^(failure|cancelled)$ ]] || \
              [[ "${{ needs.load-fips-matrix.result }}" =~ ^(failure|cancelled)$ ]] || \
              [[ "${{ needs.test_sf_params_spec.result }}" =~ ^(failure|cancelled)$ ]] || \
              [[ "${{ needs.test_rustls_webpki.result }}" =~ ^(failure|cancelled)$ ]] || \
@@ -1422,6 +1438,7 @@ jobs:
              [[ "${{ needs.test_windows_arm64_nonfips.result }}" =~ ^(failure|cancelled)$ ]] || \
              [[ "${{ needs.test_windows_x86.result }}" =~ ^(failure|cancelled)$ ]]; then
             echo "✗ Rust Core tests were RUN and FAILED or CANCELLED"
+            echo "  - load-core-matrix: ${{ needs.load-core-matrix.result }}"
             echo "  - format: ${{ needs.format.result }}"
             echo "  - load-fips-matrix: ${{ needs.load-fips-matrix.result }}"
             echo "  - test_sf_params_spec: ${{ needs.test_sf_params_spec.result }}"
@@ -1435,8 +1452,15 @@ jobs:
             exit 1
           fi
 
-          # Check if tests were skipped (only reachable once nothing above failed/cancelled)
-          if [[ "${{ needs.test.result }}" == "skipped" ]] || \
+          # Check if tests were skipped (only reachable once nothing above failed/cancelled).
+          # `test` skipped because skip_cells named every one of its cells (it had
+          # SNOWFLAKE_TEST_CELLS before the skip, none after) is not a gating error.
+          test_emptied=false
+          if [[ -n "$SNOWFLAKE_SKIP_CELLS" && "$SNOWFLAKE_TEST_MATRIX" == "[]" && "$SNOWFLAKE_TEST_CELLS" =~ ^[1-9][0-9]*$ ]]; then
+            test_emptied=true
+            echo "test: every cell is in skip_cells '$SNOWFLAKE_SKIP_CELLS'"
+          fi
+          if [[ "${{ needs.test.result }}" == "skipped" && "$test_emptied" != "true" ]] || \
              [[ "${{ needs.fips_smoke.result }}" == "skipped" ]] || \
              [[ "${{ needs.fips_artifacts.result }}" == "skipped" ]]; then
             # Driver CI only invokes this workflow for drivers it selected, so a

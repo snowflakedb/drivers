@@ -103,6 +103,11 @@ on:
         type: string
         required: false
         default: ''
+      skip_cells:
+        description: 'Matrix cells not to run, comma list of cell names (e.g. jdbc-java8-aws)'
+        type: string
+        required: false
+        default: ''
 
 run-name: ${{ inputs.buildkite_job_id && format('Driver CI bk {0}', inputs.buildkite_job_id) || github.event.pull_request.title || github.event.head_commit.message || github.event.merge_group.head_commit.message || github.workflow }}
 
@@ -214,6 +219,7 @@ jobs:
       # Buildkite dispatched this run; callees then read their own event.
       ci_event: ${{ steps.resolve.outputs.ci_event }}
       ci_labels: ${{ steps.resolve.outputs.ci_labels }}
+      skip_cells: ${{ steps.resolve.outputs.skip_cells }}
     steps:
       - name: Resolve driver suites
         id: resolve
@@ -227,6 +233,7 @@ jobs:
           BK_NIGHTLY: ${{ github.event.inputs.bk_nightly }}
           EXPECTED_SHA: ${{ github.event.inputs.expected_sha }}
           SKIP_SUITES: ${{ github.event.inputs.skip_suites }}
+          SNOWFLAKE_SKIP_CELLS: ${{ github.event.inputs.skip_cells }}
           HEAD_SHA: ${{ github.sha }}
           # A dispatch has no PR payload, and a re-run replays the original
           # payload: both use the live labels `route` read.
@@ -267,7 +274,7 @@ jobs:
           odbc_long=false
           py_w=false; jdbc_w=false; odbc_w=false
           core_w=false; node_w=false; net_w=false; gs_w=false
-          ci_event=""; ci_labels=""
+          ci_event=""; ci_labels=""; skip_cells=""
 
           # Turn on every lane of a driver. Release-branch pushes, manual
           # dispatch, and the per-driver nightly cron slots use this.
@@ -352,6 +359,7 @@ jobs:
               echo "gosnowflake_wanted=$gs_w"
               echo "ci_event=$ci_event"
               echo "ci_labels=$ci_labels"
+              echo "skip_cells=$skip_cells"
             } | tee -a "$GITHUB_OUTPUT"
           }
 
@@ -508,6 +516,24 @@ jobs:
             echo "Without skip_suites '$SKIP_SUITES':"
           fi
 
+          # skip_cells goes to the callees that filter their matrices by cell
+          # name; a name no callee has removes nothing. Names are lowercase:
+          # a static matrix filters in a GitHub expression, and expression
+          # string comparisons ignore case.
+          if [[ -n "$SNOWFLAKE_SKIP_CELLS" ]]; then
+            if [[ ! "$SNOWFLAKE_SKIP_CELLS" =~ ^[a-z0-9_.+-]+(,[a-z0-9_.+-]+)*$ ]]; then
+              echo "::error::skip_cells '$SNOWFLAKE_SKIP_CELLS' is not a comma list of cell names ([a-z0-9_.+-])."
+              exit 1
+            fi
+            dup=$(tr ',' '\n' <<< "$SNOWFLAKE_SKIP_CELLS" | sort | uniq -d | paste -sd, -)
+            if [[ -n "$dup" ]]; then
+              echo "::error::skip_cells lists '$dup' more than once."
+              exit 1
+            fi
+            skip_cells=$SNOWFLAKE_SKIP_CELLS
+            echo "Without cells '$SNOWFLAKE_SKIP_CELLS' where a callee has them:"
+          fi
+
           emit
 
   # !cancelled() is required: detect-changes is skipped on schedule and
@@ -544,6 +570,7 @@ jobs:
       run_jdbc_linux: ${{ needs.plan.outputs.jdbc_linux == 'true' }}
       run_jdbc_reference: ${{ needs.plan.outputs.jdbc_reference == 'true' }}
       run_jdbc_parity: ${{ needs.plan.outputs.jdbc_parity == 'true' }}
+      skip_cells: ${{ needs.plan.outputs.skip_cells }}
 
   odbc:
     needs: plan
@@ -571,6 +598,7 @@ jobs:
       ci_event: ${{ needs.plan.outputs.ci_event }}
       ci_labels: ${{ needs.plan.outputs.ci_labels }}
       run_rust_core: ${{ needs.plan.outputs.rust_core == 'true' }}
+      skip_cells: ${{ needs.plan.outputs.skip_cells }}
 
   nodejs:
     needs: plan
