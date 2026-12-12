@@ -606,6 +606,105 @@ jobs:
     with:
       run_gosnowflake: ${{ needs.plan.outputs.gosnowflake == 'true' }}
 
+  watch-driver-jobs:
+    needs: [route, plan]
+    if: >-
+      !cancelled()
+      && github.repository == 'snowflakedb/drivers'
+      && needs.route.result == 'success' && needs.route.outputs.run == 'true'
+      && needs.plan.result == 'success'
+      && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+          || (github.event_name == 'workflow_dispatch' && inputs.buildkite_job_id != '' && inputs.bk_nightly != 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 270
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      failure_attempt: ${{ steps.watch.outputs.failure_attempt }}
+      failed_job: ${{ steps.watch.outputs.failed_job }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/NOMIRROR/driver_ci_fail_fast.py
+          sparse-checkout-cone-mode: false
+      - id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SNOWFLAKE_CI_PR: ${{ github.event.pull_request.number || inputs.pr_number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.expected_sha }}
+          SNOWFLAKE_CI_BUILDKITE_ROUTE: ${{ github.event_name == 'workflow_dispatch' }}
+        run: python3 ci/NOMIRROR/driver_ci_fail_fast.py
+
+  # A completion signal for the watcher, including when selected work skipped.
+  driver-jobs-complete:
+    name: Driver CI jobs complete
+    needs: [route, plan, python, jdbc, odbc, rust-core, nodejs, dotnet, gosnowflake]
+    if: >-
+      always()
+      && github.repository == 'snowflakedb/drivers'
+      && needs.route.result == 'success' && needs.route.outputs.run == 'true'
+      && needs.plan.result == 'success'
+      && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+          || (github.event_name == 'workflow_dispatch' && inputs.buildkite_job_id != '' && inputs.bk_nightly != 'true'))
+    runs-on: ubuntu-slim
+    permissions: {}
+    steps:
+      - run: 'true'
+
+  cancel-driver-jobs:
+    needs: watch-driver-jobs
+    if: >-
+      !cancelled()
+      && needs.watch-driver-jobs.result == 'success'
+      && needs.watch-driver-jobs.outputs.failed_job != '' && needs.watch-driver-jobs.outputs.failure_attempt == format('{0}', github.run_attempt)
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Cancel work on the failed PR attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SNOWFLAKE_CI_PR: ${{ github.event.pull_request.number || inputs.pr_number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.expected_sha }}
+          SNOWFLAKE_CI_BUILDKITE_ROUTE: ${{ github.event_name == 'workflow_dispatch' }}
+          SNOWFLAKE_CI_FAILED_JOB: ${{ needs.watch-driver-jobs.outputs.failed_job }}
+        run: |
+          set -euo pipefail
+          [[ "$SNOWFLAKE_CI_PR" =~ ^[1-9][0-9]*$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$SNOWFLAKE_CI_FAILED_JOB" =~ ^[1-9][0-9]*$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          run="$repo/actions/runs/$GITHUB_RUN_ID"
+          live=$(gh api "$repo/pulls/$SNOWFLAKE_CI_PR" --jq '[.state,.head.repo.full_name,.head.sha,any(.labels[]; .name == "ci:buildkite")] | join(" ")')
+          if [[ "$live" != "open $GITHUB_REPOSITORY $HEAD_SHA $SNOWFLAKE_CI_BUILDKITE_ROUTE" ]]; then
+            echo "PR route or head has changed. Leaving cancellation to the active route."
+            exit 0
+          fi
+          active=$(gh api "$run" --jq '[.run_attempt, .status] | map(tostring) | join(" ")')
+          if [[ "$active" != "$GITHUB_RUN_ATTEMPT in_progress" ]]; then
+            exit 0
+          fi
+          echo "Stopping CI after $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/job/$SNOWFLAKE_CI_FAILED_JOB"
+          if [[ "$SNOWFLAKE_CI_BUILDKITE_ROUTE" == false ]]; then
+            for workflow in pre-commit.yml validations.yml; do
+              if ! ids=$(timeout 20s gh api "$repo/actions/workflows/$workflow/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" \
+                  --jq ".workflow_runs[] | select(.status != \"completed\" and any(.pull_requests[]; .number == $SNOWFLAKE_CI_PR)) | .id"); then
+                echo "::warning::Could not identify related $workflow runs."
+                continue
+              fi
+              while read -r id; do
+                [[ "$id" =~ ^[1-9][0-9]*$ ]] || continue
+                timeout 20s gh api -X POST "$repo/actions/runs/$id/cancel" \
+                  || echo "::warning::Could not cancel related $workflow run $id."
+              done <<< "$ids"
+            done
+          fi
+          gh api -X POST "$run/cancel"
+
   # The required check. Never skipped: a skipped job would count as green.
   # A run that did no work (Buildkite-labelled PR, stale Buildkite run,
   # irrelevant label event) posts `driver-status (no-op)` and succeeds,
@@ -622,18 +721,65 @@ jobs:
   # succeeded, any failed need keeps the required name, red, even next to a
   # cancelled (timed-out) need. A failed route posts the red no-op name, so
   # it cannot override a green `driver-status` (e.g. from the relay).
+  # A recorded failure from this attempt keeps the required name when
+  # fail-fast has cancelled the enclosing reusable workflows.
   # Other events (merge_group, push, ...) keep the required name and fail on
   # a cancelled need, as before (R12).
   driver-status:
-    name: ${{ (((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result == 'success' && needs.route.outputs.run == 'true' && (github.event_name != 'pull_request' || github.repository_owner == 'snowflakedb' || (needs.plan.result == 'success' && (needs.plan.outputs.python_wanted != 'true' || needs.python.result != 'skipped') && (needs.plan.outputs.jdbc_wanted != 'true' || needs.jdbc.result != 'skipped') && (needs.plan.outputs.odbc_wanted != 'true' || needs.odbc.result != 'skipped') && (needs.plan.outputs.rust_core_wanted != 'true' || needs.rust-core.result != 'skipped') && (needs.plan.outputs.nodejs_wanted != 'true' || needs.nodejs.result != 'skipped') && (needs.plan.outputs.dotnet_wanted != 'true' || needs.dotnet.result != 'skipped') && (needs.plan.outputs.gosnowflake_wanted != 'true' || needs.gosnowflake.result != 'skipped'))))) && (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')) || (needs.route.result == 'success' && contains(needs.*.result, 'failure'))) && 'driver-status' || 'driver-status (no-op)' }}
-    needs: [route, scope-label-gate, detect-changes, plan, python, jdbc, odbc, rust-core, nodejs, dotnet, gosnowflake]
+    name: >-
+      ${{ (((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result ==
+      'success' && needs.route.outputs.run == 'true' && (github.event_name != 'pull_request' ||
+      github.repository_owner == 'snowflakedb' || (needs.plan.result == 'success' &&
+      (needs.plan.outputs.python_wanted != 'true' || needs.python.result != 'skipped') &&
+      (needs.plan.outputs.jdbc_wanted != 'true' || needs.jdbc.result != 'skipped') &&
+      (needs.plan.outputs.odbc_wanted != 'true' || needs.odbc.result != 'skipped') &&
+      (needs.plan.outputs.rust_core_wanted != 'true' || needs.rust-core.result != 'skipped') &&
+      (needs.plan.outputs.nodejs_wanted != 'true' || needs.nodejs.result != 'skipped') &&
+      (needs.plan.outputs.dotnet_wanted != 'true' || needs.dotnet.result != 'skipped') &&
+      (needs.plan.outputs.gosnowflake_wanted != 'true' || needs.gosnowflake.result != 'skipped'))))) &&
+      (github.event_name != 'pull_request' || !contains(format('|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}|',
+      needs.route.result, needs.scope-label-gate.result, needs.detect-changes.result, needs.plan.result,
+      needs.python.result, needs.jdbc.result, needs.odbc.result, needs.rust-core.result, needs.nodejs.result,
+      needs.dotnet.result, needs.gosnowflake.result), '|cancelled|')) || (needs.route.result == 'success' &&
+      contains(format('|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}|', needs.route.result,
+      needs.scope-label-gate.result, needs.detect-changes.result, needs.plan.result, needs.python.result,
+      needs.jdbc.result, needs.odbc.result, needs.rust-core.result, needs.nodejs.result, needs.dotnet.result,
+      needs.gosnowflake.result), '|failure|')) || (needs.watch-driver-jobs.outputs.failed_job != '' &&
+      needs.watch-driver-jobs.outputs.failure_attempt == format('{0}', github.run_attempt))) && 'driver-status'
+      || 'driver-status (no-op)' }}
+    needs: [route, scope-label-gate, detect-changes, plan, python, jdbc, odbc, rust-core, nodejs, dotnet, gosnowflake, watch-driver-jobs]
     if: always()
     runs-on: ubuntu-slim
     steps:
       - name: Check driver workflows
         env:
           # Same condition as the job name above.
-          REQUIRED_NAME: ${{ ((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result == 'success' && needs.route.outputs.run == 'true' && (github.event_name != 'pull_request' || github.repository_owner == 'snowflakedb' || (needs.plan.result == 'success' && (needs.plan.outputs.python_wanted != 'true' || needs.python.result != 'skipped') && (needs.plan.outputs.jdbc_wanted != 'true' || needs.jdbc.result != 'skipped') && (needs.plan.outputs.odbc_wanted != 'true' || needs.odbc.result != 'skipped') && (needs.plan.outputs.rust_core_wanted != 'true' || needs.rust-core.result != 'skipped') && (needs.plan.outputs.nodejs_wanted != 'true' || needs.nodejs.result != 'skipped') && (needs.plan.outputs.dotnet_wanted != 'true' || needs.dotnet.result != 'skipped') && (needs.plan.outputs.gosnowflake_wanted != 'true' || needs.gosnowflake.result != 'skipped'))))) && (github.event_name != 'pull_request' || !contains(needs.*.result, 'cancelled')) || (needs.route.result == 'success' && contains(needs.*.result, 'failure')) }}
+          REQUIRED_NAME: >-
+            ${{ ((needs.route.result == 'skipped' && github.event_name != 'pull_request') || (needs.route.result
+            == 'success' && needs.route.outputs.run == 'true' && (github.event_name != 'pull_request' ||
+            github.repository_owner == 'snowflakedb' || (needs.plan.result == 'success' &&
+            (needs.plan.outputs.python_wanted != 'true' || needs.python.result != 'skipped') &&
+            (needs.plan.outputs.jdbc_wanted != 'true' || needs.jdbc.result != 'skipped') &&
+            (needs.plan.outputs.odbc_wanted != 'true' || needs.odbc.result != 'skipped') &&
+            (needs.plan.outputs.rust_core_wanted != 'true' || needs.rust-core.result != 'skipped') &&
+            (needs.plan.outputs.nodejs_wanted != 'true' || needs.nodejs.result != 'skipped') &&
+            (needs.plan.outputs.dotnet_wanted != 'true' || needs.dotnet.result != 'skipped') &&
+            (needs.plan.outputs.gosnowflake_wanted != 'true' || needs.gosnowflake.result != 'skipped'))))) &&
+            (github.event_name != 'pull_request' ||
+            !contains(format('|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}|', needs.route.result,
+            needs.scope-label-gate.result, needs.detect-changes.result, needs.plan.result, needs.python.result,
+            needs.jdbc.result, needs.odbc.result, needs.rust-core.result, needs.nodejs.result,
+            needs.dotnet.result, needs.gosnowflake.result), '|cancelled|')) || (needs.route.result == 'success'
+            && contains(format('|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}|', needs.route.result,
+            needs.scope-label-gate.result, needs.detect-changes.result, needs.plan.result, needs.python.result,
+            needs.jdbc.result, needs.odbc.result, needs.rust-core.result, needs.nodejs.result,
+            needs.dotnet.result, needs.gosnowflake.result), '|failure|')) ||
+            (needs.watch-driver-jobs.outputs.failed_job != '' && needs.watch-driver-jobs.outputs.failure_attempt
+            == format('{0}', github.run_attempt)) }}
+          SNOWFLAKE_CI_FAILED_JOB: >-
+            ${{ needs.watch-driver-jobs.outputs.failed_job != '' &&
+            needs.watch-driver-jobs.outputs.failure_attempt == format('{0}', github.run_attempt) &&
+            needs.watch-driver-jobs.outputs.failed_job || '' }}
           ROUTE_RESULT: ${{ needs.route.result }}
           GATE_RESULT: ${{ needs.scope-label-gate.result }}
           DETECT_RESULT: ${{ needs.detect-changes.result }}
@@ -653,6 +799,10 @@ jobs:
           DOTNET_WANTED: ${{ needs.plan.outputs.dotnet_wanted }}
           GOSNOWFLAKE_WANTED: ${{ needs.plan.outputs.gosnowflake_wanted }}
         run: |
+          if [[ -n "$SNOWFLAKE_CI_FAILED_JOB" ]]; then
+            echo "::error::CI stopped after a required job failed. $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/job/$SNOWFLAKE_CI_FAILED_JOB"
+            exit 1
+          fi
           entries=(
             "route:$ROUTE_RESULT"
             "scope-label-gate:$GATE_RESULT"

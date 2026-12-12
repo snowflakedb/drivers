@@ -637,7 +637,13 @@ jobs:
         run: |
           TOOL="odbc_tests/cmake-build/tools/schema_tool"
           if [[ -x "$TOOL" ]]; then
-            "$TOOL" cleanup --age-days 2
+            cleanup_rc=0
+            timeout --kill-after=10s 3m "$TOOL" cleanup --age-days 2 || cleanup_rc=$?
+            if [[ "$cleanup_rc" == 124 ]]; then
+              echo "::warning::ODBC orphaned schema cleanup reached its three-minute limit"
+            else
+              exit "$cleanup_rc"
+            fi
           else
             echo "schema_tool not found (build may have failed), skipping cleanup"
           fi
