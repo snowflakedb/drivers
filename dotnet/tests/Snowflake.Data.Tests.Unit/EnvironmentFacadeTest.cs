@@ -24,6 +24,10 @@ public sealed class EnvironmentFacadeTest : IDisposable
     private static readonly EnvVar<int?> NullableIntVarWithDefault = new(TestEnvVar, 99);
     private static readonly EnvVar<bool> BoolVar = new(TestEnvVar, false);
     private static readonly EnvVar<bool> PresenceVar = new(TestEnvVar, false, EnvVarParseMode.Presence);
+    private static readonly EnvVar<bool> TrueOrOneVar = new(TestEnvVar, false, EnvVarParseMode.TrueOrOne);
+    private static readonly EnvVar<bool> BoolTokenVar = new(TestEnvVar, false, EnvVarParseMode.BoolToken);
+    private static readonly EnvVar<bool> BoolTokenVarDefaultTrue = new(TestEnvVar, true, EnvVarParseMode.BoolToken);
+    private static readonly EnvVar<long?> NullableLongVar = new(TestEnvVar, null);
     private static readonly EnvVar<string?> StringVar = new(TestEnvVar, "default_val");
 
     private readonly ILogger _logger = Substitute.For<ILogger>();
@@ -311,6 +315,35 @@ public sealed class EnvironmentFacadeTest : IDisposable
     }
 
     [SnowflakeTheory]
+    [InlineData("7", 7L)]
+    [InlineData("-5", -5L)]
+    [InlineData("99999999999999", 99999999999999L)]
+    [InlineData("9223372036854775807", long.MaxValue)]
+    public void TestGetNullableLongReturnsParsedValue(string envValue, long expected)
+    {
+        Environment.SetEnvironmentVariable(TestEnvVar, envValue);
+
+        var result = _facade.GetNullableLong(NullableLongVar);
+
+        Assert.Equal(expected, result);
+    }
+
+    [SnowflakeTheory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("xyz")]
+    [InlineData("3.5")]
+    [InlineData("9223372036854775808")]
+    public void TestGetNullableLongReturnsNullWhenUnsetOrInvalid(string? envValue)
+    {
+        Environment.SetEnvironmentVariable(TestEnvVar, envValue);
+
+        var result = _facade.GetNullableLong(NullableLongVar);
+
+        Assert.Null(result);
+    }
+
+    [SnowflakeTheory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("  ")]
@@ -380,6 +413,68 @@ public sealed class EnvironmentFacadeTest : IDisposable
         var result = _facade.GetBool(PresenceVar);
 
         Assert.Equal(expected, result);
+    }
+
+    [SnowflakeTheory]
+    [InlineData("true", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("True", true)]
+    [InlineData("1", true)]
+    [InlineData(" true ", false)]
+    [InlineData(" 1 ", false)]
+    [InlineData("yes", false)]
+    [InlineData("on", false)]
+    [InlineData("false", false)]
+    [InlineData("0", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void TestGetBoolWhenParseModeIsTrueOrOne(string? envValue, bool expected)
+    {
+        Environment.SetEnvironmentVariable(TestEnvVar, envValue);
+
+        var result = _facade.GetBool(TrueOrOneVar);
+
+        Assert.Equal(expected, result);
+    }
+
+    [SnowflakeTheory]
+    [InlineData("true", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("1", true)]
+    [InlineData("yes", true)]
+    [InlineData("Yes", true)]
+    [InlineData("on", true)]
+    [InlineData("ON", true)]
+    [InlineData("false", false)]
+    [InlineData("FALSE", false)]
+    [InlineData("0", false)]
+    [InlineData("no", false)]
+    [InlineData("No", false)]
+    [InlineData("off", false)]
+    [InlineData("OFF", false)]
+    public void TestGetBoolWhenParseModeIsBoolToken(string envValue, bool expected)
+    {
+        Environment.SetEnvironmentVariable(TestEnvVar, envValue);
+
+        var result = _facade.GetBool(BoolTokenVar);
+
+        Assert.Equal(expected, result);
+    }
+
+    [SnowflakeTheory]
+    [InlineData(" true ")]
+    [InlineData(" no ")]
+    [InlineData("trueish")]
+    [InlineData("y")]
+    [InlineData("n")]
+    [InlineData("auto")]
+    public void TestGetBoolReturnsDefaultWhenParseModeIsBoolTokenAndValueIsNotToken(string envValue)
+    {
+        Environment.SetEnvironmentVariable(TestEnvVar, envValue);
+
+        var result = _facade.GetBool(BoolTokenVarDefaultTrue);
+
+        Assert.True(result);
     }
 
     [SnowflakeFact]

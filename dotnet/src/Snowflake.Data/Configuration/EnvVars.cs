@@ -16,6 +16,16 @@ internal static class EnvVars
 
     internal static readonly EnvVar<bool> DisablePlatformDetection = new("SNOWFLAKE_DISABLE_PLATFORM_DETECTION", false);
 
+    internal static readonly EnvVar<long?> PlatformDetectionTimeoutMs = new("SNOWFLAKE_PLATFORM_DETECTION_TIMEOUT_MS", null);
+
+    internal static readonly EnvVar<bool> DisableHttpClientCache = new("SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE", false, EnvVarParseMode.TrueOrOne);
+
+    internal static readonly EnvVar<bool> RunningInsideXp = new("SNOWFLAKE_RUNNING_INSIDE_XP", false, EnvVarParseMode.Presence);
+
+    internal static readonly EnvVar<bool> TroubleshootingEnabled = new("SNOWFLAKE_TROUBLESHOOTING_ENABLED", false, EnvVarParseMode.BoolToken);
+
+    internal static readonly EnvVar<string?> TroubleshootingReportPath = new("SNOWFLAKE_TROUBLESHOOTING_REPORT_PATH", null);
+
     internal static readonly EnvVar<bool> EnableAwsWifOutboundToken = new("SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN", false);
 
     internal static readonly EnvVar<bool> RunningInsideSpcs = new("SNOWFLAKE_RUNNING_INSIDE_SPCS", false, EnvVarParseMode.Presence);
@@ -27,6 +37,28 @@ internal static class EnvVars
     internal static readonly EnvVar<string?> TemporaryCredentialDir = new("SF_TEMPORARY_CREDENTIAL_CACHE_DIR", null);
 
     internal static readonly EnvVar<string?> SnowflakeHome = new("SNOWFLAKE_HOME", null);
+
+    internal static readonly EnvVar<string?> CredentialCacheFileName = new("SF_TEMPORARY_CREDENTIAL_CACHE_FILE_NAME", null);
+
+    internal static readonly EnvVar<string?> ManagedIdentityClientId = new("MANAGED_IDENTITY_CLIENT_ID", null);
+
+    internal static readonly EnvVar<string?> DefaultIdentityClientId = new("DEFAULT_IDENTITY_CLIENT_ID", null);
+
+    internal static readonly EnvVar<string?> IdentityEndpoint = new("IDENTITY_ENDPOINT", null);
+
+    internal static readonly EnvVar<string?> IdentityHeader = new("IDENTITY_HEADER", null);
+
+    internal static readonly EnvVar<string?> MsiEndpoint = new("MSI_ENDPOINT", null);
+
+    internal static readonly EnvVar<string?> MsiSecret = new("MSI_SECRET", null);
+
+    internal static readonly EnvVar<string?> AzureClientId = new("AZURE_CLIENT_ID", null);
+
+    internal static readonly EnvVar<string?> AzureTenantId = new("AZURE_TENANT_ID", null);
+
+    internal static readonly EnvVar<string?> AzureFederatedTokenFile = new("AZURE_FEDERATED_TOKEN_FILE", null);
+
+    internal static readonly EnvVar<string?> AwsEc2MetadataServiceEndpoint = new("AWS_EC2_METADATA_SERVICE_ENDPOINT", null);
 
     internal static readonly EnvVar<string?> DefaultConnectionName = new("SNOWFLAKE_DEFAULT_CONNECTION_NAME", "default");
 }

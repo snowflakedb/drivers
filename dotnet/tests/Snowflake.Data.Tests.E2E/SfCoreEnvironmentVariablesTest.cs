@@ -132,6 +132,24 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
         Assert.Equal(1, await SelectOneAsync(conn, TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
+    [SnowflakeTheory]
+    [InlineData("100")]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("999999")]
+    [InlineData("  ")]
+    [InlineData("not-a-number")]
+    public async Task ShouldOpenWhateverThePlatformDetectionTimeoutValueAsync(string value)
+    {
+        SkipOnOldDriver();
+        using var variable = ProcessEnvironmentVariable.Set(EnvVars.PlatformDetectionTimeoutMs.Name, value);
+        using var conn = Fixture.Factory.Create(Output);
+
+        await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+        Assert.Equal(1, await SelectOneAsync(conn, TestContext.Current.CancellationToken).ConfigureAwait(false));
+    }
+
     [SnowflakeFact]
     public async Task ShouldOpenWithSpcsMarkerWhenTokenFileIsMissingAsync()
     {
