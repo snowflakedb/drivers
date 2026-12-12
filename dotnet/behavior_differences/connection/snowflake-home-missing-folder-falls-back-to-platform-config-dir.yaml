@@ -1,0 +1,20 @@
+name: "A missing or empty SNOWFLAKE_HOME folder falls back to the platform config directory"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  When `SNOWFLAKE_HOME` names a folder that does not exist, the driver looks for
+  `connections.toml` only in that folder and finds none. When `SNOWFLAKE_HOME`
+  is empty, the driver reads `~/.snowflake/connections.toml`.
+new_driver_behavior: |
+  When `SNOWFLAKE_HOME` is empty or names a folder that does not exist, the
+  driver reads `connections.toml` and `config.toml` from the platform config
+  directory: `~/.config/snowflake` (or `$XDG_CONFIG_HOME/snowflake`) on Linux,
+  `~/Library/Application Support/snowflake` on macOS, and the local AppData
+  `snowflake` folder on Windows. It does not fall back to `~/.snowflake`.
+rationale: |
+  The shared core resolves the configuration folder for every wrapper the way
+  the Python connector does: `SNOWFLAKE_HOME` (default `~/.snowflake`) when the
+  folder exists, otherwise the platform config directory.

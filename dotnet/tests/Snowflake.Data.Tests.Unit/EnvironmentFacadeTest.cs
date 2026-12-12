@@ -23,7 +23,8 @@ public sealed class EnvironmentFacadeTest : IDisposable
     private static readonly EnvVar<int?> NullableIntVar = new(TestEnvVar, null);
     private static readonly EnvVar<int?> NullableIntVarWithDefault = new(TestEnvVar, 99);
     private static readonly EnvVar<bool> BoolVar = new(TestEnvVar, false);
-    private static readonly EnvVar<string> StringVar = new(TestEnvVar, "default_val");
+    private static readonly EnvVar<bool> PresenceVar = new(TestEnvVar, false, EnvVarParseMode.Presence);
+    private static readonly EnvVar<string?> StringVar = new(TestEnvVar, "default_val");
 
     private readonly ILogger _logger = Substitute.For<ILogger>();
     private readonly EnvironmentFacade _facade = new();
@@ -351,9 +352,11 @@ public sealed class EnvironmentFacadeTest : IDisposable
     [InlineData("", false)]
     [InlineData("  ", false)]
     [InlineData("yes", false)]
-    [InlineData("1", false)]
+    [InlineData("1", true)]
+    [InlineData(" 1 ", true)]
     [InlineData("0", false)]
     [InlineData("on", false)]
+    [InlineData("01", false)]
     public void TestGetBool(string? envValue, bool expected)
     {
         Environment.SetEnvironmentVariable(TestEnvVar, envValue);
@@ -361,6 +364,32 @@ public sealed class EnvironmentFacadeTest : IDisposable
         var result = _facade.GetBool(BoolVar);
 
         Assert.Equal(expected, result);
+    }
+
+    [SnowflakeTheory]
+    [InlineData("true", true)]
+    [InlineData("false", true)]
+    [InlineData("0", true)]
+    [InlineData("anything", true)]
+    [InlineData("  ", true)]
+    [InlineData(null, false)]
+    public void TestGetBoolWhenParseModeIsPresence(string? envValue, bool expected)
+    {
+        Environment.SetEnvironmentVariable(TestEnvVar, envValue);
+
+        var result = _facade.GetBool(PresenceVar);
+
+        Assert.Equal(expected, result);
+    }
+
+    [SnowflakeFact]
+    public void TestGetBoolWhenParseModeIsPresenceAndValueIsEmpty()
+    {
+        var facade = new EnvironmentFacade(_logger, _ => string.Empty, () => ["app"]);
+
+        var result = facade.GetBool(PresenceVar);
+
+        Assert.True(result);
     }
 
     [SnowflakeTheory]

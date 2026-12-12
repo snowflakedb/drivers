@@ -1,4 +1,5 @@
 using System.Net.Http;
+using Snowflake.Data.Configuration;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Assertions;
 using Snowflake.Data.Tests.Compatibility;
@@ -11,7 +12,6 @@ namespace Snowflake.Data.Tests.E2E;
 [Trait("Category", "E2E")]
 public class WorkloadIdentityTest
 {
-    private const string AwsOutboundTokenEnvironmentVariable = "SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN";
     private const string AwsIssuerRoleArn = "arn:aws:iam::376129840140:role/drivers-wif-automated-tests-with-issuer";
     private const string AwsIssuerUser = "TEST_WIF_E2E_AWS_WITH_ISSUER";
     private const string OidcUser = "TEST_WIF_E2E_OIDC";
@@ -34,7 +34,7 @@ public class WorkloadIdentityTest
         // Given Authentication is set to WORKLOAD_IDENTITY and WORKLOAD_IDENTITY_PROVIDER is configured
         var provider = RequireWifProvider();
         var expectedUser = RequireParameter("SNOWFLAKE_TEST_WIF_USER");
-        using var _ = ProcessEnvironment.Override(AwsOutboundTokenEnvironmentVariable, null);
+        using var _ = ProcessEnvironment.Override(EnvVars.EnableAwsWifOutboundToken.Name, null);
         using var connection = CreateConnection(_output, LiveConnectionString("authenticator=WORKLOAD_IDENTITY", $"workload_identity_provider={provider}"));
 
         // When Trying to Connect
@@ -51,7 +51,7 @@ public class WorkloadIdentityTest
         // Given Authentication is set to workload_identity (lowercase) and a valid provider is configured
         var provider = RequireWifProvider();
         var expectedUser = RequireParameter("SNOWFLAKE_TEST_WIF_USER");
-        using var _ = ProcessEnvironment.Override(AwsOutboundTokenEnvironmentVariable, null);
+        using var _ = ProcessEnvironment.Override(EnvVars.EnableAwsWifOutboundToken.Name, null);
         using var connection = CreateConnection(_output, LiveConnectionString("authenticator=workload_identity", $"workload_identity_provider={provider}"));
 
         // When Trying to Connect
@@ -71,7 +71,7 @@ public class WorkloadIdentityTest
             Skip.OnOldDriver("BD#wif-azure-impersonation-single-hop", "the old driver rejects every impersonation path on Azure");
         var impersonationPath = RequireParameter("SNOWFLAKE_TEST_WIF_IMPERSONATION_PATH");
         var expectedUser = RequireParameter("SNOWFLAKE_TEST_WIF_USERNAME_IMPERSONATION");
-        using var _ = ProcessEnvironment.Override(AwsOutboundTokenEnvironmentVariable, null);
+        using var _ = ProcessEnvironment.Override(EnvVars.EnableAwsWifOutboundToken.Name, null);
         using var connection = CreateConnection(_output, LiveConnectionString(
             "authenticator=WORKLOAD_IDENTITY",
             $"workload_identity_provider={provider}",
@@ -94,7 +94,7 @@ public class WorkloadIdentityTest
         var connectionString = LiveConnectionString("authenticator=WORKLOAD_IDENTITY", "workload_identity_provider=AWS");
 
         // And SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN is not set
-        using var _ = ProcessEnvironment.Override(AwsOutboundTokenEnvironmentVariable, null);
+        using var _ = ProcessEnvironment.Override(EnvVars.EnableAwsWifOutboundToken.Name, null);
         using var connection = CreateConnection(_output, connectionString);
 
         // When Trying to Connect
@@ -116,7 +116,7 @@ public class WorkloadIdentityTest
             $"{ImpersonationPathKey}={AwsIssuerRoleArn}");
 
         // And SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN is set to true
-        using var _ = ProcessEnvironment.Override(AwsOutboundTokenEnvironmentVariable, "true");
+        using var _ = ProcessEnvironment.Override(EnvVars.EnableAwsWifOutboundToken.Name, "true");
         using var connection = CreateConnection(_output, connectionString);
 
         // When Trying to Connect
@@ -142,7 +142,7 @@ public class WorkloadIdentityTest
             "workload_identity_aws_use_outbound_token=true");
 
         // And SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN is not set
-        using var _ = ProcessEnvironment.Override(AwsOutboundTokenEnvironmentVariable, null);
+        using var _ = ProcessEnvironment.Override(EnvVars.EnableAwsWifOutboundToken.Name, null);
         using var connection = CreateConnection(_output, connectionString);
 
         // When Trying to Connect

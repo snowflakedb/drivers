@@ -33,7 +33,16 @@ internal sealed class EnvironmentFacade : IEnvironmentFacade
     {
         var result = Extract(envVar, s =>
         {
-            var parseResult = bool.TryParse(s, out var parsed);
+            if (envVar.ParseMode == EnvVarParseMode.Presence)
+                return (true, true);
+
+            var trimmed = s.Trim();
+            if (string.Equals(trimmed, "1", StringComparison.Ordinal))
+                return (true, true);
+            if (string.Equals(trimmed, "0", StringComparison.Ordinal))
+                return (true, false);
+
+            var parseResult = bool.TryParse(trimmed, out var parsed);
             return (parseResult, parsed);
         });
         return result;
@@ -77,7 +86,7 @@ internal sealed class EnvironmentFacade : IEnvironmentFacade
         return result;
     }
 
-    public string GetString(EnvVar<string> envVar)
+    public string? GetString(EnvVar<string?> envVar)
     {
         var result = Extract(envVar, s => (true, s));
         return result;
@@ -111,7 +120,7 @@ internal sealed class EnvironmentFacade : IEnvironmentFacade
         try
         {
             var value = _readVariable(envVar.Name);
-            if (value is null or "")
+            if (value is null || (value.Length == 0 && envVar.ParseMode != EnvVarParseMode.Presence))
             {
                 _logger.EnvironmentVariableUnsetUsesDefault(envVar.Name, envVar.DefaultValue);
                 return envVar.DefaultValue;

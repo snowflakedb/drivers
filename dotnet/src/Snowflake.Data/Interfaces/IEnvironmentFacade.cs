@@ -8,12 +8,15 @@ namespace Snowflake.Data.Interfaces;
 /// Each <see cref="EnvVar{T}"/> getter keeps the first result for a variable name for the life of the facade, so a
 /// later change to the environment does not apply, and two <see cref="EnvVar{T}"/> declarations must not share a name.
 /// An unset or empty variable, a value that does not parse, and a failure to read the variable all give
-/// <see cref="EnvVar{T}.DefaultValue"/>.
+/// <see cref="EnvVar{T}.DefaultValue"/>. An empty variable read with <see cref="EnvVarParseMode.Presence"/> counts as set.
 /// </remarks>
 // TODO(SNOW-4534239): GetBool, GetInt, GetTimeSpan, GetString, GetFolderPath and TryGetExecutionDirectory have no production caller yet; the environment-variable milestones that follow use them.
 internal interface IEnvironmentFacade
 {
-    /// <summary>Reads <paramref name="envVar"/> as <c>true</c> or <c>false</c>, ignoring case.</summary>
+    /// <summary>
+    /// Reads <paramref name="envVar"/> as <c>true</c> or <c>1</c>, or as <c>false</c> or <c>0</c>, ignoring case and
+    /// surrounding whitespace. With <see cref="EnvVarParseMode.Presence"/>, any value reads as <c>true</c>.
+    /// </summary>
     bool GetBool(EnvVar<bool> envVar);
 
     /// <summary>Reads <paramref name="envVar"/> as an integer in the invariant culture.</summary>
@@ -29,7 +32,7 @@ internal interface IEnvironmentFacade
     TimeSpan GetTimeSpan(EnvVar<TimeSpan> envVar);
 
     /// <summary>Reads <paramref name="envVar"/> as written.</summary>
-    string GetString(EnvVar<string> envVar);
+    string? GetString(EnvVar<string?> envVar);
 
     /// <summary>Gets the path of <paramref name="folder"/>; not cached.</summary>
     string GetFolderPath(Environment.SpecialFolder folder);
