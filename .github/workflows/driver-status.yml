@@ -191,6 +191,7 @@ jobs:
       jdbc: ${{ steps.resolve.outputs.jdbc }}
       jdbc_linux: ${{ steps.resolve.outputs.jdbc_linux }}
       jdbc_reference: ${{ steps.resolve.outputs.jdbc_reference }}
+      jdbc_parity: ${{ steps.resolve.outputs.jdbc_parity }}
       odbc: ${{ steps.resolve.outputs.odbc }}
       odbc_reference: ${{ steps.resolve.outputs.odbc_reference }}
       rust_core: ${{ steps.resolve.outputs.rust_core }}
@@ -257,7 +258,7 @@ jobs:
           set -euo pipefail
 
           py=false; py_pkg=false; py_fips=false; py_ref=false
-          jdbc=false; jdbc_lx=false; jdbc_ref=false
+          jdbc=false; jdbc_lx=false; jdbc_ref=false; jdbc_parity=false
           odbc=false; odbc_ref=false
           core=false
           node=false; node_main=false; node_ref=false
@@ -330,6 +331,7 @@ jobs:
               echo "jdbc=$jdbc"
               echo "jdbc_linux=$jdbc_lx"
               echo "jdbc_reference=$jdbc_ref"
+              echo "jdbc_parity=$jdbc_parity"
               echo "odbc=$odbc"
               echo "odbc_reference=$odbc_ref"
               echo "rust_core=$core"
@@ -459,8 +461,9 @@ jobs:
               ;;
           esac
 
-          # jdbc_linux is the part of the jdbc suite that is test-jdbc.yml's Linux matrix (jdbc_tests).
+          # The Linux matrix and date/time parity follow the JDBC umbrella unless skipped individually.
           jdbc_lx=$jdbc
+          jdbc_parity=$jdbc
           # nodejs_main is the part of the nodejs suite that is test-nodejs.yml's new-driver job (nodejs_tests).
           node_main=$node
           # dotnet_ubuntu is the ubuntu unit and e2e cells of test-dotnet.yml's matrix, in both of its jobs.
@@ -477,9 +480,10 @@ jobs:
                 python_packaging)  py_pkg=false ;;
                 python_fips)       py_fips=false ;;
                 python_reference)  py_ref=false ;;
-                jdbc)              jdbc=false; jdbc_lx=false ;;
+                jdbc)              jdbc=false; jdbc_lx=false; jdbc_parity=false ;;
                 jdbc_linux)        jdbc_lx=false ;;
                 jdbc_reference)    jdbc_ref=false ;;
+                jdbc_parity)       jdbc_parity=false ;;
                 odbc)              odbc=false ;;
                 odbc_reference)    odbc_ref=false ;;
                 odbc_long_running) odbc_long=false ;;
@@ -539,6 +543,7 @@ jobs:
       run_jdbc: ${{ needs.plan.outputs.jdbc == 'true' }}
       run_jdbc_linux: ${{ needs.plan.outputs.jdbc_linux == 'true' }}
       run_jdbc_reference: ${{ needs.plan.outputs.jdbc_reference == 'true' }}
+      run_jdbc_parity: ${{ needs.plan.outputs.jdbc_parity == 'true' }}
 
   odbc:
     needs: plan

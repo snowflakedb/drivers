@@ -30,6 +30,11 @@ on:
         type: string
         required: false
         default: ''
+      run_jdbc_parity:
+        description: "With run_jdbc, run the JDBC date/time parity job."
+        type: boolean
+        required: false
+        default: true
 
 concurrency:
   # Group by PR number for PRs; fall back to run ID for push-to-main,
@@ -813,7 +818,7 @@ jobs:
           key: ${{ runner.os }}-gradle-jdbc-reference-${{ hashFiles('jdbc/**/*.gradle*', 'jdbc/**/gradle-wrapper.properties', 'jdbc/gradle.properties') }}
 
   jdbc_parity_tests:
-    if: inputs.run_jdbc
+    if: inputs.run_jdbc && inputs.run_jdbc_parity
     name: JDBC Date,Time,Timestamp Parity Tests
     # Blocking job: runs DateTimeParityTest, the single-JVM oracle that diffs
     # universal-driver against snowflake-jdbc 4.0.1. The matrix is now consistently
