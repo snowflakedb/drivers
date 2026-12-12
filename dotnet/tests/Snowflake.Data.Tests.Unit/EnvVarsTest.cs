@@ -37,6 +37,7 @@ public class EnvVarsTest
             "AZURE_TENANT_ID",
             "AZURE_FEDERATED_TOKEN_FILE",
             "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+            "SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT",
             "SNOWFLAKE_HOME",
             "SNOWFLAKE_DEFAULT_CONNECTION_NAME",
         ];
@@ -68,6 +69,7 @@ public class EnvVarsTest
             EnvVars.AzureTenantId.Name,
             EnvVars.AzureFederatedTokenFile.Name,
             EnvVars.AwsEc2MetadataServiceEndpoint.Name,
+            EnvVars.ChunkDownloadIdleTimeout.Name,
             EnvVars.SnowflakeHome.Name,
             EnvVars.DefaultConnectionName.Name,
         ];

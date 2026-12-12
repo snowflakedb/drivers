@@ -1,0 +1,18 @@
+name: "SF_CHUNK_DOWNLOAD_READ_TIMEOUT is ignored"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  sf_core has no per-read cap on a chunk download. Its inactivity timeout covers the case of no
+  data arriving, which is the case `SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT` maps to.
+old_driver_behavior: |
+  `SF_CHUNK_DOWNLOAD_READ_TIMEOUT`, in seconds, limits how long a single read of a chunk download
+  may take. The default is 0, which applies no limit.
+new_driver_behavior: |
+  The driver ignores `SF_CHUNK_DOWNLOAD_READ_TIMEOUT`. A read is limited only by the inactivity
+  timeout, which `SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT` and `chunk_download_read_timeout` set.
+description: |
+  A read that keeps receiving slow data can run longer than the old per-read cap in the new
+  driver, as long as data keeps arriving.

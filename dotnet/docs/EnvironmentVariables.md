@@ -16,6 +16,7 @@ The Snowflake .NET driver reads some environment variables to control its behavi
 | `SNOWFLAKE_TLS_CIPHERS` | colon-separated names | unset (built-in suites) | Restricts the TLS cipher suites offered |
 | `SNOWFLAKE_DISABLE_PLATFORM_DETECTION` | boolean | `false` | Turns off cloud platform detection in telemetry |
 | `SNOWFLAKE_PLATFORM_DETECTION_TIMEOUT_MS` | integer (milliseconds) | `2000` | Time limit for each cloud platform check |
+| `SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT` | integer (seconds) | unset (no timeout) | Stops a result chunk download that receives no data for this long |
 | `SNOWFLAKE_DISABLE_HTTP_CLIENT_CACHE` | boolean | `false` | Builds a new HTTP client for every connection |
 | `SNOWFLAKE_RUNNING_INSIDE_XP` | any value | unset | Routes queries through a host-provided backend instead of HTTP |
 | `SNOWFLAKE_TROUBLESHOOTING_ENABLED` | boolean | `false` | Writes a diagnostic log file and runs connection diagnostics |
@@ -216,6 +217,17 @@ The standard proxy variables, in upper or lower case.
 
 The driver reads them only when the `use_proxy_env` connection-string parameter is `true` and the connection string sets no proxy. `use_proxy_env` defaults to `false`.
 
+## Result chunks
+
+### SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT
+
+The time a result chunk download may receive no data before it is retried.
+
+- **Type:** Integer, in seconds. `0` or a negative value disables the timeout.
+- **Default:** unset. The driver applies no timeout to chunk downloads.
+
+The `chunk_download_read_timeout` connection-string parameter, in seconds, takes precedence. A value that is not a whole number is ignored.
+
 ## Snowflake execution platform
 
 ### SNOWFLAKE_RUNNING_INSIDE_XP
@@ -279,6 +291,14 @@ The name of the file-based credential cache. It is a file name, not a path.
 - **Default:** `credential_cache_v2.json`
 
 An empty value counts as unset. The variable only matters when the file cache is used (see `SF_TEMPORARY_CREDENTIAL_CACHE_DIR`).
+
+## Not supported
+
+These variables from earlier driver versions have no effect in this driver.
+
+- **`SF_CLIENT_CONFIG_FILE`:** Easy Logging is not supported. Configure logging through the logging providers of your application.
+- **`SF_PUT_DISABLE_IN_MEMORY_COMPRESS`:** the driver chooses how PUT compression is buffered. The uploaded bytes are the same.
+- **`SF_CHUNK_DOWNLOAD_READ_TIMEOUT`:** the driver has no limit on a single read of a chunk download. The inactivity timeout is `SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT`.
 
 ## Notes
 

@@ -60,5 +60,7 @@ internal static class EnvVars
 
     internal static readonly EnvVar<string?> AwsEc2MetadataServiceEndpoint = new("AWS_EC2_METADATA_SERVICE_ENDPOINT", null);
 
+    internal static readonly EnvVar<int?> ChunkDownloadIdleTimeout = new("SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT", null);
+
     internal static readonly EnvVar<string?> DefaultConnectionName = new("SNOWFLAKE_DEFAULT_CONNECTION_NAME", "default");
 }

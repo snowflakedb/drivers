@@ -711,6 +711,16 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Validators: [],
         Default: null);
 
+    /// <summary>Inactivity timeout for result chunk downloads, in seconds. Unset means no timeout in this driver.</summary>
+    /// <remarks>When unset or blank, the value sent comes from <c>SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT</c>, in seconds.</remarks>
+    internal static readonly DsnParam<long?> ChunkDownloadReadTimeout = new(
+        Name: "CHUNK_DOWNLOAD_READ_TIMEOUT",
+        Forwarding: DsnParamForwarding.Forwarded,
+        WriteHandlers: [],
+        ReadHandlers: [new EnvironmentSeconds(EnvVars.ChunkDownloadIdleTimeout, EnvironmentFacade.Instance)],
+        Validators: [],
+        Default: null);
+
     private readonly List<DsnParam> _params;
     private readonly Dictionary<string, DsnParam> _byName;
 
@@ -780,6 +790,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         CrlValidityTime,
         CrlOnDiskCacheRemovalDelay,
         CrlCacheStartCleanup,
+        ChunkDownloadReadTimeout,
     ]);
 
     /// <summary>Returns the parameters, in the order they were given.</summary>

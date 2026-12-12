@@ -1,0 +1,20 @@
+name: "Result chunk downloads have no inactivity timeout by default"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: medium
+rationale: |
+  sf_core sets the chunk download inactivity timeout per wrapper. The .NET wrapper has no default
+  timeout, so a stalled chunk download waits until the connection itself fails. Setting
+  `chunk_download_read_timeout` or `SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT` enables the timeout.
+old_driver_behavior: |
+  A result chunk download that receives no data for 180 seconds fails with a timeout, and the
+  download is retried. The value is set by `SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT`, in seconds.
+new_driver_behavior: |
+  With neither `chunk_download_read_timeout` nor `SF_CHUNK_DOWNLOAD_IDLE_TIMEOUT` set, a result
+  chunk download has no inactivity timeout. Either setting enables the timeout, and `0` or a
+  negative value disables it.
+description: |
+  The inactivity timer only applies when the connection or the environment sets it. Without a
+  setting, the new driver does not time out a stalled chunk download.

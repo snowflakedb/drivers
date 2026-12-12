@@ -919,6 +919,14 @@ mod tests {
     }
 
     #[test]
+    fn dotnet_chunk_download_timeout_is_unset_by_default() {
+        assert_eq!(
+            WrapperPresets::dotnet().chunk_download_read_timeout_default,
+            None
+        );
+    }
+
+    #[test]
     fn xp_mode_without_backend_fails_closed() {
         let driver = DatabaseDriverV1::with_providers(DriverProviders {
             running_inside_xp: Some(true),

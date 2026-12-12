@@ -27,6 +27,10 @@ internal static class ProductionDsnRegistry
         {
             ReadHandlers = [new StartCrlCleanupWithEnvironmentRemovalDelay(removalDelay, DsnParamsRegistry.CrlOnDiskCacheRemovalDelay.Name)],
         },
+        "CHUNK_DOWNLOAD_READ_TIMEOUT" => DsnParamsRegistry.ChunkDownloadReadTimeout with
+        {
+            ReadHandlers = [new EnvironmentSeconds(EnvVars.ChunkDownloadIdleTimeout, environment)],
+        },
         _ => param,
     };
 }

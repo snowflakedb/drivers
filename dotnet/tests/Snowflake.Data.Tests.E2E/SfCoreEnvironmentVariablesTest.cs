@@ -150,6 +150,20 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
         Assert.Equal(1, await SelectOneAsync(conn, TestContext.Current.CancellationToken).ConfigureAwait(false));
     }
 
+    [SnowflakeTheory]
+    [InlineData("5")]
+    [InlineData("0")]
+    public async Task ShouldOpenWithChunkDownloadIdleTimeoutAsync(string seconds)
+    {
+        SkipOnOldDriver();
+        using var variable = ProcessEnvironmentVariable.Set(EnvVars.ChunkDownloadIdleTimeout.Name, seconds);
+        using var conn = Fixture.Factory.Create(Output);
+
+        await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+        Assert.Equal(1, await SelectOneAsync(conn, TestContext.Current.CancellationToken).ConfigureAwait(false));
+    }
+
     [SnowflakeFact]
     public async Task ShouldOpenWithSpcsMarkerWhenTokenFileIsMissingAsync()
     {
