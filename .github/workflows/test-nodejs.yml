@@ -11,7 +11,12 @@ on:
         required: false
         default: false
       run_nodejs_main:
-        description: "With run_nodejs, run the new-driver tests (nodejs_tests); the FIPS job runs without it."
+        description: "With run_nodejs, run the new-driver tests (nodejs_tests)."
+        type: boolean
+        required: false
+        default: true
+      run_nodejs_fips:
+        description: "With run_nodejs, run the FIPS-mode tests (nodejs_fips_tests)."
         type: boolean
         required: false
         default: true
@@ -228,7 +233,7 @@ jobs:
           target-cache-hit: ${{ steps.rust-cache.outputs.target-cache-hit }}
 
   nodejs_fips_tests:
-    if: inputs.run_nodejs
+    if: inputs.run_nodejs && inputs.run_nodejs_fips
     name: Node.js FIPS mode
     runs-on: ubuntu-latest
     timeout-minutes: 120
