@@ -35,7 +35,7 @@ Wrappers expose the same value: Python `get_fips_status().is_fips`, JDBC
 
 ### Prerequisites
 
-See [Prerequisites](../README.md#prerequisites) section in the top-level README for required setup steps.
+See [Prerequisites](../CONTRIBUTING.md#prerequisites) section in the top-level CONTRIBUTING.md for required setup steps.
 Note: some `sf_core` integration tests use Wiremock (standalone JAR) and require **Java** installed on the host.
 
 ### Running Tests
