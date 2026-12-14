@@ -1,0 +1,19 @@
+name: "A TIMESTAMP_TZ before 1970 with digits below 100 ns rounds down to a tick"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  A TIMESTAMP_TZ value whose instant is before the Unix epoch, with 8 or 9 fractional digits,
+  reads from a JSON result with the digits below 100 ns dropped toward the epoch, so
+  `1970-01-01 05:29:59.999999999 +05:30` reads as `1970-01-01 05:30:00 +05:30`. From an Arrow
+  result the same value reads as `05:29:59.9999999 +05:30`. The offset is kept in both formats.
+new_driver_behavior: |
+  The value rounds down to a 100 ns tick for both result formats and keeps its offset, so it
+  reads as `05:29:59.9999999 +05:30`. With `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1`, a JSON
+  result reads as in the old driver.
+rationale: |
+  Rounding down keeps the wall-clock digits the server returned and matches the old driver's
+  Arrow results. Dropping digits toward the epoch moves a value before 1970 forward, up to a
+  different second or day.

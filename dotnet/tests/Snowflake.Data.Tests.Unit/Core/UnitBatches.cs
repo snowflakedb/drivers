@@ -19,6 +19,9 @@ internal static class UnitBatches
     internal static ColumnMetadata TimestampNtzColumn(string name = "C1", long scale = 9) =>
         new() { Name = name, Type = "timestamp_ntz", Scale = scale, Nullable = true };
 
+    internal static ColumnMetadata TimestampTzColumn(string name = "C1", long scale = 9) =>
+        new() { Name = name, Type = "timestamp_tz", Scale = scale, Nullable = true };
+
     internal static ColumnMetadata TimeColumn(string name = "C1", long scale = 9) =>
         new() { Name = name, Type = "time", Scale = scale, Nullable = true };
 
@@ -69,6 +72,60 @@ internal static class UnitBatches
         ]);
         var nullCount = values.Count(value => value is null);
         return new StructArray(type, values.Length, [epochs.Build(), fractions.Build()], validity.Build(), nullCount);
+    }
+
+    /// <summary>
+    /// A TIMESTAMP_TZ array for scale 0 to 3: a struct of <c>epoch</c> units of 10^-scale seconds and the
+    /// <c>timezone</c> offset in minutes plus 1440.
+    /// </summary>
+    internal static StructArray TimestampTzUnits(params (long Units, int Timezone)?[] values)
+    {
+        var units = new Int64Array.Builder();
+        var timezones = new Int32Array.Builder();
+        var validity = new ArrowBuffer.BitmapBuilder();
+        foreach (var value in values)
+        {
+            units.Append(value?.Units ?? 0);
+            timezones.Append(value?.Timezone ?? 0);
+            validity.Append(value is not null);
+        }
+
+        var type = new StructType(
+        [
+            new Field("epoch", Int64Type.Default, nullable: false),
+            new Field("timezone", Int32Type.Default, nullable: false),
+        ]);
+        var nullCount = values.Count(value => value is null);
+        return new StructArray(type, values.Length, [units.Build(), timezones.Build()], validity.Build(), nullCount);
+    }
+
+    /// <summary>
+    /// A TIMESTAMP_TZ array for scale 4 to 9: a struct of whole <c>epoch</c> seconds, <c>fraction</c> nanoseconds
+    /// and the <c>timezone</c> offset in minutes plus 1440.
+    /// </summary>
+    internal static StructArray TimestampTzEpochs(params (long Epoch, int Fraction, int Timezone)?[] values)
+    {
+        var epochs = new Int64Array.Builder();
+        var fractions = new Int32Array.Builder();
+        var timezones = new Int32Array.Builder();
+        var validity = new ArrowBuffer.BitmapBuilder();
+        foreach (var value in values)
+        {
+            epochs.Append(value?.Epoch ?? 0);
+            fractions.Append(value?.Fraction ?? 0);
+            timezones.Append(value?.Timezone ?? 0);
+            validity.Append(value is not null);
+        }
+
+        var type = new StructType(
+        [
+            new Field("epoch", Int64Type.Default, nullable: false),
+            new Field("fraction", Int32Type.Default, nullable: false),
+            new Field("timezone", Int32Type.Default, nullable: false),
+        ]);
+        var nullCount = values.Count(value => value is null);
+        var children = new IArrowArray[] { epochs.Build(), fractions.Build(), timezones.Build() };
+        return new StructArray(type, values.Length, children, validity.Build(), nullCount);
     }
 
     /// <summary>A DATE array holding <paramref name="days"/> since 1 January 1970.</summary>

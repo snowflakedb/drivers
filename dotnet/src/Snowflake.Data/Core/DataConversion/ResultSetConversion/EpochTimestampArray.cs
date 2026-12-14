@@ -4,14 +4,15 @@ using Apache.Arrow;
 namespace Snowflake.Data.Core.DataConversion.ResultSetConversion;
 
 /// <summary>
-/// Reads the instant of a TIMESTAMP_NTZ or TIMESTAMP_LTZ value as whole seconds since the Unix epoch and
-/// nanoseconds after them.
+/// Reads the instant of a TIMESTAMP value as whole seconds since the Unix epoch and nanoseconds after them.
 /// </summary>
 /// <remarks>
-/// For scale 0 to 7 the column is Int64 holding units of 10^-scale seconds. For scale 8 and 9 it is a struct of
-/// an Int64 <c>epoch</c> in whole seconds rounded down and an Int32 <c>fraction</c> of 0 to 999,999,999
-/// nanoseconds. Either way the nanoseconds are never negative, so 1969-12-31 23:59:59.5 is -1 seconds and
-/// 500,000,000 nanoseconds.
+/// The instant is either Int64 units of 10^-scale seconds, or an Int64 <c>epoch</c> in whole seconds rounded
+/// down with an Int32 <c>fraction</c> of 0 to 999,999,999 nanoseconds. A TIMESTAMP_NTZ or TIMESTAMP_LTZ column
+/// is the units for scale 0 to 7 and a struct of the two for scale 8 and 9; <see cref="TryBind"/> reads both.
+/// A TIMESTAMP_TZ column carries the units for scale 0 to 3 and the two for scale 4 to 9 in its own struct.
+/// Either way the nanoseconds are never negative, so 1969-12-31 23:59:59.5 is -1 seconds and 500,000,000
+/// nanoseconds.
 /// </remarks>
 internal sealed class EpochTimestampArray
 {
@@ -41,16 +42,28 @@ internal sealed class EpochTimestampArray
         switch (array)
         {
             case Int64Array units:
-                _units = units;
+                BindUnits(units);
                 return true;
             case StructArray { Fields.Count: 2 } structArray
                 when structArray.Fields[0] is Int64Array epochs && structArray.Fields[1] is Int32Array fractions:
-                _epochs = epochs;
-                _fractions = fractions;
+                BindEpochs(epochs, fractions);
                 return true;
             default:
                 return false;
         }
+    }
+
+    internal void BindUnits(Int64Array units)
+    {
+        Unbind();
+        _units = units;
+    }
+
+    internal void BindEpochs(Int64Array epochs, Int32Array fractions)
+    {
+        Unbind();
+        _epochs = epochs;
+        _fractions = fractions;
     }
 
     internal void Unbind()

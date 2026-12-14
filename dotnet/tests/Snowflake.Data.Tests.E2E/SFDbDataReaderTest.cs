@@ -492,9 +492,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [MemberData(nameof(TimestampTzOffsetCases))]
     public async Task ShouldPreserveTimestampTzOffsetAsync(int timezoneOffsetInHours)
     {
-        // TODO(SNOW-4483010): TIMESTAMP_TZ conversion
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
         using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -1451,9 +1448,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [MemberData(nameof(TimestampTzCases))]
     public async Task ShouldReadTimestampTzAsync(string testValue, int scale)
     {
-        // TODO(SNOW-4483010): TIMESTAMP_TZ conversion
-        Skip.FutureMilestone();
-
         using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         using var cmd = conn.CreateCommand();

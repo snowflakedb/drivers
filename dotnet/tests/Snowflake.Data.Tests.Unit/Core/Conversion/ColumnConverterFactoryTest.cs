@@ -69,6 +69,23 @@ public sealed class ColumnConverterFactoryTest
         Assert.Equal(new DateTime(1970, 1, 1, 0, 0, 1, 500, DateTimeKind.Unspecified), converter.Get<DateTime>(0));
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TimestampTzColumnsGetTheTimestampTzConverter()
+    {
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.TimestampTzColumn(scale: 3), ConversionOptions.Default);
+
+        Assert.IsType<TimestampTzColumnConverter>(converter);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TimestampTzColumnsWithoutAScaleReadTheEpochStruct()
+    {
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", "timestamp_tz"), ConversionOptions.Default);
+        converter.Bind(UnitBatches.TimestampTzEpochs((1L, 500_000_000, 1440)));
+
+        Assert.Equal(new DateTimeOffset(1970, 1, 1, 0, 0, 1, 500, TimeSpan.Zero), converter.Get<DateTimeOffset>(0));
+    }
+
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("date")]
     [InlineData("DATE")]
