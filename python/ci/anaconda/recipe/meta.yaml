@@ -61,7 +61,7 @@ requirements:
     - python
     {% endif %}
     - cryptography >=46.0.5
-    - protobuf >=6.32.1,<7
+    - protobuf >=6.32.1,<8
     - pytz
     - tomlkit >=0.13
 
