@@ -47,6 +47,16 @@ public sealed class ColumnConverterFactoryTest
         Assert.Equal(typeof(bool), boolean.FieldType);
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("binary")]
+    [InlineData("BINARY")]
+    public void BinaryColumnsGetTheBinaryConverter(string type)
+    {
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), ConversionOptions.Default);
+
+        Assert.IsType<BinaryColumnConverter>(converter);
+    }
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void TimestampNtzColumnsGetTheTimestampNtzConverter()
     {

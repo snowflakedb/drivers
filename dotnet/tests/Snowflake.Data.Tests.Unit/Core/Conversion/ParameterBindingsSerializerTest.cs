@@ -130,6 +130,14 @@ public sealed class ParameterBindingsSerializerTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ArrayOfByteArraysBindsOneBinaryRowPerElement()
+    {
+        _parameters.Add(new SnowflakeDbParameter { ParameterName = "1", Value = new byte[]?[] { [0xCA, 0xFE], [], null } });
+
+        Assert.Equal("""{"1":{"type":"BINARY","value":["cafe","",null]}}""", SerializeToJson());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void CharArrayIsAScalarTextValueOfItsCharacters()
     {
         _parameters.Add(new SnowflakeDbParameter { ParameterName = "1", Value = new[] { 'a', 'b' } });

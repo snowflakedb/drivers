@@ -234,6 +234,21 @@ internal abstract class ColumnConverter
         Copy(source.AsSpan(), dataOffset, buffer, bufferOffset, length);
 
     /// <summary>
+    /// The number of elements a copy into a non-null buffer writes from a value of
+    /// <paramref name="sourceLength"/> elements, with the offset rules of <see cref="CopyBytes"/>.
+    /// </summary>
+    protected static int CopyCount(long sourceLength, long dataOffset, int length)
+    {
+        if (dataOffset < 0)
+            throw new ArgumentOutOfRangeException(nameof(dataOffset));
+
+        if (dataOffset > sourceLength)
+            throw new ArgumentException("The offset must not be past the end of the value.", nameof(dataOffset));
+
+        return (int)Math.Min(length, sourceLength - dataOffset);
+    }
+
+    /// <summary>
     /// Checks the Arrow type of <paramref name="array"/> and captures the typed view the reads use.
     /// </summary>
     protected abstract void OnBind(IArrowArray array);
@@ -300,10 +315,7 @@ internal abstract class ColumnConverter
         if (buffer is null)
             return source.Length;
 
-        if (dataOffset > source.Length)
-            throw new ArgumentException("The offset must not be past the end of the value.", nameof(dataOffset));
-
-        var count = (int)Math.Min(length, source.Length - dataOffset);
+        var count = CopyCount(source.Length, dataOffset, length);
         source.Slice((int)dataOffset, count).CopyTo(buffer.AsSpan(bufferOffset));
         return count;
     }

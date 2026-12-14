@@ -22,6 +22,7 @@ internal sealed class ColumnConverterFactory : IColumnConverterFactory
         return type switch
         {
             SFDataType.TEXT => new TextColumnConverter(options),
+            SFDataType.BINARY => new BinaryColumnConverter(options),
             SFDataType.FIXED => new FixedColumnConverter(column.Scale, options),
             SFDataType.TIMESTAMP_NTZ => new TimestampNtzColumnConverter(
                 column.HasScale ? column.Scale : EpochTimestampArray.MaxScale, options),

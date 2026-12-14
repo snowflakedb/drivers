@@ -1,0 +1,21 @@
+name: "GetChars on BINARY returns the hexadecimal text"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  On a JSON result, `GetChars` decodes the raw bytes as UTF-8. A sequence that
+  is not valid UTF-8 becomes U+FFFD, so `00 FF 80` is U+0000, U+FFFD, U+FFFD
+  and `C3 A9` is the single character U+00E9. On an Arrow result, each byte
+  becomes the char with that code unit, so `00 FF 80` is U+0000, U+00FF, U+0080
+  and `C3 A9` is U+00C3, U+00A9. An empty value is empty on both shapes.
+new_driver_behavior: |
+  `GetChars` copies the same upper-case hexadecimal text as `GetString`, for
+  both result shapes. `00 FF 80` is the characters `00FF80` and `C3 A9` is
+  `C3A9`. An empty value is empty. Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1`
+  to return the old driver's value for the result's shape where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  UTF-8 decoding replaces bytes that are not valid UTF-8, and widening each
+  byte is a different text from the JSON result. The hexadecimal text keeps
+  every byte and matches `GetString`.

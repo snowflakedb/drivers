@@ -1,0 +1,22 @@
+name: "Boolean, char, and number reads of BINARY fail"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  On a JSON result, `GetBoolean`, `GetChar`, `GetByte`, `GetInt16`, `GetInt32`,
+  `GetInt64`, `GetDecimal`, `GetDouble`, and `GetFloat` parse the hexadecimal
+  text as a decimal number. `X'10'` read as a byte is 10. Empty text is 0 for
+  the integer and decimal getters, `IndexOutOfRangeException` for `GetBoolean`
+  and `GetChar`, and `FormatException` for `GetDouble` and `GetFloat`. Text
+  that is not a number of that type is `FormatException` or `OverflowException`.
+  On an Arrow result, each of those getters throws `InvalidCastException`.
+new_driver_behavior: |
+  Those getters throw `SnowflakeDataConversionException` with error code 270003 for every
+  BINARY value, including empty, for both result shapes. Set
+  `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's shape where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  The hexadecimal text is not the numeric value of the bytes, and a JSON result
+  and an Arrow result did not agree. Default mode fails the read instead of
+  returning a number that depends on the result shape.

@@ -1,5 +1,3 @@
-using Snowflake.Data.Tests.Compatibility;
-
 namespace Snowflake.Data.Tests.E2E;
 
 [Trait("Category", "E2E")]
@@ -19,7 +17,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldCastBinaryValuesToAppropriateTypeAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -47,7 +44,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectBinaryLiteralsAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -82,7 +78,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleBinaryCornerCaseValuesFromLiteralsAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -108,7 +103,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleNullBinaryValuesFromLiteralsAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -131,7 +125,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectBinaryValuesFromTableAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -167,7 +160,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectCornerCaseBinaryValuesFromTableAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -207,7 +199,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectNullBinaryValuesFromTableAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -252,7 +243,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectBinaryWithSpecifiedLengthFromTableAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -291,7 +281,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectBinaryLiteralsUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone("Commands with bound parameters are not implemented (SNOW-4382583)");
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -333,7 +322,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldInsertBinaryUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone("Commands with bound parameters are not implemented (SNOW-4382583)");
         var ct = TestContext.Current.CancellationToken;
         var insertValues = new[]
         {
@@ -389,7 +377,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldBindCornerCaseBinaryValuesAsync()
     {
-        Skip.FutureMilestone("Commands with bound parameters are not implemented (SNOW-4382583)");
         var ct = TestContext.Current.CancellationToken;
         var cornerCases = new (byte[]? value, bool isNull)[]
         {
@@ -435,7 +422,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleVarbinaryAsSynonymForBinaryAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -472,7 +458,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldDownloadBinaryDataInMultipleChunksUsingGeneratorAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         const int rowCount = 30000;
 
@@ -505,7 +490,6 @@ public class BinaryTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldDownloadBinaryDataInMultipleChunksFromTableAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
         const int rowCount = 30000;
 

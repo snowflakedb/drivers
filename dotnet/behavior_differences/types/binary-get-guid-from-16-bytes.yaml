@@ -1,0 +1,18 @@
+name: "GetGuid on 16 BINARY bytes is the display-order Guid"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  On a JSON result, `GetGuid` of exactly 16 bytes returns the Guid whose text
+  is those 32 hexadecimal digits in display order. Any other length throws
+  `FormatException`. On an Arrow result, `GetGuid` throws `FormatException`
+  for every length, including 16 bytes.
+new_driver_behavior: |
+  `GetGuid` of exactly 16 bytes returns that display-order Guid for both
+  result shapes. Any other length throws `SnowflakeDataConversionException` with error
+  code 270003. Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's shape where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  Sixteen bytes are a Guid, and the display order is the order `Guid.Parse`
+  reads from the hexadecimal text. An Arrow result used to reject that value.

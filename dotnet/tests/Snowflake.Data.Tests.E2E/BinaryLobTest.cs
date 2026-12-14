@@ -23,7 +23,6 @@ public class BinaryLobTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleMaximumDefaultBinarySizeAsync()
     {
-        Skip.FutureMilestone("Commands with bound parameters are not implemented (SNOW-4382583)");
         var ct = TestContext.Current.CancellationToken;
 
         const int lobSize = 8 * 1024 * 1024; // 8MB = 8,388,608 bytes
@@ -70,7 +69,9 @@ public class BinaryLobTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleExtendedMaximumBinarySizeAsync()
     {
-        Skip.FutureMilestone("Commands with bound parameters are not implemented (SNOW-4382583)");
+        Skip.For(
+            SkipCondition.SkipOn32Bit,
+            "A 64 MiB bound value is sent as a 128-million-character hex string, a 256 MiB allocation that a 32-bit process cannot reliably make.");
         var ct = TestContext.Current.CancellationToken;
 
         const int lobSize = 64 * 1024 * 1024; // 64MB = 67,108,864 bytes
