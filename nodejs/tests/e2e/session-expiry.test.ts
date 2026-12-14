@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createLiveConnection } from './utils/fixtures.js';
 import { executeAsync, isRunningNewDriverWithBD } from './utils/index.js';
 import {
+  jsonResponse,
   loginSuccess,
   logoutSuccess,
   queryRequestFail,
@@ -86,14 +87,17 @@ describe('Session Expiry', () => {
   // Against a stub that always answers SESSION_TOKEN_EXPIRED the old driver renews and re-sends
   // the query forever, so there is no old-driver outcome to assert.
   it.skipIf(!isRunningNewDriverWithBD('BD#80'))(
-    'should report NetworkError when the session renewal cannot reach Snowflake',
+    'should report NetworkError when session renewal cannot reach Snowflake after retries',
     async () => {
       await wiremock.stub(loginSuccess());
       await wiremock.stub(queryRequestFail(SESSION_TOKEN_EXPIRED, 'Session token expired.'));
       await wiremock.stub(tokenRequestConnectionReset());
       await wiremock.stub(logoutSuccess());
 
-      const connection = await createLiveConnection(wiremock.connectionOptions);
+      const connection = await createLiveConnection({
+        ...wiremock.connectionOptions,
+        retryTimeout: 3,
+      });
 
       await expect(executeAsync(connection, 'select 1')).rejects.toMatchObject({
         error: {
@@ -103,6 +107,91 @@ describe('Session Expiry', () => {
         },
       });
       expect(connection.isUp()).toBe(true);
+
+      const tokenRequests = await wiremock.findRequests('/session/token-request.*');
+      expect(tokenRequests.length).toBeGreaterThan(1);
+
+      expect(await wiremock.findRequests('/queries/v1/query-request.*')).toHaveLength(1);
     },
   );
+
+  it('should retry a transient connection reset during session renewal and complete the query', async () => {
+    await wiremock.stub([
+      loginSuccess(),
+      logoutSuccess(),
+      {
+        request: {
+          method: 'POST',
+          urlPathPattern: '/queries/v1/query-request.*',
+          headers: {
+            Authorization: { equalTo: 'Snowflake Token="mock_session_token"' },
+          },
+        },
+        response: jsonResponse(200, {
+          success: false,
+          code: SESSION_TOKEN_EXPIRED,
+          message: 'Session token expired.',
+        }),
+      },
+      {
+        request: {
+          method: 'POST',
+          urlPathPattern: '/queries/v1/query-request.*',
+          headers: {
+            Authorization: { equalTo: 'Snowflake Token="renewed-session-token"' },
+          },
+        },
+        response: jsonResponse(200, {
+          success: true,
+          data: {
+            queryId: '01234567-89ab-cdef-0123-456789abcdef',
+            rowtype: [
+              {
+                name: 'C1',
+                type: 'text',
+                nullable: true,
+                length: 16777216,
+                byteLength: 16777216,
+                precision: null,
+                scale: null,
+              },
+            ],
+            rowset: [['ok']],
+            total: 1,
+            returned: 1,
+            queryResultFormat: 'json',
+            statementTypeId: 4096,
+          },
+        }),
+      },
+      {
+        ...tokenRequestConnectionReset(),
+        scenarioName: 'renew-reset-retry',
+        requiredScenarioState: 'Started',
+        newScenarioState: 'retried',
+      },
+      {
+        request: {
+          method: 'POST',
+          urlPath: '/session/token-request',
+        },
+        response: jsonResponse(200, {
+          success: true,
+          data: {
+            sessionToken: 'renewed-session-token',
+            masterToken: 'renewed-master-token',
+            sessionId: 12345,
+          },
+        }),
+        scenarioName: 'renew-reset-retry',
+        requiredScenarioState: 'retried',
+      },
+    ]);
+
+    const connection = await createLiveConnection(wiremock.connectionOptions);
+    const { rows } = await executeAsync(connection, 'select 1');
+
+    expect(rows).toEqual([{ C1: 'ok' }]);
+    expect(await wiremock.findRequests('/session/token-request.*')).toHaveLength(2);
+  });
 });

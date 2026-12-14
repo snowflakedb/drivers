@@ -8,6 +8,7 @@ use serde_json::json;
 use sf_core::apis::database_driver_v1::connection::SessionRenewal;
 use sf_core::apis::database_driver_v1::heartbeat::spawn_heartbeat_task;
 use sf_core::config::rest_parameters::test_fixtures::test_client_info;
+use sf_core::config::retry::RetryPolicy;
 use sf_core::protobuf::apis::database_driver_v1::{DriverProviders, WrapperPresets};
 use sf_core::rest::snowflake::{SessionTokens, TokenExpiry};
 use sf_core::sensitive::SensitiveString;
@@ -41,6 +42,7 @@ async fn heartbeat_sends_periodic_requests() {
         Duration::from_millis(50),
         Arc::new(SessionRenewal::new()),
         None,
+        RetryPolicy::default(),
     );
 
     // When enough time passes for multiple heartbeat intervals
@@ -98,6 +100,7 @@ async fn heartbeat_refreshes_on_401_then_retries() {
         Duration::from_millis(50),
         Arc::new(SessionRenewal::new()),
         None,
+        RetryPolicy::default(),
     );
 
     // When the heartbeat task runs and encounters the 401
@@ -152,6 +155,7 @@ async fn heartbeat_stops_on_cancellation() {
         Duration::from_millis(50),
         Arc::new(SessionRenewal::new()),
         None,
+        RetryPolicy::default(),
     );
     // Win32 CI can miss the first tick in 100ms (interval 50ms + HTTP). Wait
     // until the mock has seen at least one request, with a hard deadline.
@@ -204,6 +208,7 @@ async fn heartbeat_exits_when_tokens_cleared() {
         Duration::from_millis(50),
         Arc::new(SessionRenewal::new()),
         None,
+        RetryPolicy::default(),
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
 
@@ -251,6 +256,7 @@ async fn heartbeat_exits_when_the_session_is_gone() {
         Duration::from_millis(50),
         Arc::new(SessionRenewal::new()),
         None,
+        RetryPolicy::default(),
     );
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -336,6 +342,7 @@ async fn heartbeat_fires_repeatedly_at_configured_interval() {
         Duration::from_millis(100),
         Arc::new(SessionRenewal::new()),
         None,
+        RetryPolicy::default(),
     );
 
     // When 550ms elapse (enough for ~4-5 heartbeats at 100ms)
@@ -378,6 +385,7 @@ async fn heartbeat_drop_cancels_task() {
             Duration::from_millis(50),
             Arc::new(SessionRenewal::new()),
             None,
+            RetryPolicy::default(),
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
 

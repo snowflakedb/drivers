@@ -1977,6 +1977,7 @@ impl Connection {
             interval,
             self.renewal.clone(),
             self.dpop_key.clone(),
+            self.retry_policy.clone(),
         );
         self.heartbeat_handle = Some(handle);
         Ok(())
@@ -2080,6 +2081,7 @@ pub struct RefreshContext {
     skip_session_refresh: bool,
     external_session_id: Option<SensitiveString>,
     dpop_key: Option<DPoPSessionKey>,
+    retry_policy: RetryPolicy,
 }
 
 fn renewal_failure(err: RestError) -> ApiError {
@@ -2134,12 +2136,18 @@ impl RefreshContext {
             skip_session_refresh: false,
             external_session_id: None,
             dpop_key: None,
+            retry_policy: RetryPolicy::default(),
         }
     }
 
     /// Sign the session's requests with the DPoP key it is bound to.
     pub(crate) fn with_dpop_key(mut self, dpop_key: Option<DPoPSessionKey>) -> Self {
         self.dpop_key = dpop_key;
+        self
+    }
+
+    pub(crate) fn with_retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
+        self.retry_policy = retry_policy;
         self
     }
 
@@ -2169,6 +2177,7 @@ impl RefreshContext {
             skip_session_refresh: conn.external_session_id.is_some(),
             external_session_id: conn.external_session_id.clone(),
             dpop_key: conn.dpop_key.clone(),
+            retry_policy: conn.retry_policy.clone(),
         })
     }
 
@@ -2189,6 +2198,7 @@ impl RefreshContext {
             &self.client_info,
             tokens,
             self.dpop_key.as_ref(),
+            &self.retry_policy,
         )
         .await
     }
@@ -3447,7 +3457,7 @@ impl DatabaseDriverV1 {
             }
 
             // Extract needed fields under the lock, then release before network I/O
-            let (http_client, server_url, client_info, tokens, xp_backend, dpop_key) = {
+            let (http_client, server_url, client_info, tokens, xp_backend, dpop_key, retry_policy) = {
                 let conn = conn_ptr.lock().await;
 
                 let http_client = conn
@@ -3479,6 +3489,7 @@ impl DatabaseDriverV1 {
                     tokens,
                     xp_backend,
                     conn.dpop_key.clone(),
+                    conn.retry_policy.clone(),
                 )
             };
 
@@ -3496,6 +3507,7 @@ impl DatabaseDriverV1 {
                 &client_info,
                 &tokens,
                 dpop_key.as_ref(),
+                &retry_policy,
             )
             .await
             .context(TokenRequestSnafu)

@@ -1862,37 +1862,27 @@ behavior_differences:
       already says that error messages and codes differ in the new driver.
 
   80:
-    name: 'A query fails with NetworkError when the session renewal it triggered cannot reach Snowflake'
-    status: todo
-    type: api_incompatibility
-    reviewed: false
+    name: 'A query fails with NetworkError when session renewal cannot reach Snowflake after retries'
+    status: allowed
+    type: enhancement
+    reviewed: true
     is_breaking_change: true
     impact: low
     old_driver_behavior: |
       When a query gets GS 390112 (session token expired), the driver queues it and renews the
-      token. If the renewal request fails with a NetworkError, the driver goes back to the
-      connected state and re-sends the queued query with the old token
-      (StateRenewing.enter -> transitionToConnected, drainOperationQueue). The renewal error never
-      reaches the caller; the query fails only if its own re-send fails, and after a short
-      network blip it usually succeeds on a later renewal. Nothing caps the cycle: if queries
+      token. If renewal fails with a network error, the driver transitions back to connected
+      and re-sends the queued query with the old token. Nothing caps the cycle: if queries
       reach the server and renewals do not, it renews and re-sends indefinitely.
     new_driver_behavior: |
-      The query rejects with NetworkError 401001, the root cause on `cause`. The core makes one
-      renewal request without retrying it and does not re-send the query. The connection stays
-      up (isUp() is true, see BD#20), so the next query renews again.
+      Session renewal retries transient network errors and retryable HTTP statuses (408, 429,
+      5xx) using the connection retry policy, recovering transparently from short blips. If
+      renewal still cannot reach Snowflake after retries are exhausted, the query rejects with
+      NetworkError 401001 (root cause on `cause`) and does not re-send the query. The
+      connection stays up (isUp() is true, see BD#20), so the next query renews again.
     status_rationale: |
-      This looks like a serious oversight in sf_core that needs to be fixed. The RENEW request
-      (refresh_session and token_request in sf_core/src/rest/snowflake/mod.rs) is sent once with
-      client.execute. Queries, logout and async polling go through execute_with_retry. So a
-      network problem of a second or two exactly when the session token expires fails the query,
-      even though a retry would have renewed the session.
-      A fix would send RENEW through a short, bounded retry policy:
-      - retry only on network errors, 429 and 5xx;
-      - reuse the same requestId on each attempt;
-      - keep the total time short, because the token write lock is held while renewing and
-        blocks every other query on the connection.
-      Open question: whether Snowflake accepts a repeated RENEW when the first one succeeded but
-      its response was lost.
+      Transient network blips during session renewal are retried and recover automatically.
+      Failing with NetworkError once retries are exhausted avoids the old driver's unbounded
+      renew-and-resend loop during sustained renewal outages.
     description: |
       Re-sending a query after a failed renewal is a core retry policy rather than an
       error-mapping detail. The difference shows only when a renewal coincides with a network

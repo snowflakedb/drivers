@@ -13,6 +13,7 @@ use url::Url;
 use super::connection::{RefreshContext, SessionRenewal};
 use super::error::ApiError;
 use crate::config::rest_parameters::ClientInfo;
+use crate::config::retry::RetryPolicy;
 use crate::http::dpop::DPoPSessionKey;
 use crate::rest::snowflake::{RestError, SessionTokens, heartbeat::send_heartbeat};
 
@@ -82,6 +83,7 @@ pub fn compute_heartbeat_interval(
 /// The task sends periodic `POST /session/heartbeat` requests to keep the
 /// session alive. It automatically refreshes the session token on 401
 /// responses, and exits when cancelled or when the session tokens are cleared.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_heartbeat_task(
     tokens: Arc<AsyncRwLock<Option<SessionTokens>>>,
     http_client: reqwest::Client,
@@ -90,6 +92,7 @@ pub fn spawn_heartbeat_task(
     heartbeat_interval: Duration,
     renewal: Arc<SessionRenewal>,
     dpop_key: Option<DPoPSessionKey>,
+    retry_policy: RetryPolicy,
 ) -> HeartbeatHandle {
     let cancel_token = CancellationToken::new();
     let task_token = cancel_token.clone();
@@ -104,6 +107,7 @@ pub fn spawn_heartbeat_task(
             task_token,
             renewal,
             dpop_key,
+            retry_policy,
         )
         .with_current_subscriber(),
     );
@@ -124,6 +128,7 @@ async fn heartbeat_loop(
     cancel_token: CancellationToken,
     renewal: Arc<SessionRenewal>,
     dpop_key: Option<DPoPSessionKey>,
+    retry_policy: RetryPolicy,
 ) {
     tracing::info!(interval_secs = interval.as_secs(), "Heartbeat task started");
 
@@ -152,7 +157,8 @@ async fn heartbeat_loop(
             renewal.clone(),
             None,
         )
-        .with_dpop_key(dpop_key.clone());
+        .with_dpop_key(dpop_key.clone())
+        .with_retry_policy(retry_policy.clone());
         let mut last_error: Option<RestError> = None;
         loop {
             let token = tokio::select! {
@@ -292,6 +298,7 @@ mod tests {
             Duration::from_secs(3600),
             Arc::new(SessionRenewal::new()),
             None,
+            RetryPolicy::default(),
         );
 
         handle.cancel_and_wait().await;
@@ -313,6 +320,7 @@ mod tests {
             task_token,
             Arc::new(SessionRenewal::new()),
             None,
+            RetryPolicy::default(),
         ));
 
         tokio::time::timeout(Duration::from_secs(2), task)
@@ -343,6 +351,7 @@ mod tests {
             Duration::from_millis(50),
             Arc::new(SessionRenewal::new()),
             None,
+            RetryPolicy::default(),
         );
 
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -390,6 +399,7 @@ mod tests {
             task_token,
             Arc::new(SessionRenewal::new()),
             None,
+            RetryPolicy::default(),
         ));
 
         // Wait for at least one heartbeat, then clear tokens.
@@ -438,6 +448,7 @@ mod tests {
             Duration::from_millis(20),
             renewal.clone(),
             None,
+            RetryPolicy::default(),
         );
 
         let flagged = tokio::time::timeout(Duration::from_secs(2), async {

@@ -133,6 +133,7 @@ fn should_refresh_session_proactively() {
             &client_info,
             &login_result.tokens,
             None,
+            &sf_core::config::retry::RetryPolicy::default(),
         )
         .await
         .expect("Proactive refresh should succeed");

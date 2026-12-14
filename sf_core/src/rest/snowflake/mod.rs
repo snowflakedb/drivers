@@ -1588,6 +1588,7 @@ pub async fn snowflake_login_with_client(
                 &login_parameters.client_info,
                 &supplied_tokens,
                 None,
+                retry_policy,
             )
             .await?
         } else {
@@ -2104,6 +2105,71 @@ fn master_token_for_authenticated_request<'a>(
         .context(MissingMasterTokenSnafu { operation })
 }
 
+/// `POST /session/token-request` with HTTP retries. Used for RENEW ([`renew_session`]) and
+/// ISSUE ([`issue_token`]).
+#[allow(clippy::too_many_arguments)]
+async fn send_token_request_with_retry(
+    client: &reqwest::Client,
+    server_url: &str,
+    client_info: &ClientInfo,
+    tokens: &SessionTokens,
+    request_type: &str,
+    operation: &'static str,
+    dpop_key: Option<&DPoPSessionKey>,
+    retry_policy: &RetryPolicy,
+) -> Result<(StatusCode, String), RestError> {
+    let master_token = master_token_for_authenticated_request(tokens, operation)?;
+    let token_url = Url::parse(server_url)
+        .and_then(|base| base.join(TOKEN_REQUEST_PATH))
+        .context(UrlJoinSnafu {
+            path: TOKEN_REQUEST_PATH,
+        })?;
+
+    // Build request body per gosnowflake: {"oldSessionToken": "...", "requestType": "RENEW"|"ISSUE"}
+    let body = serde_json::json!({
+        "oldSessionToken": tokens.session_token.reveal(),
+        "requestType": request_type,
+    });
+    let request_id = uuid::Uuid::new_v4().to_string();
+    // Authenticate with master token, not session token
+    let auth_header = format!("Snowflake Token=\"{}\"", master_token.reveal());
+    let ua = user_agent(client_info);
+
+    let build_request = || {
+        // request_guid is regenerated on each retry, requestId stays the same
+        client
+            .post(token_url.clone())
+            .query(&[
+                ("requestId", request_id.as_str()),
+                ("request_guid", &uuid::Uuid::new_v4().to_string()),
+            ])
+            .header(header::AUTHORIZATION, &auth_header)
+            .header(header::ACCEPT, "application/json")
+            .header("User-Agent", &ua)
+            .json(&body)
+    };
+
+    let binding = dpop_key.map(|key| DPoPBinding::new(key, master_token.reveal()));
+    // Token-request is POST but idempotent server-side (safe to retry)
+    let http_ctx = HttpContext::new(Method::POST, TOKEN_REQUEST_PATH)
+        .allow_post_retry()
+        .with_dpop(binding);
+
+    execute_with_retry(build_request, &http_ctx, retry_policy, |resp| async move {
+        let status = resp.status();
+        if !status.is_success() {
+            return Ok((status, String::new()));
+        }
+        let text = resp.text().await.context(TransportSnafu)?;
+        Ok((status, text))
+    })
+    .await
+    .context(HttpRetrySnafu {
+        context: operation,
+        ids: QueryIds::default(),
+    })
+}
+
 /// Refresh an expired session token using the master token.
 ///
 /// When a session token expires (indicated by HTTP 401), this function can be called
@@ -2116,10 +2182,18 @@ pub async fn refresh_session(
     client_info: &ClientInfo,
     tokens: &SessionTokens,
     dpop_key: Option<&DPoPSessionKey>,
+    retry_policy: &RetryPolicy,
 ) -> Result<SessionTokens, RestError> {
-    renew_session(client, server_url, client_info, tokens, dpop_key)
-        .await
-        .map(|renewed| renewed.tokens)
+    renew_session(
+        client,
+        server_url,
+        client_info,
+        tokens,
+        dpop_key,
+        retry_policy,
+    )
+    .await
+    .map(|renewed| renewed.tokens)
 }
 
 /// Tokens from a successful RENEW and the session-token validity the server
@@ -2131,68 +2205,37 @@ pub struct RenewedSession {
 }
 
 /// [`refresh_session`], also returning the session validity the server reported.
-#[tracing::instrument(skip(client, client_info, tokens, dpop_key))]
+#[tracing::instrument(skip(client, client_info, tokens, dpop_key, retry_policy))]
 pub async fn renew_session(
     client: &reqwest::Client,
     server_url: &str,
     client_info: &ClientInfo,
     tokens: &SessionTokens,
     dpop_key: Option<&DPoPSessionKey>,
+    retry_policy: &RetryPolicy,
 ) -> Result<RenewedSession, RestError> {
-    let master_token = master_token_for_authenticated_request(tokens, "session refresh")?;
     tracing::info!(session_id = tokens.session_id, "Refreshing session token");
 
-    let refresh_url = Url::parse(server_url)
-        .and_then(|base| base.join(TOKEN_REQUEST_PATH))
-        .context(UrlJoinSnafu {
-            path: TOKEN_REQUEST_PATH,
-        })?;
+    let (status, body_text) = send_token_request_with_retry(
+        client,
+        server_url,
+        client_info,
+        tokens,
+        "RENEW",
+        "session refresh",
+        dpop_key,
+        retry_policy,
+    )
+    .await?;
 
-    // Build request body per gosnowflake: {"oldSessionToken": "...", "requestType": "RENEW"}
-    let body = serde_json::json!({
-        "oldSessionToken": tokens.session_token.reveal(),
-        "requestType": "RENEW"
-    });
-
-    let request = client
-        .post(refresh_url)
-        .query(&[
-            ("requestId", uuid::Uuid::new_v4().to_string()),
-            ("request_guid", uuid::Uuid::new_v4().to_string()),
-        ])
-        // Authenticate with master token, not session token
-        .header(
-            header::AUTHORIZATION,
-            format!("Snowflake Token=\"{}\"", master_token.reveal()),
-        )
-        .header(header::ACCEPT, "application/json")
-        .header("User-Agent", user_agent(client_info))
-        .json(&body)
-        .build()
-        .context(RequestConstructionSnafu {
-            request: "session refresh",
-        })?;
-
-    let binding = dpop_key.map(|key| DPoPBinding::new(key, master_token.reveal()));
-    let response = dpop::execute(client, request, binding)
-        .await
-        .context(CommunicationSnafu {
-            context: "Failed to execute session refresh request",
-        })?;
-
-    let status = response.status();
     if !status.is_success() {
         tracing::error!(status = %status, "Session refresh request failed");
         return SessionRefreshSnafu { status }.fail();
     }
 
-    let refresh_response =
-        response
-            .json::<RefreshSessionResponse>()
-            .await
-            .context(CommunicationSnafu {
-                context: "Failed to parse session refresh response",
-            })?;
+    let refresh_response: RefreshSessionResponse = serde_json::from_str(&body_text)
+        .context(ResponseFormatSnafu)
+        .context(InvalidSnowflakeResponseSnafu)?;
 
     if !refresh_response.success {
         let message = refresh_response
@@ -2277,46 +2320,21 @@ pub async fn issue_token(
     client_info: &ClientInfo,
     tokens: &SessionTokens,
     dpop_key: Option<&DPoPSessionKey>,
+    retry_policy: &RetryPolicy,
 ) -> Result<TokenRequestResult, RestError> {
     let request_type = "ISSUE";
-    let master_token = master_token_for_authenticated_request(tokens, "token request")?;
-    let token_url = Url::parse(server_url)
-        .and_then(|base| base.join(TOKEN_REQUEST_PATH))
-        .context(UrlJoinSnafu {
-            path: TOKEN_REQUEST_PATH,
-        })?;
+    let (status, body_text) = send_token_request_with_retry(
+        client,
+        server_url,
+        client_info,
+        tokens,
+        request_type,
+        "token request",
+        dpop_key,
+        retry_policy,
+    )
+    .await?;
 
-    let body = serde_json::json!({
-        "oldSessionToken": tokens.session_token.reveal(),
-        "requestType": request_type,
-    });
-
-    let request = client
-        .post(token_url)
-        .query(&[
-            ("requestId", uuid::Uuid::new_v4().to_string()),
-            ("request_guid", uuid::Uuid::new_v4().to_string()),
-        ])
-        .header(
-            header::AUTHORIZATION,
-            format!("Snowflake Token=\"{}\"", master_token.reveal()),
-        )
-        .header(header::ACCEPT, "application/json")
-        .header("User-Agent", user_agent(client_info))
-        .json(&body)
-        .build()
-        .context(RequestConstructionSnafu {
-            request: "token request",
-        })?;
-
-    let binding = dpop_key.map(|key| DPoPBinding::new(key, master_token.reveal()));
-    let response = dpop::execute(client, request, binding)
-        .await
-        .context(CommunicationSnafu {
-            context: "Failed to execute token request",
-        })?;
-
-    let status = response.status();
     if !status.is_success() {
         return TokenRequestHttpSnafu {
             operation: request_type.to_string(),
@@ -2325,13 +2343,9 @@ pub async fn issue_token(
         .fail();
     }
 
-    let token_response =
-        response
-            .json::<TokenRequestResponse>()
-            .await
-            .context(CommunicationSnafu {
-                context: "Failed to parse token request response",
-            })?;
+    let token_response: TokenRequestResponse = serde_json::from_str(&body_text)
+        .context(ResponseFormatSnafu)
+        .context(InvalidSnowflakeResponseSnafu)?;
 
     if !token_response.success {
         let message = token_response
@@ -4002,6 +4016,7 @@ mod tests {
             &test_client_info(),
             &session_without_master_token(),
             None,
+            &RetryPolicy::default(),
         )
         .await
         .expect_err("a session with no master token cannot be refreshed");
@@ -4030,6 +4045,7 @@ mod tests {
             &test_client_info(),
             &session_without_master_token(),
             None,
+            &RetryPolicy::default(),
         )
         .await
         .expect_err("a session with no master token cannot issue a token request");
@@ -6789,6 +6805,7 @@ mod tests {
                 &test_client_info(),
                 &tokens,
                 Some(&key),
+                &RetryPolicy::default(),
             )
             .await
             .expect("refresh");

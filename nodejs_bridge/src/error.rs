@@ -4,7 +4,7 @@ use arrow::error::ArrowError;
 use napi::bindgen_prelude::*;
 use sf_core::apis::database_driver_v1::{ApiError, ErrorKind, HttpStatus};
 use sf_core::chunks::ChunkError;
-use sf_core::http::retry::HttpError;
+use sf_core::http::retry::{HttpError, LastStatus};
 use sf_core::rest::snowflake::RestError;
 use std::future::Future;
 use std::sync::Arc;
@@ -479,16 +479,25 @@ fn is_snowflake_unreachable(error: &ApiError) -> bool {
         ApiError::Login { source, .. }
         | ApiError::Query { source, .. }
         | ApiError::SessionRefresh { source, .. }
-        | ApiError::TokenRequest { source, .. } => matches!(
-            source.as_ref(),
-            RestError::Communication { .. }
-                | RestError::HttpRetry {
-                    source: HttpError::Transport { .. },
-                    ..
-                }
-        ),
+        | ApiError::TokenRequest { source, .. } => is_rest_snowflake_unreachable(source),
         _ => false,
     }
+}
+
+fn is_rest_snowflake_unreachable(error: &RestError) -> bool {
+    matches!(
+        error,
+        RestError::Communication { .. }
+            | RestError::HttpRetry {
+                source: HttpError::Transport { .. }
+                    | HttpError::TransportDeadlineExceeded { .. }
+                    | HttpError::DeadlineExceeded {
+                        last_status: LastStatus::Transport,
+                        ..
+                    },
+                ..
+            }
+    )
 }
 
 impl ToJsError for ApiError {
@@ -779,6 +788,54 @@ mod tests {
         assert_eq!(error.sql_state, None);
         assert_eq!(error.cause.as_deref(), Some("connection refused"));
         assert!(!error.is_fatal);
+    }
+
+    #[test]
+    fn transport_ended_deadlines_are_network_failures() {
+        for (last_status, expected) in [
+            (LastStatus::Transport, true),
+            (LastStatus::Code(503), false),
+            (LastStatus::None, false),
+        ] {
+            let error = RestError::HttpRetry {
+                context: "session refresh",
+                ids: sf_core::rest::snowflake::QueryIds::default(),
+                source: HttpError::DeadlineExceeded {
+                    configured: std::time::Duration::from_secs(3),
+                    elapsed: std::time::Duration::from_secs(3),
+                    attempts: 2,
+                    last_status,
+                    location: snafu::Location::default(),
+                },
+                location: snafu::Location::default(),
+            };
+            assert_eq!(
+                is_rest_snowflake_unreachable(&error),
+                expected,
+                "{last_status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sourced_transport_deadlines_are_network_failures() {
+        let source = reqwest::Client::builder()
+            .user_agent("\n")
+            .build()
+            .expect_err("the invalid header supplies a reqwest error fixture");
+        let error = RestError::HttpRetry {
+            context: "session refresh",
+            ids: sf_core::rest::snowflake::QueryIds::default(),
+            source: HttpError::TransportDeadlineExceeded {
+                configured: std::time::Duration::from_secs(3),
+                elapsed: std::time::Duration::from_secs(3),
+                attempts: 2,
+                source,
+                location: snafu::Location::default(),
+            },
+            location: snafu::Location::default(),
+        };
+        assert!(is_rest_snowflake_unreachable(&error));
     }
 
     #[test]
