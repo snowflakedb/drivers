@@ -99,9 +99,11 @@ describe('Async Query Execution', () => {
       queryId = asyncQuery.statement.getQueryId()!;
     });
 
-    // TODO: re-enable when running streamRows() is fixed for non completed statements
-    it.skip('should return rows via stream', async () => {
-      const resultQuery = await connection.getResultsFromQueryId({ queryId });
+    it('should return rows via stream', async () => {
+      const resultQuery = await connection.getResultsFromQueryId({
+        queryId,
+        streamResult: true,
+      });
       const rows = await resultQuery.streamRows().toArray();
       expect(rows).toEqual([{ SYSTEM$WAIT: EXPECTED_WAIT_RESULT }]);
       expect(await connection.getQueryStatus(queryId)).toBe('SUCCESS');
