@@ -1,0 +1,19 @@
+name: "GetChar on text requires one UTF-16 unit"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetChar` on non-empty text returns the first UTF-16 unit for both result
+  formats. `ab` is `a`, and a single emoji, which is two units, returns the
+  first surrogate. Empty text throws `IndexOutOfRangeException` for both
+  formats.
+new_driver_behavior: |
+  `GetChar` returns the character only when the text is exactly one UTF-16
+  unit. Longer text, including an emoji, and empty text throw error 270003.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
+  result's shape where the old driver returned one. Text it rejected follows the default.
+rationale: |
+  The first unit of a longer string is not the string's character. An emoji
+  needs both units, and returning one surrogate is not a character.

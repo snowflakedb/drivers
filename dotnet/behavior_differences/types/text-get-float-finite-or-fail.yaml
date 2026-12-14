@@ -1,0 +1,19 @@
+name: "GetFloat on text rejects a finite value outside the float range"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetFloat` on `1e40` returns positive infinity for both result formats.
+  `GetDouble` on the same text returns `1E+40`. A text infinity or NaN stays
+  infinity or NaN.
+new_driver_behavior: |
+  `GetFloat` returns the nearest finite float. A finite number outside the
+  float range, such as `1e40`, throws error 270003. A text infinity or NaN
+  still passes through, and `GetDouble` still returns the wider value.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
+  result's shape where the old driver returned one. Text it rejected follows the default.
+rationale: |
+  Positive infinity is not the number `1e40`. Callers that ask for a float of a
+  finite value should see a conversion error instead of a different magnitude.

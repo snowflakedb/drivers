@@ -1,0 +1,21 @@
+name: "GetBoolean on text uses Snowflake true and false tokens"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetBoolean` on text follows the result format. A JSON result reads the first
+  character only: `1`, `t`, and `T` are true, every other character is false,
+  and empty text throws `IndexOutOfRangeException`. An Arrow result throws
+  `InvalidCastException` for every non-NULL value. `yes` is false on a JSON
+  result, and `1.5` is true.
+new_driver_behavior: |
+  `GetBoolean` accepts `true`, `t`, `yes`, `y`, `on`, and `1`, or `false`, `f`,
+  `no`, `n`, `off`, and `0`, after trimming and ignoring case. Any other text,
+  including empty text, `1.5`, and `2.0`, throws error 270003.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
+  result's shape where the old driver returned one. Text it rejected follows the default.
+rationale: |
+  Those tokens are the values Snowflake accepts for a boolean cast. The first
+  character of `1.5` is not a boolean, and `yes` is true.

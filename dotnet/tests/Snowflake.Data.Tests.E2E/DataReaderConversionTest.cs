@@ -34,7 +34,10 @@ public abstract class DataReaderConversionTestBase : IClassFixture<ITFixture>
             Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetInt32(0)).ErrorCode);
             Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetInt64(1)).ErrorCode);
             Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetInt64(2)).ErrorCode);
-            Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetBoolean(2)).ErrorCode);
+            if (OldConversionsFlag.IsEnabled && ResultFormatLane.IsJson)
+                Assert.False(reader.GetBoolean(2));
+            else
+                Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetBoolean(2)).ErrorCode);
             Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => reader.GetChar(3)).ErrorCode);
             if (OldConversionsFlag.IsEnabled)
                 Assert.Equal('a', reader.GetChar(4));

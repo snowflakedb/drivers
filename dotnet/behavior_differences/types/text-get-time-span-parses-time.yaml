@@ -1,0 +1,19 @@
+name: "GetTimeSpan on text parses a time of day"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetTimeSpan` on non-NULL text throws error 270003 for both result formats,
+  including `01:02:03`. NULL throws `InvalidCastException` for both formats.
+new_driver_behavior: |
+  `GetTimeSpan` accepts a trimmed `HH:mm:ss` time of day with the hour in 0–23
+  and up to nine fractional digits, truncated to 100-nanosecond ticks.
+  `01:02:03` is one hour, two minutes, and three seconds. Any other text throws
+  error 270003.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
+  result's shape where the old driver returned one. Text it rejected follows the default.
+rationale: |
+  The text of a Snowflake TIME value is a time of day. `01:02:03` has one
+  reading, and both result shapes carry that text.

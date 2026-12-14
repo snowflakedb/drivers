@@ -1,0 +1,21 @@
+name: "GetDecimal on text parses an exponent"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetDecimal` on text that contains an exponent throws `FormatException` for
+  both result formats. `1e3` and `1e15` are rejected. A JSON result also rejects
+  whitespace and a leading plus. An Arrow result accepts those through
+  `Convert.ToDecimal` and still rejects the exponent.
+new_driver_behavior: |
+  `GetDecimal` parses the text with the invariant culture, including whitespace,
+  a leading sign, and an exponent. `1e3` is 1000 and `1e15` is
+  1000000000000000. The value rounds half to even, and a magnitude or scale the
+  decimal type cannot hold throws error 270003.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
+  result's shape where the old driver returned one. Text it rejected follows the default.
+rationale: |
+  Snowflake prints large exact numbers with an exponent. The text is a decimal
+  value, and both result shapes can carry the same characters.

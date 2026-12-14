@@ -1,10 +1,10 @@
 using System.Globalization;
 using Snowflake.Data.Interfaces;
-using Snowflake.Data.Tests.Compatibility;
 
 namespace Snowflake.Data.Tests.E2E;
 
 [Trait("Category", "E2E")]
+[Trait("Category", "Conversion")]
 public class StringLobTest : IClassFixture<ITFixture>
 {
     protected readonly ITestOutputHelper Output;
@@ -54,7 +54,6 @@ public class StringLobTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleLobStringAtMaximum128MbLimitWithIncreasedLobSizeAsync()
     {
-        Skip.FutureMilestone("SELECT of a 128 MB VARCHAR value fails, and the error surfaces as NotImplementedException from the SnowflakeDbException constructor (SNOW-4382591)");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in

@@ -1,0 +1,19 @@
+name: "Empty text is not zero"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  Integer and decimal getters on empty text follow the result format. A JSON
+  result returns 0 from `GetByte`, `GetInt16`, `GetInt32`, `GetInt64`, and
+  `GetDecimal`. An Arrow result throws `InvalidCastException` from `GetByte`
+  and `FormatException` from the other getters.
+new_driver_behavior: |
+  `GetByte`, `GetInt16`, `GetInt32`, `GetInt64`, and `GetDecimal` on empty text
+  throw error 270003, for both result shapes. Empty text is not a number.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
+  result's shape where the old driver returned one. Text it rejected follows the default.
+rationale: |
+  An empty string is not the number zero. Returning zero hides a missing value
+  and disagrees with the Arrow result, which already rejects empty text.

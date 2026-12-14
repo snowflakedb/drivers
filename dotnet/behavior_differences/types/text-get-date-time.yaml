@@ -1,0 +1,26 @@
+name: "GetDateTime on text accepts an ISO-8601 calendar value"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetDateTime` on text follows the result format. A JSON result throws error
+  270003 for every non-NULL value. An Arrow result uses `DateTime.Parse` with
+  the current culture, so `1.5` and `01:02:03` parse, a `Z` or a numeric offset
+  becomes local time, and a nine-digit fraction is rounded to 100-nanosecond
+  ticks.
+new_driver_behavior: |
+  `GetDateTime` accepts a trimmed `yyyy-MM-dd` date, or that date, a `T` or a
+  space, and `HH:mm:ss` with up to nine fractional digits. The fraction is
+  truncated to 100-nanosecond ticks. `Z` or `±HH:mm` converts the value to UTC
+  and the kind is UTC; without an offset the kind is unspecified. Any other
+  text, including `1.5`, `01:02:03`, a lowercase `t` or `z`, and an invalid
+  calendar day, throws error 270003. The result does not depend on the current
+  date or time zone.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
+  result's shape where the old driver returned one. Text it rejected follows the default.
+rationale: |
+  Snowflake prints timestamps as ISO-8601 text with a nine-digit fraction and an
+  offset. `DateTime.Parse` also accepts text that is not a timestamp, and it
+  stores a zoned value in the machine's local zone.
