@@ -1,14 +1,18 @@
 name: "GetValue returns a decimal for an integer outside the long range in a JSON result"
 status: unknown
-type: bugfix
+type: enhancement
 reviewed: false
 is_breaking_change: false
 impact: low
 old_driver_behavior: |
-  For a JSON result, `GetValue` on a NUMBER(38,0) value outside the `long` range throws
-  `OverflowException`. For an Arrow result it returns the value as a `decimal`.
+  For a JSON result, `GetValue` and `GetFieldValue` on a NUMBER(38,0) value outside
+  the `long` range throw `OverflowException`. `GetDecimal` still returns the decimal.
+  For an Arrow result, `GetValue` returns that decimal.
 new_driver_behavior: |
-  `GetValue` returns such a value as a `decimal` for both result formats.
+  Default mode returns such a value as a `decimal` from `GetValue`, for both result
+  shapes. `GetDecimal` returns the same decimal in every mode.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.
 rationale: |
-  sf_core converts a JSON result into the same Arrow layout as an Arrow result, and the new
-  driver reads both through one code path, which follows the old driver's Arrow behavior.
+  The value fits in `decimal`, and `GetDecimal` already returns it. Default mode
+  returns that decimal from `GetValue` for a JSON result and an Arrow result.

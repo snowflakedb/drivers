@@ -1,0 +1,18 @@
+name: "FIXED GetChar rejects every number"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  For a JSON result, `GetChar` returns the first character of the digit text.
+  5 is `5` and -1 is `-`. For an Arrow result, `GetChar` throws
+  `InvalidCastException` when the value can be built, and `OverflowException`
+  when it cannot.
+new_driver_behavior: |
+  Default mode throws `SnowflakeDataConversionException` with error code 270003 for every
+  non-null FIXED value, including a one-digit number, for both result shapes.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  A NUMBER is not a character. One digit of its text is not the value.

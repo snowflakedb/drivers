@@ -1,0 +1,32 @@
+name: "FIXED text and decimal keep the column scale"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  For an Arrow result, `GetString`, `GetTextReader`, `GetBytes`, `GetChars`, and
+  `GetStream` on a NUMBER column whose scale is from 1 to 28 drop trailing zeros:
+  1.50 is "1.5" and 0.00 is "0", formatted with the current culture (de-DE gives
+  "1,5"). `GetDecimal` and `GetValue` return a decimal whose
+  scale is the shortest that still equals the value. A JSON result keeps the column
+  scale in the text and in the decimal.
+  When the column scale is above 28, a decimal Arrow batch's text depends on the
+  runtime: on .NET (Core) it has 28 places with the extra digits dropped, and on
+  .NET Framework it is rounded and has no trailing zeros. An integer Arrow batch's
+  `GetString` throws
+  `InvalidCastException`. A JSON result's text keeps every digit.
+new_driver_behavior: |
+  Default mode keeps the column scale in the text and in the decimal for both result
+  shapes. A NUMBER(10,2) value 1.50 is the text "1.50" and a decimal whose scale is 2.
+  The text does not depend on the current culture.
+  When the column scale is above 28, the text still has every column digit.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  The scale is part of the column, and the JSON result already returns it. Callers
+  that read the text can tell 1.50 from 1.5. An integer Arrow batch stores only the
+  unscaled coefficient, so the driver applies the column scale when it formats the value.
+  The previous driver's Arrow text is the text of the decimal it built, and for a
+  decimal batch above scale 28 that decimal follows the runtime's `decimal` division
+  (observed with Apache.Arrow 23).

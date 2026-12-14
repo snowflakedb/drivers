@@ -1,0 +1,19 @@
+name: "FIXED GetBoolean is true for any non-zero value"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  For a JSON result, `GetBoolean` is true only when the first character of the
+  digit text is `1`, `t`, or `T`. 255 and 2.50 are false. 0 and 0.00 are false.
+  For an Arrow result, `GetBoolean` throws `InvalidCastException` when the value
+  can be built, and `OverflowException` when it cannot.
+new_driver_behavior: |
+  Default mode returns false when the coefficient is zero, including 0.00, and
+  true for every other finite NUMBER, for both result shapes. 255 and 1.50 are true.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  Zero is false and every other number is true. The first character of the text
+  is not a boolean, so 255 was false only because its text starts with `2`.

@@ -1,0 +1,34 @@
+name: "FIXED scale above 28 rounds half to even"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  For a JSON result, `GetDecimal` and `GetValue` throw `ArgumentOutOfRangeException`
+  when the column scale is above 28 and both the integer part and the fractional
+  digits fit in `long` (`1::NUMBER(38,37)`, `2.5e-28` at scale 29). When the
+  fractional digits do not fit in `long`, they return the value rounded onto
+  scale 28 (`0.5 + 6e-29` becomes `0.5 + 1e-28`).
+  For an Arrow result, an integer batch whose scale is above 28 throws
+  `OverflowException` from `GetDecimal` and `InvalidCastException` from `GetString`.
+  A decimal batch returns a value that depends on the runtime. On .NET (Core) the
+  extra digits are dropped, not rounded, and the scale is 28: `0.5 + 6e-29` is `0.5`
+  with 28 places. On .NET Framework the value is rounded and has no trailing zeros:
+  `0.5 + 6e-29` is `0.5 + 1e-28`, and `0.5` at scale 30 is `0.5` with one place.
+  `GetString` returns the text of that decimal.
+new_driver_behavior: |
+  Default mode rounds half to even onto scale 28 for both result shapes, including
+  a value the previous driver rejects. `0.5 + 6e-29` becomes `0.5 + 1e-28`.
+  `2.5e-28` becomes `2e-28`. `1::NUMBER(38,37)` becomes 1 at scale 28.
+  The text keeps every column digit. A value that is still outside `decimal`
+  after rounding throws error code 270003.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  A decimal cannot store a scale above 28, and half to even is the rounding
+  `decimal` already uses. Both result shapes then return the same decimal, on
+  every runtime. The text still shows the digits the column stored.
+  The previous driver's decimal Arrow value comes from Apache Arrow's
+  `Decimal128Array.GetValue`, which divides with `decimal`, so its digits follow
+  the runtime's `decimal` division (observed with Apache.Arrow 23).

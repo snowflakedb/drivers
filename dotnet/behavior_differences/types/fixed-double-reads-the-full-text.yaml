@@ -1,0 +1,22 @@
+name: "FIXED GetDouble reads the full digit text"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  For a JSON result, `GetDouble` parses the digit text with the invariant culture.
+  10^-28 is 1E-28. For an Arrow result, `GetDouble` casts the decimal to `double`,
+  so the value depends on the runtime. 10^-28 is 1E-28 on .NET 11 (observed). It
+  was not run on .NET Framework. `GetFloat` of that value is 1E-28 for both
+  result shapes (observed on .NET 11).
+new_driver_behavior: |
+  Default mode parses the full digit text for `GetDouble` and `GetFloat`, for
+  both result shapes, so the value does not depend on the runtime. 10^-28 is 1E-28.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  The digit text is the value the server sent. The previous driver's Arrow result
+  casts the decimal it built to `double`, and that cast can add a unit in the last
+  place that the text does not have, depending on the runtime. The JSON result
+  already parses the text.

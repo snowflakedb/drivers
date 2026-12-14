@@ -143,10 +143,10 @@ public sealed class SnowflakeResultSetTest
         resultSet.Read();
 
         AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetFieldValue<int>(0));
-        AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetFieldValue<string>(1));
+        AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetFieldValue<long>(1));
         AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetFieldValue<long>(2));
         AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetFieldValue<bool>(2));
-        AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetBytes(0, 0, null, 0, 0));
+        AssertDriverError(SFError.INVALID_DATA_CONVERSION, () => resultSet.GetBytes(1, 0, null, 0, 0));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]

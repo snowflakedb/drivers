@@ -18,13 +18,16 @@ public sealed class ColumnConverterFactoryTest
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
-    [InlineData("fixed")]
-    [InlineData("FIXED")]
-    public void FixedColumnsWithScaleZeroGetTheFixedConverter(string type)
+    [InlineData("fixed", 0L, typeof(long))]
+    [InlineData("FIXED", 2L, typeof(decimal))]
+    public void FixedColumnsGetTheFixedConverter(string type, long scale, Type fieldType)
     {
-        var converter = ColumnConverterFactory.Instance.Create(new ColumnMetadata { Name = "C1", Type = type, Scale = 0 }, ConversionOptions.Default);
+        var converter = ColumnConverterFactory.Instance.Create(
+            new ColumnMetadata { Name = "C1", Type = type, Scale = scale },
+            ConversionOptions.Default);
 
-        Assert.IsType<FixedColumnConverter>(converter);
+        var fixedConverter = Assert.IsType<FixedColumnConverter>(converter);
+        Assert.Equal(fieldType, fixedConverter.FieldType);
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -42,14 +45,6 @@ public sealed class ColumnConverterFactoryTest
         Assert.Equal(options, boolean.Options);
         Assert.Equal("BOOLEAN", boolean.SnowflakeType);
         Assert.Equal(typeof(bool), boolean.FieldType);
-    }
-
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void FixedColumnsWithAScaleGetTheStub()
-    {
-        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.FixedColumn(scale: 2), ConversionOptions.Default);
-
-        Assert.IsType<NotImplementedColumnConverter>(converter);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]

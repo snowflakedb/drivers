@@ -26,8 +26,7 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
     [InlineData(BigNonIntNumber, 37, 1)]
     public async Task ShouldReturnStringFromGetValueForOverflowWhenFlagIsSetAsync(string insert, int precision, int scale)
     {
-        // TODO(SNOW-4483010): ALLOW_NUMBER_OVERFLOW_AS_STRING result conversion
-        Skip.FutureMilestone();
+        Skip.FutureMilestone("ALLOW_NUMBER_OVERFLOW_AS_STRING is not implemented (SNOW-4636723)");
 
         var tableName = UniqueTableName();
         using var conn = OpenConnectionWithFlag(ResultFormat);
@@ -55,8 +54,6 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowOverflowFromGetValueWhenFlagIsNotSetAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 next milestone");
-
         var tableName = UniqueTableName();
         using var conn = OpenConnectionWithoutFlag(ResultFormat);
         try
@@ -70,7 +67,7 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
             cmd.CommandText = $"SELECT cola FROM {tableName}";
             using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
             Assert.True(await reader.ReadAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
-            Assert.Throws<OverflowException>(() => reader.GetValue(0));
+            GetterMatrix.AssertFails(() => reader.GetValue(0), typeof(OverflowException), typeof(OverflowException));
         }
         finally
         {
@@ -81,9 +78,6 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReturnRawStringFromGetStringWhenFlagIsNotSetAsync()
     {
-        // TODO(SNOW-4483010): NUMBER overflow as string via GetString
-        Skip.FutureMilestone();
-
         using var conn = OpenConnectionWithoutFlag(ResultFormat);
         var tableName = UniqueTableName();
         try
@@ -108,8 +102,6 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowOverflowFromDataAdapterFillWhenFlagIsNotSetAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4483010) future milestone: return a value outside the decimal range");
-
         using var conn = OpenConnectionWithoutFlag(ResultFormat);
         var tableName = UniqueTableName();
         try
@@ -123,7 +115,7 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
             select.CommandText = $"SELECT cola FROM {tableName}";
             using var adapter = CreateAdapter(select);
             var dataTable = new DataTable();
-            Assert.Throws<OverflowException>(() => adapter.Fill(dataTable));
+            GetterMatrix.AssertFails(() => adapter.Fill(dataTable), typeof(OverflowException), typeof(OverflowException));
         }
         finally
         {
@@ -134,7 +126,7 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldStoreOverflowAsStringInPreTypedColumnOnDataAdapterFillAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4483010) future milestone: return a value outside the decimal range");
+        Skip.FutureMilestone("ALLOW_NUMBER_OVERFLOW_AS_STRING is not implemented (SNOW-4636723)");
 
         using var conn = OpenConnectionWithFlag(ResultFormat);
         var tableName = UniqueTableName();
@@ -165,8 +157,7 @@ public sealed class NumberOverflowAsStringTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReadMixedOverflowAndRegularRowsAsync()
     {
-        // TODO(SNOW-4483010): mixed NUMBER overflow/non-overflow GetValue types
-        Skip.FutureMilestone();
+        Skip.FutureMilestone("ALLOW_NUMBER_OVERFLOW_AS_STRING is not implemented (SNOW-4636723)");
 
         const string SmallNumber = "42";
         var tableName = UniqueTableName();

@@ -98,8 +98,6 @@ public class IntTest : IClassFixture<ITFixture>
     [InlineData("BYTEINT")]
     public async Task ShouldHandleLargeIntegerValuesForIntAndSynonymsAsync(string intType)
     {
-        Skip.FutureMilestone("GetString on a NUMBER(38,0) value beyond the decimal range throws OverflowException (SNOW-4483010)");
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync().ConfigureAwait(false);
@@ -252,8 +250,6 @@ public class IntTest : IClassFixture<ITFixture>
     [InlineData("BYTEINT")]
     public async Task ShouldSelectLargeIntegerValuesFromTableForIntAndSynonymsAsync(string intType)
     {
-        Skip.FutureMilestone("GetString on a NUMBER(38,0) value beyond the decimal range throws OverflowException (SNOW-4483010)");
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync().ConfigureAwait(false);

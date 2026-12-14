@@ -22,7 +22,7 @@ internal sealed class ColumnConverterFactory : IColumnConverterFactory
         return type switch
         {
             SFDataType.TEXT => new TextColumnConverter(options),
-            SFDataType.FIXED when column.Scale == 0 => new FixedColumnConverter(options),
+            SFDataType.FIXED => new FixedColumnConverter(column.Scale, options),
             SFDataType.TIMESTAMP_NTZ => new TimestampNtzColumnConverter(
                 column.HasScale ? column.Scale : EpochTimestampArray.MaxScale, options),
             SFDataType.TIMESTAMP_TZ => new TimestampTzColumnConverter(

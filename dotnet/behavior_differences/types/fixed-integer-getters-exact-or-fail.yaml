@@ -1,0 +1,22 @@
+name: "FIXED integer getters require an exact integer"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  For a JSON result, `GetByte`, `GetInt16`, `GetInt32`, and `GetInt64` on a NUMBER
+  whose scale is greater than 0 throw `FormatException`, including 0.00 and 2.00.
+  For an Arrow result, those getters truncate toward zero and then range-check:
+  1.50 is 1, 2.50 is 2, 0.00 is 0, and -2.50 is -2, which then fails `GetByte`
+  with `OverflowException`.
+new_driver_behavior: |
+  Default mode returns the integer only when the scaled value is an exact integer
+  inside the target range, for both result shapes. 0.00 and 2.00 are 0 and 2.
+  1.50, 1.99, and -2.50 throw `SnowflakeDataConversionException` with error code 270003.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  A fractional NUMBER is not an integer. Truncating it hides the fraction, and the
+  JSON result already refuses the conversion. An exact integer such as 2.00 still
+  converts, on both result shapes.
