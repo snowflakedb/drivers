@@ -139,7 +139,6 @@ public class SessionParametersTest : IClassFixture<ITFixture>
     [InlineData("ODBC_TREAT_BIG_NUMBER_AS_STRING", "'yes'")]
     public async Task ShouldRejectNonBooleanSessionParameterValuesAsync(string parameter, string value)
     {
-        Skip.FutureMilestone("Query errors surface as NotImplementedException because SnowflakeDbException is not implemented (SNOW-4382591)");
         var ct = TestContext.Current.CancellationToken;
         const int invalidParameterValueErrorCode = 1008;
 
@@ -163,7 +162,7 @@ public class SessionParametersTest : IClassFixture<ITFixture>
         if (TestDriver.Current == TestDriver.Kind.Old)
             Assert.IsType<OldSnowflakeDbException>(ex);
         else
-            Assert.IsType<NewSnowflakeDbException>(ex);
+            Assert.IsAssignableFrom<NewSnowflakeDbException>(ex);
     }
 
     private static async Task<string> ReadSingleParameterValueAsync(DbDataReader reader, CancellationToken cancellationToken)

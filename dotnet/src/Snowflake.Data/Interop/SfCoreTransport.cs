@@ -55,7 +55,7 @@ internal sealed class SfCoreTransport : ICoreTransport
         }
 
         if (responseLen > int.MaxValue)
-            throw new NotSupportedException("TODO");
+            throw new NotSupportedException($"sf_core passed a response of {responseLen} bytes, which exceeds {int.MaxValue}.");
 
         var responseLen32 = (int)responseLen;
         var responseBytes = ArrayPool<byte>.Shared.Rent(responseLen32);

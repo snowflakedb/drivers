@@ -4,6 +4,7 @@ using System.Globalization;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
+using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
 using OldSnowflakeDbDataReader = OldDriver::Snowflake.Data.Client.SnowflakeDbDataReader;
 using OldSnowflakeDbException = OldDriver::Snowflake.Data.Client.SnowflakeDbException;
 
@@ -199,16 +200,13 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     {
         Skip.When(IsJenkins(), "Test is skipped on Jenkins.");
 
-        // TODO(SNOW-4382591): SnowflakeDbException construction for server errors
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = "SELECT [1.1]::VECTOR(INT, 3) as vec;";
 
         var thrown = await Assert.ThrowsAnyAsync<DbException>(() => command.ExecuteReaderAsync(ct)).ConfigureAwait(false);
-        AssertOldSnowflakeDbException(thrown, InvalidVectorValueErrorCode, InvalidVectorValueSqlState);
+        AssertSnowflakeDbException(thrown, InvalidVectorValueErrorCode, InvalidVectorValueSqlState);
 
         Assert.True(
             thrown.Message.Contains("Array-like value being cast to a vector has incorrect dimension")
@@ -220,16 +218,13 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowExceptionForInvalidIdentifierForIntVectorAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction for server errors
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = "SELECT [A, B, C]::VECTOR(INT, 3) as vec;";
 
         var thrown = await Assert.ThrowsAnyAsync<DbException>(() => command.ExecuteReaderAsync(ct)).ConfigureAwait(false);
-        AssertOldSnowflakeDbException(thrown, InvalidIdentifierErrorCode, InvalidIdentifierSqlState);
+        AssertSnowflakeDbException(thrown, InvalidIdentifierErrorCode, InvalidIdentifierSqlState);
 
         Assert.Contains("invalid identifier", thrown.Message);
     }
@@ -333,16 +328,13 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowExceptionForInvalidIdentifierForFloatVectorAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction for server errors
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
         command.CommandText = "SELECT [A, B, C]::VECTOR(FLOAT, 3) as vec;";
 
         var thrown = await Assert.ThrowsAnyAsync<DbException>(() => command.ExecuteReaderAsync(ct)).ConfigureAwait(false);
-        AssertOldSnowflakeDbException(thrown, InvalidIdentifierErrorCode, InvalidIdentifierSqlState);
+        AssertSnowflakeDbException(thrown, InvalidIdentifierErrorCode, InvalidIdentifierSqlState);
 
         Assert.Contains("invalid identifier", thrown.Message);
     }
@@ -365,10 +357,18 @@ public sealed class VectorTypesTest : LiveE2ETestBase
             ? oldReader.GetArray<T>(ordinal)
             : throw new NotSupportedException($"{reader.GetType()} has no GetArray<T>");
 
-    private static void AssertOldSnowflakeDbException(Exception exception, int errorCode, string sqlState)
+    private static void AssertSnowflakeDbException(Exception exception, int errorCode, string sqlState)
     {
-        var thrown = Assert.IsType<OldSnowflakeDbException>(exception);
-        Assert.Equal(errorCode, thrown.ErrorCode);
-        Assert.Equal(sqlState, thrown.SqlState);
+        if (TestDriver.Current == TestDriver.Kind.Old)
+        {
+            var old = Assert.IsType<OldSnowflakeDbException>(exception);
+            Assert.Equal(errorCode, old.ErrorCode);
+            Assert.Equal(sqlState, old.SqlState);
+            return;
+        }
+
+        var current = Assert.IsAssignableFrom<NewSnowflakeDbException>(exception);
+        Assert.Equal(errorCode, current.ErrorCode);
+        Assert.Equal(sqlState, current.SqlState);
     }
 }

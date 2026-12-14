@@ -1,6 +1,7 @@
 using System.Data;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.Extensions;
 
 namespace Snowflake.Data.Tests;
 
@@ -109,5 +110,28 @@ public sealed class SnowflakeDbParameterTest
 
         Assert.Equal("3", parameter.ParameterName);
         Assert.Equal(SFDataType.None, parameter.SFDataType);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(ParameterDirection.Output)]
+    [InlineData(ParameterDirection.InputOutput)]
+    [InlineData(ParameterDirection.ReturnValue)]
+    [InlineData((ParameterDirection)99)]
+    public void DirectionOtherThanInputIsRejectedAsUnsupported(ParameterDirection direction)
+    {
+        var parameter = new SnowflakeDbParameter();
+
+        var exception = Assert.Throws<SnowflakeNotSupportedException>(() => parameter.Direction = direction);
+
+        Assert.Equal(SFError.UNSUPPORTED_FEATURE.GetErrorCode(), exception.ErrorCode);
+        Assert.Equal(ParameterDirection.Input, parameter.Direction);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void DirectionInputIsAccepted()
+    {
+        var parameter = new SnowflakeDbParameter { Direction = ParameterDirection.Input };
+
+        Assert.Equal(ParameterDirection.Input, parameter.Direction);
     }
 }

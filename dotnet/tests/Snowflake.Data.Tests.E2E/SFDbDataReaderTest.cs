@@ -962,9 +962,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowWhenOrdinalIsOutOfRangeAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException with vendor code for an out-of-range ordinal
-        Skip.FutureMilestone();
-
         using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         using var cmd = conn.CreateCommand();

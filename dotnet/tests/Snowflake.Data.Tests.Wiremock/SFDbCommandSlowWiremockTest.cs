@@ -72,9 +72,6 @@ public sealed class SFDbCommandSlowWiremockTest : E2ETestBase
         Skip.OnOldDriver(
             "BD#max-http-retries-exhausted-error",
             "The old driver reads the HTTP retry limit from maxHttpRetries");
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await StartWiremockResettingQueryRequestsAsync(ct).ConfigureAwait(false);
         // sf_core waits base * factor before the first retry, so a 500 ms base reproduces the 1 s first backoff.

@@ -1,0 +1,20 @@
+name: "A native Okta login that cannot read the SAML postback fails with the SSO error without the Okta retry-limit text"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  When the Okta SSO response has no SAML postback, the driver retries the Okta request until the
+  retry count or the login timeout is reached, then fails with a SnowflakeDbException whose
+  message contains "The retry count has reached its limit of N and the timeout elapsed has
+  reached its limit of T while trying to authenticate through Okta".
+new_driver_behavior: |
+  Open() retries up to the configured maximum number of attempts within the authentication
+  timeout, then throws a SnowflakeAuthenticationException with ErrorCode 270001 and a message such
+  as "Native Okta SSO failed: Failed to extract SAML postback (form action) from HTML". The
+  message does not mention a retry count or an elapsed-timeout limit.
+rationale: |
+  Native Okta authentication runs in sf_core. For each attempt it requests a new Okta token and
+  fetches the SAML form again, and it reports only the final SSO failure, without the old driver's
+  retry-count and timeout text.

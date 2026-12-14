@@ -13,6 +13,7 @@ using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E;
 using Snowflake.Data.Tests.E2E.Fixtures;
 using Snowflake.Data.Tests.Utilities;
+using NewSnowflakeAuthenticationException = Snowflake.Data.Client.SnowflakeAuthenticationException;
 using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
 using OldSnowflakeDbException = OldDriver::Snowflake.Data.Client.SnowflakeDbException;
 
@@ -24,6 +25,7 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     private const string ConnectionFailureSqlState = "08006";
     private const int InternalErrorCode = 270001;
     private const int UnknownAuthenticatorErrorCode = 270011;
+    private const int OktaMaxAttempts = 15;
     private const int QueryCancelledErrorCode = 270005;
     private const string DelayedLoginUser = "wiremock_login_delayed";
     private const string UnavailableLoginUser = "wiremock_login_503_always";
@@ -66,9 +68,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldFailLoginWhenMaxRetryReachedAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(ct, "auth/login_503_always.json").ConfigureAwait(false);
         using var conn = CreateConnection(
@@ -132,20 +131,16 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     }
 
     [SnowflakeFact]
-    public async Task ShouldRetryOktaConnectionUntilMaxTimeoutAsync()
+    public async Task ShouldReportNativeOktaSsoFailureAsync()
     {
         Skip.When(TestDriver.Current == TestDriver.Kind.Old, OldDriverOktaRetryCountersAreMocked);
-        // TODO(SNOW-4382591): SnowflakeDbException
-        Skip.FutureMilestone();
-
-        var expectedMaxRetryCount = 15;
-        var exception = await OpenWithOktaSamlMissingPostbackAsync(
-            expectedMaxRetryCount, 450, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        var (exception, oktaTokenRequests) = await OpenWithOktaSamlMissingPostbackAsync(
+            OktaMaxAttempts, 450, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         Assert.Equal(InternalErrorCode, AssertSnowflakeDbException(exception).ErrorCode);
-        var messages = string.Join("\n", CollectExceptions(exception).Select(e => e.Message));
-        Assert.Contains($"The retry count has reached its limit of {expectedMaxRetryCount}", messages);
-        Assert.Contains("while trying to authenticate through Okta", messages);
+        Assert.IsType<NewSnowflakeAuthenticationException>(exception);
+        Assert.Contains("Native Okta SSO failed", exception.Message);
+        Assert.Equal(OktaMaxAttempts, oktaTokenRequests);
     }
 
     [SnowflakeFact]
@@ -177,10 +172,8 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact(RetriesCount = RetriesCount.Thrice)]
     public async Task ShouldTimeOutLoginAfterConnectionTimeoutAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException
         // TODO(SNOW-4382580): a failed OpenAsync leaves State as Connecting and ConnectionTimeout does not report the login timeout
         Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(
             ct, "auth/login_delayed.json", "auth/login_success_any.json").ConfigureAwait(false);
@@ -255,8 +248,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldFailFastForNonRetried404OnLoginAsync()
     {
-        // TODO(SNOW-4382591): HTTP login failures surface as ServiceException, not SnowflakeDbException
-        Skip.FutureMilestone();
         Skip.When(TestDriver.Current == TestDriver.Kind.Old && RuntimeInformation.IsOSPlatform(OSPlatform.Linux), OldDriverRejectsHostWithPathOnLinux);
 
         using var conn = CreateConnection(
@@ -266,7 +257,17 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
         var exception = await Assert.ThrowsAnyAsync<DbException>(
             () => conn.OpenAsync(TestContext.Current.CancellationToken)).ConfigureAwait(false);
 
-        AssertSnowflakeDbException(exception);
+        var snowflakeException = AssertSnowflakeDbException(exception);
+        if (BehaviorDifference.NewDriverOnly("BD#open-failure-message-not-prefixed"))
+        {
+            Assert.Equal(InternalErrorCode, snowflakeException.ErrorCode);
+            Assert.IsType<NewSnowflakeAuthenticationException>(exception);
+            Assert.Null(Assert.IsAssignableFrom<NewSnowflakeDbException>(exception).SqlState);
+            Assert.Contains("404 Not Found", exception.Message);
+            Assert.Equal(ConnectionState.Closed, conn.State);
+            return;
+        }
+
         var chain = CollectExceptions(exception);
         Assert.Contains(chain, e => e switch
         {
@@ -281,10 +282,8 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldBreakConnectionWhenCloseFailsAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException
         // TODO(SNOW-4382580): a failed Close leaves State as Open instead of Broken
         Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(
             ct, "auth/login_success_any.json", "session/logout_400_always.json").ConfigureAwait(false);
@@ -297,23 +296,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
         var exception = await Assert.ThrowsAnyAsync<Exception>(() => conn.CloseAsync(ct)).ConfigureAwait(false);
         AssertIsLogoutFailure(exception);
         Assert.Equal(ConnectionState.Broken, conn.State);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldReportOktaRetryLimitInExceptionChainAsync()
-    {
-        Skip.When(TestDriver.Current == TestDriver.Kind.Old, OldDriverOktaRetryCountersAreMocked);
-        // TODO(SNOW-4382591): SnowflakeDbException
-        Skip.FutureMilestone();
-
-        var expectedMaxRetryCount = 15;
-        var exception = await OpenWithOktaSamlMissingPostbackAsync(
-            expectedMaxRetryCount, 450, TestContext.Current.CancellationToken).ConfigureAwait(false);
-
-        AssertHasErrorCodeInExceptionChain(exception, InternalErrorCode);
-        var chain = CollectExceptions(exception);
-        Assert.Contains(chain, e => e.Message.Contains($"The retry count has reached its limit of {expectedMaxRetryCount}"));
-        Assert.Contains(chain, e => e.Message.Contains("while trying to authenticate through Okta"));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.Thrice)]
@@ -400,9 +382,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldCancelQueryQuicklyWithDefaultCleanupSettingsAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException constructors throw NotImplementedException
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(
             ct,
@@ -580,7 +559,7 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
         return body.RootElement.GetProperty("data").GetProperty("CLIENT_ENVIRONMENT").GetProperty("APPLICATION_PATH").GetString()!;
     }
 
-    private async Task<Exception> OpenWithOktaSamlMissingPostbackAsync(
+    private async Task<(Exception Exception, int OktaTokenRequests)> OpenWithOktaSamlMissingPostbackAsync(
         int maxRetryCount,
         int maxRetryTimeoutSeconds,
         CancellationToken cancellationToken)
@@ -602,7 +581,9 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
                 $"retry_max_attempts={maxRetryCount}",
                 $"login_timeout={maxRetryTimeoutSeconds}"));
 
-        return await Assert.ThrowsAnyAsync<Exception>(() => conn.OpenAsync(cancellationToken)).ConfigureAwait(false);
+        var exception = await Assert.ThrowsAnyAsync<Exception>(() => conn.OpenAsync(cancellationToken)).ConfigureAwait(false);
+        var requests = await E2EWiremock.GetRecordedRequestsAsync(wiremock, cancellationToken).ConfigureAwait(false);
+        return (exception, requests.Count(r => r.Method == "POST" && r.Url.StartsWith("/api/v1/authn", StringComparison.Ordinal)));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

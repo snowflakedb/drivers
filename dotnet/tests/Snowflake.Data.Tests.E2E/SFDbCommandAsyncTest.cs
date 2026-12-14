@@ -45,9 +45,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldCancelExecuteAsyncOnExternalTokenAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var externalCancel = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -68,9 +65,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowRequestTimeoutOnCommandTimeoutAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -90,7 +84,9 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldExecuteInAsyncModeAsync()
     {
-        // TODO(SNOW-4382584): ExecuteInAsyncMode and ExecuteAsyncInAsyncMode block until the query finishes
+        // TODO(SNOW-4382584): sf_core polls an accepted async query until it finishes, so ExecuteInAsyncMode and
+        // ExecuteAsyncInAsyncMode return after the query has completed (status Success) instead of right after the server
+        // accepts it. This test needs sf_core to return the query id before the query finishes.
         Skip.FutureMilestone();
 
         const int ExpectedWaitTime = 5;
@@ -121,7 +117,9 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact(retriesCount: RetriesCount.Once)]
     public async Task ShouldExecuteNormalQueryWhileAsyncExecQueryIsRunningAsync()
     {
-        // TODO(SNOW-4382584): ExecuteInAsyncMode and ExecuteAsyncInAsyncMode block until the query finishes
+        // TODO(SNOW-4382584): sf_core polls an accepted async query until it finishes, so ExecuteInAsyncMode and
+        // ExecuteAsyncInAsyncMode return after the query has completed (status Success) instead of right after the server
+        // accepts it. This test needs sf_core to return the query id before the query finishes.
         Skip.FutureMilestone();
 
         const int ExpectedWaitTime = 5;
@@ -177,7 +175,9 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldCancelWhileGettingAsyncExecResultsAsync()
     {
-        // TODO(SNOW-4382584): ExecuteInAsyncMode and ExecuteAsyncInAsyncMode block until the query finishes
+        // TODO(SNOW-4382584): sf_core polls an accepted async query until it finishes, so ExecuteInAsyncMode and
+        // ExecuteAsyncInAsyncMode return after the query has completed (status Success) instead of right after the server
+        // accepts it. This test needs sf_core to return the query id before the query finishes.
         Skip.FutureMilestone();
 
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
@@ -250,7 +250,9 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowErrorForFailedAsyncExecQueryAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
+        // TODO(SNOW-4382584): sf_core polls an accepted async query until it finishes, so ExecuteInAsyncMode and
+        // ExecuteAsyncInAsyncMode return after the query has completed (status Success) instead of right after the server
+        // accepts it. A failing query therefore throws from them, not from the later status or result call. This test needs sf_core to return the query id before the query finishes.
         Skip.FutureMilestone();
 
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
@@ -309,9 +311,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
         Skip.OnOldDriver(
             "BD#invalid-query-id-throws-snowflake-db-exception",
             "The old driver throws a plain Exception for a malformed query id");
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -353,9 +352,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
         Skip.OnOldDriver(
             "BD#invalid-query-id-throws-snowflake-db-exception",
             "The old driver throws a plain Exception for a malformed query id");
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -408,9 +404,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldExecuteSimpleCommandAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         using var cmd = conn.CreateCommand();
@@ -531,9 +524,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowDataSourceErrorAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -551,9 +541,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldCancelQueryAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -808,7 +795,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     public async Task ShouldReturnQueryIdOfLastExecutionAsync()
     {
         // TODO(SNOW-4382582): SnowflakeDbDataReader.GetQueryId
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
         Skip.FutureMilestone();
 
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
@@ -888,7 +874,9 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldExecuteInAsyncModeWithSyncCallsAsync()
     {
-        // TODO(SNOW-4382584): ExecuteInAsyncMode and ExecuteAsyncInAsyncMode block until the query finishes
+        // TODO(SNOW-4382584): sf_core polls an accepted async query until it finishes, so ExecuteInAsyncMode and
+        // ExecuteAsyncInAsyncMode return after the query has completed (status Success) instead of right after the server
+        // accepts it. This test needs sf_core to return the query id before the query finishes.
         Skip.FutureMilestone();
 
         const int ExpectedWaitTime = 5;
@@ -918,7 +906,9 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldExecuteNormalQueryWhileAsyncExecQueryIsRunningWithSyncCallsAsync()
     {
-        // TODO(SNOW-4382584): ExecuteInAsyncMode and ExecuteAsyncInAsyncMode block until the query finishes
+        // TODO(SNOW-4382584): sf_core polls an accepted async query until it finishes, so ExecuteInAsyncMode and
+        // ExecuteAsyncInAsyncMode return after the query has completed (status Success) instead of right after the server
+        // accepts it. This test needs sf_core to return the query id before the query finishes.
         Skip.FutureMilestone();
 
         const int ExpectedWaitTime = 5;
@@ -972,7 +962,9 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowErrorForFailedAsyncExecQueryWithSyncCallsAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
+        // TODO(SNOW-4382584): sf_core polls an accepted async query until it finishes, so ExecuteInAsyncMode and
+        // ExecuteAsyncInAsyncMode return after the query has completed (status Success) instead of right after the server
+        // accepts it. A failing query therefore throws from them, not from the later status or result call. This test needs sf_core to return the query id before the query finishes.
         Skip.FutureMilestone();
 
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());

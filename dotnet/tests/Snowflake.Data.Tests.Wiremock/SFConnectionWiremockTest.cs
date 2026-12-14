@@ -7,6 +7,7 @@ using System.Net.Http;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E;
 using Snowflake.Data.Tests.E2E.Fixtures;
+using NewSnowflakeAuthenticationException = Snowflake.Data.Client.SnowflakeAuthenticationException;
 using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
 using OldSnowflakeDbException = OldDriver::Snowflake.Data.Client.SnowflakeDbException;
 
@@ -19,6 +20,7 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
         "The old driver counts Okta retries from response headers that only its test-only MockOktaRestRequester sets; against an HTTP server both counters stay at zero";
     private const string DelayedLoginUser = "wiremock_login_delayed";
     private const int InternalErrorCode = 270001;
+    private const int OktaMaxAttempts = 15;
     private const int RequestTimeoutErrorCode = 270007;
     private const int DefaultLoginTimeoutSeconds = 300;
 
@@ -30,10 +32,8 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
     [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
     public async Task ShouldTimeOutLoginAfterConnectionTimeoutAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException
         // TODO(SNOW-4382580): a failed Open leaves State as Connecting and ConnectionTimeout does not report the login timeout
         Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(
             ct, "auth/login_delayed.json", "auth/login_success_any.json").ConfigureAwait(false);
@@ -74,9 +74,6 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
     [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
     public async Task ShouldFailFastForNonRetried404OnLoginAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException
-        Skip.FutureMilestone();
-
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(TestContext.Current.CancellationToken)
             .ConfigureAwait(false);
         using var conn = Fixture.Factory.Create(
@@ -86,17 +83,13 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
         Assert.Equal(ConnectionState.Closed, conn.State);
         var exception = AssertThrowsSnowflakeDbException(conn.Open);
 
-        AssertHasHttpErrorCodeInExceptionChain(exception, HttpStatusCode.NotFound);
-        Assert.Contains(CollectExceptions(exception), e => e.Message.Contains("404 (Not Found)"));
+        AssertReportsHttpNotFound(exception);
         Assert.Equal(ConnectionState.Closed, conn.State);
     }
 
     [SnowflakeFact]
     public async Task ShouldRetryLoginOn404WhenForceRetryOn404EnabledAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException
-        Skip.FutureMilestone();
-
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(TestContext.Current.CancellationToken)
             .ConfigureAwait(false);
         using var conn = Fixture.Factory.Create(
@@ -108,17 +101,14 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
         var exception = AssertThrowsSnowflakeDbException(conn.Open);
 
         Assert.Equal(InternalErrorCode, exception.ErrorCode);
-        AssertHasHttpErrorCodeInExceptionChain(exception, HttpStatusCode.NotFound);
+        AssertReportsHttpNotFound(exception);
         Assert.Equal(ConnectionState.Closed, conn.State);
     }
 
     [SnowflakeFact]
-    public async Task ShouldFailOktaConnectionWhenRetryLimitsReachedAsync()
+    public async Task ShouldReportNativeOktaSsoFailureAsync()
     {
         Skip.When(TestDriver.Current == TestDriver.Kind.Old, OldDriverOktaRetryCountersAreMocked);
-        // TODO(SNOW-4382591): SnowflakeDbException
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await E2EWiremock.StartHttpsWithMappingsAsync(
             ct, "auth/okta_token_cookie_token.json", "auth/okta_sso_missing_form_action.json").ConfigureAwait(false);
@@ -127,8 +117,6 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
             "auth/authenticator_request_okta.json",
             placeholders: new Dictionary<string, string> { ["{{OKTA_BASE_URL}}"] = oktaBase },
             cancellationToken: ct).ConfigureAwait(false);
-        var expectedMaxRetryCount = 15;
-        var expectedMaxConnectionTimeout = 450;
         using var conn = Fixture.Factory.Create(
             Output,
             E2EWiremock.BuildHttpConnectionString(
@@ -137,17 +125,18 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
                 "user=test",
                 "password=test",
                 $"custom_root_store_path={wiremock.WiremockCaPemPath}",
-                $"retry_max_attempts={expectedMaxRetryCount}",
-                $"login_timeout={expectedMaxConnectionTimeout}"));
+                $"retry_max_attempts={OktaMaxAttempts}",
+                "login_timeout=450"));
 
         var exception = AssertThrowsSnowflakeDbException(conn.Open);
 
         Assert.Equal(InternalErrorCode, exception.ErrorCode);
-        Assert.Contains(
-            $"The retry count has reached its limit of {expectedMaxRetryCount} and "
-            + $"the timeout elapsed has reached its limit of {expectedMaxConnectionTimeout} "
-            + "while trying to authenticate through Okta",
-            exception.Message);
+        Assert.IsType<NewSnowflakeAuthenticationException>(exception);
+        Assert.Contains("Native Okta SSO failed", exception.Message);
+        var requests = await E2EWiremock.GetRecordedRequestsAsync(wiremock, ct).ConfigureAwait(false);
+        Assert.Equal(
+            OktaMaxAttempts,
+            requests.Count(r => r.Method == "POST" && r.Url.StartsWith("/api/v1/authn", StringComparison.Ordinal)));
     }
 
     [SnowflakeTheory]
@@ -188,6 +177,22 @@ public sealed class SFConnectionWiremockTest : E2ETestBase
 
     private static bool IsSnowflakeDbException(Exception exception) =>
         exception is OldSnowflakeDbException or NewSnowflakeDbException;
+
+    private static void AssertReportsHttpNotFound(Exception exception)
+    {
+        if (BehaviorDifference.NewDriverOnly("BD#open-failure-message-not-prefixed"))
+        {
+            var newDriverException = Assert.IsAssignableFrom<NewSnowflakeDbException>(exception);
+            Assert.Equal(InternalErrorCode, newDriverException.ErrorCode);
+            Assert.IsType<NewSnowflakeAuthenticationException>(exception);
+            Assert.Null(newDriverException.SqlState);
+            Assert.Contains("404 Not Found", exception.Message);
+            return;
+        }
+
+        AssertHasHttpErrorCodeInExceptionChain(exception, HttpStatusCode.NotFound);
+        Assert.Contains(CollectExceptions(exception), e => e.Message.Contains("404 (Not Found)"));
+    }
 
     private static void AssertHasHttpErrorCodeInExceptionChain(Exception exception, HttpStatusCode expected) =>
         Assert.Contains(

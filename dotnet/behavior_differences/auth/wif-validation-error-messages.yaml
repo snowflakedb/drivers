@@ -22,10 +22,11 @@ new_driver_behavior: |
   "workload_identity_impersonation_path is currently only supported for GCP, AWS, and AZURE", or
   "wif_host is supported only for AWS". An attestation failure, such as a token that is not a
   JWT, throws error code 270001 instead of 270066, with the message "OIDC attestation failed".
-  A caller that matches on error code 270066 or on the old message text has to change.
+  A missing or invalid setting throws SnowflakeConfigurationException and an attestation failure
+  throws SnowflakeAuthenticationException. A caller that matches on error code 270066 or on the
+  old message text has to change.
 rationale: |
   Validation lives in sf_core and is shared by every wrapper, so the messages name the
   snake_case connection parameters and follow the core's wording instead of the old
   driver's property names.
-  TODO(SNOW-4382591): map sf_core authentication errors to the existing error codes.
   TODO(SNOW-4232907): report parameter names in the dialect of the invoking wrapper.

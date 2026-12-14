@@ -53,7 +53,6 @@ public sealed class QueryStatusTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReturnErrorStatusForFailedQueryAsync()
     {
-        Skip.FutureMilestone("SnowflakeDbException construction, ErrorCode and QueryId are not implemented (SNOW-4382591)");
 
         var ct = TestContext.Current.CancellationToken;
 
@@ -85,7 +84,7 @@ public sealed class QueryStatusTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldIndicateStillRunningForInProgressQueryAsync()
     {
-        Skip.FutureMilestone("ExecuteInAsyncMode blocks until the query completes (SNOW-4382584)");
+        Skip.FutureMilestone("sf_core polls an accepted async query until it finishes, so ExecuteInAsyncMode never returns a still-running query; needs sf_core to return the query id before the query finishes (SNOW-4382584)");
 
         var ct = TestContext.Current.CancellationToken;
 
@@ -168,11 +167,9 @@ public sealed class QueryStatusTest : LiveE2ETestBase
     private static DbException AssertSnowflakeDbException(Exception? exception)
     {
         Assert.NotNull(exception);
-        var expectedType = TestDriver.Current == TestDriver.Kind.Old
-            ? typeof(OldSnowflakeDbException)
-            : typeof(NewSnowflakeDbException);
-        Assert.IsType(expectedType, exception);
-        return (DbException)exception;
+        if (TestDriver.Current == TestDriver.Kind.Old)
+            return Assert.IsType<OldSnowflakeDbException>(exception);
+        return Assert.IsAssignableFrom<NewSnowflakeDbException>(exception);
     }
 
     private static string? QueryIdOf(DbException exception) => exception switch

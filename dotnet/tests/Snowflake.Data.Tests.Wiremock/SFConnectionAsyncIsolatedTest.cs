@@ -29,10 +29,8 @@ public sealed class SFConnectionAsyncIsolatedTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldTimeOutLoginAfterRetryTimeoutWhenLesserThanConnectionTimeoutAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException
         // TODO(SNOW-4382580): a failed OpenAsync leaves State as Connecting
         Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(
             ct, "auth/login_delayed.json", "auth/login_success_any.json").ConfigureAwait(false);

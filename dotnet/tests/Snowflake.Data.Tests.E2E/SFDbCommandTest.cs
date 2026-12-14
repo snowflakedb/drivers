@@ -28,9 +28,6 @@ public sealed class SFDbCommandTest : LiveE2ETestBase
     [SnowflakeFact]
     public void ShouldThrowDataSourceError()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         conn.Open();
 
@@ -47,9 +44,6 @@ public sealed class SFDbCommandTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldCancelQueryAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         conn.Open();
 
@@ -187,9 +181,6 @@ public sealed class SFDbCommandTest : LiveE2ETestBase
         Skip.OnOldDriver(
             "BD#invalid-query-id-throws-snowflake-db-exception",
             "The old driver throws a plain Exception for a malformed query id");
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -230,9 +221,6 @@ public sealed class SFDbCommandTest : LiveE2ETestBase
         Skip.OnOldDriver(
             "BD#invalid-query-id-throws-snowflake-db-exception",
             "The old driver wraps the malformed query id failure in an AggregateException");
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output, NonPooledConnectionString());
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 

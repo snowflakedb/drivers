@@ -17,6 +17,14 @@ old_driver_behavior: |
   - `Open`: "Snowflake Internal Error: Unable to connect. {cause}", where `{cause}` is the
     message of the wrapped exception.
   - `OpenAsync`: "Snowflake Internal Error: Unable to connect", without the cause.
+
+  A login that Snowflake rejects is a `SnowflakeDbException` with SQL state 08006. A rejection by
+  an OAuth token is a `SnowflakeDbException` whose inner exception is an `AggregateException`
+  that wraps the `SnowflakeDbException` carrying the server error code.
+
+  A login request that the server answers with HTTP 404 fails with an exception chain in which a
+  `SnowflakeDbException` carries error code 404, or an `HttpRequestException` names 404, and a
+  message in the chain contains "404 (Not Found)".
 new_driver_behavior: |
   A failure of no narrower kind is a `SnowflakeConnectionException` with SQL state 08006, error
   code 270001 and the error text "Snowflake Internal Error: {reason}" from both `Open` and
@@ -26,7 +34,11 @@ new_driver_behavior: |
 
   A failure of a narrower kind keeps its own error code and SQL state and is thrown as that kind:
   - Snowflake rejecting the login is a `SnowflakeAuthenticationException` with the error code
-    and SQL state the server reports.
+    and SQL state the server reports, for example SQL state 28000 for invalid credentials, and
+    no inner exception.
+  - A login request that the server answers with HTTP 404 is a `SnowflakeAuthenticationException`
+    with error code 270001 and no SQL state. Its message contains "404 Not Found"; the HTTP
+    status is not an error code.
   - A missing or invalid connection setting is a `SnowflakeConfigurationException` with no SQL state.
   - A malformed connection string is a `SnowflakeConfigurationException` with error code 270008,
     no SQL state, and the `ArgumentException` that rejected it as its inner exception.

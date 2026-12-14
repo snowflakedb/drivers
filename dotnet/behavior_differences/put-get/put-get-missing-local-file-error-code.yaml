@@ -10,7 +10,7 @@ rationale: |
   internal error (`SFError.INTERNAL_ERROR`) instead of the old driver's file-system IO error.
 old_driver_behavior: |
   `PUT` of a nonexistent local file throws `SnowflakeDbException` with `ErrorCode` 270058 (IO operation
-  failed), a null `SqlState`, and a message that contains "Could not find file".
+  failed), a null `SqlState`, a non-empty `QueryId`, and a message that contains "Could not find file".
 new_driver_behavior: |
   `PUT` of a nonexistent local file throws `SnowflakeDbException` with `ErrorCode` 270001 (internal
-  error), no `SqlState`, and a message that contains "File does not exist".
+  error), no `SqlState`, no `QueryId`, and a message that contains "File does not exist".

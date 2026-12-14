@@ -119,7 +119,7 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
 
     public override ConnectionState State => _state;
 
-    public string SessionId => throw new NotImplementedException("TODO next milestone");
+    public string SessionId => throw new NotImplementedException("TODO SNOW-4382580");
 
     // TODO Open() and OpenAsync() do not read these properties; the connection string is the only source of connection options.
     public SecureString Password { get; set => throw new NotImplementedException(SecretSetterNotSupported()); } = null!;

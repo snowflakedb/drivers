@@ -23,6 +23,7 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     private const int ErrorDetailsOrdinal = 7;
     private const int ClosedConnectionErrorCode = 270059;
     private const int IoErrorOnGetPutErrorCode = 270058;
+    private const int InternalErrorCode = 270001;
     private const int SyntaxErrorCode = 1003;
     private const int MatchingDirectoryCount = 3;
     private static readonly string[] s_colName = ["C1", "C2", "C3"];
@@ -117,8 +118,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     [InlineData("PUT")]
     public async Task ShouldThrowWithoutQueryIdWhenPutGetRunsOnClosedConnectionAsync(string command)
     {
-        // TODO(SNOW-4382591): SnowflakeDbException (SqlState/ErrorCode/QueryId)
-        Skip.FutureMilestone();
         using var conn = Fixture.Factory.Create(Output);
         var names = default(ObjectNames);
         using (var open = Fixture.Factory.Create(Output))
@@ -150,8 +149,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReturnNoRowsWithoutThrowingWhenGetFileDoesNotExistAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException (SqlState/ErrorCode/QueryId)
-        Skip.FutureMilestone();
         var outputDirectory = UniqueTempDir();
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         var names = CreateObjects(conn);
@@ -172,8 +169,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowWithQueryIdWhenPutFileDoesNotExistAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException (SqlState/ErrorCode/QueryId)
-        Skip.FutureMilestone();
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         var names = CreateObjects(conn);
         try
@@ -185,8 +180,16 @@ public sealed class SFPutGetTest : LiveE2ETestBase
                     $"@{names.Schema}.{names.Stage}",
                     autoCompress: false));
             AssertIsSnowflakeDbException(ex);
-            Assert.NotNull(ExceptionQueryId(ex));
-            Assert.Equal(IoErrorOnGetPutErrorCode, ExceptionErrorCode(ex));
+            if (BehaviorDifference.OldDriverOnly("BD#put-get-missing-local-file-error-code"))
+            {
+                Assert.NotNull(ExceptionQueryId(ex));
+                Assert.Equal(IoErrorOnGetPutErrorCode, ExceptionErrorCode(ex));
+            }
+            else
+            {
+                Assert.Null(ExceptionQueryId(ex));
+                Assert.Equal(InternalErrorCode, ExceptionErrorCode(ex));
+            }
         }
         finally
         {
@@ -197,8 +200,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldProvideQueryIdWhenPutFailsAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException (SqlState/ErrorCode/QueryId)
-        Skip.FutureMilestone();
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         var names = CreateObjects(conn);
         try
@@ -212,9 +213,17 @@ public sealed class SFPutGetTest : LiveE2ETestBase
             AssertIsSnowflakeDbException(ex);
             var queryId = ExceptionQueryId(ex);
 
-            Assert.NotEmpty(queryId!);
-            Guid.Parse(queryId!);
-            Assert.Equal(IoErrorOnGetPutErrorCode, ExceptionErrorCode(ex));
+            if (BehaviorDifference.OldDriverOnly("BD#put-get-missing-local-file-error-code"))
+            {
+                Assert.NotEmpty(queryId!);
+                Guid.Parse(queryId!);
+                Assert.Equal(IoErrorOnGetPutErrorCode, ExceptionErrorCode(ex));
+            }
+            else
+            {
+                Assert.Null(queryId);
+                Assert.Equal(InternalErrorCode, ExceptionErrorCode(ex));
+            }
         }
         finally
         {
@@ -225,8 +234,6 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldProvideQueryIdWhenPutHasSyntaxErrorAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException (SqlState/ErrorCode/QueryId)
-        Skip.FutureMilestone();
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         var names = CreateObjects(conn);
         try

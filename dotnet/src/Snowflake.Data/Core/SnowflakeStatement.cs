@@ -600,7 +600,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         ServiceException serviceException => MapUniversalCoreError(serviceException, scope, mapLastQuery),
         TransportException transportException => MapUniversalCoreError(transportException, scope),
         OperationCanceledException => scope.ToCancellationException(ex, null, null),
-        _ => throw new NotSupportedException($"Provided variant ({ex.GetType().Name}) is not supported!")
+        _ => new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, ex, ex.Message)
     };
 
     private static void EnrichException(SnowflakeException exception, QueryId queryId) => exception.QueryId ??= queryId.Value;

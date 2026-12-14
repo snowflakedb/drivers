@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
+using Snowflake.Data.Core.Errors;
 
 namespace Snowflake.Data.Client;
 
@@ -50,8 +51,19 @@ public sealed class SnowflakeDbParameter : DbParameter
         set;
     }
 
-    // TODO(SNOW-4382591): a direction other than Input is bound as input instead of throwing UNSUPPORTED_FEATURE.
-    public override ParameterDirection Direction { get; set; } = ParameterDirection.Input;
+    /// <summary>Gets or sets the parameter direction. Only <see cref="ParameterDirection.Input"/> is supported.</summary>
+    /// <exception cref="SnowflakeNotSupportedException">The value is not <see cref="ParameterDirection.Input"/>.</exception>
+    public override ParameterDirection Direction
+    {
+        get;
+        set
+        {
+            if (value != ParameterDirection.Input)
+                throw PublicExceptionFactory.Create(SFError.UNSUPPORTED_FEATURE);
+
+            field = value;
+        }
+    } = ParameterDirection.Input;
 
     public override bool IsNullable { get; set; }
 

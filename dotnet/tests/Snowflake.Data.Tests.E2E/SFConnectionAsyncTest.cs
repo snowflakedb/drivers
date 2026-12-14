@@ -17,6 +17,7 @@ namespace Snowflake.Data.Tests.E2E;
 public sealed class SFConnectionAsyncTest : LiveE2ETestBase
 {
     private const string ConnectionFailureSqlState = "08006";
+    private const string AuthenticationFailureSqlState = "28000";
     private const int InternalErrorCode = 270001;
     private const int ObjectNonexistentOrNotAuthorizedErrorCode = 390201;
     private const int ExtOAuthAccessTokenInvalidErrorCode = 390303;
@@ -84,9 +85,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldFailBasicConnectionWithIncorrectUserOrPasswordAsync()
     {
-        // TODO(SNOW-4382591): login failures surface as ServiceException, not SnowflakeDbException with SqlState
-        Skip.FutureMilestone();
-
         using var conn = CreateConnection(ConnectionStringWithInvalidUserName());
         Assert.Equal(ConnectionState.Closed, conn.State);
 
@@ -102,9 +100,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     [InlineData(false)]
     public async Task ShouldNotMarkConnectionAsOpenWhenItWasNotCorrectlyOpenedBeforeAsync(bool explicitClose)
     {
-        // TODO(SNOW-4382591): login failures surface as ServiceException, not SnowflakeDbException with SqlState
-        Skip.FutureMilestone();
-
         for (var i = 0; i < 2; ++i)
         {
             using var conn = CreateConnection(ConnectionStringWithInvalidUserName());
@@ -124,9 +119,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldNotMarkConnectionAsOpenWhenItWasNotCorrectlyOpenedWithUsingClauseAsync()
     {
-        // TODO(SNOW-4382591): login failures surface as ServiceException, not SnowflakeDbException with SqlState
-        Skip.FutureMilestone();
-
         for (var i = 0; i < 2; ++i)
         {
             ISnowflakeDbConnection? conn = null;
@@ -443,15 +435,18 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldRejectInvalidOAuthTokenConnectionAsync()
     {
-        // TODO(SNOW-4382591): login failures surface as ServiceException, not SnowflakeDbException
-        Skip.FutureMilestone();
-
         using var conn = CreateConnection($"{BaseConnectionStringWithoutAuth()};authenticator=oauth;token=notAValidOAuthToken");
 
         var exception = await Assert.ThrowsAnyAsync<DbException>(
             () => conn.OpenAsync(TestContext.Current.CancellationToken)).ConfigureAwait(false);
 
         AssertSnowflakeDbException(exception);
+        if (BehaviorDifference.NewDriverOnly("BD#open-failure-message-not-prefixed"))
+        {
+            Assert.Equal(ExtOAuthAccessTokenInvalidErrorCode, exception.ErrorCode);
+            return;
+        }
+
         var aggregate = Assert.IsType<AggregateException>(exception.InnerException);
         Assert.Equal(ExtOAuthAccessTokenInvalidErrorCode, AssertSnowflakeDbException(aggregate.InnerException!).ErrorCode);
     }
@@ -740,7 +735,10 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
         var sqlState = snowflakeException is OldSnowflakeDbException old
             ? old.SqlState
             : ((NewSnowflakeDbException)snowflakeException).SqlState;
-        Assert.Equal(ConnectionFailureSqlState, sqlState);
+        var expectedSqlState = BehaviorDifference.NewDriverOnly("BD#open-failure-message-not-prefixed")
+            ? AuthenticationFailureSqlState
+            : ConnectionFailureSqlState;
+        Assert.Equal(expectedSqlState, sqlState);
     }
 
     private static void AssertConnectionIsNotOpen(ISnowflakeDbConnection? connection)

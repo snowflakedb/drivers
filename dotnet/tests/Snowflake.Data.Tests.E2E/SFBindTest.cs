@@ -101,9 +101,6 @@ public sealed class SFBindTest : LiveE2ETestBase
     [InlineData(false)]
     public async Task ShouldBindNullValueAsync(bool bindDbNull)
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         object? nullValue = bindDbNull ? DBNull.Value : null;
         var tableName = UniqueTableName();
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -226,9 +223,6 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldBindValueAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         var tableName = UniqueTableName();
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -364,9 +358,6 @@ public sealed class SFBindTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldBindValueWithSFDataTypeAsync()
     {
-        // TODO(SNOW-4382591): SnowflakeDbException construction, ErrorCode and QueryId
-        Skip.FutureMilestone();
-
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
         foreach (var type in SFDataTypeNames())
         {
@@ -965,9 +956,6 @@ public sealed class SFBindTest : LiveE2ETestBase
     [InlineData(ParameterDirection.ReturnValue)]
     public async Task ShouldRejectParameterDirectionOtherThanInputAsync(ParameterDirection direction)
     {
-        // TODO(SNOW-4382591): the new driver accepts any direction and binds the value as input
-        Skip.FutureMilestone();
-
         // Given
         using var conn = await OpenConnectionAsync(null, TestContext.Current.CancellationToken).ConfigureAwait(false);
         using var command = conn.CreateCommand();

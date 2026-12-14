@@ -85,7 +85,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     /// <summary>
     /// Returns the maximum pool size shared by every partition, or the default when none exist.
     /// </summary>
-    /// <remarks>Differing maximum sizes throw an exception whose type is not yet defined.</remarks>
+    /// <remarks>Differing maximum sizes throw a <see cref="SnowflakeDbException"/> with <see cref="SFError.INCONSISTENT_RESULT_ERROR"/>.</remarks>
     public static int GetMaxPoolSize()
     {
         try
@@ -106,7 +106,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     /// <summary>
     /// Returns the session expiration timeout shared by every partition, in seconds, or the default when none exist.
     /// </summary>
-    /// <remarks>Differing expiration timeouts throw an exception whose type is not yet defined.</remarks>
+    /// <remarks>Differing expiration timeouts throw a <see cref="SnowflakeDbException"/> with <see cref="SFError.INCONSISTENT_RESULT_ERROR"/>.</remarks>
     public static long GetTimeout()
     {
         try
