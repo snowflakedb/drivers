@@ -26,7 +26,8 @@ public sealed class DsnParamStoreTest
             WriteHandlers: [],
             ReadHandlers: [_handler],
             Validators: [],
-            Default: TimeSpan.FromSeconds(42));
+            Default: TimeSpan.FromSeconds(42),
+            Aliases: []);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -79,7 +80,8 @@ public sealed class DsnParamStoreTest
             WriteHandlers: [],
             ReadHandlers: [],
             Validators: [],
-            Default: null);
+            Default: null,
+            Aliases: []);
         _store.SetValue(param.Name, "7");
 
         var frozen = _store.Freeze();

@@ -36,7 +36,7 @@ public static class NativeEnvironment
         internal static extern int UnsetEnv(string name);
 
         [DllImport("libc", EntryPoint = "getenv")]
-        internal static extern IntPtr GetEnv(string name);
+        internal static extern nint GetEnv(string name);
     }
 #endif
 }

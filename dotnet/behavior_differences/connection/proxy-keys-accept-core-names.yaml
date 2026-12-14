@@ -1,0 +1,23 @@
+name: "Proxy connection-string keys also accept the shared core's names"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  The proxy is set with USEPROXY, PROXYHOST, PROXYPORT, PROXYUSER, PROXYPASSWORD
+  and NONPROXYHOSTS. A key with any other spelling, such as proxy_host, NO_PROXY
+  or USE_PROXY_ENV, is not recognized and is ignored.
+new_driver_behavior: |
+  PROXYHOST, PROXYPORT, PROXYUSER and PROXYPASSWORD can also be written as
+  proxy_host, proxy_port, proxy_user and proxy_password. When a connection
+  string sets both spellings of one key, the last one wins. NO_PROXY sets the
+  hosts that bypass the proxy in the shared core's comma-separated format, and
+  USE_PROXY_ENV=true reads the proxy from the HTTP_PROXY, HTTPS_PROXY and
+  NO_PROXY environment variables in place of PROXYHOST and PROXYPORT. As with
+  the old keys, these keys are ignored unless USEPROXY is true.
+rationale: |
+  The shared core reads proxy settings under the names proxy_host, proxy_port,
+  proxy_user, proxy_password, no_proxy and use_proxy_env. The wrapper accepts
+  those names next to the old driver's keys, as it does for its other
+  connection parameters.

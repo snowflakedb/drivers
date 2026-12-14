@@ -269,7 +269,8 @@ public sealed class DsnParamStoreReadTest
             WriteHandlers: [],
             ReadHandlers: [],
             Validators: validators,
-            Default: null);
+            Default: null,
+            Aliases: []);
 
     private static DsnParam<long?> NoDefaultNumber(params IDsnParamReadHandler<long?>[] handlers) =>
         new(
@@ -278,7 +279,8 @@ public sealed class DsnParamStoreReadTest
             WriteHandlers: [],
             ReadHandlers: handlers,
             Validators: [],
-            Default: null);
+            Default: null,
+            Aliases: []);
 
     private static DsnParam<TimeSpan> Timeout(
         TimeSpan defaultValue,
@@ -290,7 +292,8 @@ public sealed class DsnParamStoreReadTest
             WriteHandlers: [],
             ReadHandlers: handlers ?? [],
             Validators: validators ?? [],
-            Default: defaultValue);
+            Default: defaultValue,
+            Aliases: []);
 
     private TimeSpan Read(DsnParam<TimeSpan> param) => _store.Read(param);
 

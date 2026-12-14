@@ -37,6 +37,21 @@ public sealed class DsnParamsRegistryTest
         Assert.False(table.TryGet("other", out _));
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TableRejectsAliasThatIsNameOfAnotherParamIgnoringCase()
+    {
+        Assert.Throws<ArgumentException>(() => new DsnParamsRegistry([Timeout(TimeSpan.Zero), NoDefaultText() with { Aliases = ["mytimeout"] }]));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TryGetFindsParamByAliasIgnoringCase()
+    {
+        var table = new DsnParamsRegistry([Timeout(TimeSpan.Zero) with { Aliases = ["my_timeout"] }]);
+
+        Assert.True(table.TryGet("My_Timeout", out var param));
+        Assert.Equal("MYTIMEOUT", param.Name);
+    }
+
     private static DsnParam<string> NoDefaultText() =>
         new(
             Name: "MYTEXT",
@@ -44,7 +59,8 @@ public sealed class DsnParamsRegistryTest
             WriteHandlers: [],
             ReadHandlers: [],
             Validators: [],
-            Default: null);
+            Default: null,
+            Aliases: []);
 
     private static DsnParam<TimeSpan> Timeout(TimeSpan defaultValue) =>
         new(
@@ -53,7 +69,8 @@ public sealed class DsnParamsRegistryTest
             WriteHandlers: [],
             ReadHandlers: [],
             Validators: [],
-            Default: defaultValue);
+            Default: defaultValue,
+            Aliases: []);
 
     private sealed class RecordingVisitor : IDsnParamVisitor
     {

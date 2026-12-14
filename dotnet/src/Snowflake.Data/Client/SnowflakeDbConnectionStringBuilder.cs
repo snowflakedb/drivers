@@ -8,8 +8,10 @@ namespace Snowflake.Data.Client;
 
 /// <summary>Builds and parses Snowflake connection strings.</summary>
 /// <remarks>
-/// Keys are matched case-insensitively. For backward compatibility, writing a key normalizes some values, for example
-/// by removing whitespace around a boolean, but never checks them; opening a connection does.
+/// Keys are matched case-insensitively, and a key that is another name of a parameter, such as <c>proxy_host</c> for
+/// <c>PROXYHOST</c>, is stored under the parameter's name, so the builder holds each parameter once. For backward
+/// compatibility, writing a key normalizes some values, for example by removing whitespace around a boolean, but never
+/// checks them; opening a connection does.
 /// </remarks>
 public class SnowflakeDbConnectionStringBuilder : DbConnectionStringBuilder
 {
@@ -30,12 +32,13 @@ public class SnowflakeDbConnectionStringBuilder : DbConnectionStringBuilder
     /// <summary>Gets or sets the value of <paramref name="keyword"/>.</summary>
     /// <remarks>
     /// Setting a value applies the parameter's normalization, for example removing whitespace around a boolean.
-    /// Setting <see langword="null"/> removes the key.
+    /// Setting <see langword="null"/> removes the key. Setting a value under another name of a parameter replaces the
+    /// value set under any of its names.
     /// </remarks>
     [AllowNull]
     public override object this[string keyword]
     {
-        get => base[keyword];
+        get => base[StoredKey(keyword)];
         set
         {
             if (value is null)
@@ -44,14 +47,24 @@ public class SnowflakeDbConnectionStringBuilder : DbConnectionStringBuilder
                 return;
             }
 
-            base[keyword] = value;
-            _handler.ApplyHandlers(keyword, _store);
+            var key = StoredKey(keyword);
+            base[key] = value;
+            _handler.ApplyHandlers(key, _store);
         }
     }
 
     /// <summary>Removes <paramref name="keyword"/>. No other key is changed, because no value is derived when a key is written.</summary>
     /// <returns><see langword="true"/> when the key was set.</returns>
-    public override bool Remove(string keyword) => base.Remove(keyword);
+    public override bool Remove(string keyword) => base.Remove(StoredKey(keyword));
+
+    /// <inheritdoc />
+    public override bool ContainsKey(string keyword) => base.ContainsKey(StoredKey(keyword));
+
+    /// <inheritdoc />
+    public override bool TryGetValue(string keyword, [NotNullWhen(true)] out object? value) =>
+        base.TryGetValue(StoredKey(keyword), out value);
+
+    private string StoredKey(string keyword) => _store.Registry.StoredKey(keyword);
 
     private void SetBaseValue(string keyword, string value) => base[keyword] = value;
 

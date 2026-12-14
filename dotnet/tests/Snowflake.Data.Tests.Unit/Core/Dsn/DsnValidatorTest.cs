@@ -163,7 +163,7 @@ public sealed class DsnValidatorTest
     }
 
     private static DsnParam<string> Application(string defaultValue) =>
-        new(Name: DsnParamsRegistry.ApplicationParamName, Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [new ApplicationName(defaultValue)], Default: defaultValue);
+        new(Name: DsnParamsRegistry.ApplicationParamName, Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [new ApplicationName(defaultValue)], Default: defaultValue, Aliases: []);
 
     private static DsnParamsRegistry Table(params DsnParam<int>[] dsnParams) => new(dsnParams);
 
@@ -177,7 +177,7 @@ public sealed class DsnValidatorTest
     }
 
     private static DsnParam<int> Checked(string name, params IDsnParamValidator<int>[] validators) =>
-        new(Name: name, Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: validators, Default: 1);
+        new(Name: name, Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: validators, Default: 1, Aliases: []);
 
     private sealed class Accepting : IDsnParamValidator<int>
     {

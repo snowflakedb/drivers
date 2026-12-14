@@ -1,5 +1,7 @@
+using System.Diagnostics.CodeAnalysis;
 using Google.Protobuf.Collections;
 using Microsoft.Extensions.Logging;
+using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Logging;
 using Snowflake.Data.Proto;
@@ -32,14 +34,16 @@ internal sealed class DsnHandler : IDsnHandler
     {
         var parsed = RawConnectionString.Parse(connectionString);
         var rawValues = RawConnectionString.Tokenize(connectionString, parsed, out var repeatedKeys);
+        var storedKeys = StoredKeys(parsed.Keys, store.Registry);
         foreach (var pair in parsed)
         {
             if (repeatedKeys.Contains(pair.Key))
                 _logger.RepeatedParameterUsesLastValue(pair.Key);
 
-            store.SetValue(pair.Key, pair.Value);
+            var key = storedKeys[pair.Key];
+            store.SetValue(key, pair.Value);
             rawValues.TryGetValue(pair.Key, out var rawValue);
-            ApplyHandlers(pair.Key, rawValue, store);
+            ApplyHandlers(key, rawValue, store);
         }
 
         return RawConnectionString.Keys(connectionString)
@@ -59,9 +63,30 @@ internal sealed class DsnHandler : IDsnHandler
     public MapField<string, ConfigSetting> ToCoreOptions(IReadOnlyDsnParamStore store) =>
         ForwardedOptions(Resolve(store));
 
+    /// <summary>Maps each key to the key it is written under: the parameter's name for an alias, otherwise the key itself.</summary>
+    /// <exception cref="SnowflakeDriverException">
+    /// <see cref="SFError.INVALID_CONNECTION_STRING"/> when two keys are names of the same parameter.
+    /// </exception>
+    private static Dictionary<string, string> StoredKeys(IEnumerable<string> keys, DsnParamsRegistry registry)
+    {
+        var storedKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var keyByStoredKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in keys)
+        {
+            var storedKey = registry.StoredKey(key);
+            if (keyByStoredKey.TryGetValue(storedKey, out var other))
+                throw new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, null, $"Parameters {other} and {key} both set parameter {storedKey}.");
+
+            keyByStoredKey[storedKey] = key;
+            storedKeys[key] = storedKey;
+        }
+
+        return storedKeys;
+    }
+
     private void ApplyHandlers(string key, string? rawValue, IDsnParamStore store)
     {
-        if (!store.Registry.TryGet(key, out var param) || param.WriteHandlers.Count == 0)
+        if (!store.Registry.TryGet(key, out var param) || !string.Equals(key, param.Name, StringComparison.OrdinalIgnoreCase) || param.WriteHandlers.Count == 0)
             return;
 
         var context = new DsnParamContext(param.Name, rawValue, _logger);
@@ -77,8 +102,8 @@ internal sealed class DsnHandler : IDsnHandler
             if (!resolved.TryGetValue(key, out var value))
                 continue;
 
-            if (!resolved.Registry.TryGet(key, out var param))
-                options[key] = new ConfigSetting { StringValue = value };
+            if (!resolved.Registry.TryGet(key, out var param) || !string.Equals(key, param.Name, StringComparison.OrdinalIgnoreCase))
+                _logger.UnknownParameterNotSent(key);
             else if (IsForwarded(param) && value.Length > 0)
                 options[param.Name] = new ConfigSetting { StringValue = value };
         }

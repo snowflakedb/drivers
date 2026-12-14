@@ -2745,7 +2745,10 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Proxy ──────────────────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::PROXY_HOST.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyHost")])
+        .aliases(&[
+            Alias::scoped(Wrapper::NodeJs, "proxyHost"),
+            Alias::scoped(Wrapper::DotNet, "PROXYHOST"),
+        ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         // The legacy ODBC `PROXY` DSN key uses a different *format* (full URL
         // with embedded creds), so it is registered as a distinct canonical
@@ -2760,7 +2763,10 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROXY_PORT.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyPort")])
+        .aliases(&[
+            Alias::scoped(Wrapper::NodeJs, "proxyPort"),
+            Alias::scoped(Wrapper::DotNet, "PROXYPORT"),
+        ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .sensitive(false)
@@ -2782,7 +2788,10 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROXY_USER.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyUser")])
+        .aliases(&[
+            Alias::scoped(Wrapper::NodeJs, "proxyUser"),
+            Alias::scoped(Wrapper::DotNet, "PROXYUSER"),
+        ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(false)
@@ -2793,7 +2802,10 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROXY_PASSWORD.as_str())
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "proxyPassword")])
+        .aliases(&[
+            Alias::scoped(Wrapper::NodeJs, "proxyPassword"),
+            Alias::scoped(Wrapper::DotNet, "PROXYPASSWORD"),
+        ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::String)
         .sensitive(true)
@@ -3671,6 +3683,10 @@ mod tests {
             ("PRIVATE_KEY_BASE64", "private_key", &[Jdbc]),
             // Also the legacy dotnet `SFSessionProperty` key.
             ("PRIVATE_KEY_PWD", "private_key_password", &[Jdbc, DotNet]),
+            ("PROXYHOST", "proxy_host", &[NodeJs, DotNet]),
+            ("PROXYPORT", "proxy_port", &[NodeJs, DotNet]),
+            ("PROXYUSER", "proxy_user", &[NodeJs, DotNet]),
+            ("PROXYPASSWORD", "proxy_password", &[NodeJs, DotNet]),
             // JDBC property that is also a legacy Python kwarg (the latter
             // required by the TOML loader).
             (

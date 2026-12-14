@@ -23,7 +23,7 @@ public sealed class EnvironmentSecondsTest
     public EnvironmentSecondsTest()
     {
         _environment.GetNullableInt(Arg.Any<EnvVar<int?>>()).Returns((int?)null);
-        _store = new DsnParamStore(_logger, new DsnParamsRegistry([Param()]));
+        _store = new DsnParamStore(_logger, new DsnParamsRegistry([DsnParamsRegistry.Account, Param()]));
         _store.SetValue("account", "a");
     }
 
@@ -37,7 +37,7 @@ public sealed class EnvironmentSecondsTest
 
         var options = Handler().ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName] = expected }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = expected }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -45,7 +45,7 @@ public sealed class EnvironmentSecondsTest
     {
         var options = Handler().ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -56,7 +56,7 @@ public sealed class EnvironmentSecondsTest
 
         var options = Handler().ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName] = "120" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = "120" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -89,7 +89,8 @@ public sealed class EnvironmentSecondsTest
         WriteHandlers: [],
         ReadHandlers: [new EnvironmentSeconds(EnvVars.ChunkDownloadIdleTimeout, _environment)],
         Validators: [],
-        Default: null);
+        Default: null,
+        Aliases: []);
 
     private static Dictionary<string, string> StringValues(MapField<string, ConfigSetting> options) =>
         options.ToDictionary(option => option.Key, option => option.Value.StringValue);

@@ -62,6 +62,8 @@ public sealed class PublicApiTest
         $"P:get_Item({nameof(String)})",
         $"P:set_Item({nameof(String)}, {nameof(Object)})",
         $"M:{nameof(SnowflakeDbConnectionStringBuilder.Remove)}({nameof(String)})",
+        $"M:{nameof(SnowflakeDbConnectionStringBuilder.ContainsKey)}({nameof(String)})",
+        $"M:{nameof(SnowflakeDbConnectionStringBuilder.TryGetValue)}({nameof(String)}, {nameof(Object)}&)",
     ];
 
     private static readonly HashSet<string> ISnowflakeDbConnectionPublicApi =

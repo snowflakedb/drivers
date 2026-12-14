@@ -6,10 +6,12 @@ namespace Snowflake.Data.Core.Dsn;
 /// <param name="Name">The parameter's name, kept for backward compatibility and matched case-insensitively.</param>
 /// <param name="Forwarding">Whether the parameter is sent to sf_core.</param>
 /// <param name="WriteHandlers">Run in order each time the parameter is written to or removed from the builder.</param>
+/// <param name="Aliases">Other names the parameter is written under, matched case-insensitively, such as sf_core's own name for it.</param>
 internal abstract record DsnParam(
     string Name,
     DsnParamForwarding Forwarding,
-    IReadOnlyList<IDsnParamWriteHandler> WriteHandlers)
+    IReadOnlyList<IDsnParamWriteHandler> WriteHandlers,
+    IReadOnlyList<string> Aliases)
 {
     /// <summary>Whether reading the parameter runs read handlers, which can supply a value when the caller set none.</summary>
     internal abstract bool HasReadHandlers { get; }
@@ -39,8 +41,16 @@ internal sealed record DsnParam<T>(
     IReadOnlyList<IDsnParamWriteHandler> WriteHandlers,
     IReadOnlyList<IDsnParamReadHandler<T>> ReadHandlers,
     IReadOnlyList<IDsnParamValidator<T>> Validators,
-    T? Default) : DsnParam(Name, Forwarding, WriteHandlers)
+    T? Default,
+    IReadOnlyList<string> Aliases) : DsnParam(Name, Forwarding, WriteHandlers, Aliases)
 {
+    internal DsnParam(string Name) : this(Name, [])
+    { }
+
+    internal DsnParam(string Name, IReadOnlyList<string> Aliases)
+        : this(Name, DsnParamForwarding.Forwarded, [], [], [], default, Aliases)
+    { }
+
     internal override bool HasReadHandlers => ReadHandlers.Count > 0;
 
     /// <inheritdoc />

@@ -218,7 +218,11 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
                 || (_store.TryGetValue(param.Name, out var current) && current.Length != 0))
                 return;
 
-            _store.SetValue(param.Name, DsnParser.Instance.FormatForCore(fallback));
+            var formatted = DsnParser.Instance.FormatForCore(fallback);
+            if (formatted.Length == 0)
+                return;
+
+            _store.SetValue(param.Name, formatted);
             var context = new DsnParamContext(param.Name, null, _store.Logger);
             foreach (var handler in param.WriteHandlers)
                 handler.OnWrite(context, _store);
@@ -245,8 +249,14 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
             var found = _reader.TryReadValue(param, out var read, failures);
             var memo = new ParamMemo(found, read, failures);
             _copy._memos[param] = new Lazy<ParamMemo>(() => memo);
-            if (found)
-                _copy._values[param.Name] = DsnParser.Instance.FormatForCore(read);
+            if (!found)
+                return;
+
+            var formatted = DsnParser.Instance.FormatForCore(read);
+            if (formatted.Length == 0)
+                _copy._values.TryRemove(param.Name, out _);
+            else
+                _copy._values[param.Name] = formatted;
         }
     }
 }

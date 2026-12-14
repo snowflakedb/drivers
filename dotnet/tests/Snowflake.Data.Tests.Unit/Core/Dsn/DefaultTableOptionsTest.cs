@@ -38,7 +38,7 @@ public sealed class DefaultTableOptionsTest
             {
                 ["ACCOUNT"] = "myacc",
                 ["USER"] = "u",
-                ["password"] = "p",
+                ["PASSWORD"] = "p",
                 ["APPLICATION"] = DriverMetadata.ProcessName,
                 ["LOGIN_TIMEOUT"] = "300",
                 ["RETRY_MAX_ATTEMPTS"] = "8",

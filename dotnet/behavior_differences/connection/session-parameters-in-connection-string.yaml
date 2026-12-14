@@ -1,0 +1,24 @@
+name: "TIMEZONE, CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY, CLIENT_PREFETCH_THREADS and DOTNET_QUERY_RESULT_FORMAT set session parameters from the connection string"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  `TIMEZONE`, `CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY`,
+  `CLIENT_PREFETCH_THREADS` and `DOTNET_QUERY_RESULT_FORMAT` are not connection
+  properties, so they do not change the session. SHOW PARAMETERS reports the account default for them. A key the
+  driver does not recognize is ignored and logged at debug level.
+new_driver_behavior: |
+  `TIMEZONE`, `CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY`,
+  `CLIENT_PREFETCH_THREADS` and `DOTNET_QUERY_RESULT_FORMAT` are sent in the login
+  request as session parameters, so SHOW PARAMETERS reports the value from the
+  connection string, and query results arrive in the format
+  `DOTNET_QUERY_RESULT_FORMAT` names. Any other key
+  the driver does not recognize is ignored, as in the old driver, and logged as a
+  warning.
+rationale: |
+  The shared core sends a connection option it does not recognize to the server
+  as a login session parameter. The .NET wrapper forwards only the keys it lists,
+  and lists these session parameters so they can be set from the connection
+  string, as in the other drivers.

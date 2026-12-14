@@ -142,6 +142,31 @@ public sealed class SnowflakeDbConnectionStringBuilderTest
         Assert.Equal("\"MyDb\"", builder["DB"]);
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("proxy_host", "PROXYHOST")]
+    [InlineData("database", "DB")]
+    [InlineData("private_key_password", "PRIVATE_KEY_PWD")]
+    public void KeyWrittenUnderAliasIsStoredUnderParameterName(string alias, string name)
+    {
+        var builder = new SnowflakeDbConnectionStringBuilder();
+
+        builder[alias] = "x";
+
+        Assert.Equal("x", builder[name]);
+        Assert.Equal(name, Assert.Single(builder.Keys.Cast<string>()), StringComparer.OrdinalIgnoreCase);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void KeyWrittenUnderAliasReplacesValueWrittenUnderParameterName()
+    {
+        var builder = new SnowflakeDbConnectionStringBuilder { ["PROXYHOST"] = "a.snowflake.com" };
+
+        builder["proxy_host"] = "b.snowflake.com";
+
+        Assert.Equal("b.snowflake.com", builder["PROXYHOST"]);
+        Assert.Equal("PROXYHOST", Assert.Single(builder.Keys.Cast<string>()), StringComparer.OrdinalIgnoreCase);
+    }
+
     private static string? StoredValue(IDsnParamStore store, string key) =>
         store.TryGetValue(key, out var value) ? value : null;
 

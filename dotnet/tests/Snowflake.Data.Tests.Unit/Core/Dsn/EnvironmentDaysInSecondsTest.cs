@@ -50,7 +50,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName] = expectedSeconds }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = expectedSeconds }, StringValues(options));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -63,7 +63,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName] = "120" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = "120" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -85,7 +85,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a" }, StringValues(options));
         var warning = Assert.Single(LogCalls(NegativeEnvironmentVariableIgnoredEventId));
         var arguments = warning.GetArguments();
         Assert.Equal(LogLevel.Warning, arguments[0]);
@@ -101,7 +101,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a" }, StringValues(options));
         var warning = Assert.Single(LogCalls(EnvironmentVariableAboveMaximumIgnoredEventId));
         var arguments = warning.GetArguments();
         Assert.Equal(LogLevel.Warning, arguments[0]);
@@ -113,7 +113,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -123,7 +123,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName] = "120" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = "120" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -134,7 +134,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName] = "86400" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = "86400" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -144,7 +144,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -293,7 +293,7 @@ public sealed class EnvironmentDaysInSecondsTest
     }
 
     private MapField<string, ConfigSetting> CoreOptions(DsnParamStore store) =>
-        CoreOptions(store, new DsnParamsRegistry([Param()]));
+        CoreOptions(store, new DsnParamsRegistry([DsnParamsRegistry.Account, Param()]));
 
     private MapField<string, ConfigSetting> ProductionCoreOptions(DsnParamStore store) =>
         CoreOptions(store, ProductionDsnRegistry.WithEnvironment(_environment));
@@ -313,7 +313,8 @@ public sealed class EnvironmentDaysInSecondsTest
         WriteHandlers: [],
         ReadHandlers: [new EnvironmentDaysInSeconds(EnvVars.CrlValidityTime, MaxDays, _environment)],
         Validators: [],
-        Default: null);
+        Default: null,
+        Aliases: []);
 
     private static void AssertRow(DsnParam<long?> row, string expectedName, string expectedEnvironmentVariableName)
     {

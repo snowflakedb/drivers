@@ -11,7 +11,10 @@ namespace Snowflake.Data.Interfaces;
 internal interface IDsnHandler
 {
     /// <summary>Runs the handlers of <paramref name="key"/>, after the caller wrote or removed it in <paramref name="store"/>.</summary>
-    /// <remarks>The handlers receive no value as written; only <see cref="Load"/> passes one.</remarks>
+    /// <remarks>
+    /// The handlers receive no value as written; only <see cref="Load"/> passes one. A key that is an alias of a
+    /// parameter runs no handlers; <see cref="Load"/> writes it under the parameter's name and runs them then.
+    /// </remarks>
     void ApplyHandlers(string key, IDsnParamStore store);
 
     /// <summary>
@@ -25,10 +28,12 @@ internal interface IDsnHandler
     /// </returns>
     /// <remarks>
     /// <paramref name="store"/> is expected to be empty; nothing is written when parsing fails. A key written more than
-    /// once keeps its last value, and an error naming the key is logged.
+    /// once keeps its last value, and an error naming the key is logged. A key that is an alias of a parameter is
+    /// written under the parameter's name.
     /// </remarks>
     /// <exception cref="SnowflakeDriverException">
-    /// <see cref="SFError.INVALID_CONNECTION_STRING"/> when <paramref name="connectionString"/> is malformed.
+    /// <see cref="SFError.INVALID_CONNECTION_STRING"/> when <paramref name="connectionString"/> is malformed, or when it
+    /// sets a parameter under more than one of its names.
     /// </exception>
     bool Load(string connectionString, IDsnParamStore store);
 

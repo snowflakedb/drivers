@@ -22,7 +22,7 @@ public class SessionParametersTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldForwardUnrecognizedConnectionOptionAsSessionParameterAsync()
     {
-        Skip.OnOldDriver("BD#unrecognized-connection-options-forwarded-as-session-parameters", "the old driver ignores connection string keys that are not connection properties");
+        Skip.OnOldDriver("BD#session-parameters-in-connection-string", "the old driver ignores TIMEZONE, CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY and CLIENT_PREFETCH_THREADS");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in with connection option TIMEZONE set to "Europe/Warsaw"
@@ -63,7 +63,7 @@ public class SessionParametersTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSetHeartbeatFrequencyViaConnectionStringAsync()
     {
-        Skip.OnOldDriver("BD#unrecognized-connection-options-forwarded-as-session-parameters", "the old driver ignores connection string keys that are not connection properties");
+        Skip.OnOldDriver("BD#session-parameters-in-connection-string", "the old driver ignores TIMEZONE, CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY and CLIENT_PREFETCH_THREADS");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in with CLIENT_SESSION_KEEP_ALIVE=true and CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY=1800
@@ -84,7 +84,7 @@ public class SessionParametersTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSetClientPrefetchThreadsViaConnectionStringAsync()
     {
-        Skip.OnOldDriver("BD#unrecognized-connection-options-forwarded-as-session-parameters", "the old driver ignores connection string keys that are not connection properties");
+        Skip.OnOldDriver("BD#session-parameters-in-connection-string", "the old driver ignores TIMEZONE, CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY and CLIENT_PREFETCH_THREADS");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in with connection option CLIENT_PREFETCH_THREADS set to 5

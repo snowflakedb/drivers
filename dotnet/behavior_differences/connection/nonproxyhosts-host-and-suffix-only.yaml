@@ -1,0 +1,43 @@
+name: "NONPROXYHOSTS supports host and domain-suffix entries only"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+rationale: |
+  The shared core decides which hosts bypass the proxy from a comma-separated list
+  of hosts, domain suffixes, and IP ranges. It has no pattern language, so the
+  wrapper translates the old list to that form and can express only the entries
+  that have an equivalent.
+old_driver_behavior: |
+  `NONPROXYHOSTS` is a URL-decoded list separated by `|`. Each entry is turned into
+  a regular expression anchored at both ends, with `.` read literally and `*`
+  read as any run of characters, and an entry may carry its own `^` and `$`. The
+  expression is matched against the request's scheme and host, with the port when
+  it is not the scheme's default, for example `https://foo.com`. So an entry
+  matches only when it starts with `*` or with a scheme:
+  - A plain host or IP address such as `foo.com` or `10.0.0.1` never matches, and
+    the connection uses the proxy.
+  - `*.foo.com` matches the subdomains of `foo.com` but not `foo.com` itself.
+  - `*foo*`, `*foo.com` and `^*foo*$` match every host containing the text, for
+    example `*foo.com` also matches `barfoo.com`.
+  - `https://foo.com` matches `foo.com` over that scheme only.
+  - `foo*` never matches.
+  - A lone `*` matches every host.
+new_driver_behavior: |
+  `NONPROXYHOSTS` keeps the `|` separator and URL decoding. A scheme in front of an
+  entry is removed, and an entry applies to every scheme and port:
+  - A plain host or IP address such as `foo.com` bypasses the proxy for that host
+    and, for a host name, its subdomains. Hosts that the old driver sent through
+    the proxy for such an entry now connect directly.
+  - `https://foo.com` bypasses the proxy for `foo.com` and its subdomains over
+    every scheme.
+  - `*.foo.com` bypasses the proxy for the subdomains of `foo.com` and for
+    `foo.com` itself.
+  - A lone `*` bypasses the proxy for every host.
+  - An entry with a wildcard anywhere else, such as `*foo*`, `*foo.com` or `foo*`,
+    is dropped with a warning, so the connection uses the proxy for the hosts it
+    would have matched.
+  - An entry with a character a host name cannot contain, such as `^`, `$`, `,`,
+    whitespace or `/`, is dropped with a warning too. So `^*foo*$` no longer
+    bypasses the proxy, and an address range such as `10.0.0.0/8` does not either.

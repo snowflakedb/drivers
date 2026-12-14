@@ -102,6 +102,22 @@ internal static partial class ConnectionLog
         Message = "Parameter {Parameter} is less than the allowed minimum value of {Minimum}. Using the minimum")]
     internal static partial void MaxHttpRetriesRaisedToMinimum(this ILogger logger, string parameter, int minimum);
 
+    /// <summary>An entry of the list of hosts that bypass the proxy uses a wildcard sf_core has no equivalent for, so it is dropped.</summary>
+    [LoggerMessage(EventId = EventIdBase + 24, Level = LogLevel.Warning,
+        Message = "Parameter {Parameter} has the entry {Entry}, which uses an unsupported wildcard. The entry is ignored.")]
+    internal static partial void NonProxyHostEntryNotSupported(this ILogger logger, string parameter, string entry);
+
+    /// <summary>A connection-string key is not a parameter of the driver, so it is not sent.</summary>
+    [LoggerMessage(EventId = EventIdBase + 25, Level = LogLevel.Warning,
+        Message = "Connection parameter {Parameter} is not recognized and is ignored")]
+    internal static partial void UnknownParameterNotSent(this ILogger logger, string parameter);
+
+    /// <summary>An entry of the list of hosts that bypass the proxy has a character a host cannot contain, so it is dropped.</summary>
+    /// <remarks>The entry itself is not logged, because it may contain line breaks.</remarks>
+    [LoggerMessage(EventId = EventIdBase + 26, Level = LogLevel.Warning,
+        Message = "Parameter {Parameter} has an entry with a character a host name cannot contain. The entry is ignored.")]
+    internal static partial void NonProxyHostEntryNotAHost(this ILogger logger, string parameter);
+
     /// <summary>sf_core reported a warning while it applied the connection options.</summary>
     [LoggerMessage(EventId = EventIdBase + 2, Level = LogLevel.Warning,
         Message = "Connection option {Parameter}: {Warning}")]
