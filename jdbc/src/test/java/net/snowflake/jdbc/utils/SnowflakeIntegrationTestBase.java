@@ -54,6 +54,7 @@ public abstract class SnowflakeIntegrationTestBase implements WithQueryUtils {
 
   protected Connection openConnection(Properties overrides) throws SQLException {
     Properties props = withDefaultAuth(loadDefaultConnectionProperties());
+    props.setProperty("schema", TestSchema.name());
 
     // Read QUERY_RESULT_FORMAT from environment
     String resultFormat = System.getenv("QUERY_RESULT_FORMAT");
@@ -74,7 +75,7 @@ public abstract class SnowflakeIntegrationTestBase implements WithQueryUtils {
     Properties props = loadDefaultConnectionProperties();
 
     String database = props.getProperty("db");
-    String schema = props.getProperty("schema");
+    String schema = TestSchema.name();
     try (Statement stmt = conn.createStatement()) {
       if (database != null && !database.isEmpty()) {
         stmt.execute("use database " + database);
