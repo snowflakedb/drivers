@@ -1,5 +1,5 @@
-//! A driver whose connection serves stage I/O from an in-process XP backend,
-//! for unit tests of the XP stage-transfer paths.
+//! A driver whose connection is served by an in-process XP backend, for unit
+//! tests of the XP stage-transfer and statement paths.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -120,7 +120,7 @@ impl SnowflakeBackend for StageBackend {
 /// and has the transport fields a query would need, without a login.
 pub(super) fn xp_stage_driver(
     presets: WrapperPresets,
-    backend: Arc<StageBackend>,
+    backend: Arc<impl SnowflakeBackend + 'static>,
 ) -> (DatabaseDriverV1, Handle) {
     let driver = DatabaseDriverV1::with_providers(DriverProviders {
         wrapper_presets: presets,

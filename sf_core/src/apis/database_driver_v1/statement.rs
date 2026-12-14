@@ -273,8 +273,7 @@ impl DatabaseDriverV1 {
                 }
                 .fail();
             };
-            let stream = self.result_set_get_stream(rs_info.handle).await?;
-            self.result_set_release(rs_info.handle)?;
+            let stream = self.result_set_take_stream(rs_info.handle).await?;
 
             Ok(PrepareResult {
                 stream,
@@ -2364,5 +2363,143 @@ mod tests {
 
         ds.statement_release(sh).unwrap();
         ds.connection_release(ch).unwrap();
+    }
+
+    struct DescribeBackend {
+        response: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::xp_backend::SnowflakeBackend for DescribeBackend {
+        async fn authenticate(
+            &self,
+            _params: &crate::config::rest_parameters::LoginParameters,
+            _session_parameters: Option<&HashMap<String, String>>,
+        ) -> crate::xp_backend::BackendResult<crate::rest::snowflake::LoginResult> {
+            unimplemented!()
+        }
+
+        async fn execute_query(
+            &self,
+            _input: &crate::rest::snowflake::QueryInput<'_>,
+            _params: &crate::config::rest_parameters::QueryParameters,
+            _options: crate::xp_backend::BackendQueryOptions,
+        ) -> crate::xp_backend::BackendResult<crate::rest::snowflake::query_response::Response>
+        {
+            Ok(serde_json::from_str(self.response).expect("fixture must be a query response"))
+        }
+
+        async fn get_query_status(
+            &self,
+            _query_id: &str,
+        ) -> crate::xp_backend::BackendResult<String> {
+            unimplemented!()
+        }
+
+        async fn get_query_result(
+            &self,
+            _query_id: &str,
+        ) -> crate::xp_backend::BackendResult<crate::rest::snowflake::query_response::Response>
+        {
+            unimplemented!()
+        }
+
+        async fn cancel_query(
+            &self,
+            _target: crate::xp_backend::BackendCancelTarget<'_>,
+        ) -> crate::xp_backend::BackendResult<crate::xp_backend::BackendCancelOutcome> {
+            unimplemented!()
+        }
+
+        async fn get_session_parameters(
+            &self,
+        ) -> crate::xp_backend::BackendResult<HashMap<String, String>> {
+            unimplemented!()
+        }
+    }
+
+    async fn prepare_with_response(
+        response: &'static str,
+    ) -> (DatabaseDriverV1, Result<PrepareResult, ApiError>) {
+        let backend = Arc::new(DescribeBackend { response });
+        let (driver, conn) = super::super::xp_stage_test_support::xp_stage_driver(
+            super::super::global_state::WrapperPresets::python(),
+            backend,
+        );
+        let tokens = crate::rest::snowflake::SessionTokens {
+            session_token: "session-token".into(),
+            master_token: crate::sensitive::SensitiveString::from(""),
+            session_id: None,
+            session_expires_at: None,
+            master_expires_at: None,
+            master_validity: None,
+        };
+        let conn_arc = driver.connections.get_obj(conn).expect("connection");
+        *conn_arc.lock().await.tokens.write().await = Some(tokens);
+        let stmt = driver.statement_new(conn).expect("statement handle");
+        driver
+            .statement_set_sql_query(stmt, "SELECT ID FROM T".to_string())
+            .await
+            .expect("statement SQL");
+        let result = driver.statement_prepare(None, stmt, None).await;
+        (driver, result)
+    }
+
+    #[tokio::test]
+    async fn prepare_releases_its_result_set_after_building_the_stream() {
+        let (driver, result) = prepare_with_response(
+            r#"{
+                "data": {
+                    "queryId": "01b2c3d4-0000-0000-0000-000000000001",
+                    "queryResultFormat": "json",
+                    "rowset": [],
+                    "rowtype": [
+                        {"name": "ID", "type": "FIXED", "nullable": false, "precision": 38, "scale": 0}
+                    ]
+                },
+                "success": true
+            }"#,
+        )
+        .await;
+
+        let prepared = result.expect("prepare should succeed for a JSON describe response");
+        assert_eq!(prepared.query_id, "01b2c3d4-0000-0000-0000-000000000001");
+        let schema = prepared.stream.schema();
+        assert_eq!(schema.fields().len(), 1);
+        assert_eq!(schema.field(0).name(), "ID");
+        assert_eq!(
+            schema
+                .field(0)
+                .metadata()
+                .get("nullable")
+                .map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(driver.results.drain_matching(|_| true).len(), 0);
+    }
+
+    #[tokio::test]
+    async fn prepare_releases_its_result_set_when_the_stream_build_fails() {
+        let (driver, result) = prepare_with_response(
+            r#"{
+                "data": {
+                    "queryId": "01b2c3d4-0000-0000-0000-000000000002",
+                    "queryResultFormat": "arrow",
+                    "rowsetBase64": "not valid base64",
+                    "rowtype": [
+                        {"name": "ID", "type": "FIXED", "nullable": false, "precision": 38, "scale": 0}
+                    ]
+                },
+                "success": true
+            }"#,
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(ApiError::QueryResponseProcess { .. })),
+            "malformed Arrow data must fail stream construction, got {:?}",
+            result.err()
+        );
+        assert_eq!(driver.results.drain_matching(|_| true).len(), 0);
     }
 }
