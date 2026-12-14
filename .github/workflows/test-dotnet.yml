@@ -146,8 +146,7 @@ jobs:
           mode: restore
           shared-key: "proto-generator"
 
-      - name: Shrink MSVC debug info
-        if: runner.os == 'Windows'
+      - name: Shrink Rust debug info
         shell: bash
         run: |
           echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only" >> "$GITHUB_ENV"
@@ -327,8 +326,7 @@ jobs:
           mode: restore
           shared-key: "proto-generator"
 
-      - name: Shrink MSVC debug info
-        if: runner.os == 'Windows'
+      - name: Shrink Rust debug info
         shell: bash
         run: |
           echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only" >> "$GITHUB_ENV"
