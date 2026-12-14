@@ -14,7 +14,9 @@
 //! `client_store_temporary_credential` is enabled and a [`TokenCache`] is
 //! provided, the access token is consulted first, then the refresh token
 //! is exchanged, and only if both fall through do we drive the
-//! interactive flow.
+//! interactive flow. A refresh of an already cached token is written
+//! immediately, including single-use rotation. Tokens from a fresh browser
+//! login stay in memory until Snowflake accepts them.
 //!
 //! HTTP transport, body encoding, CSRF generation, and PKCE generation
 //! are owned by the `oauth2` crate; we only orchestrate the moving parts
@@ -59,8 +61,10 @@ use crate::token_cache::{CacheKey, TokenCache, TokenType, normalize_identifier, 
 #[derive(Debug)]
 pub(crate) struct AcquiredOAuthToken {
     pub(crate) access_token: SensitiveString,
-    /// Refresh token returned by the IdP, when issued. Persisted by the
-    /// flow itself; the wiring layer does not consume it directly.
+    /// Refresh token returned by the IdP, when issued. The wiring layer
+    /// does not send it to Snowflake. A fresh browser login leaves it
+    /// unpersisted until [`PendingOAuthCacheCommit`] runs; a refresh of an
+    /// already cached token is written before this value is returned.
     pub(crate) refresh_token: Option<SensitiveString>,
     /// Present iff DPoP was negotiated. The same key signs the Snowflake
     /// login request's DPoP proof.
@@ -69,6 +73,91 @@ pub(crate) struct AcquiredOAuthToken {
     /// drives session validity itself, so this is informational only.
     #[allow(dead_code)]
     pub(crate) expires_in: Option<Duration>,
+    /// Set only for a fresh browser login when credential caching is on.
+    /// The caller commits it after GS accepts the access token. Cache hits
+    /// and refresh-token exchanges leave this empty because those
+    /// credentials are already durable. Absent when caching is disabled;
+    /// [`Self::from_interactive_flow`] still records that provenance.
+    pub(crate) pending_cache_commit: Option<PendingOAuthCacheCommit>,
+    /// True when this access token came from the browser exchange. False
+    /// for a cache hit or a refresh of a cached refresh token. Independent
+    /// of whether a durable commit is pending.
+    pub(crate) from_interactive_flow: bool,
+}
+
+/// Authorization-code outcome carried through GS login. The interactive bit
+/// is set even when caching is off and `pending_cache_commit` is empty.
+pub(crate) struct OAuthAuthorizationCodeAttempt {
+    pub(crate) pending_cache_commit: Option<PendingOAuthCacheCommit>,
+    pub(crate) from_interactive_flow: bool,
+}
+
+/// Browser-acquired OAuth credentials held in memory until Snowflake login
+/// succeeds. Dropping this without [`PendingOAuthCacheCommit::commit`]
+/// releases the prompt lock and writes nothing.
+pub(crate) struct PendingOAuthCacheCommit {
+    username: String,
+    idp_url: String,
+    snowflake_url: String,
+    role: String,
+    access_token: SensitiveString,
+    refresh_token: Option<SensitiveString>,
+    dpop_key: Option<DPoPKey>,
+    /// Held so a same-key waiter blocks until GS validation and the cache
+    /// write finish, and therefore cannot open a second browser for tokens
+    /// Snowflake has not accepted.
+    prompt_guard: Option<super::super::prompt_lock::PromptGuard>,
+}
+
+impl std::fmt::Debug for PendingOAuthCacheCommit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingOAuthCacheCommit")
+            .field("username", &self.username)
+            .field("idp_url", &self.idp_url)
+            .field("snowflake_url", &self.snowflake_url)
+            .field("role", &self.role)
+            .field("has_refresh_token", &self.refresh_token.is_some())
+            .field("has_dpop_key", &self.dpop_key.is_some())
+            .field("holds_prompt_lock", &self.prompt_guard.is_some())
+            .finish()
+    }
+}
+
+impl PendingOAuthCacheCommit {
+    /// Write the access token (or DPoP bundle) and refresh token, then
+    /// release the prompt lock. Cache I/O failures are logged and ignored,
+    /// matching the eager refresh path.
+    pub(crate) async fn commit(self, token_cache: Option<std::sync::Arc<dyn TokenCache>>) {
+        tracing::debug!("Committing OAuth credentials after successful Snowflake login");
+        let acquired = AcquiredOAuthToken {
+            access_token: self.access_token,
+            refresh_token: self.refresh_token,
+            dpop_key: self.dpop_key,
+            expires_in: None,
+            pending_cache_commit: None,
+            from_interactive_flow: false,
+        };
+        persist_access_token(
+            &self.username,
+            true,
+            &self.idp_url,
+            &self.snowflake_url,
+            &self.role,
+            token_cache.clone(),
+            &acquired,
+        )
+        .await;
+        persist_refresh_token(
+            &self.username,
+            true,
+            &self.idp_url,
+            &self.snowflake_url,
+            &self.role,
+            token_cache,
+            &acquired,
+        )
+        .await;
+    }
 }
 
 /// Closure-shaped browser launcher. Production callers go through
@@ -290,12 +379,13 @@ async fn run_authorization_code_flow(
     let deadline = FlowDeadline::new(config.flow_options.authentication_timeout_secs);
 
     // Acquire the per-<user, idp, snowflake, role> prompt-lock when serializing
-    // concurrent interactive auth flows.  The lock is held across the cache
-    // re-check and the entire interactive flow + persist so that waiters find
-    // the token in the cache once the lock is released (double-checked locking).
-    // The lock key uses the same CacheKey as the cache helpers to guarantee
-    // identical granularity.
-    let _prompt_guard = if let Some(locks) = prompt_locks {
+    // concurrent interactive auth flows. The lock key matches the cache helpers.
+    // A fresh browser login returns the guard inside [`PendingOAuthCacheCommit`]
+    // so the caller holds it through GS validation and the cache write: waiters
+    // then reuse only a validated token and do not open another browser.
+    // Cache hits and refresh exchanges persist while the guard is held, then
+    // drop it before returning so a 390303/390318 replay can acquire it again.
+    let prompt_guard = if let Some(locks) = prompt_locks {
         if super::super::prompt_lock::is_eligible(
             config.client_store_temporary_credential,
             disable_parallel_user_prompt,
@@ -332,11 +422,13 @@ async fn run_authorization_code_flow(
     )
     .await
     {
+        drop(prompt_guard);
         return Ok(cached);
     }
 
-    // 2. Interactive flow.
-    let result = run_interactive_flow(
+    // 2. Interactive flow. The credentials stay in memory: GS has not yet
+    // checked that the token belongs to the requested user and role.
+    let mut result = run_interactive_flow(
         client,
         server_url,
         &token_url,
@@ -347,16 +439,18 @@ async fn run_authorization_code_flow(
     )
     .await?;
 
-    persist_access_token(
-        config,
-        idp_url,
-        snowflake_url,
-        role,
-        token_cache.clone(),
-        &result,
-    )
-    .await;
-    persist_refresh_token(config, idp_url, snowflake_url, role, token_cache, &result).await;
+    if config.client_store_temporary_credential {
+        result.pending_cache_commit = Some(PendingOAuthCacheCommit {
+            username: config.username.clone(),
+            idp_url: idp_url.to_string(),
+            snowflake_url: snowflake_url.to_string(),
+            role: role.to_string(),
+            access_token: result.access_token.clone(),
+            refresh_token: result.refresh_token.clone(),
+            dpop_key: result.dpop_key.clone(),
+            prompt_guard,
+        });
+    }
     tracing::info!("OAuth authorization code flow completed");
     Ok(result)
 }
@@ -413,6 +507,8 @@ async fn try_cache_short_circuit(
                     refresh_token: None,
                     dpop_key: Some(key),
                     expires_in: None,
+                    pending_cache_commit: None,
+                    from_interactive_flow: false,
                 });
             }
             Err(e) => {
@@ -447,6 +543,8 @@ async fn try_cache_short_circuit(
             refresh_token: None,
             dpop_key: None,
             expires_in: None,
+            pending_cache_commit: None,
+            from_interactive_flow: false,
         });
     }
 
@@ -488,9 +586,13 @@ async fn try_cache_short_circuit(
         .await
         {
             Ok(refreshed) => {
+                // Eager write: a single-use refresh token is already spent at
+                // the IdP, so the rotated credential must be durable before we
+                // return. A later 390309/390321 deletes this entry.
                 tracing::info!("Refreshed OAuth access token");
                 persist_access_token(
-                    config,
+                    &config.username,
+                    config.client_store_temporary_credential,
                     idp_url,
                     snowflake_url,
                     role,
@@ -500,7 +602,8 @@ async fn try_cache_short_circuit(
                 .await;
                 if refreshed.refresh_token.is_some() {
                     persist_refresh_token(
-                        config,
+                        &config.username,
+                        config.client_store_temporary_credential,
                         idp_url,
                         snowflake_url,
                         role,
@@ -708,6 +811,8 @@ async fn run_interactive_flow(
         refresh_token,
         dpop_key,
         expires_in,
+        pending_cache_commit: None,
+        from_interactive_flow: true,
     })
 }
 
@@ -778,6 +883,8 @@ async fn refresh_access_token(
         refresh_token,
         dpop_key: dpop_key.cloned(),
         expires_in: response.expires_in(),
+        pending_cache_commit: None,
+        from_interactive_flow: false,
     })
 }
 
@@ -937,14 +1044,15 @@ fn error_type_as_str(err: &BasicErrorResponseType) -> String {
 }
 
 async fn persist_access_token(
-    config: &OAuthAuthorizationCodeConfig,
+    username: &str,
+    client_store_temporary_credential: bool,
     idp_url: &str,
     snowflake_url: &str,
     role: &str,
     token_cache: Option<std::sync::Arc<dyn TokenCache>>,
     acquired: &AcquiredOAuthToken,
 ) {
-    if !config.client_store_temporary_credential {
+    if !client_store_temporary_credential {
         tracing::debug!("OAuth token caching disabled; skipping persist (access token)");
         return;
     }
@@ -964,7 +1072,7 @@ async fn persist_access_token(
         token::store_oauth_dpop_bundled(
             idp_url,
             snowflake_url,
-            &config.username,
+            username,
             role,
             acquired.access_token.reveal(),
             jwk_json.reveal(),
@@ -975,7 +1083,7 @@ async fn persist_access_token(
         token::store_oauth_access_token(
             idp_url,
             snowflake_url,
-            &config.username,
+            username,
             role,
             acquired.access_token.reveal(),
             token_cache,
@@ -985,14 +1093,15 @@ async fn persist_access_token(
 }
 
 async fn persist_refresh_token(
-    config: &OAuthAuthorizationCodeConfig,
+    username: &str,
+    client_store_temporary_credential: bool,
     idp_url: &str,
     snowflake_url: &str,
     role: &str,
     token_cache: Option<std::sync::Arc<dyn TokenCache>>,
     acquired: &AcquiredOAuthToken,
 ) {
-    if !config.client_store_temporary_credential {
+    if !client_store_temporary_credential {
         tracing::debug!("OAuth token caching disabled; skipping persist (refresh token)");
         return;
     }
@@ -1005,7 +1114,7 @@ async fn persist_refresh_token(
         token::store_oauth_refresh_token(
             idp_url,
             snowflake_url,
-            &config.username,
+            username,
             role,
             refresh.reveal(),
             token_cache,
@@ -1042,7 +1151,7 @@ fn resolve_token_url(server_url: &Url, override_url: Option<&Url>) -> Result<Url
 /// URL via [`resolve_token_url`].
 ///
 /// SNOW-3780375: the store path ([`run_authorization_code_flow`]) and the
-/// eviction path (`evict_oauth_access_token_for_authorization_code` in the
+/// eviction path (`evict_oauth_authorization_code_cache` in the
 /// parent `snowflake` module) MUST both derive the IdP URL through this single
 /// function so their cache keys stay byte-identical. Duplicating the default
 /// formula in either place risks the two paths silently drifting, which would
@@ -1904,6 +2013,10 @@ mod tests {
         assert_eq!(acquired.access_token.reveal(), "CACHED-AT");
         assert!(acquired.refresh_token.is_none());
         assert!(acquired.dpop_key.is_none());
+        assert!(
+            acquired.pending_cache_commit.is_none(),
+            "a cache hit is already durable"
+        );
     }
 
     #[tokio::test]
@@ -1955,6 +2068,10 @@ mod tests {
             Some("RT-NEW")
         );
         assert_eq!(acquired.expires_in, Some(Duration::from_secs(3600)));
+        assert!(
+            acquired.pending_cache_commit.is_none(),
+            "a rotated refresh token is persisted before GS login"
+        );
 
         let stored_at = token::try_get_cached_oauth_access_token(
             token_url.as_str(),
@@ -2293,7 +2410,7 @@ mod tests {
             Some(Url::parse("https://idp.example.com/oauth/authorize").unwrap());
         let client = reqwest::Client::new();
         // When Trying to Connect and the browser completes the redirect
-        let acquired = run_authorization_code_flow(
+        let mut acquired = run_authorization_code_flow(
             &client,
             &server_url(),
             server_url().as_str(),
@@ -2308,7 +2425,7 @@ mod tests {
         .await
         .expect("browser login after refresh failure");
 
-        // Then Login succeeds and both cached tokens are the new ones
+        // Then the browser replacement is held until Snowflake accepts it.
         assert_eq!(acquired.access_token.reveal(), NEW_ACCESS_TOKEN);
         assert_eq!(
             acquired.refresh_token.as_ref().map(|s| s.reveal().as_str()),
@@ -2335,6 +2452,38 @@ mod tests {
             refresh_bodies[0].contains("refresh_token=ac-cached-refresh-token"),
             "refresh grant must send the cached refresh token, got {token_bodies:?}"
         );
+        let stored_at = token::try_get_cached_oauth_access_token(
+            token_url.as_str(),
+            server_url().as_str(),
+            "alice",
+            "",
+            Some(cache.clone()),
+        )
+        .await
+        .map(|s| s.reveal().to_string());
+        let stored_rt = token::try_get_cached_oauth_refresh_token(
+            token_url.as_str(),
+            server_url().as_str(),
+            "alice",
+            "",
+            Some(cache.clone()),
+        )
+        .await
+        .map(|s| s.reveal().to_string());
+        assert!(
+            stored_at.is_none(),
+            "browser tokens after a failed refresh stay out of the cache until GS accepts them"
+        );
+        assert!(
+            stored_rt.is_none(),
+            "the rejected refresh token is evicted and its replacement stays pending"
+        );
+        acquired
+            .pending_cache_commit
+            .take()
+            .expect("replacement browser credentials are pending")
+            .commit(Some(cache.clone()))
+            .await;
         let stored_at = token::try_get_cached_oauth_access_token(
             token_url.as_str(),
             server_url().as_str(),
@@ -2448,7 +2597,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_interactive_flow_drives_loopback_and_stores_tokens() {
+    async fn full_interactive_flow_keeps_fresh_tokens_pending_until_commit() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/oauth/token"))
@@ -2469,7 +2618,7 @@ mod tests {
         let cache: Arc<dyn TokenCache> = Arc::new(StubTokenCache::new());
 
         let client = reqwest::Client::new();
-        run_authorization_code_flow(
+        let mut acquired = run_authorization_code_flow(
             &client,
             &server_url(),
             server_url().as_str(),
@@ -2498,6 +2647,36 @@ mod tests {
             snowflake.as_str(),
             "alice",
             "",
+            Some(cache.clone()),
+        )
+        .await;
+        assert!(
+            cached_at.is_none(),
+            "a fresh access token must stay out of the cache until GS accepts it"
+        );
+        assert!(
+            cached_rt.is_none(),
+            "a fresh refresh token must stay out of the cache until GS accepts it"
+        );
+        acquired
+            .pending_cache_commit
+            .take()
+            .expect("fresh browser credentials are pending")
+            .commit(Some(cache.clone()))
+            .await;
+        let cached_at = token::try_get_cached_oauth_access_token(
+            &idp_url,
+            snowflake.as_str(),
+            "alice",
+            "",
+            Some(cache.clone()),
+        )
+        .await;
+        let cached_rt = token::try_get_cached_oauth_refresh_token(
+            &idp_url,
+            snowflake.as_str(),
+            "alice",
+            "",
             Some(cache),
         )
         .await;
@@ -2509,6 +2688,245 @@ mod tests {
             cached_rt.as_ref().map(|s| s.reveal().as_str()),
             Some("RT-FRESH")
         );
+    }
+
+    #[tokio::test]
+    async fn fresh_dpop_tokens_commit_bundle_only_when_requested() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"access_token":"AT-DPOP","refresh_token":"RT-DPOP","token_type":"DPoP","expires_in":600}"#,
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+
+        let token_url = Url::parse(&format!("{}/oauth/token", server.uri())).unwrap();
+        let mut config = cfg_with_token_url(token_url);
+        config.authorization_url =
+            Some(Url::parse("https://idp.example.com/oauth/authorize").unwrap());
+        config.flow_options.enable_dpop = true;
+        config.client_store_temporary_credential = true;
+        let cache: Arc<dyn TokenCache> = Arc::new(StubTokenCache::new());
+        let client = reqwest::Client::new();
+        let mut acquired = run_authorization_code_flow(
+            &client,
+            &server_url(),
+            server_url().as_str(),
+            &config,
+            "analyst",
+            Some(cache.clone()),
+            loopback_redirect_with("THE-CODE"),
+            false,
+            None,
+            &RetryPolicy::default(),
+        )
+        .await
+        .expect("dpop interactive flow succeeds");
+        assert!(acquired.dpop_key.is_some());
+
+        let idp_url = config.token_url_raw.clone().expect("token url");
+        let snowflake = server_url();
+        assert!(
+            token::try_get_cached_oauth_dpop_bundled(
+                &idp_url,
+                snowflake.as_str(),
+                "alice",
+                "analyst",
+                Some(cache.clone()),
+            )
+            .await
+            .is_none(),
+            "DPoP bundle must not be written before GS accepts the token"
+        );
+        acquired
+            .pending_cache_commit
+            .take()
+            .expect("fresh DPoP credentials are pending")
+            .commit(Some(cache.clone()))
+            .await;
+
+        let bundled = token::try_get_cached_oauth_dpop_bundled(
+            &idp_url,
+            snowflake.as_str(),
+            "alice",
+            "analyst",
+            Some(cache.clone()),
+        )
+        .await
+        .expect("committed DPoP bundle");
+        assert_eq!(bundled.0.reveal(), "AT-DPOP");
+        assert!(
+            token::try_get_cached_oauth_access_token(
+                &idp_url,
+                snowflake.as_str(),
+                "alice",
+                "analyst",
+                Some(cache.clone()),
+            )
+            .await
+            .is_none(),
+            "DPoP access tokens are stored only in the bundled entry"
+        );
+        let cached_rt = token::try_get_cached_oauth_refresh_token(
+            &idp_url,
+            snowflake.as_str(),
+            "alice",
+            "analyst",
+            Some(cache),
+        )
+        .await;
+        assert_eq!(
+            cached_rt.as_ref().map(|s| s.reveal().as_str()),
+            Some("RT-DPOP")
+        );
+    }
+
+    #[tokio::test]
+    async fn fresh_flow_holds_prompt_lock_until_commit_so_waiter_reuses_validated_token() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .and(body_string_contains("grant_type=authorization_code"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"access_token":"AT-SHARED","refresh_token":"RT-SHARED","token_type":"Bearer","expires_in":600}"#,
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+
+        let token_url = Url::parse(&format!("{}/oauth/token", server.uri())).unwrap();
+        let mut config = cfg_with_token_url(token_url);
+        config.authorization_url =
+            Some(Url::parse("https://idp.example.com/oauth/authorize").unwrap());
+        config.client_store_temporary_credential = true;
+        let cache: Arc<dyn TokenCache> = Arc::new(StubTokenCache::new());
+        let locks = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let launches = Arc::new(AtomicUsize::new(0));
+
+        let launcher = |launches: Arc<AtomicUsize>| -> BrowserLaunchFn {
+            Box::new(move |authorize_url, redirect_uri| {
+                launches.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    let state = authorize_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "state")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default();
+                    let mut stream = tokio::net::TcpStream::connect((
+                        redirect_uri.host_str().unwrap(),
+                        redirect_uri.port().unwrap(),
+                    ))
+                    .await
+                    .expect("connect loopback");
+                    use tokio::io::AsyncWriteExt;
+                    let req = format!(
+                        "GET /?code=THE-CODE&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                    );
+                    let _ = stream.write_all(req.as_bytes()).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Ok(LaunchOutcome::Opened)
+                })
+            })
+        };
+
+        let client = reqwest::Client::new();
+        let mut first = run_authorization_code_flow(
+            &client,
+            &server_url(),
+            server_url().as_str(),
+            &config,
+            "",
+            Some(cache.clone()),
+            launcher(launches.clone()),
+            true,
+            Some(&locks),
+            &RetryPolicy::default(),
+        )
+        .await
+        .expect("first interactive flow succeeds");
+        assert_eq!(launches.load(Ordering::SeqCst), 1);
+        assert!(
+            first.pending_cache_commit.is_some(),
+            "the prompt lock must stay held until commit"
+        );
+
+        let client2 = client.clone();
+        let config2 = config.clone();
+        let cache2 = cache.clone();
+        let locks2 = locks.clone();
+        let launches2 = launches.clone();
+        let waiter = tokio::spawn(async move {
+            run_authorization_code_flow(
+                &client2,
+                &server_url(),
+                server_url().as_str(),
+                &config2,
+                "",
+                Some(cache2),
+                launcher(launches2),
+                true,
+                Some(&locks2),
+                &RetryPolicy::default(),
+            )
+            .await
+        });
+
+        let blocked = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let holders = locks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .map(|(_, count)| *count)
+                    .sum::<usize>();
+                if holders >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            blocked.is_ok(),
+            "same-key waiter must block on the prompt lock before commit"
+        );
+        assert_eq!(
+            launches.load(Ordering::SeqCst),
+            1,
+            "the waiter must not open a browser while the first login is unvalidated"
+        );
+
+        let idp_url = config.token_url_raw.clone().expect("token url");
+        assert!(
+            token::try_get_cached_oauth_access_token(
+                &idp_url,
+                server_url().as_str(),
+                "alice",
+                "",
+                Some(cache.clone()),
+            )
+            .await
+            .is_none()
+        );
+        first
+            .pending_cache_commit
+            .take()
+            .expect("pending commit")
+            .commit(Some(cache.clone()))
+            .await;
+
+        let second = tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .expect("waiter must proceed once validated credentials are committed")
+            .expect("waiter task")
+            .expect("waiter reuses the cached token");
+        assert!(second.pending_cache_commit.is_none());
+        assert_eq!(second.access_token.reveal(), "AT-SHARED");
+        assert_eq!(launches.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -3301,7 +3719,7 @@ mod tests {
 
         let cache: Arc<dyn TokenCache> = Arc::new(FaultingTokenCache);
         let client = reqwest::Client::new();
-        let acquired = run_authorization_code_flow(
+        let mut acquired = run_authorization_code_flow(
             &client,
             &server_url(),
             server_url().as_str(),
@@ -3316,6 +3734,12 @@ mod tests {
         .await
         .expect("faulting cache must not abort the flow");
         assert_eq!(acquired.access_token.reveal(), "AT-DESPITE-CACHE");
+        acquired
+            .pending_cache_commit
+            .take()
+            .expect("fresh browser credentials are pending")
+            .commit(Some(cache))
+            .await;
     }
 
     #[tokio::test]

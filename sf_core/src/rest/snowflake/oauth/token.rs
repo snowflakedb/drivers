@@ -5,8 +5,11 @@
 //! * `idp_url` — the IdP token-endpoint URL (e.g. the `token_url` config field).
 //! * `snowflake_url` — the Snowflake server URL (always the account endpoint).
 //!
-//! Eviction on Snowflake error codes `390303` / `390318` is required across all
-//! drivers.
+//! Eviction on Snowflake error codes `390303` / `390318` drops the access
+//! token and any DPoP bundle so login can refresh a credential that was
+//! already cached. A fresh browser token that has not been saved is not
+//! replayed. `390309` / `390321` also drop the refresh token; that choice
+//! is made by the login path.
 //!
 //! These helpers mirror the MFA-token helpers in
 //! `sf_core::rest::snowflake::mod` so the call sites in the OAuth flow

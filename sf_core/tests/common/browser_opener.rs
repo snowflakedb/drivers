@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
-use sf_core::apis::database_driver_v1::{DatabaseDriverV1, Setting};
+use sf_core::apis::database_driver_v1::{ApiError, DatabaseDriverV1, Setting};
 use sf_core::config::rest_parameters::BrowserOpenFn;
 use url::Url;
 use wiremock::MockServer;
@@ -37,6 +37,16 @@ pub async fn connect_with_opener(
     extras: &[(&str, &str)],
     opener: BrowserOpenFn,
 ) -> Result<(), String> {
+    connect_with_opener_api(server, extras, opener)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+pub async fn connect_with_opener_api(
+    server: &MockServer,
+    extras: &[(&str, &str)],
+    opener: BrowserOpenFn,
+) -> Result<(), ApiError> {
     let uri = Url::parse(&server.uri()).expect("mock uri");
     let mut options: HashMap<String, Setting> = [
         ("account", "testaccount"),
@@ -60,18 +70,12 @@ pub async fn connect_with_opener(
 
     let ds = DatabaseDriverV1::new();
     let db = ds.database_new();
-    ds.database_init(db).map_err(|e| e.to_string())?;
+    ds.database_init(db)?;
     let conn = ds.connection_new();
     ds.connection_set_options(conn, options, false, None)
-        .await
-        .map_err(|e| e.to_string())?;
-    ds.connection_set_browser_opener(conn, opener)
-        .await
-        .map_err(|e| e.to_string())?;
-    let result = ds
-        .connection_init(None, conn, db)
-        .await
-        .map_err(|e| e.to_string());
+        .await?;
+    ds.connection_set_browser_opener(conn, opener).await?;
+    let result = ds.connection_init(None, conn, db).await;
     let _ = ds.connection_release(conn);
     result
 }

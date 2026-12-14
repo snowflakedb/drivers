@@ -25,15 +25,21 @@
 //! tokens it seeded as part of teardown (mirroring
 //! `user_password_mfa_token_cache.rs`).
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
 use scopeguard::defer;
 
-use crate::common::browser_opener::{connect_with_opener, get_loopback, opener_recording};
+use crate::common::browser_opener::{
+    connect_with_opener, connect_with_opener_api, get_loopback, opener_recording,
+};
 use crate::common::mocks::oauth;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
+use sf_core::apis::database_driver_v1::{ApiError, DatabaseDriverV1, Setting};
 use sf_core::token_cache::{
     CacheKey, KeyringTokenCache, TokenCache, TokenType, normalize_identifier, normalize_url,
 };
@@ -197,6 +203,18 @@ impl OAuthTestFixture {
             .expect("get OAuth refresh token")
     }
 
+    fn seed_dpop_bundle(&self, value: &str) {
+        self.cache
+            .add_token(&self.cache_key(TokenType::DpopBundledAccessToken), value)
+            .expect("seed DPoP-bundled OAuth access token");
+    }
+
+    fn cached_dpop_bundle(&self) -> Option<String> {
+        self.cache
+            .get_token(&self.cache_key(TokenType::DpopBundledAccessToken))
+            .expect("get DPoP-bundled OAuth access token")
+    }
+
     pub(crate) fn connect(&self) -> Result<(), String> {
         self.client.connect()
     }
@@ -325,6 +343,126 @@ fn should_reject_a_mismatched_username_for_authorization_code() {
 
     // Then Connection fails with "The user you were trying to authenticate as differs from the user tied to the access token."
     assert_username_mismatch_leaves_connection_down(&fixture, result);
+}
+
+fn assert_identity_mismatch_purges_cached_credentials(code: &str) {
+    let user = unique_user(&format!("oauth_ac_{code}"));
+    let fixture = OAuthTestFixture::with_authorization_code(&user);
+    // A mistaken browser retry would wait out the loopback budget.
+    fixture
+        .client
+        .set_connection_option("authentication_timeout", "3");
+    fixture.seed_access_token("poison-access");
+    fixture.seed_refresh_token("poison-refresh");
+    fixture.seed_dpop_bundle("poison-dpop");
+    fixture
+        .mock
+        .mount(oauth::snowflake_login_oauth_identity_mismatch(code));
+
+    let result = fixture.connect();
+
+    let error = result.expect_err("identity mismatch must fail connect");
+    assert!(
+        error.contains(code),
+        "expected GS code {code} to surface unchanged, got: {error}"
+    );
+    assert_eq!(
+        count_login_requests(&fixture.mock),
+        1,
+        "{code} must not be retried"
+    );
+    assert_eq!(
+        count_token_endpoint_requests(&fixture.mock),
+        0,
+        "{code} must not refresh or open a browser"
+    );
+    assert!(
+        fixture.cached_access_token().is_none(),
+        "poisoned access token must be removed"
+    );
+    assert!(
+        fixture.cached_refresh_token().is_none(),
+        "poisoned refresh token must be removed"
+    );
+    assert!(
+        fixture.cached_dpop_bundle().is_none(),
+        "poisoned DPoP bundle must be removed"
+    );
+}
+
+#[test]
+fn should_purge_poisoned_oauth_cache_on_390309_without_browser_retry() {
+    assert_identity_mismatch_purges_cached_credentials("390309");
+}
+
+#[test]
+fn should_purge_poisoned_oauth_cache_on_390321_without_browser_retry() {
+    assert_identity_mismatch_purges_cached_credentials("390321");
+}
+
+#[test]
+fn should_purge_refreshed_credentials_when_390318_is_followed_by_390309() {
+    let user = unique_user("oauth_ac_390318_390309");
+    let fixture = OAuthTestFixture::with_authorization_code(&user);
+    fixture
+        .client
+        .set_connection_option("authentication_timeout", "3");
+    let stale_at = "poison-expired-access";
+    fixture.seed_access_token(stale_at);
+    fixture.seed_refresh_token("poison-refresh");
+    fixture.seed_dpop_bundle("poison-dpop");
+    fixture
+        .mock
+        .mount(oauth::snowflake_login_oauth_failure_sequence(
+            "390318", "390309",
+        ));
+    fixture
+        .mock
+        .mount(oauth::idp_token_endpoint_success_refresh());
+
+    let result = fixture.connect();
+
+    let error = result.expect_err("username mismatch after refresh must fail");
+    assert!(
+        error.contains("390309"),
+        "the original GS mismatch must surface, got: {error}"
+    );
+    assert!(
+        !error.contains("390318"),
+        "the expired-token error must not replace the mismatch, got: {error}"
+    );
+    assert_eq!(
+        count_login_requests(&fixture.mock),
+        2,
+        "390318 refreshes once and 390309 does not open a browser"
+    );
+    assert_eq!(
+        count_token_endpoint_requests(&fixture.mock),
+        1,
+        "exactly one refresh exchange"
+    );
+    let login_tokens: Vec<String> = fixture
+        .mock
+        .received_requests()
+        .iter()
+        .filter(|r| r.url.path() == "/session/v1/login-request")
+        .filter_map(|r| {
+            serde_json::from_slice::<serde_json::Value>(&r.body)
+                .ok()?
+                .pointer("/data/TOKEN")?
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(login_tokens.first().map(String::as_str), Some(stale_at));
+    assert_eq!(
+        login_tokens.get(1).map(String::as_str),
+        Some("ac-access-token-refreshed"),
+        "the refreshed access token is presented before the mismatch cleanup"
+    );
+    assert!(fixture.cached_access_token().is_none());
+    assert!(fixture.cached_refresh_token().is_none());
+    assert!(fixture.cached_dpop_bundle().is_none());
 }
 
 // =============================================================================
@@ -841,6 +979,444 @@ async fn should_evict_cached_access_token_and_open_browser_on_390318_without_ref
             .as_deref(),
         Some("ac-access-token-success")
     );
+}
+
+struct BrowserOauthLogin {
+    server: MockServer,
+    opener_calls: Arc<AtomicUsize>,
+    cache: KeyringTokenCache,
+    access_key: CacheKey,
+    result: Result<(), String>,
+    reauthentication_required: bool,
+}
+
+impl BrowserOauthLogin {
+    fn token(&self, token_type: TokenType) -> Option<String> {
+        let key = CacheKey {
+            token_type,
+            ..self.access_key.clone()
+        };
+        self.cache.get_token(&key).expect("read OAuth cache")
+    }
+}
+
+impl Drop for BrowserOauthLogin {
+    fn drop(&mut self) {
+        for token_type in [
+            TokenType::OAuthAccessToken,
+            TokenType::OAuthRefreshToken,
+            TokenType::DpopBundledAccessToken,
+        ] {
+            let key = CacheKey {
+                token_type,
+                ..self.access_key.clone()
+            };
+            let _ = self.cache.remove_token(&key);
+        }
+    }
+}
+
+async fn browser_authorization_code_login(
+    user: &str,
+    login: wiremock::Mock,
+    extra: &[(&str, &str)],
+) -> BrowserOauthLogin {
+    let server = MockServer::start().await;
+    oauth::idp_token_endpoint_success_authorization_code()
+        .mount(&server)
+        .await;
+    login.mount(&server).await;
+
+    let token_url = format!("{}/oauth/token-request", server.uri());
+    let cache = KeyringTokenCache::new().expect("token cache should be available");
+    let access_key = CacheKey {
+        token_type: TokenType::OAuthAccessToken,
+        idp: normalize_url(&token_url),
+        snowflake: normalize_url(&server.uri()),
+        username: normalize_identifier(user),
+        role: normalize_identifier(""),
+    };
+    for token_type in [
+        TokenType::OAuthAccessToken,
+        TokenType::OAuthRefreshToken,
+        TokenType::DpopBundledAccessToken,
+    ] {
+        let key = CacheKey {
+            token_type,
+            ..access_key.clone()
+        };
+        let _ = cache.remove_token(&key);
+    }
+
+    let opener_calls = Arc::new(AtomicUsize::new(0));
+    let calls = opener_calls.clone();
+    let opener = opener_recording(Arc::new(Mutex::new(None)), move |url| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        let parsed = Url::parse(url).expect("authorize url");
+        let redirect = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "redirect_uri")
+            .map(|(_, v)| v.into_owned())
+            .expect("redirect_uri");
+        let state = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default();
+        std::thread::spawn(move || {
+            let mut loopback = Url::parse(&redirect).expect("redirect url");
+            loopback.set_query(Some(&format!("code=test-code&state={state}")));
+            get_loopback(&loopback).expect("oauth loopback");
+        });
+    });
+
+    let mut options = vec![
+        ("authenticator", "OAUTH_AUTHORIZATION_CODE"),
+        ("oauth_client_id", "test-oauth-client-id"),
+        ("oauth_client_secret", "test-oauth-client-secret"),
+        (
+            "oauth_authorization_url",
+            "https://idp.snowflake.com/oauth/authorize",
+        ),
+        ("oauth_token_request_url", token_url.as_str()),
+        ("user", user),
+        ("oauth_scope", "session:role:test_role"),
+        ("client_store_temporary_credential", "true"),
+    ];
+    options.extend_from_slice(extra);
+    let api_result = connect_with_opener_api(&server, &options, opener).await;
+    let reauthentication_required = api_result
+        .as_ref()
+        .err()
+        .is_some_and(ApiError::reauthentication_required);
+    BrowserOauthLogin {
+        server,
+        opener_calls,
+        cache,
+        access_key,
+        result: api_result.map_err(|err| err.to_string()),
+        reauthentication_required,
+    }
+}
+
+#[tokio::test]
+async fn fresh_wrong_user_login_writes_nothing_and_does_not_retry_the_browser() {
+    let user = unique_user("oauth_ac_fresh_390309");
+    let attempt = browser_authorization_code_login(
+        &user,
+        oauth::snowflake_login_oauth_username_mismatch_390309(),
+        &[],
+    )
+    .await;
+
+    let error = attempt
+        .result
+        .as_ref()
+        .expect_err("wrong-user login must fail");
+    assert!(
+        error.contains("390309"),
+        "expected the GS mismatch, got: {error}"
+    );
+    assert_eq!(attempt.opener_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(count_login_requests_http(&attempt.server).await, 1);
+    assert_eq!(count_token_requests_http(&attempt.server).await, 1);
+    assert!(attempt.token(TokenType::OAuthAccessToken).is_none());
+    assert!(attempt.token(TokenType::OAuthRefreshToken).is_none());
+    assert!(attempt.token(TokenType::DpopBundledAccessToken).is_none());
+}
+
+async fn assert_fresh_browser_failure_leaves_cache_empty(
+    code: &str,
+    user_prefix: &str,
+    extra: &[(&str, &str)],
+) {
+    let user = unique_user(user_prefix);
+    let attempt = browser_authorization_code_login(
+        &user,
+        oauth::snowflake_login_oauth_identity_mismatch(code),
+        extra,
+    )
+    .await;
+
+    let error = attempt
+        .result
+        .as_ref()
+        .expect_err("fresh browser login must fail");
+    assert!(
+        error.contains(code),
+        "expected GS code {code}, got: {error}"
+    );
+    assert_eq!(attempt.opener_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(count_login_requests_http(&attempt.server).await, 1);
+    assert_eq!(count_token_requests_http(&attempt.server).await, 1);
+    assert!(attempt.token(TokenType::OAuthAccessToken).is_none());
+    assert!(attempt.token(TokenType::OAuthRefreshToken).is_none());
+    assert!(attempt.token(TokenType::DpopBundledAccessToken).is_none());
+    assert!(
+        !attempt.reauthentication_required,
+        "a fresh browser rejection must not ask the wrapper to reauthenticate"
+    );
+}
+
+#[tokio::test]
+async fn fresh_invalid_or_expired_token_does_not_open_a_second_browser() {
+    assert_fresh_browser_failure_leaves_cache_empty("390303", "oauth_ac_fresh_390303", &[]).await;
+    assert_fresh_browser_failure_leaves_cache_empty("390318", "oauth_ac_fresh_390318", &[]).await;
+}
+
+#[tokio::test]
+async fn fresh_invalid_or_expired_token_with_caching_disabled_does_not_retry() {
+    let disabled = [("client_store_temporary_credential", "false")];
+    assert_fresh_browser_failure_leaves_cache_empty(
+        "390303",
+        "oauth_ac_fresh_390303_nocache",
+        &disabled,
+    )
+    .await;
+    assert_fresh_browser_failure_leaves_cache_empty(
+        "390318",
+        "oauth_ac_fresh_390318_nocache",
+        &disabled,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn fresh_non_identity_gs_failure_writes_nothing_and_opens_one_browser() {
+    // 390100 is a logical GS rejection and is not an identity-mismatch code,
+    // so a token written before login would still be in the cache afterwards.
+    assert_fresh_browser_failure_leaves_cache_empty("390100", "oauth_ac_fresh_390100", &[]).await;
+}
+
+#[tokio::test]
+async fn waiter_reuses_token_committed_after_delayed_gs_login() {
+    let server = MockServer::start().await;
+    oauth::idp_token_endpoint_success_authorization_code()
+        .mount(&server)
+        .await;
+    oauth::snowflake_login_oauth_success_delay_first(Duration::from_millis(800))
+        .mount(&server)
+        .await;
+
+    let user = unique_user("oauth_ac_delayed_gs");
+    let token_url = format!("{}/oauth/token-request", server.uri());
+    let cache = KeyringTokenCache::new().expect("token cache should be available");
+    let access_key = CacheKey {
+        token_type: TokenType::OAuthAccessToken,
+        idp: normalize_url(&token_url),
+        snowflake: normalize_url(&server.uri()),
+        username: normalize_identifier(&user),
+        role: normalize_identifier(""),
+    };
+    for token_type in [
+        TokenType::OAuthAccessToken,
+        TokenType::OAuthRefreshToken,
+        TokenType::DpopBundledAccessToken,
+    ] {
+        let key = CacheKey {
+            token_type,
+            ..access_key.clone()
+        };
+        let _ = cache.remove_token(&key);
+    }
+    defer! {
+        for token_type in [
+            TokenType::OAuthAccessToken,
+            TokenType::OAuthRefreshToken,
+            TokenType::DpopBundledAccessToken,
+        ] {
+            let key = CacheKey {
+                token_type,
+                ..access_key.clone()
+            };
+            let _ = cache.remove_token(&key);
+        }
+    }
+
+    let opener_calls = Arc::new(AtomicUsize::new(0));
+    let ds = DatabaseDriverV1::new();
+    let db = ds.database_new();
+    let uri = Url::parse(&server.uri()).expect("mock uri");
+    let mut connections = Vec::new();
+    for _ in 0..2 {
+        let mut options: HashMap<String, Setting> = [
+            ("account", "testaccount"),
+            ("host", uri.host_str().expect("mock host")),
+            ("protocol", "http"),
+            ("server_url", server.uri().as_str()),
+            ("authentication_timeout", "15"),
+            ("authenticator", "OAUTH_AUTHORIZATION_CODE"),
+            ("oauth_client_id", "test-oauth-client-id"),
+            ("oauth_client_secret", "test-oauth-client-secret"),
+            (
+                "oauth_authorization_url",
+                "https://idp.snowflake.com/oauth/authorize",
+            ),
+            ("oauth_token_request_url", token_url.as_str()),
+            ("user", user.as_str()),
+            ("oauth_scope", "session:role:test_role"),
+            ("client_store_temporary_credential", "true"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), Setting::String(v.to_string())))
+        .collect();
+        options.insert(
+            "port".to_string(),
+            Setting::Int(i64::from(uri.port().expect("mock port"))),
+        );
+        let conn = ds.connection_new();
+        ds.connection_set_options(conn, options, false, None)
+            .await
+            .expect("set options");
+        let calls = Arc::clone(&opener_calls);
+        let opener = opener_recording(Arc::new(Mutex::new(None)), move |url| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let parsed = Url::parse(url).expect("authorize url");
+            let redirect = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "redirect_uri")
+                .map(|(_, v)| v.into_owned())
+                .expect("redirect_uri");
+            let state = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "state")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            std::thread::spawn(move || {
+                let mut loopback = Url::parse(&redirect).expect("redirect url");
+                loopback.set_query(Some(&format!("code=test-code&state={state}")));
+                get_loopback(&loopback).expect("oauth loopback");
+            });
+        });
+        ds.connection_set_browser_opener(conn, opener)
+            .await
+            .expect("set opener");
+        connections.push(conn);
+    }
+
+    let (first, second) = tokio::join!(
+        ds.connection_init(None, connections[0], db),
+        ds.connection_init(None, connections[1], db),
+    );
+    first.expect("first authorization-code login should succeed");
+    second.expect("waiting authorization-code login should succeed");
+
+    assert_eq!(opener_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(count_token_requests_http(&server).await, 1);
+    assert_eq!(count_login_requests_http(&server).await, 2);
+    let login_bodies: Vec<String> = server
+        .received_requests()
+        .await
+        .expect("recorded requests")
+        .into_iter()
+        .filter(|r| r.url.path() == "/session/v1/login-request")
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(
+        login_bodies
+            .iter()
+            .all(|body| body.contains("ac-access-token-success")),
+        "both logins must present the token committed after the first GS success, got {login_bodies:?}"
+    );
+    assert_eq!(
+        cache
+            .get_token(&access_key)
+            .expect("read access token")
+            .as_deref(),
+        Some("ac-access-token-success")
+    );
+    let refresh_key = CacheKey {
+        token_type: TokenType::OAuthRefreshToken,
+        ..access_key.clone()
+    };
+    assert_eq!(
+        cache
+            .get_token(&refresh_key)
+            .expect("read refresh token")
+            .as_deref(),
+        Some("ac-refresh-token-success")
+    );
+    let _ = ds.connection_release(connections[0]);
+    let _ = ds.connection_release(connections[1]);
+}
+
+#[tokio::test]
+async fn successful_fresh_login_commits_access_and_refresh_tokens() {
+    let user = unique_user("oauth_ac_fresh_ok");
+    let attempt = browser_authorization_code_login(
+        &user,
+        oauth::snowflake_login_success_oauth("ac-access-token-success"),
+        &[],
+    )
+    .await;
+
+    attempt
+        .result
+        .as_ref()
+        .expect("fresh authorization-code login should succeed");
+    assert_eq!(attempt.opener_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        attempt.token(TokenType::OAuthAccessToken).as_deref(),
+        Some("ac-access-token-success")
+    );
+    assert_eq!(
+        attempt.token(TokenType::OAuthRefreshToken).as_deref(),
+        Some("ac-refresh-token-success")
+    );
+    assert!(attempt.token(TokenType::DpopBundledAccessToken).is_none());
+}
+
+#[tokio::test]
+async fn successful_fresh_dpop_login_commits_bundle_and_refresh_token() {
+    let user = unique_user("oauth_ac_fresh_dpop");
+    let attempt = browser_authorization_code_login(
+        &user,
+        oauth::snowflake_login_success_oauth("ac-access-token-success"),
+        &[("oauth_enable_dpop", "true")],
+    )
+    .await;
+
+    attempt
+        .result
+        .as_ref()
+        .expect("fresh DPoP authorization-code login should succeed");
+    assert_eq!(attempt.opener_calls.load(Ordering::SeqCst), 1);
+    assert!(
+        attempt.token(TokenType::OAuthAccessToken).is_none(),
+        "DPoP access tokens are stored in the bundled entry"
+    );
+    let bundle = attempt
+        .token(TokenType::DpopBundledAccessToken)
+        .expect("DPoP bundle committed after GS success");
+    assert!(
+        bundle
+            .contains(&base64::engine::general_purpose::STANDARD.encode("ac-access-token-success")),
+        "bundle must carry the accepted access token, got {bundle}"
+    );
+    assert_eq!(
+        attempt.token(TokenType::OAuthRefreshToken).as_deref(),
+        Some("ac-refresh-token-success")
+    );
+}
+
+async fn count_login_requests_http(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .expect("recorded requests")
+        .iter()
+        .filter(|r| r.url.path() == "/session/v1/login-request" && r.method.as_str() == "POST")
+        .count()
+}
+
+async fn count_token_requests_http(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .expect("recorded requests")
+        .iter()
+        .filter(|r| r.url.path() == "/oauth/token-request" && r.method.as_str() == "POST")
+        .count()
 }
 
 // =============================================================================

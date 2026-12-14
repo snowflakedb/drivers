@@ -20,6 +20,7 @@
 //!   the user-supplied authenticator string verbatim).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, body_string_contains, method, path_regex};
@@ -176,9 +177,23 @@ pub fn snowflake_login_success_oauth(expected_token: &str) -> Mock {
         })))
 }
 
-/// Snowflake login returns `390309`: the connection username is not the user
-/// tied to the access token. This is not a refresh trigger.
-pub fn snowflake_login_oauth_username_mismatch_390309() -> Mock {
+fn oauth_gs_failure_message(code: &str) -> &'static str {
+    match code {
+        "390303" => "OAuth access token is invalid.",
+        "390309" => {
+            "The user you were trying to authenticate as differs from the user tied to the access token."
+        }
+        "390318" => "OAuth access token has expired.",
+        "390321" => {
+            "The role requested in the connection differs from the role tied to the access token."
+        }
+        _ => "OAuth access token error.",
+    }
+}
+
+/// Snowflake login returns an OAuth identity-binding failure (`390309` or
+/// `390321`). This is not a refresh trigger.
+pub fn snowflake_login_oauth_identity_mismatch(code: &str) -> Mock {
     Mock::given(method("POST"))
         .and(path_regex(r"^/session/v1/login-request$"))
         .and(body_partial_json(json!({
@@ -188,9 +203,77 @@ pub fn snowflake_login_oauth_username_mismatch_390309() -> Mock {
         })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "success": false,
-            "code": "390309",
-            "message": "The user you were trying to authenticate as differs from the user tied to the access token."
+            "code": code,
+            "message": oauth_gs_failure_message(code),
         })))
+}
+
+/// Snowflake login returns `390309`: the connection username is not the user
+/// tied to the access token. This is not a refresh trigger.
+pub fn snowflake_login_oauth_username_mismatch_390309() -> Mock {
+    snowflake_login_oauth_identity_mismatch("390309")
+}
+
+/// First OAuth login returns `first_code`, and the next returns `second_code`.
+/// Both are failures. Used to cover refresh-then-identity-mismatch (`390318`
+/// followed by `390309`) without a successful retry.
+pub fn snowflake_login_oauth_failure_sequence(first_code: &str, second_code: &str) -> Mock {
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/session/v1/login-request$"))
+        .and(body_partial_json(json!({
+            "data": {
+                "AUTHENTICATOR": "OAUTH"
+            }
+        })))
+        .respond_with(FailureSequenceResponder {
+            calls: AtomicUsize::new(0),
+            first_code: first_code.to_string(),
+            first_message: oauth_gs_failure_message(first_code).to_string(),
+            second_code: second_code.to_string(),
+            second_message: oauth_gs_failure_message(second_code).to_string(),
+        })
+}
+
+/// Successful OAuth login. The first response is delayed so a second
+/// connection can block on the prompt lock while GS is still in flight.
+/// Later responses return immediately. The body matches any OAuth token.
+pub fn snowflake_login_oauth_success_delay_first(delay: Duration) -> Mock {
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/session/v1/login-request$"))
+        .and(body_partial_json(json!({
+            "data": {
+                "AUTHENTICATOR": "OAUTH"
+            }
+        })))
+        .respond_with(DelayFirstLogin {
+            calls: AtomicUsize::new(0),
+            delay,
+        })
+}
+
+struct DelayFirstLogin {
+    calls: AtomicUsize,
+    delay: Duration,
+}
+
+impl Respond for DelayFirstLogin {
+    fn respond(&self, _req: &wiremock::Request) -> ResponseTemplate {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut response = ResponseTemplate::new(200).set_body_json(json!({
+            "success": true,
+            "data": {
+                "token": "mock_session_token_oauth",
+                "masterToken": "mock_master_token_oauth",
+                "sessionId": 12345,
+                "validityInSeconds": 3600,
+                "masterValidityInSeconds": 14400
+            }
+        }));
+        if n == 0 {
+            response = response.set_delay(self.delay);
+        }
+        response
+    }
 }
 
 /// Snowflake login returns `390303` (`OAUTH_ACCESS_TOKEN_INVALID`).
@@ -225,11 +308,7 @@ pub fn snowflake_login_oauth_access_token_invalid_390303() -> Mock {
 /// so test assertions can unambiguously distinguish the retry leg from
 /// the initial failed leg.
 pub fn snowflake_login_oauth_then_success(code: &str) -> Mock {
-    let message = match code {
-        "390303" => "OAuth access token is invalid.",
-        "390318" => "OAuth access token has expired.",
-        _ => "OAuth access token error.",
-    };
+    let message = oauth_gs_failure_message(code);
     Mock::given(method("POST"))
         .and(path_regex(r"^/session/v1/login-request$"))
         .and(body_partial_json(json!({
@@ -280,5 +359,29 @@ impl Respond for ThenSuccessResponder {
                 }
             }))
         }
+    }
+}
+
+struct FailureSequenceResponder {
+    calls: AtomicUsize,
+    first_code: String,
+    first_message: String,
+    second_code: String,
+    second_message: String,
+}
+
+impl Respond for FailureSequenceResponder {
+    fn respond(&self, _req: &wiremock::Request) -> ResponseTemplate {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        let (code, message) = if n == 0 {
+            (&self.first_code, &self.first_message)
+        } else {
+            (&self.second_code, &self.second_message)
+        };
+        ResponseTemplate::new(200).set_body_json(json!({
+            "success": false,
+            "code": code,
+            "message": message,
+        }))
     }
 }

@@ -99,6 +99,8 @@ pub(crate) async fn acquire_client_credentials(
         refresh_token: None,
         dpop_key,
         expires_in: response.expires_in(),
+        pending_cache_commit: None,
+        from_interactive_flow: false,
     })
 }
 

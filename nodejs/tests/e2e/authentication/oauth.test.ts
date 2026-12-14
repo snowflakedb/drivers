@@ -1136,8 +1136,14 @@ describe('authorization code against wiremock', () => {
       }),
     },
     {
+      ...loginSuccess(),
       scenarioName: 'single-use login',
       requiredScenarioState: 'Started',
+      newScenarioState: 'first session established',
+    },
+    {
+      scenarioName: 'single-use login',
+      requiredScenarioState: 'first session established',
       newScenarioState: 'access token expired',
       request: { method: 'POST', urlPathPattern: '/session/v1/login-request.*' },
       response: jsonResponse(200, {
@@ -1227,23 +1233,36 @@ describe('authorization code against wiremock', () => {
     });
     await wiremock.stub(SINGLE_USE_REFRESH_STUBS);
 
-    const connection = snowflake.createConnection({
+    let browserOpens = 0;
+    const loopbackRedirect = createLoopbackRedirect({ code: 'THE-CODE' });
+    const connectionOptions = {
       ...AUTHORIZATION_CODE_WIREMOCK_BASE,
       oauthTokenRequestUrl: `${wiremock.url}/oauth/token-request`,
       // BD#141: the old driver rejects an http token URL unless this testing option is set.
       ...(isRunningNewDriverWithBD('BD#141') ? {} : { oauthHttpAllowed: true }),
       oauthEnableSingleUseRefreshTokens: true,
       clientStoreTemporaryCredential: true,
-      openExternalBrowserCallback: createLoopbackRedirect({ code: 'THE-CODE' }),
+      openExternalBrowserCallback: async (authorizeUrl: string) => {
+        browserOpens += 1;
+        await loopbackRedirect(authorizeUrl);
+      },
       ...wiremock.connectionOptions,
-    });
-    onTestFinished(() => destroyConnectionAsync(connection));
+    };
 
+    const firstConnection = snowflake.createConnection(connectionOptions);
+    onTestFinished(() => destroyConnectionAsync(firstConnection));
+    await firstConnection.connectAsync();
+    expect(removedRefreshTokens).toEqual([]);
+
+    const connection = snowflake.createConnection(connectionOptions);
+    onTestFinished(() => destroyConnectionAsync(connection));
     await connection.connectAsync();
 
+    expect(browserOpens).toBe(1);
     const loginRequests = await wiremock.findRequests('/session/v1/login-request.*');
     expect(JSON.parse(loginRequests[0].body).data.TOKEN).toBe('AT-FIRST');
-    expect(JSON.parse(loginRequests[1].body).data.TOKEN).toBe('AT-NEW');
+    expect(JSON.parse(loginRequests[1].body).data.TOKEN).toBe('AT-FIRST');
+    expect(JSON.parse(loginRequests[2].body).data.TOKEN).toBe('AT-NEW');
     const refreshTokenStillCached = [...tokens.entries()].some(
       ([key, value]) => key.includes('OauthRefreshToken') && value === 'RT-FIRST',
     );

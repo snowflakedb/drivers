@@ -164,11 +164,23 @@ pub const OAUTH_ACCESS_TOKEN_INVALID: i32 = 390303;
 /// expired. Same eviction-and-retry behavior as
 /// [`OAUTH_ACCESS_TOKEN_INVALID`].
 pub const OAUTH_ACCESS_TOKEN_EXPIRED: i32 = 390318;
+/// GS error code returned when the OAuth access token is bound to a
+/// different Snowflake user than the one requested on the connection.
+pub const OAUTH_USERNAMES_MISMATCH: i32 = 390309;
+/// GS error code returned when the OAuth access token is bound to a
+/// different role than the one requested on the connection.
+pub const OAUTH_ROLENAME_MISMATCH: i32 = 390321;
 /// GS error codes that indicate the cached OAuth access token (and any
 /// DPoP-bundled cache entry) must be evicted, after which the login is
 /// retried once. Mirrors JDBC/Go's `refreshOAuthTokenErrorCodes` set.
 const OAUTH_REFRESH_ERROR_CODES: [i32; 2] =
     [OAUTH_ACCESS_TOKEN_INVALID, OAUTH_ACCESS_TOKEN_EXPIRED];
+/// GS error codes that mean the presented OAuth token does not belong to
+/// the requested user or role. For Authorization Code these are terminal:
+/// every cached credential for that key is removed and the browser is not
+/// opened again on the same attempt.
+const OAUTH_IDENTITY_MISMATCH_ERROR_CODES: [i32; 2] =
+    [OAUTH_USERNAMES_MISMATCH, OAUTH_ROLENAME_MISMATCH];
 /// GS error codes that reject the presented credentials outright (bad
 /// username/password, invalid JWT). These warrant SQLSTATE `28000` (invalid
 /// authorization) rather than the generic connection-failure SQLSTATE.
@@ -614,7 +626,16 @@ fn driver_can_reacquire_credential(m: &LoginMethod) -> bool {
     }
 }
 
-fn is_reauthentication_required(code: i32, m: &LoginMethod) -> bool {
+fn is_reauthentication_required(code: i32, m: &LoginMethod, from_interactive_oauth: bool) -> bool {
+    // A fresh browser token was already acquired inside this login. Reporting
+    // reauthentication-required would make the Python wrapper raise
+    // `ReauthenticationRequest`, which callers treat as a signal to
+    // authenticate again and would open another browser outside this attempt.
+    // Cached and refreshed credentials still report it: the driver can
+    // re-drive acquisition on a later connect.
+    if from_interactive_oauth {
+        return false;
+    }
     code_is_reauth_shaped(code) && driver_can_reacquire_credential(m)
 }
 
@@ -777,44 +798,57 @@ async fn remove_token_from_cache(
     }
 }
 
-/// Evict the cached OAuth access token (and DPoP-bundled entry, when
-/// present) for an Authorization Code login. Used by the
-/// `390303 / 390318` retry block in [`snowflake_login_with_client`]:
-/// after eviction the next call to `auth_request_data` will run the
-/// refresh-token leg or, if that also fails, the full interactive flow.
+/// IdP token URL for authorization-code cache keys. Store and evict both go
+/// through [`oauth::derive_idp_url`] so `normalize_url` sees the same input
+/// and the keys stay byte-identical, including explicit default ports
+/// (SNOW-3780375).
+fn oauth_authorization_code_idp_url(
+    cfg: &crate::config::rest_parameters::OAuthAuthorizationCodeConfig,
+    server_url: &str,
+) -> Option<String> {
+    let parsed_server_url = match Url::parse(server_url) {
+        Ok(url) => url,
+        Err(_) => {
+            tracing::warn!("Cannot evict cached OAuth credentials: server_url is not a valid URL");
+            return None;
+        }
+    };
+    match oauth::derive_idp_url(cfg, &parsed_server_url) {
+        Ok(idp_url) => Some(idp_url),
+        Err(_) => {
+            tracing::warn!(
+                "Cannot evict cached OAuth credentials: unable to derive IdP token URL from server_url"
+            );
+            None
+        }
+    }
+}
+
+/// Evict authorization-code cache entries for one exact key.
 ///
-/// The `idp_url` is derived through [`oauth::derive_idp_url`] — the same helper
-/// the storing path uses — so `normalize_url` sees identical input on both
-/// sides and produces byte-exact cache keys even for URLs with explicit default
-/// ports (e.g. `:443`), and neither path can drift from the other
-/// (SNOW-3780375). The `snowflake_url` is always the Snowflake server URL.
-async fn evict_oauth_access_token_for_authorization_code(
+/// `include_refresh_token` is set for `390309` / `390321`, where a refresh
+/// may already have rotated the refresh token into the cache. `390303` /
+/// `390318` leave the refresh token so the replay can use it.
+///
+/// Removal matches the cache key only. [`TokenCache`] has no compare-and-delete,
+/// and this call does not hold the prompt lock: a get followed by remove could
+/// delete a newer credential written in between.
+async fn evict_oauth_authorization_code_cache(
     cfg: &crate::config::rest_parameters::OAuthAuthorizationCodeConfig,
     server_url: &str,
     role: &str,
     token_cache: Option<std::sync::Arc<dyn TokenCache>>,
+    include_refresh_token: bool,
 ) {
-    let parsed_server_url = match Url::parse(server_url) {
-        Ok(url) => url,
-        Err(_) => {
-            tracing::warn!("Cannot evict cached OAuth access token: server_url is not a valid URL");
-            return;
-        }
-    };
-    let idp_url = match oauth::derive_idp_url(cfg, &parsed_server_url) {
-        Ok(idp_url) => idp_url,
-        Err(_) => {
-            tracing::warn!(
-                "Cannot evict cached OAuth access token: unable to derive IdP token URL from server_url"
-            );
-            return;
-        }
+    let Some(idp_url) = oauth_authorization_code_idp_url(cfg, server_url) else {
+        return;
     };
     tracing::debug!(
+        include_refresh_token,
         idp_host_path = %url::Url::parse(&idp_url)
             .map(|u| format!("{}{}", u.host_str().unwrap_or(""), u.path()))
             .unwrap_or_default(),
-        "Evicting cached OAuth access token"
+        "Evicting cached OAuth authorization-code credentials"
     );
     oauth::remove_oauth_access_token(
         &idp_url,
@@ -824,7 +858,18 @@ async fn evict_oauth_access_token_for_authorization_code(
         token_cache.clone(),
     )
     .await;
-    oauth::remove_oauth_dpop_bundled(&idp_url, server_url, &cfg.username, role, token_cache).await;
+    oauth::remove_oauth_dpop_bundled(
+        &idp_url,
+        server_url,
+        &cfg.username,
+        role,
+        token_cache.clone(),
+    )
+    .await;
+    if include_refresh_token {
+        oauth::remove_oauth_refresh_token(&idp_url, server_url, &cfg.username, role, token_cache)
+            .await;
+    }
 }
 
 fn login_session_parameter_value(key: &str, value: &str) -> serde_json::Value {
@@ -870,6 +915,40 @@ pub(crate) async fn auth_request_data(
     token_cache: Option<std::sync::Arc<dyn TokenCache>>,
     prompt_locks: Option<&std::sync::Arc<prompt_lock::PromptLockMap>>,
     retry_policy: &RetryPolicy,
+) -> Result<AuthRequestData, RestError> {
+    // This wrapper drops both a pending cache commit and the interactive
+    // provenance. Authorization-code login must use
+    // `auth_request_data_with_pending` so a fresh browser token is classified
+    // correctly and, when caching is on, stays in memory until GS accepts
+    // it. A cache hit has neither and may pass through this wrapper.
+    let mut oauth_attempt = None;
+    let data = auth_request_data_with_pending(
+        clients,
+        login_parameters,
+        session_parameters,
+        token_cache,
+        prompt_locks,
+        retry_policy,
+        &mut oauth_attempt,
+    )
+    .await?;
+    debug_assert!(
+        oauth_attempt.as_ref().is_none_or(|attempt| {
+            !attempt.from_interactive_flow && attempt.pending_cache_commit.is_none()
+        }),
+        "auth_request_data dropped an interactive OAuth authorization-code attempt; use auth_request_data_with_pending"
+    );
+    Ok(data)
+}
+
+async fn auth_request_data_with_pending(
+    clients: &LoginClients<'_>,
+    login_parameters: &LoginParameters,
+    session_parameters: Option<&HashMap<String, String>>,
+    token_cache: Option<std::sync::Arc<dyn TokenCache>>,
+    prompt_locks: Option<&std::sync::Arc<prompt_lock::PromptLockMap>>,
+    retry_policy: &RetryPolicy,
+    oauth_attempt: &mut Option<oauth::OAuthAuthorizationCodeAttempt>,
 ) -> Result<AuthRequestData, RestError> {
     let client = clients.client;
     let mut data = base_auth_request_data(login_parameters);
@@ -999,6 +1078,10 @@ pub(crate) async fn auth_request_data(
             // the server checks it against the `jkt` in the access token
             // (RFC 9449).
             data.dpop_key = acquired.dpop_key;
+            *oauth_attempt = Some(oauth::OAuthAuthorizationCodeAttempt {
+                pending_cache_commit: acquired.pending_cache_commit,
+                from_interactive_flow: acquired.from_interactive_flow,
+            });
         }
         // Client Credentials is external-IdP only and tokens are
         // intentionally not cached. On Snowflake error codes
@@ -1554,7 +1637,10 @@ pub async fn snowflake_login_with_client(
     // cache lookups serve as the post-lock double-check).  The lock is held
     // across `auth_request_data` + `send_login_request` + the EXT_AUTHN retry
     // block so the token is fully persisted before waiters proceed.
-    // OAuth Authorization Code is serialized inside `run_oauth_authorization_code`.
+    // OAuth Authorization Code takes its own per-key guard. A fresh browser
+    // login returns that guard with the pending cache commit and this
+    // function holds it through GS validation; cache hits release it inside
+    // the OAuth flow, before login is sent.
     let _prompt_guard: Option<prompt_lock::PromptGuard> = if let Some(locks) = prompt_locks {
         match &login_parameters.login_method {
             LoginMethod::ExternalBrowser {
@@ -1608,13 +1694,15 @@ pub async fn snowflake_login_with_client(
     // Build the login request data (handles all auth methods including Okta SAML exchange).
     // For prompt-locked callers the existing cache lookups inside this function
     // (lines for ID token / MFA token) serve as the post-lock double-check.
-    let mut login_request_data = auth_request_data(
+    let mut oauth_attempt = None;
+    let mut login_request_data = auth_request_data_with_pending(
         clients,
         login_parameters,
         session_parameters,
         token_cache.clone(),
         prompt_locks,
         retry_policy,
+        &mut oauth_attempt,
     )
     .await?;
     let dpop_key = if login_parameters.enable_dpop_bound_session {
@@ -1717,32 +1805,45 @@ pub async fn snowflake_login_with_client(
                 .await?;
             }
         }
-        // OAuth refresh-on-failure: when GS rejects the OAuth access token
-        // with 390303 / 390318, replay the login once. For Authorization Code
-        // we first evict the cached access token (and any DPoP-bundled entry)
-        // so the replay exercises the refresh-token leg or, failing that, the
-        // interactive flow. For Client Credentials there is no cache to evict
-        // (CC tokens are not persisted), so the replay re-hits the IdP token
-        // endpoint to fetch a fresh access token. Cross-driver consensus:
-        // JDBC, ODBC, .NET, Go all retry both flows. Legacy `OAuthAccessToken`
-        // bubbles the error since the caller supplies the token directly.
+        // OAuth refresh-on-failure: when GS rejects an already cached or
+        // refreshed access token with 390303 / 390318, replay the login once.
+        // For Authorization Code we first evict the cached access token (and
+        // any DPoP-bundled entry) so the replay exercises the refresh-token
+        // leg or, failing that, the interactive flow. A fresh browser token
+        // is not replayed, whether or not credential caching is on: a second
+        // pass would open another browser, so that attempt ends with the
+        // original GS error.
+        // Client Credentials has no cache, so the replay re-hits the IdP
+        // token endpoint. Legacy `OAuthAccessToken` bubbles the error since
+        // the caller supplies the token directly.
         else if OAUTH_REFRESH_ERROR_CODES.contains(&code) {
             let mut should_retry = false;
             match &login_parameters.login_method {
                 LoginMethod::OAuthAuthorizationCode(cfg) => {
-                    tracing::debug!(
-                        code = code,
-                        oauth_type = "OAUTH_AUTHORIZATION_CODE",
-                        "OAuth access token cache eviction triggered by Snowflake error code {code}"
-                    );
-                    evict_oauth_access_token_for_authorization_code(
-                        cfg,
-                        &login_parameters.server_url,
-                        login_parameters.role.as_deref().unwrap_or(""),
-                        token_cache.clone(),
-                    )
-                    .await;
-                    should_retry = true;
+                    if oauth_attempt
+                        .as_ref()
+                        .is_some_and(|attempt| attempt.from_interactive_flow)
+                    {
+                        tracing::debug!(
+                            code,
+                            "Fresh OAuth browser token was rejected; not opening the browser again"
+                        );
+                    } else {
+                        tracing::debug!(
+                            code = code,
+                            oauth_type = "OAUTH_AUTHORIZATION_CODE",
+                            "OAuth access token cache eviction triggered by Snowflake error code {code}"
+                        );
+                        evict_oauth_authorization_code_cache(
+                            cfg,
+                            &login_parameters.server_url,
+                            login_parameters.role.as_deref().unwrap_or(""),
+                            token_cache.clone(),
+                            false,
+                        )
+                        .await;
+                        should_retry = true;
+                    }
                 }
                 LoginMethod::OAuthClientCredentials(_) => {
                     // No cache to evict for CC (tokens are not persisted);
@@ -1758,13 +1859,14 @@ pub async fn snowflake_login_with_client(
             }
             if should_retry {
                 tracing::debug!("Retrying login after OAuth refresh");
-                let retry_data = auth_request_data(
+                let retry_data = auth_request_data_with_pending(
                     clients,
                     login_parameters,
                     session_parameters,
                     token_cache.clone(),
                     prompt_locks,
                     retry_policy,
+                    &mut oauth_attempt,
                 )
                 .await?;
                 let retry_request = AuthRequest {
@@ -1799,6 +1901,22 @@ pub async fn snowflake_login_with_client(
             .unwrap_or_else(|| "Unknown error".to_string());
         tracing::error!(message = %message, "Snowflake login failed");
         let code = parse_gs_code_or_unavailable(auth_response.code.as_deref());
+        if OAUTH_IDENTITY_MISMATCH_ERROR_CODES.contains(&code)
+            && let LoginMethod::OAuthAuthorizationCode(cfg) = &login_parameters.login_method
+        {
+            tracing::debug!(
+                code,
+                "OAuth token identity was rejected; evicting cached access, DPoP, and refresh tokens"
+            );
+            evict_oauth_authorization_code_cache(
+                cfg,
+                &login_parameters.server_url,
+                login_parameters.role.as_deref().unwrap_or(""),
+                token_cache.clone(),
+                true,
+            )
+            .await;
+        }
         if EXT_AUTHN_ERROR_CODES.contains(&code) {
             let evictable = match &login_parameters.login_method {
                 LoginMethod::UserPasswordMfa { username, .. } => {
@@ -1823,8 +1941,14 @@ pub async fn snowflake_login_with_client(
                 .await;
             }
         }
-        let reauthentication_required =
-            is_reauthentication_required(code, &login_parameters.login_method);
+        let from_interactive_oauth = oauth_attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.from_interactive_flow);
+        let reauthentication_required = is_reauthentication_required(
+            code,
+            &login_parameters.login_method,
+            from_interactive_oauth,
+        );
         LoginSnafu {
             message,
             code,
@@ -1834,6 +1958,15 @@ pub async fn snowflake_login_with_client(
     }
 
     tracing::debug!("Login successful, extracting session tokens");
+
+    // Fresh browser credentials were held in memory for this attempt. GS
+    // accepted the token, so they may now be reused by later connections.
+    if let Some(pending) = oauth_attempt
+        .take()
+        .and_then(|attempt| attempt.pending_cache_commit)
+    {
+        pending.commit(token_cache.clone()).await;
+    }
 
     // If success - cache response tokens (MFA or ID token) when caching is enabled.
     // Also, for IdToken, respect IdP consent: skip caching when explicitly denied.
@@ -3927,7 +4060,8 @@ mod tests {
         };
         assert!(is_reauthentication_required(
             ID_TOKEN_INVALID_LOGIN_REQUEST,
-            &browser
+            &browser,
+            false
         ));
 
         let oauth_access = LoginMethod::OAuthAccessToken {
@@ -3938,7 +4072,7 @@ mod tests {
             // OAuth v1 (raw access token, caller-supplied) must stay excluded:
             // legacy's positive `isinstance(auth_instance, AuthByOAuthBase)`
             // gate excludes it too.
-            assert!(!is_reauthentication_required(code, &oauth_access));
+            assert!(!is_reauthentication_required(code, &oauth_access, false));
         }
     }
 
@@ -3950,7 +4084,7 @@ mod tests {
             client_store_temporary_credential: true,
             browser_redirect_port: 0,
         };
-        assert!(!is_reauthentication_required(390100, &browser));
+        assert!(!is_reauthentication_required(390100, &browser, false));
     }
 
     #[test]
@@ -3968,8 +4102,46 @@ mod tests {
         };
         assert!(!is_reauthentication_required(
             ID_TOKEN_INVALID_LOGIN_REQUEST,
-            &mfa
+            &mfa,
+            false
         ));
+    }
+
+    #[test]
+    fn fresh_interactive_oauth_does_not_request_outer_reauthentication() {
+        use crate::config::rest_parameters::{
+            DEFAULT_AUTHENTICATION_TIMEOUT_SECS, OAuthAuthorizationCodeConfig, OAuthFlowOptions,
+        };
+        let method = LoginMethod::OAuthAuthorizationCode(Box::new(OAuthAuthorizationCodeConfig {
+            username: "alice".to_string(),
+            client_id: "cid".to_string(),
+            client_secret: "shh".into(),
+            authorization_url: None,
+            token_url: None,
+            token_url_raw: None,
+            redirect_uri: None,
+            scope: None,
+            enable_single_use_refresh_tokens: false,
+            disable_pkce: false,
+            client_store_temporary_credential: false,
+            flow_options: OAuthFlowOptions {
+                enable_dpop: false,
+                authentication_timeout_secs: DEFAULT_AUTHENTICATION_TIMEOUT_SECS,
+            },
+            browser_launcher: None,
+            browser_response_renderer: None,
+            redirect_input: None,
+        }));
+        for code in [OAUTH_ACCESS_TOKEN_INVALID, OAUTH_ACCESS_TOKEN_EXPIRED] {
+            assert!(
+                !is_reauthentication_required(code, &method, true),
+                "a fresh browser token must not ask the wrapper to reauthenticate, code {code}"
+            );
+            assert!(
+                is_reauthentication_required(code, &method, false),
+                "a cached or refreshed token keeps reauthentication-required, code {code}"
+            );
+        }
     }
 
     #[test]
