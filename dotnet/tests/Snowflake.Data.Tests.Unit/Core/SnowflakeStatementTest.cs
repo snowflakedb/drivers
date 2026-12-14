@@ -3,11 +3,13 @@ using System.Data.Common;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
 using Snowflake.Data.Core.Errors;
+using Snowflake.Data.Core.ResultSet;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Interop;
 using Snowflake.Data.Interop.Extensions;
@@ -22,6 +24,9 @@ public sealed class SnowflakeStatementTest
 {
     private const string ExecutedQueryId = "01bf4a3e-0001-2c4f-0000-00a1b2c3d4e5";
     private const string FailedQueryId = "01bf4a3e-0002-2c4f-0000-00a1b2c3d4e6";
+    private const string FirstChild = "01bf4a3e-0011-2c4f-0000-00a1b2c3d411";
+    private const string SecondChild = "01bf4a3e-0012-2c4f-0000-00a1b2c3d412";
+    private const string ThirdChild = "01bf4a3e-0013-2c4f-0000-00a1b2c3d413";
     private const string Sql = "INSERT INTO t VALUES (1)";
 
     private readonly IConnectionHandleWrapper _connection;
@@ -106,6 +111,26 @@ public sealed class SnowflakeStatementTest
             Arg.Any<CancellationToken>());
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(0L)]
+    [InlineData(2L)]
+    public void ExecuteNonQuerySendsTheMultiStatementCountAsAStatementOption(long count)
+    {
+        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(SingleResult(ExecutedQueryId));
+        var parameters = new SnowflakeDbParameterCollection
+        {
+            new SnowflakeDbParameter { ParameterName = ParameterBindings.MultiStatementCountParameterName, DbType = DbType.Int64, Value = count },
+        };
+
+        _statement.ExecuteNonQuery(PlainCtx with { Bindings = ParameterBindings.Resolve(parameters) }, null);
+
+        _ = _driver.Received(1).StatementSetOptionsAsync(
+            Arg.Is<StatementSetOptionsRequest>(request =>
+                request.Options.Count == 1
+                && request.Options["multi_statement_count"].IntValue == count),
+            Arg.Any<CancellationToken>());
+    }
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task ExecuteInAsyncModeSendsAsyncExecutionWithTheQueryTagAndReturnsTheQueryIdAsync()
     {
@@ -175,17 +200,6 @@ public sealed class SnowflakeStatementTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void UnsupportedResultKeepsTheStackTraceOfItsThrowSite()
-    {
-        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new ExecuteQueryResponse { Multi = new MultiStatementResult() });
-
-        var exception = Assert.Throws<NotImplementedException>(() => _statement.ExecuteNonQuery(PlainCtx, null));
-
-        Assert.Contains("GetSingleResult", exception.StackTrace);
-    }
-
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void UnexpectedExceptionFromACollaboratorReachesTheCallerAsTheSameInstance()
     {
         var bug = new InvalidOperationException("interpreter bug");
@@ -248,14 +262,447 @@ public sealed class SnowflakeStatementTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void MultiStatementResultIsNotSupportedAndReleasesTheStatement()
+    public void UnexpectedResultKeepsTheStackTraceOfItsThrowSiteAndReleasesTheStatement()
     {
-        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(new ExecuteQueryResponse { Multi = new MultiStatementResult() });
+        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new ExecuteQueryResponse());
 
-        var exception = Assert.Throws<NotImplementedException>(() => _statement.ExecuteNonQuery(PlainCtx, null));
+        var exception = Assert.Throws<SnowflakeDriverException>(() => _statement.ExecuteNonQuery(PlainCtx, null));
 
-        Assert.Contains("SNOW-4429197", exception.Message);
+        Assert.Equal(SFError.INTERNAL_ERROR, exception.Error);
+        Assert.Contains("UnexpectedResult", exception.StackTrace);
         _driver.ReceivedWithAnyArgs(1).StatementRelease(default!);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecuteNonQuerySumsTheUpdateCountsOfTheStatementsAndReleasesEveryResultSet()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild, SecondChild));
+        ServeChild(FirstChild, handleId: 11, rowsAffected: 2);
+        ServeChild(SecondChild, handleId: 12, rowsAffected: 3);
+        UpdateCountsAreTheRowsAffected();
+
+        var count = _statement.ExecuteNonQuery(PlainCtx, null);
+
+        Assert.Equal(5, count);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+        Received.InOrder(() =>
+        {
+            _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>());
+            _driver.ConnectionGetResultSetAsync(Arg.Is<ConnectionGetResultSetRequest>(request => request.ConnHandle.Equals(ConnHandle) && request.QueryId == FirstChild), Arg.Any<CancellationToken>());
+            _driver.ResultSetRelease(Arg.Is<ResultSetReleaseRequest>(request => request.ResultSetHandle.Id == 11));
+            _driver.ConnectionGetResultSetAsync(Arg.Is<ConnectionGetResultSetRequest>(request => request.QueryId == SecondChild), Arg.Any<CancellationToken>());
+            _driver.ResultSetRelease(Arg.Is<ResultSetReleaseRequest>(request => request.ResultSetHandle.Id == 12));
+            _driver.StatementRelease(Arg.Is<StatementReleaseRequest>(request => request.StmtHandle.Equals(StmtHandle)));
+        });
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ExecuteNonQueryAsyncSumsTheUpdateCountsOfTheStatementsAsync()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild, SecondChild));
+        ServeChild(FirstChild, handleId: 11, rowsAffected: 2);
+        ServeChild(SecondChild, handleId: 12, rowsAffected: 3);
+        UpdateCountsAreTheRowsAffected();
+
+        var count = await _statement.ExecuteNonQueryAsync(PlainCtx, null, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal(5, count);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecuteNonQueryOfAMultiStatementQueryWithoutStatementsIsZero()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId));
+
+        var count = _statement.ExecuteNonQuery(PlainCtx, null);
+
+        Assert.Equal(0, count);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionGetResultSetAsync(default!, default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ANegativeUpdateCountMakesTheTotalMinusOneAndStopsFetching()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild, SecondChild));
+        ServeChild(FirstChild, handleId: 11, rowsAffected: 2);
+        ServeChild(SecondChild, handleId: 12, rowsAffected: 3);
+        _statementInterpreter.CalculateUpdateCount(Arg.Any<ResultSetDescriptor>()).Returns(-1);
+
+        var count = _statement.ExecuteNonQuery(PlainCtx, null);
+
+        Assert.Equal(-1, count);
+        _driver.Received(1).ResultSetRelease(Arg.Is<ResultSetReleaseRequest>(request => request.ResultSetHandle.Id == 11));
+        _ = _driver.DidNotReceive().ConnectionGetResultSetAsync(Arg.Is<ConnectionGetResultSetRequest>(request => request.QueryId == SecondChild), Arg.Any<CancellationToken>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ATotalAboveTheIntegerRangeIsMinusOne()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild, SecondChild));
+        ServeChild(FirstChild, handleId: 11, rowsAffected: int.MaxValue);
+        ServeChild(SecondChild, handleId: 12, rowsAffected: 1);
+        UpdateCountsAreTheRowsAffected();
+
+        Assert.Equal(-1, _statement.ExecuteNonQuery(PlainCtx, null));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ATotalAtTheIntegerLimitIsReturned()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild, SecondChild));
+        ServeChild(FirstChild, handleId: 11, rowsAffected: int.MaxValue - 1);
+        ServeChild(SecondChild, handleId: 12, rowsAffected: 1);
+        UpdateCountsAreTheRowsAffected();
+
+        Assert.Equal(int.MaxValue, _statement.ExecuteNonQuery(PlainCtx, null));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AStatementResultThatCannotBeFetchedFailsExecuteNonQueryWithItsQueryId()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild));
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetResponse>(new ServiceException(new DriverException { Message = "result expired", VendorCode = 2003 })));
+
+        var exception = Assert.Throws<SnowflakeServerException>(() => _statement.ExecuteNonQuery(PlainCtx, null));
+
+        Assert.Equal("result expired", exception.Message);
+        Assert.Equal(FirstChild, exception.QueryId);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+        _driver.ReceivedWithAnyArgs(1).StatementRelease(default!);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AStatementResultErrorWithChildQueryIdKeepsTheParentOnLastQueryIdDuringExecuteNonQuery()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild));
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetResponse>(ServerError("result expired", 2003, FirstChild)));
+
+        var exception = Assert.Throws<SnowflakeServerException>(() => _statement.ExecuteNonQuery(PlainCtx, null));
+
+        Assert.Equal(FirstChild, exception.QueryId);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+        _driver.ReceivedWithAnyArgs(1).StatementRelease(default!);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecuteReaderOpensOnlyTheFirstStatementAndHandsTheRestToTheReader()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild, SecondChild, ThirdChild));
+        ServeChild(FirstChild, handleId: 11, rowsAffected: 2);
+        UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
+        var first = Substitute.For<ISnowflakeResultSet>();
+        _readerFactory.CreateResultSet(default!, default!, default).ReturnsForAnyArgs(first);
+        _statementInterpreter.CalculateRecordsAffected(Arg.Any<ResultSetDescriptor>()).Returns(2);
+        IReadOnlyList<string>? passedQueryIds = null;
+        ISnowflakeResultSet? wrapped = null;
+        _readerFactory.CreateMultiResultSet(default!, default!, default!).ReturnsForAnyArgs(call =>
+        {
+            passedQueryIds = call.ArgAt<IReadOnlyList<string>>(1);
+            return new SnowflakeMultiStatementResultSet(
+                call.ArgAt<string>(0),
+                passedQueryIds,
+                call.ArgAt<Func<string, CancellationToken, Task<ISnowflakeResultSet>>>(2),
+                NullLogger<SnowflakeMultiStatementResultSet>.Instance);
+        });
+        _readerFactory.Create(Arg.Any<ISnowflakeResultSet>()).Returns(call =>
+        {
+            wrapped = call.Arg<ISnowflakeResultSet>();
+            return _reader;
+        });
+
+        var reader = _statement.ExecuteReader(PlainCtx);
+
+        Assert.Same(_reader, reader);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+        Assert.Equal([FirstChild, SecondChild, ThirdChild], passedQueryIds);
+        Assert.NotNull(wrapped);
+        _readerFactory.Received(1).CreateResultSet(
+            Arg.Any<IRecordBatchSource>(),
+            Arg.Is<ResultSetDescriptor>(descriptor => descriptor.QueryId == FirstChild),
+            2);
+        _ = _driver.Received(1).ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>());
+        _driver.Received(1).ResultSetRelease(Arg.Is<ResultSetReleaseRequest>(request => request.ResultSetHandle.Id == 11));
+        _driver.ReceivedWithAnyArgs(1).StatementRelease(default!);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ExecuteReaderAsyncOfAMultiStatementQueryWithoutStatementsHasNoFirstResultAsync()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId));
+        WireCreateMultiResultSet();
+
+        var reader = await _statement.ExecuteReaderAsync(PlainCtx, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Same(_reader, reader);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+        _readerFactory.Received(1).CreateMultiResultSet(ExecutedQueryId, Arg.Is<IReadOnlyList<string>>(ids => ids.Count == 0), Arg.Any<Func<string, CancellationToken, Task<ISnowflakeResultSet>>>());
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionGetResultSetAsync(default!, default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TheFirstStatementThatCannotBeFetchedFailsExecuteReader()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild));
+        WireCreateMultiResultSet();
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetResponse>(ServerError("result expired", 2003, FirstChild)));
+
+        var exception = Assert.Throws<SnowflakeServerException>(() => _statement.ExecuteReader(PlainCtx));
+
+        Assert.Equal(FirstChild, exception.QueryId);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+        _readerFactory.DidNotReceiveWithAnyArgs().Create(default(ISnowflakeResultSet)!);
+        _driver.ReceivedWithAnyArgs(1).StatementRelease(default!);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TheFirstStatementErrorWithoutAQueryIdIsEnrichedWithThatQueryId()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild));
+        WireCreateMultiResultSet();
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetResponse>(new ServiceException(new DriverException { Message = "result expired", VendorCode = 2003 })));
+
+        var exception = Assert.Throws<SnowflakeServerException>(() => _statement.ExecuteReader(PlainCtx));
+
+        Assert.Equal(FirstChild, exception.QueryId);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+        _driver.ReceivedWithAnyArgs(1).StatementRelease(default!);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task CallerCancellationDuringFirstChildFetchFailsExecuteReaderWithQueryCancelledAsync()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild));
+        WireCreateMultiResultSet();
+        using var cancellation = new CancellationTokenSource();
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                cancellation.Cancel();
+                return Task.FromException<ResultSetResponse>(new OperationCanceledException(cancellation.Token));
+            });
+
+        var exception = await Assert.ThrowsAsync<SnowflakeCancellationException>(
+            () => _statement.ExecuteReaderAsync(PlainCtx, cancellation.Token)).ConfigureAwait(false);
+
+        Assert.Equal(SFError.QUERY_CANCELLED, exception.Error);
+        Assert.Equal(FirstChild, exception.QueryId);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task CommandTimeoutDuringFirstChildFetchFailsExecuteReaderWithRequestTimeoutAsync()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild));
+        WireCreateMultiResultSet();
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>()).ConfigureAwait(false);
+                return new ResultSetResponse();
+            });
+
+        var exception = await Assert.ThrowsAsync<SnowflakeCancellationException>(
+            () => _statement.ExecuteReaderAsync(PlainCtx with { CommandTimeout = TimeSpan.FromSeconds(1) }, CancellationToken.None)).ConfigureAwait(false);
+
+        Assert.Equal(SFError.REQUEST_TIMEOUT, exception.Error);
+        Assert.Equal(FirstChild, exception.QueryId);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task CancellationDuringChildFetchFailsExecuteNonQueryWithChildQueryIdAsync()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild));
+        using var cancellation = new CancellationTokenSource();
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                cancellation.Cancel();
+                return Task.FromException<ResultSetResponse>(new OperationCanceledException(cancellation.Token));
+            });
+
+        var exception = await Assert.ThrowsAsync<SnowflakeCancellationException>(
+            () => _statement.ExecuteNonQueryAsync(PlainCtx, null, cancellation.Token)).ConfigureAwait(false);
+
+        Assert.Equal(SFError.QUERY_CANCELLED, exception.Error);
+        Assert.Equal(FirstChild, exception.QueryId);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ChildResultSetConstructionFailureDisposesTheExportedBatches()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild));
+        ServeChild(FirstChild, handleId: 11, rowsAffected: null);
+        WireCreateMultiResultSet();
+        var producer = new FakeArrowArrayStream(BatchSchema);
+        UnitStreamRpcs.ServeGetStream(_driver, producer);
+        var failure = new InvalidOperationException("child result set creation failed");
+        _readerFactory.CreateResultSet(default!, default!, default).ReturnsForAnyArgs(_ => throw failure);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => _statement.ExecuteReader(PlainCtx));
+
+        Assert.Same(failure, exception);
+        Assert.Equal(1, producer.DisposeCalls);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ReaderCreationFailureClosesTheFirstStatementResult()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild));
+        ServeChild(FirstChild, handleId: 11, rowsAffected: null);
+        UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
+        var first = Substitute.For<ISnowflakeResultSet>();
+        _readerFactory.CreateResultSet(default!, default!, default).ReturnsForAnyArgs(first);
+        WireCreateMultiResultSet();
+        var failure = new InvalidOperationException("reader construction failed");
+        _readerFactory.Create(Arg.Any<ISnowflakeResultSet>()).Returns(_ => throw failure);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => _statement.ExecuteReader(PlainCtx));
+
+        Assert.Same(failure, exception);
+        first.Received(1).Close();
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task TheReaderOpensLaterStatementsOnDemandWithTheCallersTokenAsync()
+    {
+        var opener = await OpenMultiReaderAsync(FirstChild, SecondChild, CancellationToken.None).ConfigureAwait(false);
+        ServeChild(SecondChild, handleId: 12, rowsAffected: 4);
+        UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
+        var second = Substitute.For<ISnowflakeResultSet>();
+        _readerFactory.CreateResultSet(default!, default!, default).ReturnsForAnyArgs(second);
+        _statementInterpreter.CalculateRecordsAffected(Arg.Any<ResultSetDescriptor>()).Returns(4);
+        using var cancellation = new CancellationTokenSource();
+
+        var child = await opener(SecondChild, cancellation.Token).ConfigureAwait(false);
+
+        Assert.Same(second, child);
+        _ = _driver.Received(1).ConnectionGetResultSetAsync(
+            Arg.Is<ConnectionGetResultSetRequest>(request => request.ConnHandle.Equals(ConnHandle) && request.QueryId == SecondChild),
+            cancellation.Token);
+        _driver.Received(1).ResultSetRelease(Arg.Is<ResultSetReleaseRequest>(request => request.ResultSetHandle.Id == 12));
+        _readerFactory.Received(1).CreateResultSet(
+            Arg.Any<IRecordBatchSource>(),
+            Arg.Is<ResultSetDescriptor>(descriptor => descriptor.QueryId == SecondChild),
+            4);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AServerErrorOfALaterStatementReachesTheReaderAsACarrierWithThatQueryIdAsync()
+    {
+        var opener = await OpenMultiReaderAsync(FirstChild, SecondChild, CancellationToken.None).ConfigureAwait(false);
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetResponse>(new ServiceException(new DriverException { Message = "result expired", VendorCode = 2003 })));
+
+        var exception = await Assert.ThrowsAsync<SnowflakeServerException>(() => opener(SecondChild, CancellationToken.None)).ConfigureAwait(false);
+
+        Assert.Equal("result expired", exception.Message);
+        Assert.Equal(SecondChild, exception.QueryId);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ACancelledFetchOfALaterStatementIsACancellationCarrierWithThatQueryIdAsync()
+    {
+        var opener = await OpenMultiReaderAsync(FirstChild, SecondChild, CancellationToken.None).ConfigureAwait(false);
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetResponse>(new OperationCanceledException()));
+
+        var exception = await Assert.ThrowsAsync<SnowflakeCancellationException>(() => opener(SecondChild, CancellationToken.None)).ConfigureAwait(false);
+
+        Assert.Equal(SFError.QUERY_CANCELLED, exception.Error);
+        Assert.Equal(SecondChild, exception.QueryId);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ATransportFailureOfALaterStatementIsADriverCarrierWithThatQueryIdAsync()
+    {
+        var opener = await OpenMultiReaderAsync(FirstChild, SecondChild, CancellationToken.None).ConfigureAwait(false);
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetResponse>(new TransportException("transport down")));
+
+        var exception = await Assert.ThrowsAsync<SnowflakeDriverException>(() => opener(SecondChild, CancellationToken.None)).ConfigureAwait(false);
+
+        Assert.Equal(SFError.INTERNAL_ERROR, exception.Error);
+        Assert.Equal(SecondChild, exception.QueryId);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ACancelledServiceOrTransportErrorOfALaterStatementIsACancellationCarrierAsync()
+    {
+        var opener = await OpenMultiReaderAsync(FirstChild, SecondChild, CancellationToken.None).ConfigureAwait(false);
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetResponse>(new ServiceException(new DriverException { Kind = ErrorKind.Cancelled, Message = "cancelled" })));
+
+        var serviceCancel = await Assert.ThrowsAsync<SnowflakeCancellationException>(() => opener(SecondChild, CancellationToken.None)).ConfigureAwait(false);
+        Assert.Equal(SFError.QUERY_CANCELLED, serviceCancel.Error);
+        Assert.Equal(SecondChild, serviceCancel.QueryId);
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetResponse>(new TransportException("cancelled transport")));
+
+        var transportCancel = await Assert.ThrowsAsync<SnowflakeCancellationException>(() => opener(SecondChild, cancellation.Token)).ConfigureAwait(false);
+        Assert.Equal(SFError.QUERY_CANCELLED, transportCancel.Error);
+        Assert.Equal(SecondChild, transportCancel.QueryId);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ExecuteInAsyncModeOfAMultiStatementQueryReturnsTheParentQueryIdAsync()
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, FirstChild, SecondChild));
+
+        var queryId = await _statement.ExecuteInAsyncModeAsync(PlainCtx, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal(ExecutedQueryId, queryId);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionGetResultSetAsync(default!, default);
+        _driver.ReceivedWithAnyArgs(1).StatementRelease(default!);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task GetResultsFromQueryIdOpensAMultiStatementReaderOverTheParentQueryAsync()
+    {
+        _driver.ConnectionGetQueryResultAsync(Arg.Any<ConnectionGetQueryResultRequest>(), Arg.Any<CancellationToken>())
+            .Returns(MultiResult(AsyncQueryId.Value, FirstChild, SecondChild));
+        ServeChild(FirstChild, handleId: 11, rowsAffected: null);
+        UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
+        var first = Substitute.For<ISnowflakeResultSet>();
+        _readerFactory.CreateResultSet(default!, default!, default).ReturnsForAnyArgs(first);
+        WireCreateMultiResultSet();
+
+        var reader = await _statement.GetResultsFromQueryIdAsync(AsyncQueryId, null, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Same(_reader, reader);
+        Assert.Equal(AsyncQueryId.Value, _statement.LastQueryId);
+        _readerFactory.Received(1).CreateMultiResultSet(
+            AsyncQueryId.Value,
+            Arg.Is<IReadOnlyList<string>>(ids => ids.SequenceEqual(new[] { FirstChild, SecondChild })),
+            Arg.Any<Func<string, CancellationToken, Task<ISnowflakeResultSet>>>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AFirstStatementThatCannotBeFetchedFailsGetResultsFromQueryIdWithItsQueryIdAsync()
+    {
+        _driver.ConnectionGetQueryResultAsync(Arg.Any<ConnectionGetQueryResultRequest>(), Arg.Any<CancellationToken>())
+            .Returns(MultiResult(AsyncQueryId.Value, FirstChild));
+        WireCreateMultiResultSet();
+        _driver.ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ResultSetResponse>(ServerError("result expired", 2003, FirstChild)));
+
+        var exception = await Assert.ThrowsAsync<SnowflakeServerException>(
+            () => _statement.GetResultsFromQueryIdAsync(AsyncQueryId, null, CancellationToken.None)).ConfigureAwait(false);
+
+        Assert.Equal(FirstChild, exception.QueryId);
+        Assert.Equal(AsyncQueryId.Value, _statement.LastQueryId);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -1089,6 +1536,64 @@ public sealed class SnowflakeStatementTest
         {
             Single = new ResultSetResponse { ResultSetHandle = ResultHandle, ResultDescriptor = descriptor },
         };
+    }
+
+    private static ExecuteQueryResponse MultiResult(string parentQueryId, params string[] childQueryIds)
+    {
+        var multi = new MultiStatementResult { Parent = new ResultSetDescriptor { QueryId = parentQueryId } };
+        multi.QueryIds.Add(childQueryIds);
+        return new ExecuteQueryResponse { Multi = multi };
+    }
+
+    private void ServeMulti(ExecuteQueryResponse response) =>
+        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(response);
+
+    private void ServeChild(string queryId, long handleId, long? rowsAffected)
+    {
+        var descriptor = new ResultSetDescriptor { QueryId = queryId };
+        if (rowsAffected is { } rows)
+            descriptor.RowsAffected = rows;
+
+        _driver.ConnectionGetResultSetAsync(Arg.Is<ConnectionGetResultSetRequest>(request => request.QueryId == queryId), Arg.Any<CancellationToken>())
+            .Returns(new ResultSetResponse { ResultSetHandle = new ResultSetHandle { Id = handleId, Magic = handleId }, ResultDescriptor = descriptor });
+    }
+
+    private void UpdateCountsAreTheRowsAffected() =>
+        _statementInterpreter.CalculateUpdateCount(Arg.Any<ResultSetDescriptor>()).Returns(call => (int)call.Arg<ResultSetDescriptor>().RowsAffected);
+
+    private void WireCreateMultiResultSet()
+    {
+        _readerFactory.CreateMultiResultSet(default!, default!, default!).ReturnsForAnyArgs(call =>
+            new SnowflakeMultiStatementResultSet(
+                call.ArgAt<string>(0),
+                call.ArgAt<IReadOnlyList<string>>(1),
+                call.ArgAt<Func<string, CancellationToken, Task<ISnowflakeResultSet>>>(2),
+                NullLogger<SnowflakeMultiStatementResultSet>.Instance));
+        _readerFactory.Create(Arg.Any<ISnowflakeResultSet>()).Returns(_reader);
+    }
+
+    private async Task<Func<string, CancellationToken, Task<ISnowflakeResultSet>>> OpenMultiReaderAsync(string firstChild, string secondChild, CancellationToken cancellationToken)
+    {
+        ServeMulti(MultiResult(ExecutedQueryId, firstChild, secondChild));
+        ServeChild(firstChild, handleId: 11, rowsAffected: null);
+        UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
+        _readerFactory.CreateResultSet(default!, default!, default).ReturnsForAnyArgs(Substitute.For<ISnowflakeResultSet>());
+        Func<string, CancellationToken, Task<ISnowflakeResultSet>>? opener = null;
+        _readerFactory.CreateMultiResultSet(default!, default!, default!).ReturnsForAnyArgs(call =>
+        {
+            opener = call.ArgAt<Func<string, CancellationToken, Task<ISnowflakeResultSet>>>(2);
+            return new SnowflakeMultiStatementResultSet(
+                call.ArgAt<string>(0),
+                call.ArgAt<IReadOnlyList<string>>(1),
+                opener,
+                NullLogger<SnowflakeMultiStatementResultSet>.Instance);
+        });
+        _readerFactory.Create(Arg.Any<ISnowflakeResultSet>()).Returns(_reader);
+
+        await _statement.ExecuteReaderAsync(PlainCtx, cancellationToken).ConfigureAwait(false);
+
+        _driver.ClearReceivedCalls();
+        return opener!;
     }
 
     private static ServiceException ServerError(string message, int vendorCode, string queryId) =>

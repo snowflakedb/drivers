@@ -6,9 +6,9 @@ using Snowflake.Data.Core.Errors;
 namespace Snowflake.Data.Interfaces;
 
 /// <summary>
-/// Reads the rows of one result for a <see cref="SnowflakeDbDataReader"/>: the cursor, the batches and the column
-/// values. Not thread-safe. Failures are thrown as <see cref="SnowflakeException"/>, which the reader converts at
-/// its public boundary.
+/// Reads the rows of a single-statement or multi-statement result for a <see cref="SnowflakeDbDataReader"/>: the
+/// cursor, the batches, result-set navigation and the column values. Not thread-safe. Failures are thrown as
+/// <see cref="SnowflakeException"/>, which the reader converts at its public boundary.
 /// </summary>
 /// <remarks>
 /// Column metadata (<see cref="FieldCount"/>, <see cref="GetName"/>, <see cref="GetDataTypeName"/>,
@@ -53,6 +53,27 @@ internal interface ISnowflakeResultSet : IDisposable
     /// </summary>
     /// <returns>False at the end of the rows.</returns>
     Task<bool> ReadNextBatchAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Moves to the result of the next statement of a multi-statement query, closing the current statement's result.
+    /// After the last statement of a multi-statement query, no statement is current (<see cref="FieldCount"/> is 0,
+    /// <see cref="RecordsAffected"/> is -1, <see cref="GetSchemaTable"/> returns an empty table, <see cref="QueryId"/>
+    /// returns the parent query ID, and <see cref="IsClosed"/> stays false). A single-statement result has no next
+    /// statement and stays open and readable.
+    /// </summary>
+    /// <returns>False when there is no next statement.</returns>
+    /// <exception cref="SnowflakeDriverException">
+    /// <see cref="SFError.DATA_READER_ALREADY_CLOSED"/> when <see cref="Close"/> has run, or
+    /// <see cref="SFError.DATA_READER_FETCH_IN_PROGRESS"/> when another <see cref="NextResultAsync"/> is already running.
+    /// </exception>
+    bool NextResult();
+
+    /// <summary>The asynchronous form of <see cref="NextResult"/>.</summary>
+    /// <exception cref="SnowflakeDriverException">
+    /// <see cref="SFError.DATA_READER_ALREADY_CLOSED"/> when <see cref="Close"/> has run, or
+    /// <see cref="SFError.DATA_READER_FETCH_IN_PROGRESS"/> when another <see cref="NextResultAsync"/> is already running.
+    /// </exception>
+    Task<bool> NextResultAsync(CancellationToken cancellationToken);
 
     /// <summary>The ordinal of the first column named exactly <paramref name="name"/>, else of the first matching it ignoring case.</summary>
     int GetOrdinal(string name);

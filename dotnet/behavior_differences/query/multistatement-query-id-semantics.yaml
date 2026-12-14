@@ -1,0 +1,22 @@
+name: "GetQueryId of a multi-statement query returns the current statement on the reader and the parent query on the command"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  For a multi-statement query, `SnowflakeDbDataReader.GetQueryId()` returns the query ID of the
+  parent query for every statement. `SnowflakeDbCommand.GetQueryId()` returns the query ID of the
+  statement the reader is on, and changes when `NextResult` or `NextResultAsync` moves to the next
+  statement (and after `ExecuteNonQuery` holds the last statement's query ID).
+new_driver_behavior: |
+  `SnowflakeDbDataReader.GetQueryId()` returns the query ID of the statement the reader is on,
+  and changes when `NextResult` or `NextResultAsync` moves to the next statement.
+  `SnowflakeDbCommand.GetQueryId()` returns the query ID of the parent query.
+rationale: |
+  In the old driver, `SFMultiStatementsResultSet.UpdateResultMetadata()` did not copy
+  `curResultSet.queryId` so the reader stayed on the parent query ID, while
+  `SFStatement.BuildResultSet()` overwrote `_lastQueryId` on every child fetch so the command
+  drifted to each child's query ID. In the new driver, the command keeps the parent query ID
+  (matching the new JDBC driver's BD#24 and `GetQueryStatus`/`GetResultsFromQueryId`), and the
+  reader exposes the current statement's query ID (identifying that statement's result set).

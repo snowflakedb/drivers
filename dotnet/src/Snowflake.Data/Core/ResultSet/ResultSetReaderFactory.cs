@@ -18,10 +18,26 @@ internal sealed class ResultSetReaderFactory : IResultSetReaderFactory
     internal static IResultSetReaderFactory Instance { get; } = new ResultSetReaderFactory();
 
     public DbDataReader Create(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected) =>
-        new SnowflakeDbDataReader(ResultSet(batches, descriptor, recordsAffected), LoggerProvider.GetLogger<SnowflakeDbDataReader>());
+        Create(ResultSet(batches, descriptor, recordsAffected));
+
+    public DbDataReader Create(ISnowflakeResultSet resultSet) =>
+        new SnowflakeDbDataReader(resultSet, LoggerProvider.GetLogger<SnowflakeDbDataReader>());
+
+    public ISnowflakeResultSet CreateResultSet(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected) =>
+        ResultSet(batches, descriptor, recordsAffected);
+
+    public ISnowflakeResultSet CreateMultiResultSet(
+        string parentQueryId,
+        IReadOnlyList<string> queryIds,
+        Func<string, CancellationToken, Task<ISnowflakeResultSet>> openChild) =>
+        new SnowflakeMultiStatementResultSet(
+            parentQueryId,
+            queryIds,
+            openChild,
+            LoggerProvider.GetLogger<SnowflakeMultiStatementResultSet>());
 
     public DbDataReader CreateForSchemaOnly(ResultSetDescriptor descriptor) =>
-        new SnowflakeDbDataReader(ResultSet(EmptyRecordBatchSource.Instance, descriptor, recordsAffected: -1), LoggerProvider.GetLogger<SnowflakeDbDataReader>());
+        Create(ResultSet(EmptyRecordBatchSource.Instance, descriptor, recordsAffected: -1));
 
     private static SnowflakeResultSet ResultSet(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected) =>
         new(ResultSetInterpreter.Instance, batches, ColumnConverterFactory.Instance, ConversionOptions.Resolve(descriptor),

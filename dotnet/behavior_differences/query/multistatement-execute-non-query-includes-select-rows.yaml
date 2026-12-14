@@ -1,0 +1,17 @@
+name: "ExecuteNonQuery on a multi-statement query includes row counts of SELECT statements in the total"
+status: unknown
+type: bug
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  `ExecuteNonQuery` skips row-returning (DQL) statements in a multi-statement query and sums only
+  the update counts of non-DQL statements.
+new_driver_behavior: |
+  `ExecuteNonQuery` sums the rows-affected count reported for every statement in the multi-statement
+  query, including SELECT statements. A SELECT whose row count pushes the running total above
+  `int.MaxValue` causes `ExecuteNonQuery` to return `-1`.
+rationale: |
+  sf_core reports the row count as rows-affected for row-returning statements, and the new driver
+  sums `CalculateUpdateCount` across all child descriptors without skipping DQL statements (related
+  to BD#select-rows-affected-reports-row-count).

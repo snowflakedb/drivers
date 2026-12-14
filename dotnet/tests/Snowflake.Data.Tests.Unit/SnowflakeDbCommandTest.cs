@@ -58,6 +58,29 @@ public sealed class SnowflakeDbCommandTest : IDisposable
             Arg.Is<Activity?>(activity => activity != null && activity.OperationName == TelemetryActivities.ExecuteNonQuery));
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void MultiStatementCountParameterReachesTheStatementContext()
+    {
+        using var command = new SnowflakeDbCommand(_statement, NullLogger<SnowflakeDbCommand>.Instance)
+        {
+            Connection = OpenConnection(),
+            CommandText = Sql,
+        };
+        SnowflakeStatementCtx? sent = null;
+        _statement.ExecuteNonQuery(Arg.Do<SnowflakeStatementCtx>(ctx => sent = ctx), Arg.Any<Activity?>()).Returns(1);
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "MULTI_STATEMENT_COUNT";
+        parameter.DbType = System.Data.DbType.Int16;
+        parameter.Value = (short)2;
+        command.Parameters.Add(parameter);
+
+        command.ExecuteNonQuery();
+
+        Assert.NotNull(sent);
+        Assert.Equal(2L, sent.Value.Bindings.MultiStatementCount);
+        Assert.True(sent.Value.Bindings.IsEmpty);
+    }
+
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData(0)]
     [InlineData(-1)]

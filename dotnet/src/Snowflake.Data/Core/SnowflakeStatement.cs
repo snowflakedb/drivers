@@ -159,24 +159,80 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         {
             using var statement = await CreateNativeStatementAsync(ctx, asyncExecution: false, cancellationToken).ConfigureAwait(false);
             var response = await ExecuteQueryAsync(statement, ctx.Bindings, cancellationToken).ConfigureAwait(false);
-            var resultSet = GetSingleResult(response);
-            using var resultSetHandle = new NativeResultSetHandle(_driverService, resultSet.ResultSetHandle, _logger);
-
-            var descriptor = resultSet.ResultDescriptor;
-            SetLastQueryId(descriptor.QueryId);
-            var count = _resultSetInterpreter.CalculateUpdateCount(descriptor);
-            if (count < 0)
+            switch (response.ResultCase)
             {
-                // exceeded max int, return -1
-                activity?.AddTelemetryEvent(TelemetryEvents.RowCountNegative);
+                case ExecuteQueryResponse.ResultOneofCase.Single:
+                    return CountSingleResult(response.Single, activity);
+                case ExecuteQueryResponse.ResultOneofCase.Multi:
+                    return await CountMultiResultAsync(response.Multi, activity, scope, cancellationToken).ConfigureAwait(false);
+                default:
+                    throw UnexpectedResult(response);
             }
-
-            return count;
         }
         catch (Exception ex) when (UniversalCoreExceptions.IsUniversalCoreException(ex))
         {
             throw MapUniversalCoreException(ex, scope);
         }
+    }
+
+    private string ReleaseSingleResult(ResultSetResponse resultSet)
+    {
+        using var resultSetHandle = new NativeResultSetHandle(_driverService, resultSet.ResultSetHandle, _logger);
+        SetLastQueryId(resultSet.ResultDescriptor.QueryId);
+        return resultSet.ResultDescriptor.QueryId;
+    }
+
+    private int CountSingleResult(ResultSetResponse resultSet, Activity? activity)
+    {
+        using var resultSetHandle = new NativeResultSetHandle(_driverService, resultSet.ResultSetHandle, _logger);
+
+        var descriptor = resultSet.ResultDescriptor;
+        SetLastQueryId(descriptor.QueryId);
+        var count = _resultSetInterpreter.CalculateUpdateCount(descriptor);
+        if (count < 0)
+        {
+            // exceeded max int, return -1
+            activity?.AddTelemetryEvent(TelemetryEvents.RowCountNegative);
+        }
+
+        return count;
+    }
+
+    private async Task<int> CountMultiResultAsync(MultiStatementResult multi, Activity? activity, OperationScope scope, CancellationToken cancellationToken)
+    {
+        SetLastQueryId(multi.Parent.QueryId);
+        long total = 0;
+        foreach (var childQueryId in multi.QueryIds)
+        {
+            ResultSetResponse child;
+            try
+            {
+                child = await GetChildResultSetAsync(childQueryId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (UniversalCoreExceptions.IsUniversalCoreException(ex))
+            {
+                var toThrow = MapUniversalCoreException(ex, scope, mapLastQuery: false);
+                toThrow.QueryId ??= childQueryId;
+                throw toThrow;
+            }
+
+            using var childHandle = new NativeResultSetHandle(_driverService, child.ResultSetHandle, _logger);
+            var count = _resultSetInterpreter.CalculateUpdateCount(child.ResultDescriptor);
+            if (count < 0)
+            {
+                activity?.AddTelemetryEvent(TelemetryEvents.RowCountNegative);
+                return -1;
+            }
+
+            total += count;
+            if (total > int.MaxValue)
+            {
+                activity?.AddTelemetryEvent(TelemetryEvents.RowCountOverflow);
+                return -1;
+            }
+        }
+
+        return (int)total;
     }
 
     private async Task<DbDataReader> ExecuteReaderCoreAsync(SnowflakeStatementCtx ctx, OperationScope scope, CancellationToken cancellationToken)
@@ -188,9 +244,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
                 return await DescribeAsync(statement, ctx.Bindings, cancellationToken).ConfigureAwait(false);
 
             var response = await ExecuteQueryAsync(statement, ctx.Bindings, cancellationToken).ConfigureAwait(false);
-            var resultSet = GetSingleResult(response);
-            SetLastQueryId(resultSet.ResultDescriptor.QueryId);
-            return await OpenReaderAsync(resultSet, cancellationToken).ConfigureAwait(false);
+            return await OpenReaderAsync(response, scope, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (UniversalCoreExceptions.IsUniversalCoreException(ex))
         {
@@ -204,10 +258,16 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         {
             using var statement = await CreateNativeStatementAsync(ctx, asyncExecution: true, cancellationToken).ConfigureAwait(false);
             var response = await ExecuteQueryAsync(statement, ctx.Bindings, cancellationToken).ConfigureAwait(false);
-            var resultSet = GetSingleResult(response);
-            using var resultSetHandle = new NativeResultSetHandle(_driverService, resultSet.ResultSetHandle, _logger);
-            SetLastQueryId(resultSet.ResultDescriptor.QueryId);
-            return resultSet.ResultDescriptor.QueryId;
+            switch (response.ResultCase)
+            {
+                case ExecuteQueryResponse.ResultOneofCase.Single:
+                    return ReleaseSingleResult(response.Single);
+                case ExecuteQueryResponse.ResultOneofCase.Multi:
+                    SetLastQueryId(response.Multi.Parent.QueryId);
+                    return response.Multi.Parent.QueryId;
+                default:
+                    throw UnexpectedResult(response);
+            }
         }
         catch (Exception ex) when (UniversalCoreExceptions.IsUniversalCoreException(ex))
         {
@@ -256,9 +316,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         {
             var request = new ConnectionGetQueryResultRequest { ConnHandle = GetConnectionHandle(), QueryId = queryId.Value };
             var response = await _driverService.ConnectionGetQueryResultAsync(request, cancellationToken).ConfigureAwait(false);
-            var resultSet = GetSingleResult(response);
-            SetLastQueryId(resultSet.ResultDescriptor.QueryId);
-            return await OpenReaderAsync(resultSet, cancellationToken).ConfigureAwait(false);
+            return await OpenReaderAsync(response, scope, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (UniversalCoreExceptions.IsUniversalCoreException(ex))
         {
@@ -365,26 +423,25 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         return _resultSetReaderFactory.CreateForSchemaOnly(descriptor);
     }
 
-    private async Task<DbDataReader> OpenReaderAsync(ResultSetResponse resultSet, CancellationToken cancellationToken)
+    private async Task<DbDataReader> OpenReaderAsync(ExecuteQueryResponse response, OperationScope scope, CancellationToken cancellationToken)
+    {
+        switch (response.ResultCase)
+        {
+            case ExecuteQueryResponse.ResultOneofCase.Single:
+                SetLastQueryId(response.Single.ResultDescriptor.QueryId);
+                return await OpenSingleReaderAsync(response.Single, cancellationToken).ConfigureAwait(false);
+            case ExecuteQueryResponse.ResultOneofCase.Multi:
+                SetLastQueryId(response.Multi.Parent.QueryId);
+                return await OpenMultiReaderAsync(response.Multi, scope, cancellationToken).ConfigureAwait(false);
+            default:
+                throw UnexpectedResult(response);
+        }
+    }
+
+    private async Task<DbDataReader> OpenSingleReaderAsync(ResultSetResponse resultSet, CancellationToken cancellationToken)
     {
         var descriptor = resultSet.ResultDescriptor;
-        IRecordBatchSource batches;
-        using (var resultSetHandle = new NativeResultSetHandle(_driverService, resultSet.ResultSetHandle, _logger))
-        {
-            var exportRequest = resultSetHandle.BuildGetStreamRequest(out var stream);
-            try
-            {
-                await _driverService.ResultSetExportStreamAsync(exportRequest, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                stream.Dispose();
-                throw;
-            }
-
-            batches = SfCoreRecordBatchSource.Open(_driverService, stream, descriptor.QueryId);
-        }
-
+        var batches = await ExportBatchesAsync(resultSet, cancellationToken).ConfigureAwait(false);
         try
         {
             var recordsAffected = _resultSetInterpreter.CalculateRecordsAffected(descriptor);
@@ -395,6 +452,97 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
             batches.Dispose();
             throw;
         }
+    }
+
+    private async Task<DbDataReader> OpenMultiReaderAsync(MultiStatementResult multi, OperationScope scope, CancellationToken cancellationToken)
+    {
+        var initialScope = scope;
+        var resultSet = _resultSetReaderFactory.CreateMultiResultSet(
+            multi.Parent.QueryId,
+            multi.QueryIds,
+            (queryId, token) => initialScope is { } activeScope
+                ? OpenScopedChildResultSetAsync(queryId, activeScope, token)
+                : OpenLaterChildResultSetAsync(queryId, token));
+        try
+        {
+            if (multi.QueryIds.Count > 0)
+                await resultSet.NextResultAsync(cancellationToken).ConfigureAwait(false);
+
+            initialScope = null;
+            return _resultSetReaderFactory.Create(resultSet);
+        }
+        catch
+        {
+            initialScope = null;
+            resultSet.Close();
+            throw;
+        }
+    }
+
+    private async Task<ISnowflakeResultSet> OpenScopedChildResultSetAsync(string queryId, OperationScope scope, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await OpenChildResultSetAsync(queryId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (UniversalCoreExceptions.IsUniversalCoreException(ex))
+        {
+            var toThrow = MapUniversalCoreException(ex, scope, mapLastQuery: false);
+            toThrow.QueryId ??= queryId;
+            throw toThrow;
+        }
+    }
+
+    private async Task<ISnowflakeResultSet> OpenLaterChildResultSetAsync(string queryId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await OpenChildResultSetAsync(queryId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (UniversalCoreExceptions.IsUniversalCoreException(ex))
+        {
+            var carrier = MapChildException(ex, queryId, cancellationToken);
+            carrier.QueryId ??= queryId;
+            throw carrier;
+        }
+    }
+
+    private async Task<ISnowflakeResultSet> OpenChildResultSetAsync(string queryId, CancellationToken cancellationToken)
+    {
+        var child = await GetChildResultSetAsync(queryId, cancellationToken).ConfigureAwait(false);
+        var batches = await ExportBatchesAsync(child, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var recordsAffected = _resultSetInterpreter.CalculateRecordsAffected(child.ResultDescriptor);
+            return _resultSetReaderFactory.CreateResultSet(batches, child.ResultDescriptor, recordsAffected);
+        }
+        catch
+        {
+            batches.Dispose();
+            throw;
+        }
+    }
+
+    private Task<ResultSetResponse> GetChildResultSetAsync(string queryId, CancellationToken cancellationToken) =>
+        _driverService.ConnectionGetResultSetAsync(
+            new ConnectionGetResultSetRequest { ConnHandle = GetConnectionHandle(), QueryId = queryId },
+            cancellationToken);
+
+    private async Task<IRecordBatchSource> ExportBatchesAsync(ResultSetResponse resultSet, CancellationToken cancellationToken)
+    {
+        using var resultSetHandle = new NativeResultSetHandle(_driverService, resultSet.ResultSetHandle, _logger);
+        var exportRequest = resultSetHandle.BuildGetStreamRequest(out var stream);
+        try
+        {
+            await _driverService.ResultSetExportStreamAsync(exportRequest, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+
+        return SfCoreRecordBatchSource.Open(_driverService, stream, resultSet.ResultDescriptor.QueryId);
     }
 
     private async Task<NativeStatementHandle> CreateNativeStatementAsync(SnowflakeStatementCtx ctx, bool asyncExecution, CancellationToken cancellationToken)
@@ -409,6 +557,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
             var options = statement
                 .BuildSetOptionsRequest()
                 .WithQueryTag(ctx.QueryTag)
+                .WithMultiStatementCount(ctx.Bindings.MultiStatementCount)
                 .WithAsyncExecution(asyncExecution);
 
             if (!options.IsEmpty)
@@ -452,12 +601,18 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
             ? scope.ToCancellationException(exception, null, null)
             : SnowflakeException.FromCore(exception);
 
-    // Multi-statement responses are not supported yet: their result-set handles are not released and the
-    // NotImplementedException reaches the caller unmapped until SNOW-4429197 adds them.
-    private static ResultSetResponse GetSingleResult(ExecuteQueryResponse response) =>
-        response.ResultCase == ExecuteQueryResponse.ResultOneofCase.Single
-            ? response.Single
-            : throw new NotImplementedException("Next milestone (SNOW-4429197), not yet implemented");
+    private static SnowflakeException MapChildException(Exception ex, string queryId, CancellationToken cancellationToken) => ex switch
+    {
+        ServiceException { Error.Kind: ErrorKind.Cancelled } => new SnowflakeCancellationException(SFError.QUERY_CANCELLED, queryId, ex),
+        ServiceException serviceException => SnowflakeException.FromCore(serviceException),
+        TransportException when cancellationToken.IsCancellationRequested => new SnowflakeCancellationException(SFError.QUERY_CANCELLED, queryId, ex),
+        TransportException transportException => SnowflakeException.FromCore(transportException),
+        OperationCanceledException => new SnowflakeCancellationException(SFError.QUERY_CANCELLED, queryId, ex),
+        _ => throw new NotSupportedException($"Provided variant ({ex.GetType().Name}) is not supported!"),
+    };
+
+    private static SnowflakeDriverException UnexpectedResult(ExecuteQueryResponse response) =>
+        new(SFError.INTERNAL_ERROR, null, $"sf_core returned an unexpected query result: {response.ResultCase}.");
 
     private ConnectionHandle GetConnectionHandle() =>
         _connection.ConnHandle ?? throw new SnowflakeDriverException(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION, null);

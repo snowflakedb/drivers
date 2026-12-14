@@ -1364,9 +1364,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReportHasRowsForEachStatementResultAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
-        Skip.FutureMilestone();
-
         using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         ExecuteNonQuery(conn, "ALTER SESSION SET ENABLE_FIX_1758055_ADD_ARROW_SUPPORT_FOR_MULTI_STMTS = TRUE");
@@ -1382,20 +1379,20 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
         ValidateResultFormat(reader, ResultFormat);
 
         Assert.True(reader.HasRows);
-        reader.Read();
+        Assert.True(reader.Read());
         Assert.True(reader.HasRows);
-        reader.NextResult();
+        Assert.True(reader.NextResult());
 
         Assert.False(reader.HasRows);
-        reader.NextResult();
+        Assert.True(reader.NextResult());
 
         Assert.True(reader.HasRows);
-        reader.Read();
+        Assert.True(reader.Read());
         Assert.True(reader.HasRows);
-        reader.NextResult();
+        Assert.True(reader.NextResult());
 
         Assert.False(reader.HasRows);
-        reader.NextResult();
+        Assert.False(reader.NextResult());
         Assert.False(reader.HasRows);
 
         reader.Close();

@@ -47,4 +47,41 @@ public sealed class ResultSetReaderFactoryTest
         Assert.False(snowflakeReader.HasRows);
         Assert.False(snowflakeReader.Read());
     }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void CreateResultSetOpensAResultSetOverTheBatchesWithTheGivenCount()
+    {
+        var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int64(42)));
+
+        using var resultSet = ResultSetReaderFactory.Instance.CreateResultSet(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 3);
+
+        Assert.Equal(3, resultSet.RecordsAffected);
+        Assert.True(resultSet.Read());
+        Assert.Equal(42L, resultSet.GetValue(0));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task CreateMultiResultSetOpensEachStatementOnNextResultAsync()
+    {
+        var factory = ResultSetReaderFactory.Instance;
+        var firstSource = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int64(1)));
+        var secondSource = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int64(2)));
+        var multiResultSet = factory.CreateMultiResultSet("parent", ["child-1", "child-2"],
+            (queryId, _) => Task.FromResult(factory.CreateResultSet(
+                queryId == "child-1" ? firstSource : secondSource,
+                UnitBatches.Descriptor(UnitBatches.FixedColumn()),
+                -1)));
+        Assert.True(await multiResultSet.NextResultAsync(CancellationToken.None).ConfigureAwait(false));
+        using var reader = factory.Create(multiResultSet);
+
+        var snowflakeReader = Assert.IsType<SnowflakeDbDataReader>(reader);
+        Assert.True(snowflakeReader.Read());
+        Assert.Equal(1L, snowflakeReader.GetValue(0));
+        Assert.False(snowflakeReader.Read());
+        Assert.True(await snowflakeReader.NextResultAsync(CancellationToken.None).ConfigureAwait(false));
+        Assert.True(snowflakeReader.Read());
+        Assert.Equal(2L, snowflakeReader.GetValue(0));
+        Assert.False(await snowflakeReader.NextResultAsync(CancellationToken.None).ConfigureAwait(false));
+        Assert.False(snowflakeReader.IsClosed);
+    }
 }

@@ -1,0 +1,22 @@
+name: "Multi-statement reader clears RecordsAffected and GetSchemaTable after the last NextResult returns false"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  After the last `NextResult()` or `NextResultAsync()` of a multi-statement query returns `false`,
+  `FieldCount` is `0`, `HasRows` is `false`, `IsClosed` stays `false`, and `GetQueryId()` returns
+  the parent query ID, while `RecordsAffected` and `GetSchemaTable()` continue to return the last
+  statement's values.
+new_driver_behavior: |
+  After the last `NextResult()` or `NextResultAsync()` of a multi-statement query returns `false`,
+  no statement is current: `FieldCount` is `0`, `RecordsAffected` is `-1`, `GetSchemaTable()`
+  returns an empty table, `Read()` and `HasRows` return `false`, column and value getters throw,
+  `GetQueryId()` returns the parent query ID, and `IsClosed` stays `false` until `Close()`. A
+  single-statement reader's `NextResult()` returns `false` while keeping its result open.
+rationale: |
+  Once a multi-statement reader advances past its last result set, closing that child releases its
+  native stream and leaves no statement active. Returning `-1` for `RecordsAffected` and an empty
+  schema table keeps every metadata property consistent with `FieldCount == 0` instead of reporting
+  stale values from a closed child.

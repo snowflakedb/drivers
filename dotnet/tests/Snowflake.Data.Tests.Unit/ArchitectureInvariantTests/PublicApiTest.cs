@@ -151,6 +151,7 @@ public sealed class PublicApiTest
         $"M:{nameof(DbDataReader.GetOrdinal)}({nameof(String)})",
         $"M:{nameof(DbDataReader.GetString)}({nameof(Int32)})",
         $"M:{nameof(DbDataReader.NextResult)}()",
+        $"M:{nameof(DbDataReader.NextResultAsync)}({nameof(CancellationToken)})",
         $"M:{nameof(DbDataReader.GetEnumerator)}()",
         $"M:{nameof(DbDataReader.Close)}()",
         $"M:{nameof(DbDataReader.ReadAsync)}({nameof(CancellationToken)})",

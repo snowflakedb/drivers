@@ -158,6 +158,27 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
         }
     }
 
+    public bool NextResult()
+    {
+        lock (_gate)
+            ThrowIfClosed();
+        return false;
+    }
+
+    public Task<bool> NextResultAsync(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<bool>(cancellationToken);
+
+        lock (_gate)
+        {
+            if (_closed)
+                return Task.FromException<bool>(new SnowflakeDriverException(SFError.DATA_READER_ALREADY_CLOSED, QueryIdOrNull));
+        }
+
+        return Task.FromResult(false);
+    }
+
     public int GetOrdinal(string name) =>
          _interpreter.TryGetOrdinal(_descriptor, name, out var ordinal)
             ? ordinal

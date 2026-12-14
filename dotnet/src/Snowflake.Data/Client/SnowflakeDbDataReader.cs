@@ -17,7 +17,8 @@ namespace Snowflake.Data.Client;
 /// <remarks>
 /// <para>
 /// A reader is not thread-safe. Rows arrive in batches that are downloaded as <see cref="Read"/> and
-/// <see cref="ReadAsync"/> reach them. The command timeout does not apply to reading rows.
+/// <see cref="ReadAsync"/> reach them. The command timeout does not apply to reading rows or to
+/// <see cref="NextResult"/> / <see cref="NextResultAsync"/>.
 /// </para>
 /// <para>
 /// Closing the reader stops the download of batches it has not reached. Column metadata
@@ -72,8 +73,28 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
         return Run(static resultSet => resultSet.TryAdvanceWithinBatch()) ? RowAvailable : ReadNextBatchAsync(cancellationToken);
     }
 
-    // TODO(SNOW-4429197): move to the next statement's result of a multi-statement query.
-    public override bool NextResult() => false;
+    /// <summary>
+    /// Moves to the result of the next statement of a multi-statement query, closing the previous statement's result.
+    /// Returns false when there is no next result; for a single-statement query, this always returns false and leaves
+    /// the current result open. When moving to another statement, <see cref="GetQueryId"/> becomes the new statement's
+    /// query ID; after the last result of a multi-statement query, no statement is current and
+    /// <see cref="GetQueryId"/> returns the parent query ID.
+    /// </summary>
+    /// <exception cref="SnowflakeDbException">
+    /// The reader is closed (<see cref="SFError.DATA_READER_ALREADY_CLOSED"/>), another <see cref="NextResultAsync"/>
+    /// is already running (<see cref="SFError.DATA_READER_FETCH_IN_PROGRESS"/>), or fetching the next statement's
+    /// result fails.
+    /// </exception>
+    public override bool NextResult() => Run(static resultSet => resultSet.NextResult());
+
+    /// <inheritdoc cref="NextResult"/>
+    public override Task<bool> NextResultAsync(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<bool>(cancellationToken);
+
+        return MoveToNextResultAsync(cancellationToken);
+    }
 
     public override bool IsDBNull(int ordinal) => Run(ordinal, static (resultSet, column) => resultSet.IsDBNull(column));
 
@@ -231,6 +252,19 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
     {
         _logger.LogDebug(carrier, "The reader {Method} failed for query {QueryId}.", method, _resultSet.QueryId);
         return carrier.ToPublicException();
+    }
+
+    private async Task<bool> MoveToNextResultAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _resultSet.NextResultAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (SnowflakeException exception)
+        {
+            _logger.LogDebug(exception, "{Operation} failed", nameof(MoveToNextResultAsync));
+            throw ToPublicException(exception, nameof(NextResultAsync));
+        }
     }
 
     private async Task<bool> ReadNextBatchAsync(CancellationToken cancellationToken)

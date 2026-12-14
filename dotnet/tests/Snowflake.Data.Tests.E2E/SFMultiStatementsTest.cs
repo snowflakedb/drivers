@@ -4,16 +4,18 @@ using System.Globalization;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
+using NewSnowflakeDbCommand = Snowflake.Data.Client.SnowflakeDbCommand;
+using NewSnowflakeDbDataReader = Snowflake.Data.Client.SnowflakeDbDataReader;
 using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
+using OldSnowflakeDbCommand = OldDriver::Snowflake.Data.Client.SnowflakeDbCommand;
 using OldSnowflakeDbDataReader = OldDriver::Snowflake.Data.Client.SnowflakeDbDataReader;
 using OldSnowflakeDbException = OldDriver::Snowflake.Data.Client.SnowflakeDbException;
 
 namespace Snowflake.Data.Tests.E2E;
 
+[Trait("Category", "Multistatement")]
 public sealed class SFMultiStatementsTest : LiveE2ETestBase
 {
-    private const int MultiStatementCountMismatchErrorCode = 8;
-    private const string FeatureNotSupportedSqlState = "0A000";
 
     public SFMultiStatementsTest(E2EITFixture fixture, ITestOutputHelper output)
         : base(fixture, output)
@@ -24,7 +26,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldSelectWithoutBindingAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
+        // TODO(SNOW-4483010): the BOOLEAN, DATETIME, TIMESTAMP_TZ and TIME result-set converters are not implemented yet.
         Skip.FutureMilestone();
 
         var testDate = "2020-03-11 12:34:56 +0000";
@@ -90,9 +92,6 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldReadMultipleResultSetsWithAsyncReaderAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
-        Skip.FutureMilestone();
-
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
 
@@ -128,7 +127,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldSelectWithBindingAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
+        // TODO(SNOW-4483010): a bound `select ?` returns a REAL column, whose result-set converter is not implemented yet.
         Skip.FutureMilestone();
 
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -168,9 +167,6 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldExecuteMixedQueryTypesWithBindingAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
-        Skip.FutureMilestone();
-
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -195,7 +191,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
             using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
             Assert.True(reader.HasRows);
-            Assert.Equal(0, reader.RecordsAffected);
+            Assert.Equal(NoResultRecordsAffected(), reader.RecordsAffected);
 
             Assert.True(reader.NextResult());
             Assert.True(reader.HasRows);
@@ -207,7 +203,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
 
             Assert.True(reader.NextResult());
             Assert.True(reader.HasRows);
-            Assert.Equal(-1, reader.RecordsAffected);
+            Assert.Equal(SelectRecordsAffected(3), reader.RecordsAffected);
             Assert.True(reader.Read());
             Assert.Equal(1, reader.GetInt32(0));
             Assert.Equal("str1", reader.GetString(1));
@@ -221,7 +217,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
 
             Assert.True(reader.NextResult());
             Assert.True(reader.HasRows);
-            Assert.Equal(0, reader.RecordsAffected);
+            Assert.Equal(NoResultRecordsAffected(), reader.RecordsAffected);
 
             Assert.False(reader.NextResult());
             reader.Close();
@@ -236,9 +232,6 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldExecuteMixedQueryTypesWithBindingWhenMultiStatementCountIsZeroAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
-        Skip.FutureMilestone();
-
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -265,7 +258,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
             Assert.True(reader.NextResult());
 
             Assert.True(reader.HasRows);
-            Assert.Equal(0, reader.RecordsAffected);
+            Assert.Equal(NoResultRecordsAffected(), reader.RecordsAffected);
 
             Assert.True(reader.NextResult());
             Assert.True(reader.HasRows);
@@ -277,7 +270,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
 
             Assert.True(reader.NextResult());
             Assert.True(reader.HasRows);
-            Assert.Equal(-1, reader.RecordsAffected);
+            Assert.Equal(SelectRecordsAffected(3), reader.RecordsAffected);
             Assert.True(reader.Read());
             Assert.Equal(1, reader.GetInt32(0));
             Assert.Equal("str1", reader.GetString(1));
@@ -291,7 +284,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
 
             Assert.True(reader.NextResult());
             Assert.True(reader.HasRows);
-            Assert.Equal(0, reader.RecordsAffected);
+            Assert.Equal(NoResultRecordsAffected(), reader.RecordsAffected);
 
             Assert.False(reader.NextResult());
             reader.Close();
@@ -306,9 +299,6 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReturnTotalRowsAffectedFromMultiStatementExecuteNonQueryAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
-        Skip.FutureMilestone();
-
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -331,7 +321,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
             AddParameter(cmd, "6", DbType.String, "str3");
 
             var count = await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
-            Assert.Equal(3, count);
+            Assert.Equal(BehaviorDifference.OldDriverOnly("BD#multistatement-execute-non-query-includes-select-rows") ? 3 : 6, count);
         }
         finally
         {
@@ -343,9 +333,6 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReportRowsAffectedForAllQueryTypesAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
-        Skip.FutureMilestone();
-
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -371,19 +358,19 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
             using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
             Assert.True(reader.HasRows);
-            Assert.Equal(-1, reader.RecordsAffected);
+            Assert.Equal(SelectRecordsAffected(1), reader.RecordsAffected);
 
             Assert.True(await reader.NextResultAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             Assert.True(reader.HasRows);
-            Assert.Equal(0, reader.RecordsAffected);
+            Assert.Equal(NoResultRecordsAffected(), reader.RecordsAffected);
 
             Assert.True(await reader.NextResultAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             Assert.True(reader.HasRows);
-            Assert.True(reader.RecordsAffected == 0 || reader.RecordsAffected == -1);
+            AssertRowReturningRecordsAffected(reader, minimumRows: 1);
 
             Assert.True(await reader.NextResultAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             Assert.True(reader.HasRows);
-            Assert.Equal(0, reader.RecordsAffected);
+            AssertRowReturningRecordsAffected(reader, minimumRows: 1);
 
             Assert.True(await reader.NextResultAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             Assert.True(reader.HasRows);
@@ -391,7 +378,7 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
 
             Assert.True(await reader.NextResultAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             Assert.True(reader.HasRows);
-            Assert.Equal(0, reader.RecordsAffected);
+            AssertRowReturningRecordsAffected(reader, minimumRows: 1);
 
             Assert.True(await reader.NextResultAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             Assert.False(reader.HasRows);
@@ -403,15 +390,15 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
 
             Assert.True(await reader.NextResultAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             Assert.True(reader.HasRows);
-            Assert.Equal(0, reader.RecordsAffected);
+            Assert.Equal(NoResultRecordsAffected(), reader.RecordsAffected);
 
             Assert.True(await reader.NextResultAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             Assert.True(reader.HasRows);
-            Assert.True(reader.RecordsAffected == 0 || reader.RecordsAffected == -1);
+            AssertRowReturningRecordsAffected(reader, minimumRows: 1);
 
             Assert.True(await reader.NextResultAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             Assert.True(reader.HasRows);
-            Assert.Equal(0, reader.RecordsAffected);
+            Assert.Equal(NoResultRecordsAffected(), reader.RecordsAffected);
 
             Assert.False(await reader.NextResultAsync(TestContext.Current.CancellationToken).ConfigureAwait(false));
             await reader.CloseAsync().ConfigureAwait(false);
@@ -426,9 +413,6 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldHonorMultiStatementCountFromSessionAndParameterAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
-        Skip.FutureMilestone();
-
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
 
@@ -483,9 +467,6 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReturnResultSetForAllQueryTypesAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
-        Skip.FutureMilestone();
-
         var tableName = UniqueName("DOTNET_MS");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -539,9 +520,6 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldExecuteMultipleUseStatementsAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
-        Skip.FutureMilestone();
-
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
         var schema = CurrentSchema(conn);
@@ -552,11 +530,11 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         using var reader = cmd.ExecuteReader();
 
         Assert.True(reader.HasRows);
-        Assert.Equal(0, reader.RecordsAffected);
+        Assert.Equal(NoResultRecordsAffected(), reader.RecordsAffected);
 
         Assert.True(reader.NextResult());
         Assert.True(reader.HasRows);
-        Assert.Equal(0, reader.RecordsAffected);
+        Assert.Equal(NoResultRecordsAffected(), reader.RecordsAffected);
 
         Assert.True(reader.NextResult());
         Assert.True(reader.Read());
@@ -573,9 +551,6 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldSelectWithMultiStatementCountZeroAsync()
     {
-        // TODO(SNOW-4429197): multi-statement execution
-        Skip.FutureMilestone();
-
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
 
@@ -604,26 +579,271 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         await conn.CloseAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
+    [SnowflakeFact]
+    public async Task ShouldReportQueryIdOfCurrentStatementOnReaderAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1; SELECT 2";
+        AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 2);
+
+        using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var firstReaderId = GetQueryId(reader);
+        var commandIdOnFirst = GetQueryId(cmd);
+        Assert.True(await reader.NextResultAsync(ct).ConfigureAwait(false));
+        var secondReaderId = GetQueryId(reader);
+        var commandIdOnSecond = GetQueryId(cmd);
+
+        Assert.False(string.IsNullOrEmpty(firstReaderId));
+        Assert.False(string.IsNullOrEmpty(secondReaderId));
+        Assert.False(string.IsNullOrEmpty(commandIdOnFirst));
+        if (BehaviorDifference.OldDriverOnly("BD#multistatement-query-id-semantics"))
+        {
+            Assert.Equal(firstReaderId, secondReaderId);
+            Assert.NotEqual(commandIdOnFirst, commandIdOnSecond);
+            Assert.NotEqual(firstReaderId, commandIdOnFirst);
+            Assert.NotEqual(firstReaderId, commandIdOnSecond);
+        }
+        else
+        {
+            Assert.NotEqual(firstReaderId, secondReaderId);
+            Assert.Equal(commandIdOnFirst, commandIdOnSecond);
+            Assert.NotEqual(commandIdOnFirst, firstReaderId);
+            Assert.NotEqual(commandIdOnFirst, secondReaderId);
+        }
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldReadMultistatementResultsFromQueryIdAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        string queryId;
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = "SELECT 1; SELECT 2, 3";
+            AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 2);
+            queryId = await ExecuteInAsyncModeAsync(cmd, ct).ConfigureAwait(false);
+        }
+
+        using var resultCmd = connection.CreateCommand();
+        using var reader = await GetResultsFromQueryIdAsync(resultCmd, queryId, ct).ConfigureAwait(false);
+
+        Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
+        Assert.Equal(1, reader.GetInt32(0));
+        Assert.True(await reader.NextResultAsync(ct).ConfigureAwait(false));
+        Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
+        Assert.Equal(2, reader.GetInt32(0));
+        Assert.Equal(3, reader.GetInt32(1));
+        Assert.False(await reader.NextResultAsync(ct).ConfigureAwait(false));
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldReturnFirstValueOnExecuteScalarAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 42; SELECT 99";
+        AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 2);
+
+        var value = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+
+        Assert.Equal(42L, value);
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldReportReaderStateAfterLastNextResultAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        var tableName = UniqueName("MS_LAST_RECORDS");
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"CREATE OR REPLACE TEMPORARY TABLE {tableName} (id INT); " +
+                          $"INSERT INTO {tableName} VALUES (1), (2)";
+        AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 2);
+
+        using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        Assert.True(await reader.NextResultAsync(ct).ConfigureAwait(false));
+        Assert.Equal(2, reader.RecordsAffected);
+        var schemaBeforeEnd = reader.GetSchemaTable();
+        Assert.NotNull(schemaBeforeEnd);
+        Assert.NotEmpty(schemaBeforeEnd.Rows);
+
+        Assert.False(await reader.NextResultAsync(ct).ConfigureAwait(false));
+        Assert.False(reader.IsClosed);
+        Assert.False(reader.HasRows);
+        Assert.Equal(0, reader.FieldCount);
+        var schemaAfterEnd = reader.GetSchemaTable();
+        Assert.NotNull(schemaAfterEnd);
+        if (BehaviorDifference.OldDriverOnly("BD#multistatement-reader-state-after-last-result"))
+        {
+            Assert.Equal(2, reader.RecordsAffected);
+            Assert.Equal(schemaBeforeEnd.Rows.Count, schemaAfterEnd.Rows.Count);
+        }
+        else
+        {
+            Assert.Equal(-1, reader.RecordsAffected);
+            Assert.Empty(schemaAfterEnd.Columns);
+            Assert.Equal(GetQueryId(cmd), GetQueryId(reader));
+        }
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldRejectNextResultOnClosedReaderAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+
+        using (var singleCmd = connection.CreateCommand())
+        {
+            singleCmd.CommandText = "SELECT 1";
+            using var singleReader = await singleCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            singleReader.Close();
+
+            if (BehaviorDifference.OldDriverOnly("BD#reader-next-result-on-closed-throws"))
+            {
+                Assert.False(singleReader.NextResult());
+                Assert.False(await singleReader.NextResultAsync(ct).ConfigureAwait(false));
+            }
+            else
+            {
+                Assert.Equal(270010, Assert.ThrowsAny<NewSnowflakeDbException>(() => singleReader.NextResult()).ErrorCode);
+                var asyncError = await Assert.ThrowsAnyAsync<NewSnowflakeDbException>(() => singleReader.NextResultAsync(ct)).ConfigureAwait(false);
+                Assert.Equal(270010, asyncError.ErrorCode);
+            }
+        }
+
+        using var multiCmd = connection.CreateCommand();
+        multiCmd.CommandText = "SELECT 1; SELECT 2";
+        AddParameter(multiCmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 2);
+        using var multiReader = await multiCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        multiReader.Close();
+
+        if (BehaviorDifference.OldDriverOnly("BD#reader-next-result-on-closed-throws"))
+        {
+            Assert.True(await multiReader.NextResultAsync(ct).ConfigureAwait(false));
+        }
+        else
+        {
+            Assert.Equal(270010, Assert.ThrowsAny<NewSnowflakeDbException>(() => multiReader.NextResult()).ErrorCode);
+            var asyncError = await Assert.ThrowsAnyAsync<NewSnowflakeDbException>(() => multiReader.NextResultAsync(ct)).ConfigureAwait(false);
+            Assert.Equal(270010, asyncError.ErrorCode);
+        }
+    }
+
+    [SnowflakeTheory]
+    [InlineData(DbType.Int32, null)]
+    [InlineData(DbType.String, "two")]
+    [InlineData(DbType.Int32, -1)]
+    public async Task ShouldRejectInvalidMultiStatementCountAsync(DbType dbType, object? value)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1";
+        var parameter = cmd.CreateParameter();
+        parameter.ParameterName = "MULTI_STATEMENT_COUNT";
+        parameter.DbType = dbType;
+        parameter.Value = value;
+        cmd.Parameters.Add(parameter);
+
+        if (BehaviorDifference.OldDriverOnly("BD#invalid-multi-statement-count-fails-locally"))
+        {
+            if (value is null)
+            {
+                await Assert.ThrowsAsync<NullReferenceException>(() => cmd.ExecuteReaderAsync(ct)).ConfigureAwait(false);
+            }
+            else if (value is int negative and < 0)
+            {
+                using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
+                Assert.Equal(1, reader.GetInt32(0));
+            }
+            else
+            {
+                await Assert.ThrowsAsync<OldSnowflakeDbException>(() => cmd.ExecuteReaderAsync(ct)).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            var thrown = await Assert.ThrowsAnyAsync<NewSnowflakeDbException>(() => cmd.ExecuteReaderAsync(ct)).ConfigureAwait(false);
+            Assert.Equal(270003, thrown.ErrorCode);
+        }
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldRejectDbNullMultiStatementCountAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1";
+        AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int32, DBNull.Value);
+
+        if (BehaviorDifference.OldDriverOnly("BD#invalid-multi-statement-count-fails-locally"))
+        {
+            await Assert.ThrowsAsync<NullReferenceException>(() => cmd.ExecuteReaderAsync(ct)).ConfigureAwait(false);
+        }
+        else
+        {
+            var thrown = await Assert.ThrowsAnyAsync<NewSnowflakeDbException>(() => cmd.ExecuteReaderAsync(ct)).ConfigureAwait(false);
+            Assert.Equal(270003, thrown.ErrorCode);
+        }
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldReportParentQueryIdAfterExecuteNonQueryAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1; SELECT 2";
+        AddParameter(cmd, "MULTI_STATEMENT_COUNT", DbType.Int16, 2);
+
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        var commandQueryId = GetQueryId(cmd);
+        Assert.False(string.IsNullOrEmpty(commandQueryId));
+
+        using var resultCmd = connection.CreateCommand();
+        using var reader = await GetResultsFromQueryIdAsync(resultCmd, commandQueryId, ct).ConfigureAwait(false);
+        if (BehaviorDifference.OldDriverOnly("BD#multistatement-query-id-semantics"))
+        {
+            Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
+            Assert.Equal(2, reader.GetInt32(0));
+            Assert.False(await reader.NextResultAsync(ct).ConfigureAwait(false));
+        }
+        else
+        {
+            Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
+            Assert.Equal(1, reader.GetInt32(0));
+            Assert.True(await reader.NextResultAsync(ct).ConfigureAwait(false));
+            Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
+            Assert.Equal(2, reader.GetInt32(0));
+            Assert.False(await reader.NextResultAsync(ct).ConfigureAwait(false));
+        }
+    }
+
+    private static int NoResultRecordsAffected() =>
+        BehaviorDifference.OldDriverOnly("BD#no-result-statements-records-affected-minus-one") ? 0 : -1;
+
+    private static int SelectRecordsAffected(int rowCount) =>
+        BehaviorDifference.OldDriverOnly("BD#select-rows-affected-reports-row-count") ? -1 : rowCount;
+
+    private static void AssertRowReturningRecordsAffected(DbDataReader reader, int minimumRows)
+    {
+        if (BehaviorDifference.OldDriverOnly("BD#row-returning-statements-rows-affected-report-row-count"))
+            Assert.True(reader.RecordsAffected is 0 or -1);
+        else
+            Assert.True(reader.RecordsAffected >= minimumRows);
+    }
+
     private static async Task AssertMultiStatementCountMismatchAsync(DbCommand cmd, CancellationToken cancellationToken)
     {
         var thrown = await Assert.ThrowsAnyAsync<DbException>(
             () => cmd.ExecuteNonQueryAsync(cancellationToken)).ConfigureAwait(false);
-        AssertOldMultiStatementCountMismatch(thrown);
-    }
-
-    private static void AssertOldMultiStatementCountMismatch(DbException thrown)
-    {
-        if (TestDriver.Current == TestDriver.Kind.Old)
-        {
-            var old = Assert.IsType<OldSnowflakeDbException>(thrown);
-            Assert.Equal(MultiStatementCountMismatchErrorCode, old.ErrorCode);
-            Assert.Equal(FeatureNotSupportedSqlState, old.SqlState);
-            return;
-        }
-
-        var neu = Assert.IsAssignableFrom<NewSnowflakeDbException>(thrown);
-        Assert.Equal(MultiStatementCountMismatchErrorCode, neu.ErrorCode);
-        Assert.Equal(FeatureNotSupportedSqlState, neu.SqlState);
+        MultiStatementErrorAssert.CountMismatch(thrown);
     }
 
     private async Task<ISnowflakeDbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
@@ -670,6 +890,34 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
         cmd.CommandText = "select current_role()";
         return Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture)!;
     }
+
+    private static string GetQueryId(DbDataReader reader) => reader switch
+    {
+        OldSnowflakeDbDataReader old => old.GetQueryId(),
+        NewSnowflakeDbDataReader current => current.GetQueryId(),
+        _ => throw new InvalidOperationException($"Unexpected reader type {reader.GetType()}"),
+    };
+
+    private static string GetQueryId(DbCommand cmd) => cmd switch
+    {
+        OldSnowflakeDbCommand old => old.GetQueryId(),
+        NewSnowflakeDbCommand current => current.GetQueryId() ?? throw new InvalidOperationException("Command has no query ID"),
+        _ => throw new InvalidOperationException($"Unexpected command type {cmd.GetType()}"),
+    };
+
+    private static Task<string> ExecuteInAsyncModeAsync(DbCommand cmd, CancellationToken cancellationToken) => cmd switch
+    {
+        OldSnowflakeDbCommand old => old.ExecuteAsyncInAsyncMode(cancellationToken),
+        NewSnowflakeDbCommand current => current.ExecuteAsyncInAsyncMode(cancellationToken),
+        _ => throw new InvalidOperationException($"Unexpected command type {cmd.GetType()}"),
+    };
+
+    private static Task<DbDataReader> GetResultsFromQueryIdAsync(DbCommand cmd, string queryId, CancellationToken cancellationToken) => cmd switch
+    {
+        OldSnowflakeDbCommand old => old.GetResultsFromQueryIdAsync(queryId, cancellationToken),
+        NewSnowflakeDbCommand current => current.GetResultsFromQueryIdAsync(queryId, cancellationToken),
+        _ => throw new InvalidOperationException($"Unexpected command type {cmd.GetType()}"),
+    };
 
     private static DbParameter AddParameter(IDbCommand command, string name, DbType dbType, object value)
     {

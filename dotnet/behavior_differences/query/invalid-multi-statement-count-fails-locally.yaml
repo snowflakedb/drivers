@@ -1,0 +1,20 @@
+name: "Invalid MULTI_STATEMENT_COUNT parameter values fail locally with INVALID_DATA_CONVERSION"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  Passing `null` or `DBNull` for `MULTI_STATEMENT_COUNT` (with a bindable `DbType`) throws
+  `NullReferenceException` on the client. Passing a fractional, boolean, or non-numeric value sends
+  the query to the server, which rejects it with a server error. Passing a negative integer (such
+  as `-1`) sends the value to the server, where a single-statement query succeeds.
+new_driver_behavior: |
+  The new driver validates `MULTI_STATEMENT_COUNT` locally before sending the query and throws
+  `SnowflakeDbException` with `SFError.INVALID_DATA_CONVERSION` when the value is null, `DBNull`,
+  negative, fractional, boolean, or not a valid `Int64`.
+rationale: |
+  sf_core accepts `multi_statement_count` as an integer statement option (`ConfigSetting.IntValue`)
+  rather than an arbitrary string. Validating non-negative whole numbers locally avoids
+  `NullReferenceException` on null inputs, prevents silent rounding, and rejects malformed counts
+  without a round-trip to the server.

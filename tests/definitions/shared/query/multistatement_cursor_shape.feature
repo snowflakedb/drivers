@@ -1,4 +1,4 @@
-@odbc @core_not_needed @jdbc_not_needed @python_not_needed
+@odbc @core_not_needed @jdbc_not_needed @python_not_needed @dotnet_not_needed
 Feature: Multistatement cursor shape (SQLNumResultCols + SQLRowCount)
 
   Asserts SQL_C API return codes for every result set produced by a

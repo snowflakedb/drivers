@@ -1,0 +1,17 @@
+name: "NextResult and NextResultAsync on a closed reader throw DATA_READER_ALREADY_CLOSED"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  Calling `NextResult()` or `NextResultAsync()` after `Close()` returns `false` on a
+  single-statement reader; on a multi-statement reader closed before the last result, it advances
+  to the next statement's result instead of throwing.
+new_driver_behavior: |
+  Calling `NextResult()` or `NextResultAsync()` on any closed `SnowflakeDbDataReader` throws
+  `SnowflakeDbException` with `SFError.DATA_READER_ALREADY_CLOSED` (error code 270010).
+rationale: |
+  A closed reader must not perform further result fetches or silently report end-of-results.
+  Throwing `DATA_READER_ALREADY_CLOSED` matches `Read()` / `ReadAsync()` on a closed reader and
+  keeps single-statement and multi-statement readers consistent.

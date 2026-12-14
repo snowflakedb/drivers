@@ -41,6 +41,39 @@ public sealed class SnowflakeResultSetTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ASingleResultHasNoNextResultAsync()
+    {
+        var source = new FakeRecordBatchSource(IdNameBatch((1, "a")));
+        using var resultSet = ResultSet(source, IdAndName);
+
+        Assert.False(resultSet.NextResult());
+        Assert.False(await resultSet.NextResultAsync(CancellationToken.None).ConfigureAwait(false));
+        Assert.True(resultSet.Read());
+        Assert.Equal(0, source.NextAsyncCalls);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void NextResultAsyncWithACancelledTokenIsCancelled()
+    {
+        using var resultSet = ResultSet(new FakeRecordBatchSource(), IdAndName);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        Assert.True(resultSet.NextResultAsync(cancellation.Token).IsCanceled);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task NextResultOnAClosedResultSetFailsAsync()
+    {
+        var resultSet = ResultSet(new FakeRecordBatchSource(), IdAndName);
+        resultSet.Close();
+
+        Assert.Equal(SFError.DATA_READER_ALREADY_CLOSED, Assert.Throws<SnowflakeDriverException>(() => resultSet.NextResult()).Error);
+        var exception = await Assert.ThrowsAsync<SnowflakeDriverException>(() => resultSet.NextResultAsync(CancellationToken.None)).ConfigureAwait(false);
+        Assert.Equal(SFError.DATA_READER_ALREADY_CLOSED, exception.Error);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task AdvancingWithinABatchFetchesNothingAndReadNextBatchAsyncMovesToTheNextBatchAsync()
     {
         var source = new FakeRecordBatchSource(IdNameBatch((1, "a"), (2, "b")), IdNameBatch(), IdNameBatch((3, "c")));

@@ -199,6 +199,48 @@ public sealed class SnowflakeDbDataReaderTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void NextResultMovesTheResultSet()
+    {
+        _resultSet.NextResult().Returns(true, false);
+
+        Assert.True(_reader.NextResult());
+        Assert.False(_reader.NextResult());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task NextResultAsyncMovesTheResultSetWithTheCallersTokenAsync()
+    {
+        using var cancellation = new CancellationTokenSource();
+        _resultSet.NextResultAsync(cancellation.Token).Returns(Task.FromResult(true));
+
+        Assert.True(await _reader.NextResultAsync(cancellation.Token).ConfigureAwait(false));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void NextResultAsyncWithACancelledTokenIsCancelledAndDoesNotReachTheResultSet()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        var next = _reader.NextResultAsync(cancellation.Token);
+
+        Assert.True(next.IsCanceled);
+        Assert.Empty(_resultSet.ReceivedCalls());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ACarrierFromNextResultIsConvertedToThePublicExceptionAsync()
+    {
+        var carrier = new SnowflakeDriverException(SFError.QUERY_RESULT_FETCH_FAILED, null, "Failed to read chunk data", 22);
+        _resultSet.NextResult().Throws(carrier);
+        _resultSet.NextResultAsync(Arg.Any<CancellationToken>()).Returns(Task.FromException<bool>(carrier));
+
+        Assert.Equal(270075, Assert.Throws<SnowflakeDbException>(() => _reader.NextResult()).ErrorCode);
+        var exception = await Assert.ThrowsAsync<SnowflakeDbException>(() => _reader.NextResultAsync(CancellationToken.None)).ConfigureAwait(false);
+        Assert.Equal(270075, exception.ErrorCode);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void CloseClosesTheResultSetOnceAndDisposeCloses()
     {
         Assert.False(_reader.IsClosed);

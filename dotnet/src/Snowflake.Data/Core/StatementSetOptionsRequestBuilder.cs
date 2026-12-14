@@ -11,9 +11,9 @@ namespace Snowflake.Data.Core;
 /// </remarks>
 internal sealed class StatementSetOptionsRequestBuilder
 {
-    // TODO(SNOW-4429197): more sf_core statement option keys follow, starting with multi_statement_count for multi-statement execution.
     private const string AsyncExecutionOption = "async_execution";
     private const string QueryTagOption = "query_tag";
+    private const string MultiStatementCountOption = "multi_statement_count";
 
     private readonly StatementSetOptionsRequest _request;
 
@@ -42,6 +42,17 @@ internal sealed class StatementSetOptionsRequestBuilder
     {
         if (enabled)
             _request.Options[AsyncExecutionOption] = new ConfigSetting { BoolValue = true };
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the number of statements a multi-statement query must contain; 0 allows any number and
+    /// <c>null</c> adds no entry.
+    /// </summary>
+    internal StatementSetOptionsRequestBuilder WithMultiStatementCount(long? count)
+    {
+        if (count is not null)
+            _request.Options[MultiStatementCountOption] = new ConfigSetting { IntValue = count.Value };
         return this;
     }
 

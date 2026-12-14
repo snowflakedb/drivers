@@ -68,4 +68,24 @@ public sealed class StatementSetOptionsRequestBuilderTest
         var entry = Assert.Single(request.Options);
         Assert.Equal("second", entry.Value.StringValue);
     }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void NullMultiStatementCountAddsNoEntry()
+    {
+        var builder = new StatementSetOptionsRequestBuilder(Handle).WithMultiStatementCount(null);
+
+        Assert.True(builder.IsEmpty);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(0L)]
+    [InlineData(3L)]
+    public void MultiStatementCountIsSentAsAnInteger(long count)
+    {
+        var request = new StatementSetOptionsRequestBuilder(Handle).WithMultiStatementCount(count).Build();
+
+        var entry = Assert.Single(request.Options);
+        Assert.Equal("multi_statement_count", entry.Key);
+        Assert.Equal(new ConfigSetting { IntValue = count }, entry.Value);
+    }
 }
