@@ -48,6 +48,11 @@ public sealed class ParameterValueConverterTest
     [InlineData(DbType.Double, 1.5d, "1.5")]
     [InlineData(DbType.Single, 1.5f, "1.5")]
     [InlineData(DbType.Double, double.NaN, "NaN")]
+    [InlineData(DbType.Double, double.PositiveInfinity, "Infinity")]
+    [InlineData(DbType.Double, double.NegativeInfinity, "-Infinity")]
+    [InlineData(DbType.Single, float.NaN, "NaN")]
+    [InlineData(DbType.Single, float.PositiveInfinity, "Infinity")]
+    [InlineData(DbType.Single, float.NegativeInfinity, "-Infinity")]
     public void FloatingPointDbTypesBindAsReal(DbType dbType, object value, string expected)
     {
         Assert.Equal((SFDataType.REAL, expected), Bind(dbType, value));

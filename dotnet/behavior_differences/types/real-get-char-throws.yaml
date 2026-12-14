@@ -1,0 +1,26 @@
+name: "GetChar on REAL is a conversion error"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetChar` on a REAL value depends on the result format. An Arrow result throws
+  `InvalidCastException`, including for 0. A JSON result returns the first character of
+  the server text, so 0 is `0`, 1.5 is `1`, and a negative value is `-`. NULL throws
+  `NullReferenceException` for JSON and `InvalidCastException` for Arrow.
+new_driver_behavior: |
+  Default mode throws `SnowflakeDataConversionException` with error code 270003 for every REAL value,
+  including 0, NULL, and the infinities, for both result shapes.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's
+  shape where the old driver returned one. Where the old driver threw, the default result applies.
+  A JSON value returns the first character of the double's round-trip text, so `inf` and the
+  largest finite double are both `I`.
+description: |
+  A JSON result reaches the driver as doubles, without the server's text, so the old setting
+  cannot rebuild a JSON value that the old driver read from that text. SNOW-4733802 tracks
+  keeping that text.
+rationale: |
+  A character of 0 and an error for 12 is not a rule a caller can use. Default mode rejects
+  `GetChar` on REAL. The old setting keeps the first character for JSON and the cast
+  error for Arrow.

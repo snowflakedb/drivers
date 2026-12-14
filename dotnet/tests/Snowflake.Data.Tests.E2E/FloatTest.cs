@@ -1,3 +1,4 @@
+using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
 
 namespace Snowflake.Data.Tests.E2E;
@@ -19,7 +20,7 @@ public class FloatTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should select float literals for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("FLOAT")]
     [InlineData("DOUBLE")]
     [InlineData("REAL")]
@@ -45,45 +46,28 @@ public class FloatTest : IClassFixture<ITFixture>
     }
 
     // Scenario Outline: should handle float <case> boundary values from literals for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [MemberData(nameof(BoundaryValuesData))]
     public void ShouldHandleFloatCaseBoundaryValuesFromLiteralsForFloatAndSynonyms(string floatType, string caseLabel, string queryValues, double[] expectedValues)
     {
-        _ = caseLabel; // used for test display name only
-        _ = queryValues; // used for test display name only
-        Skip.FutureMilestone();
-        Skip.ForJsonResultSet("JSON format loses precision for Double.MAX_VALUE boundary values");
+        _ = caseLabel;
 
-        // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
 
-        // When Query "SELECT <query_values>" is executed
         using var cmd = connection.CreateCommand();
-        var castExpressions = expectedValues.Select(v =>
-        {
-            if (double.IsNaN(v))
-                return $"'NaN'::{floatType}";
-            if (double.IsPositiveInfinity(v))
-                return $"'inf'::{floatType}";
-            if (double.IsNegativeInfinity(v))
-                return $"'-inf'::{floatType}";
-            return $"{v:R}::{floatType}";
-        });
-        cmd.CommandText = $"SELECT {string.Join(", ", castExpressions)}";
+        cmd.CommandText = "SELECT " + queryValues.Replace("<type>", floatType);
         using var reader = cmd.ExecuteReader();
 
-        // Then Result should contain floats [<expected_values>]
         Assert.True(reader.Read(), "Expected one row");
         for (var i = 0; i < expectedValues.Length; i++)
         {
+            var expected = JsonBoundary(expectedValues[i]);
             var actual = reader.GetDouble(i);
-            if (double.IsNaN(expectedValues[i]))
+            if (double.IsNaN(expected))
                 Assert.True(double.IsNaN(actual), $"Expected NaN at column {i}");
-            else if (double.IsInfinity(expectedValues[i]))
-                Assert.Equal(expectedValues[i], actual);
             else
-                Assert.Equal(expectedValues[i], actual);
+                Assert.Equal(expected, actual);
         }
         Assert.False(reader.Read(), "Expected exactly one row");
     }
@@ -100,12 +84,11 @@ public class FloatTest : IClassFixture<ITFixture>
     }
 
     // Scenario Outline: should handle realistic large float <case> boundary values from literals for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [MemberData(nameof(RealisticBoundaryValuesData))]
     public void ShouldHandleRealisticLargeFloatCaseBoundaryValuesFromLiteralsForFloatAndSynonyms(string floatType, string caseLabel, double[] expectedValues)
     {
         _ = caseLabel; // used for test display name only
-        Skip.FutureMilestone();
 
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -135,14 +118,12 @@ public class FloatTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should handle float precision boundary values from literals for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("FLOAT")]
     [InlineData("DOUBLE")]
     [InlineData("REAL")]
     public void ShouldHandleFloatPrecisionBoundaryValuesFromLiteralsForFloatAndSynonyms(string floatType)
     {
-        Skip.ForJsonResultSet("JSON format loses precision around 16 decimal digits");
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -154,18 +135,13 @@ public class FloatTest : IClassFixture<ITFixture>
 
         // Then Result should verify precision around 15 decimal digits
         Assert.True(reader.Read(), "Expected one row");
-        var val1 = reader.GetDouble(0);
-        var val2 = reader.GetDouble(1);
-        Assert.Equal(123456789012345.0, val1, 1e0);
-
-        // works till this point
-        Skip.FutureMilestone();
-        Assert.Equal(1234567890123456.0, val2, 1e0);
+        Assert.Equal(123456789012345.0, reader.GetDouble(0));
+        Assert.Equal(ResultFormatLane.IsJson ? 1234567890123460.0 : 1234567890123456.0, reader.GetDouble(1));
         Assert.False(reader.Read(), "Expected exactly one row");
     }
 
     // Scenario: should handle NULL values from literals for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("FLOAT")]
     [InlineData("DOUBLE")]
     [InlineData("REAL")]
@@ -189,7 +165,7 @@ public class FloatTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should download large result set with multiple chunks from GENERATOR for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("FLOAT")]
     [InlineData("DOUBLE")]
     [InlineData("REAL")]
@@ -217,7 +193,7 @@ public class FloatTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should select floats from table for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("FLOAT")]
     [InlineData("DOUBLE")]
     [InlineData("REAL")]
@@ -254,14 +230,12 @@ public class FloatTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should handle float boundary values from table for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("FLOAT")]
     [InlineData("DOUBLE")]
     [InlineData("REAL")]
     public void ShouldHandleFloatBoundaryValuesFromTableForFloatAndSynonyms(string floatType)
     {
-        Skip.ForJsonResultSet("JSON format loses precision for Double.MAX_VALUE boundary values");
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -283,26 +257,20 @@ public class FloatTest : IClassFixture<ITFixture>
 
         // Then Result should contain maximum, minimum, and precision boundary values preserved within float precision limits
         Assert.True(reader.Read());
-        var negMax = reader.GetDouble(0);
-        Skip.FutureMilestone("The most negative double is read as negative infinity");
-        Assert.Equal(-1.7976931348623157e308, negMax);
+        Assert.Equal(JsonBoundary(-1.7976931348623157e308), reader.GetDouble(0));
         Assert.True(reader.Read());
-        var minSubnormal = reader.GetDouble(0);
-        Assert.Equal(5e-324, minSubnormal);
+        Assert.Equal(JsonBoundary(5e-324), reader.GetDouble(0));
         Assert.True(reader.Read());
-        var minNormal = reader.GetDouble(0);
-        Assert.Equal(2.2250738585072014e-308, minNormal);
+        Assert.Equal(JsonBoundary(2.2250738585072014e-308), reader.GetDouble(0));
         Assert.True(reader.Read());
-        var precision = reader.GetDouble(0);
-        Assert.Equal(123456789012345.0, precision, 1e0);
+        Assert.Equal(123456789012345.0, reader.GetDouble(0));
         Assert.True(reader.Read());
-        var posMax = reader.GetDouble(0);
-        Assert.Equal(1.7976931348623157e308, posMax);
+        Assert.Equal(JsonBoundary(1.7976931348623157e308), reader.GetDouble(0));
         Assert.False(reader.Read(), "Expected exactly 5 rows");
     }
 
     // Scenario: should handle NULL values from table for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("FLOAT")]
     [InlineData("DOUBLE")]
     [InlineData("REAL")]
@@ -340,7 +308,7 @@ public class FloatTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should select large result set from table for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("FLOAT")]
     [InlineData("DOUBLE")]
     [InlineData("REAL")]
@@ -378,13 +346,12 @@ public class FloatTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should select float using parameter binding for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("FLOAT")]
     [InlineData("DOUBLE")]
     [InlineData("REAL")]
     public void ShouldSelectFloatUsingParameterBindingForFloatAndSynonyms(string floatType)
     {
-        Skip.FutureMilestone();
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -421,38 +388,50 @@ public class FloatTest : IClassFixture<ITFixture>
         Assert.False(reader.Read(), "Expected exactly one row");
     }
 
+    // Scenario: should select null float using parameter binding for float and synonyms
+    [SnowflakeTheory]
+    [InlineData("FLOAT")]
+    [InlineData("DOUBLE")]
+    [InlineData("REAL")]
+    public void ShouldSelectNullFloatUsingParameterBindingForFloatAndSynonyms(string floatType)
+    {
+        // Given Snowflake client is logged in
+        using var connection = Fixture.Factory.Create(Output);
+        connection.Open();
+
+        // When Query "SELECT ?::<type>" is executed with bound NULL value
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"SELECT ?::{floatType}";
+        var param = cmd.CreateParameter();
+        param.ParameterName = "1";
+        param.DbType = DbType.Double;
+        param.Value = DBNull.Value;
+        cmd.Parameters.Add(param);
+        using var reader = cmd.ExecuteReader();
+
+        // Then Result should contain NULL
+        Assert.True(reader.Read(), "Expected one row");
+        Assert.Equal(typeof(double), reader.GetFieldType(0));
+        Assert.True(reader.IsDBNull(0), "Expected NULL");
+        Assert.False(reader.Read(), "Expected exactly one row");
+    }
+
     // Scenario: should insert float using parameter binding for float and synonyms
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("FLOAT")]
     [InlineData("DOUBLE")]
     [InlineData("REAL")]
     public void ShouldInsertFloatUsingParameterBindingForFloatAndSynonyms(string floatType)
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
 
         // And Table with <type> column exists
-        var tableName = $"UD_FLOAT_BIND_{Guid.NewGuid():N}".Substring(0, 30);
-        using var createCmd = connection.CreateCommand();
-        createCmd.CommandText = $"CREATE TEMPORARY TABLE {tableName} (col {floatType})";
-        createCmd.ExecuteNonQuery();
+        var tableName = CreateFloatTable(connection, floatType, "UD_FLOAT_BIND");
 
         // When Float values [0.0, 123.456, -789.012, NULL] are bulk-inserted using multirow binding
-        double?[] values = [0.0, 123.456, -789.012, null];
-        foreach (var value in values)
-        {
-            using var insertCmd = connection.CreateCommand();
-            insertCmd.CommandText = $"INSERT INTO {tableName} (col) VALUES (?)";
-            var param = insertCmd.CreateParameter();
-            param.ParameterName = "1";
-            param.DbType = DbType.Double;
-            param.Value = value.HasValue ? (object)value.Value : DBNull.Value;
-            insertCmd.Parameters.Add(param);
-            insertCmd.ExecuteNonQuery();
-        }
+        InsertWithArrayBinding(connection, tableName, [0.0, 123.456, -789.012, null]);
 
         // Then Result should contain the same values including NULL
         using var selectCmd = connection.CreateCommand();
@@ -470,12 +449,50 @@ public class FloatTest : IClassFixture<ITFixture>
         Assert.False(reader.Read(), "Expected exactly 4 rows");
     }
 
+    // Scenario: should insert non-finite float values using parameter binding for float and synonyms
+    [SnowflakeTheory]
+    [InlineData("FLOAT")]
+    [InlineData("DOUBLE")]
+    [InlineData("REAL")]
+    public void ShouldInsertNonFiniteFloatValuesUsingParameterBindingForFloatAndSynonyms(string floatType)
+    {
+        // Given Snowflake client is logged in
+        using var connection = Fixture.Factory.Create(Output);
+        connection.Open();
+
+        // And Table with <type> column exists
+        var tableName = CreateFloatTable(connection, floatType, "UD_FLOAT_NONFIN");
+
+        // When Float values [0.0, 123.456, -789.012, NULL, NaN, inf, -inf] are bulk-inserted using multirow binding
+        InsertWithArrayBinding(connection, tableName,
+            [0.0, 123.456, -789.012, null, double.NaN, double.PositiveInfinity, double.NegativeInfinity]);
+
+        // Then Result should contain the same values including NULL and the special values
+        using var selectCmd = connection.CreateCommand();
+        selectCmd.CommandText = $"SELECT col FROM {tableName} ORDER BY col NULLS LAST";
+        using var reader = selectCmd.ExecuteReader();
+
+        Assert.True(reader.Read(), "Expected row 0");
+        AssertInfinity(reader, 0, positive: false);
+        Assert.True(reader.Read(), "Expected row 1");
+        Assert.Equal(-789.012, reader.GetDouble(0), 10);
+        Assert.True(reader.Read(), "Expected row 2");
+        Assert.Equal(0.0, reader.GetDouble(0));
+        Assert.True(reader.Read(), "Expected row 3");
+        Assert.Equal(123.456, reader.GetDouble(0), 10);
+        Assert.True(reader.Read(), "Expected row 4");
+        AssertInfinity(reader, 0, positive: true);
+        Assert.True(reader.Read(), "Expected row 5");
+        Assert.True(double.IsNaN(reader.GetDouble(0)), "Expected NaN, which Snowflake orders above infinity");
+        Assert.True(reader.Read(), "Expected row 6");
+        Assert.True(reader.IsDBNull(0), "Expected NULL for row 6");
+        Assert.False(reader.Read(), "Expected exactly 7 rows");
+    }
+
     // Scenario: should handle special float values as doubles from literals for float and synonyms
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public void ShouldHandleSpecialFloatValuesAsDoublesFromLiteralsForFloatAndSynonyms()
     {
-        Skip.FutureMilestone();
-        Skip.ForJsonResultSet("JSON format returns inf as text, not a double");
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -487,22 +504,16 @@ public class FloatTest : IClassFixture<ITFixture>
 
         // Then Result should contain [NaN, positive_infinity, negative_infinity] read as .NET double via GetValue
         Assert.True(reader.Read(), "Expected one row");
-        var nan = (double)reader.GetValue(0);
-        var posInf = (double)reader.GetValue(1);
-        var negInf = (double)reader.GetValue(2);
-        Assert.True(double.IsNaN(nan), "Expected NaN");
-        Assert.True(double.IsPositiveInfinity(posInf), "Expected positive infinity");
-        Assert.True(double.IsNegativeInfinity(negInf), "Expected negative infinity");
+        Assert.True(double.IsNaN((double)reader.GetValue(0)), "Expected NaN");
+        AssertInfinity(reader, 1, positive: true);
+        AssertInfinity(reader, 2, positive: false);
         Assert.False(reader.Read(), "Expected exactly one row");
     }
 
     // Scenario: should handle special float values as doubles from table for float and synonyms
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public void ShouldHandleSpecialFloatValuesAsDoublesFromTableForFloatAndSynonyms()
     {
-        Skip.FutureMilestone();
-        Skip.ForJsonResultSet("JSON format returns inf as text, not a double");
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -526,13 +537,59 @@ public class FloatTest : IClassFixture<ITFixture>
         Assert.True(reader.Read(), "Expected row 0");
         Assert.True(double.IsNaN((double)reader.GetValue(0)), "Expected NaN");
         Assert.True(reader.Read(), "Expected row 1");
-        Assert.True(double.IsPositiveInfinity((double)reader.GetValue(0)), "Expected positive infinity");
+        AssertInfinity(reader, 0, positive: true);
         Assert.True(reader.Read(), "Expected row 2");
-        Assert.True(double.IsNegativeInfinity((double)reader.GetValue(0)), "Expected negative infinity");
+        AssertInfinity(reader, 0, positive: false);
         Assert.True(reader.Read(), "Expected row 3");
         Assert.Equal(42.0, (double)reader.GetValue(0));
         Assert.True(reader.Read(), "Expected row 4");
         Assert.Equal(-42.0, (double)reader.GetValue(0));
         Assert.False(reader.Read(), "Expected exactly 5 rows");
+    }
+
+    private static string CreateFloatTable(ISnowflakeDbConnection connection, string floatType, string prefix)
+    {
+        var tableName = $"{prefix}_{Guid.NewGuid():N}".Substring(0, 30);
+        using var createCmd = connection.CreateCommand();
+        createCmd.CommandText = $"CREATE TEMPORARY TABLE {tableName} (col {floatType})";
+        createCmd.ExecuteNonQuery();
+        return tableName;
+    }
+
+    private static void InsertWithArrayBinding(ISnowflakeDbConnection connection, string tableName, double?[] values)
+    {
+        using var insertCmd = connection.CreateCommand();
+        insertCmd.CommandText = $"INSERT INTO {tableName} (col) VALUES (?)";
+        var param = insertCmd.CreateParameter();
+        param.ParameterName = "1";
+        param.DbType = DbType.Double;
+        param.Value = values.Cast<object?>().ToArray();
+        insertCmd.Parameters.Add(param);
+        Assert.Equal(values.Length, insertCmd.ExecuteNonQuery());
+    }
+
+    private static double JsonBoundary(double arrow)
+    {
+        if (!ResultFormatLane.IsJson)
+            return arrow;
+
+        if (arrow >= 1.7976931348623157e308)
+            return double.PositiveInfinity;
+        if (arrow <= -1.7976931348623157e308)
+            return double.NegativeInfinity;
+        if (arrow == 2.2250738585072014e-308)
+            return double.Parse("2.225073859E-308", System.Globalization.CultureInfo.InvariantCulture);
+
+        return arrow;
+    }
+
+    private static void AssertInfinity(System.Data.Common.DbDataReader reader, int ordinal, bool positive)
+    {
+        if (ResultFormatLane.IsJson)
+            Skip.OnOldDriver("BD#real-infinity-is-a-double", "the old driver throws FormatException for infinity in a JSON result");
+
+        var value = (double)reader.GetValue(ordinal);
+        Assert.Equal(positive, double.IsPositiveInfinity(value));
+        Assert.Equal(!positive, double.IsNegativeInfinity(value));
     }
 }

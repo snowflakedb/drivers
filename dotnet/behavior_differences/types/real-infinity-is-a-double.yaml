@@ -1,0 +1,27 @@
+name: "GetDouble on a REAL infinity returns the infinity"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  `GetValue`, `GetDouble`, and `GetFloat` of `'inf'::REAL` and `'-inf'::REAL` return the
+  infinity for an Arrow result. A JSON result throws `FormatException`. On a JSON result the
+  largest finite double returns positive infinity on .NET Core 3.0 and later and throws
+  `OverflowException` on .NET Framework.
+new_driver_behavior: |
+  Default mode returns the infinity from `GetValue`, `GetDouble`, `GetFloat`, and
+  `GetFieldValue` for both result shapes.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's
+  shape where the old driver returned one. Where the old driver threw, the default result applies.
+  A JSON `inf` or `-inf` returns the infinity instead of `FormatException`.
+description: |
+  A JSON result reaches the driver as doubles, without the server's text, so the old setting
+  cannot rebuild a JSON value that the old driver read from that text. SNOW-4733802 tracks
+  keeping that text.
+rationale: |
+  The old JSON result parses the server text as a double. That parse does not accept `inf`,
+  and the server text of the largest finite double is past the double range, which each
+  runtime parses differently. An infinity is a REAL value, and both result shapes can carry it. Default mode returns it
+  where the old JSON result threw, and every value the old driver returned stays the same. The
+  JSON text `inf` is no longer available once the value has been parsed as a double.

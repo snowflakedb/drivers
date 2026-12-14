@@ -1,0 +1,32 @@
+name: "GetFloat on REAL rejects a finite value outside the float range"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetFloat` on a REAL value depends on the result format and the runtime. On an Arrow
+  result a finite magnitude past the float range, such as `1e300` or the largest finite
+  double, returns positive or negative infinity. On a JSON result such a value returns the
+  infinity on .NET Core 3.0 and later and throws `OverflowException` on .NET Framework. NaN
+  and the infinities pass through, except that a JSON `inf` or `-inf` throws
+  `FormatException`.
+new_driver_behavior: |
+  Default mode rounds a finite double to the nearest float. A finite double that would
+  become infinity throws `SnowflakeDataConversionException` with error code 270003. NaN and the
+  infinities pass through, for both result shapes. A magnitude that underflows to 0 stays
+  0. Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's
+  shape where the old driver returned one. Where the old driver threw, the default result applies.
+  So on .NET Framework a JSON value past the float range throws error code 270003, and on
+  .NET Core 3.0 and later it returns the infinity. A JSON `inf` or `-inf` returns the
+  infinity, and the `FormatException` is not restored.
+description: |
+  A JSON result reaches the driver as doubles, without the server's text, so the old setting
+  cannot rebuild a JSON value that the old driver read from that text. SNOW-4733802 tracks
+  keeping that text.
+rationale: |
+  The old Arrow result casts the double to `float`. The old JSON result parses the server
+  text as a `float`, and that parse overflows differently on each runtime and does not
+  accept `inf`. Turning a finite number into infinity drops the magnitude. Default mode fails that read.
+  The old setting keeps the cast for Arrow, and for JSON on runtimes where the old parse
+  returned the infinity.

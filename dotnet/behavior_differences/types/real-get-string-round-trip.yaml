@@ -1,0 +1,35 @@
+name: "GetString on REAL is the invariant round-trip form"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetString` on a REAL value depends on the result format. A JSON result returns the server's
+  text, so `1e15` is `1e+15`, `1e300` is `1e+300`, and the infinities are `inf` and `-inf`.
+  An Arrow result returns the double's text in the current culture. Finite values match the invariant round-trip form on a culture that uses `.` and `-`, except on
+  .NET Framework, where the text keeps 15 significant digits and negative zero is `0`. The
+  infinities use that culture's infinity sign (`∞` and `-∞` under en-US). `GetChars`,
+  `GetTextReader`, and `GetStream` follow that text. `GetBytes` of an Arrow infinity is the
+  ASCII replacement of that text (`?` for positive infinity and `-?` for negative infinity).
+new_driver_behavior: |
+  `GetString` on a REAL value is `value.ToString("R", CultureInfo.InvariantCulture)` as .NET
+  Core 3.0 and later write it, the shortest text that parses back to the same double, for both
+  result shapes and on every target framework. A subnormal value, below about `2.2E-308`, can
+  keep a digit or two more on 64-bit .NET Framework. Finite values use a capital `E` when they need an exponent
+  (`1E+300`, `1E-300`). An integer that is exactly representable has no exponent. The infinities are
+  `Infinity` and `-Infinity`, NaN is `NaN`, and negative zero is `-0`. `GetChars`,
+  `GetBytes`, `GetTextReader`, and `GetStream` follow that text, and `GetBytes` is its UTF-8.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's
+  shape where the old driver returned one. Where the old driver threw, the default result applies.
+  A JSON value still returns the round-trip form, so `1e15` is `1000000000000000`, not `1e+15`.
+description: |
+  A JSON result reaches the driver as doubles, without the server's text, so the old setting
+  cannot rebuild a JSON value that the old driver read from that text. SNOW-4733802 tracks
+  keeping that text.
+rationale: |
+  The old Arrow text is `Convert.ToString` of the double. On 64-bit .NET Framework the
+  shortest text of some subnormal values does not parse back to the same double, so the
+  driver keeps the fewest digits that do. The two old result formats do not agree, the Arrow text depends on the current culture, and
+  on .NET Framework the Arrow text keeps 15 significant digits, so it does not always parse back
+  to the same double. Default mode has one text form, the invariant round-trip of the double.

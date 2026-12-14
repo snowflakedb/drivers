@@ -10,7 +10,7 @@ Feature: FLOAT type support
   #                               Type casting                                  #
   # =========================================================================== #
 
-  @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e
+  @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e @dotnet_not_needed
   Scenario: should cast float values to appropriate type for float and synonyms
     # Python: Values should be cast to 'float' type (64-bit)
     Given Snowflake client is logged in
@@ -29,7 +29,7 @@ Feature: FLOAT type support
     When Query "SELECT 0.0::<type>, 1.0::<type>, -1.0::<type>, 123.456::<type>, -123.456::<type>" is executed
     Then Result should contain floats [0.0, 1.0, -1.0, 123.456, -123.456]
 
-  @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e
+  @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e @dotnet_not_needed
   Scenario: should handle special float values from literals for float and synonyms
     Given Snowflake client is logged in
     When Query "SELECT 'NaN'::<type>, 'inf'::<type>, '-inf'::<type>" is executed
@@ -85,7 +85,7 @@ Feature: FLOAT type support
     When Query "SELECT * FROM float_table" is executed
     Then Result should contain floats [0.0, 123.456, -789.012, 123000.0, -0.00987]
 
-  @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e
+  @python_e2e @odbc_e2e @jdbc_e2e @nodejs_e2e @dotnet_not_needed
   Scenario: should handle special float values from table for float and synonyms
     Given Snowflake client is logged in
     And Table with <type> column exists with values [NaN, inf, -inf, 42.0, -42.0]
@@ -123,7 +123,7 @@ Feature: FLOAT type support
     When Query "SELECT ?::<type>, ?::<type>, ?::<type>" is executed with bound float values [123.456, -789.012, 42.0]
     Then Result should contain floats [123.456, -789.012, 42.0]
 
-  @python_e2e @jdbc_e2e @nodejs_e2e
+  @python_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e
   Scenario: should select null float using parameter binding for float and synonyms
     Given Snowflake client is logged in
     When Query "SELECT ?::<type>" is executed with bound NULL value
@@ -136,7 +136,7 @@ Feature: FLOAT type support
     When Float values [0.0, 123.456, -789.012, NULL] are bulk-inserted using multirow binding
     Then Result should contain the same values including NULL
 
-  @python_e2e
+  @python_e2e @dotnet_e2e
   Scenario: should insert non-finite float values using parameter binding for float and synonyms
     Given Snowflake client is logged in
     And Table with <type> column exists

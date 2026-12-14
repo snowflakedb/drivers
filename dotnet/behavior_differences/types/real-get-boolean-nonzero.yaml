@@ -1,0 +1,25 @@
+name: "GetBoolean on REAL is false only for zero"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetBoolean` on a REAL value depends on the result format. An Arrow result throws
+  `InvalidCastException`. A JSON result is true only when the server text starts with `1`,
+  `t`, or `T`, so 1.5 is true, 2.5 is false, 0.5 is false, 255 is false, and the infinities
+  are false. NaN is false. Positive infinity's text is `inf`, so it is false.
+new_driver_behavior: |
+  Default mode returns false for zero and negative zero, throws `SnowflakeDataConversionException`
+  with error code 270003 for NaN, and returns true for every other value, including both
+  infinities, for both result shapes.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's
+  shape where the old driver returned one. Where the old driver threw, the default result applies.
+  A JSON value reads the first character of the double's round-trip text.
+description: |
+  A JSON result reaches the driver as doubles, without the server's text, so the old setting
+  cannot rebuild a JSON value that the old driver read from that text. SNOW-4733802 tracks
+  keeping that text.
+rationale: |
+  The old JSON rule reads the first character of the server text. Whether 2.5 is true should not depend on the first character of its text. Zero is false
+  and every other number is true. The old setting keeps the old per-shape rule.

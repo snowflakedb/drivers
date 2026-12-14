@@ -1,0 +1,34 @@
+name: "GetDecimal on REAL keeps the round-trip digits"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetDecimal` on a REAL value depends on the result format and the runtime. On an Arrow
+  result, up to .NET 10, the value keeps about 15 significant digits, so pi is
+  3.14159265358979 and 9007199254740992 is 9007199254740990. On .NET 11 it keeps the
+  double's binary value to decimal precision, so 0.1 is 0.1000000000000000055511151231. A
+  magnitude outside the decimal range, NaN, and an infinity throw `OverflowException`, and a
+  magnitude below the decimal scale is 0. A JSON result returns the decimal written in the
+  server text: a plain decimal, including a fraction such as 1.5 or the shortened pi text,
+  succeeds, and an exponent throws `FormatException`.
+new_driver_behavior: |
+  Default mode returns the decimal written in the invariant round-trip text of the double, so
+  pi is 3.141592653589793 and 1234567890123456 stays exact, for both result shapes. A magnitude
+  past the decimal range, NaN, and an infinity throw `SnowflakeDataConversionException` with error code
+  270003. A magnitude below the decimal scale is 0.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's
+  shape where the old driver returned one. Where the old driver threw, the default result applies.
+  A JSON value whose server text has an exponent returns the default result instead of
+  `FormatException`.
+description: |
+  A JSON result reaches the driver as doubles, without the server's text, so the old setting
+  cannot rebuild a JSON value that the old driver read from that text. SNOW-4733802 tracks
+  keeping that text.
+rationale: |
+  The old Arrow result casts the double to `decimal`, and the old JSON result reads the
+  server text with `decimal.Parse`. The old Arrow cast returns a decimal that is not the double's round-trip value: up to .NET
+  10 it drops digits the double has, and on .NET 11 it adds binary digits the round-trip text
+  does not have. The old JSON parse fails on an exponent. Default mode keeps the digits of the
+  round-trip text. The old setting keeps the cast for Arrow and the text parse for JSON.

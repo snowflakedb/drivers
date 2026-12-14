@@ -1,0 +1,29 @@
+name: "Integer getters on REAL accept only an integral value in range"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  `GetInt16`, `GetInt32`, and `GetInt64` on a REAL value depend on the result format.
+  An Arrow result rounds half to even, so 1.5 and 2.5 are both 2 and -1.5 is -2. A value
+  outside the target range, NaN, and an infinity throw `OverflowException`. A JSON result
+  returns the integer written in the server text: a fraction or an exponent throws
+  `FormatException`, and a plain integer outside the target range throws `OverflowException`.
+new_driver_behavior: |
+  Default mode returns the integer only when the double is integral and inside the target
+  range. `2.0` is 2, `-0` is 0, and `1e15` is 1000000000000000 as `GetInt64`. A fraction,
+  NaN, an infinity, or a value outside the range throws `SnowflakeDataConversionException` with error
+  code 270003, for both result shapes. There is no rounding.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's
+  shape where the old driver returned one. Where the old driver threw, the default result applies.
+  A JSON value whose server text has an exponent, such as `1e15`, returns the integer or
+  throws error code 270003 instead of `FormatException`.
+description: |
+  A JSON result reaches the driver as doubles, without the server's text, so the old setting
+  cannot rebuild a JSON value that the old driver read from that text. SNOW-4733802 tracks
+  keeping that text.
+rationale: |
+  The old Arrow result uses `Convert.ToInt16`, `Convert.ToInt32`, or `Convert.ToInt64`, and the
+  old JSON result parses the server text as an integer. 1.5 has no single integer, and rounding changes the value. Default mode fails that read
+  instead of picking a nearby integer. The old setting keeps each result shape's old rule.

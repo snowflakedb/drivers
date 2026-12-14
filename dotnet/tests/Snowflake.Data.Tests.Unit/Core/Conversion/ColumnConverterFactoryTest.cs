@@ -100,6 +100,15 @@ public sealed class ColumnConverterFactoryTest
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("real")]
+    [InlineData("REAL")]
+    public void RealColumnsGetTheRealConverter(string type)
+    {
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), ConversionOptions.Default);
+
+        Assert.IsType<RealColumnConverter>(converter);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("timestamp_ltz")]
     [InlineData("variant")]
     [InlineData("geography")]

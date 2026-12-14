@@ -176,6 +176,14 @@ public sealed class ParameterBindingsSerializerTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void DoubleArrayBindsNullAndNonFiniteElementsAsRealText()
+    {
+        Add("1", DbType.Double, new object?[] { -789.012, null, double.NaN, double.PositiveInfinity, double.NegativeInfinity });
+
+        Assert.Equal("""{"1":{"type":"REAL","value":["-789.012",null,"NaN","Infinity","-Infinity"]}}""", SerializeToJson());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ArrayElementsUseTheSFDataTypeOfTheParameter()
     {
         var oneSecondAfterEpoch = new DateTimeOffset(1970, 1, 1, 0, 0, 1, TimeSpan.Zero);
