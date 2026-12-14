@@ -553,6 +553,51 @@ public sealed class SnowflakeDbCommandTest : IDisposable
         reader.Received(1).Close();
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecuteDbDataReaderWithMemoryStreamPassesTheCommandAndTheStreamToTheStatement()
+    {
+        const string putSql = "PUT file://data.csv @~";
+        var reader = Substitute.For<DbDataReader>();
+        _statement.ExecutePutFromStream(default, default!).ReturnsForAnyArgs(reader);
+        _command.CommandText = putSql;
+        _command.CommandTimeout = 30;
+        using var stream = new MemoryStream([1, 2, 3]);
+
+        var result = _command.ExecuteDbDataReaderWithMemoryStream(stream);
+
+        Assert.Same(reader, result);
+        _statement.Received(1).ExecutePutFromStream(new SnowflakeStatementCtx(putSql, null, TimeSpan.FromSeconds(30), DescribeOnly: false, StubBindings), stream);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecuteDbDataReaderWithMemoryStreamRejectsANullStream()
+    {
+        Assert.Throws<ArgumentNullException>(() => _command.ExecuteDbDataReaderWithMemoryStream(null!));
+
+        _statement.DidNotReceiveWithAnyArgs().ExecutePutFromStream(default, default!);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecuteDbDataReaderWithMemoryStreamRejectsADisposedStream()
+    {
+        var stream = new MemoryStream([1, 2, 3]);
+        stream.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => _command.ExecuteDbDataReaderWithMemoryStream(stream));
+
+        _statement.DidNotReceiveWithAnyArgs().ExecutePutFromStream(default, default!);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecuteDbDataReaderWithMemoryStreamRejectsAStreamThatIsNotAtItsStart()
+    {
+        using var stream = new MemoryStream([1, 2, 3]) { Position = 2 };
+
+        Assert.Throws<InvalidOperationException>(() => _command.ExecuteDbDataReaderWithMemoryStream(stream));
+
+        _statement.DidNotReceiveWithAnyArgs().ExecutePutFromStream(default, default!);
+    }
+
     private ParameterBindings ResolveBindings(DbParameterCollection parameters)
     {
         if (_resolutionFailure is not null)

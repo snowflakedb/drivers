@@ -1,0 +1,13 @@
+name: "ExecuteDbDataReaderWithMemoryStream reports the gzip source compression of a gzip stream even when AUTO_COMPRESS is FALSE"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The stream upload runs through the shared-core PUT path, which detects the source compression
+  from the content whatever AUTO_COMPRESS is.
+old_driver_behavior: |
+  With AUTO_COMPRESS=FALSE the source compression type of a gzip stream is `none`.
+new_driver_behavior: |
+  With AUTO_COMPRESS=FALSE the source compression type of a gzip stream is `gzip`.

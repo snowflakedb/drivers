@@ -2103,6 +2103,7 @@ async fn upload_stream_with_data(
             target: Some(connection_upload_stream_begin_request::Target::Sql(
                 UPLOAD_SQL.to_string(),
             )),
+            query_tag: None,
         },
     )
     .await

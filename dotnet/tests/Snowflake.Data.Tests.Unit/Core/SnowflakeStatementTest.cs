@@ -28,6 +28,8 @@ public sealed class SnowflakeStatementTest
     private const string SecondChild = "01bf4a3e-0012-2c4f-0000-00a1b2c3d412";
     private const string ThirdChild = "01bf4a3e-0013-2c4f-0000-00a1b2c3d413";
     private const string Sql = "INSERT INTO t VALUES (1)";
+    private const string PutSql = "PUT file://data.csv @~ AUTO_COMPRESS=FALSE";
+    private const int UploadChunkSize = 8 * 1024 * 1024;
 
     private readonly IConnectionHandleWrapper _connection;
     private readonly IDatabaseDriverService _driver;
@@ -56,6 +58,7 @@ public sealed class SnowflakeStatementTest
         {
             Value = new[] { new DateTimeOffset(2024, 2, 29, 13, 45, 30, TimeSpan.FromHours(2)), new DateTimeOffset(2024, 7, 1, 12, 0, 0, TimeSpan.Zero) },
         });
+    private static readonly UploadStreamHandle UploadHandle = new() { Id = 5, Magic = 505 };
 
     public SnowflakeStatementTest()
     {
@@ -1566,12 +1569,184 @@ public sealed class SnowflakeStatementTest
             Arg.Any<IRecordBatchSource>(), Arg.Any<ResultSetDescriptor>(), Arg.Any<int>(), TimeZoneInfo.Local);
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutePutFromStreamSendsTheBytesInBoundedChunksAndOpensTheReaderOverThePutResult()
+    {
+        var payload = new byte[UploadChunkSize + 10];
+        new Random(1).NextBytes(payload);
+        var chunks = new List<byte[]>();
+        ServeUpload(chunks);
+        var producer = new FakeArrowArrayStream(BatchSchema, UnitBatches.Batch(UnitBatches.Int64(1)));
+        UnitStreamRpcs.ServeGetStream(_driver, producer);
+        _statementInterpreter.CalculateRecordsAffected(Arg.Any<ResultSetDescriptor>()).Returns(1);
+
+        var reader = _statement.ExecutePutFromStream(new SnowflakeStatementCtx(PutSql, null, null, DescribeOnly: false, Bindings: ParameterBindings.None), new MemoryStream(payload));
+
+        Assert.Same(_reader, reader);
+        Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
+        Assert.Equal([UploadChunkSize, 10], chunks.Select(chunk => chunk.Length));
+        Assert.Equal(payload, chunks.SelectMany(chunk => chunk));
+        Received.InOrder(() =>
+        {
+            _driver.ConnectionUploadStreamBeginAsync(Arg.Is<ConnectionUploadStreamBeginRequest>(request => request.ConnHandle.Equals(ConnHandle) && request.Sql == PutSql), Arg.Any<CancellationToken>());
+            _driver.ConnectionUploadStreamChunkAsync(Arg.Any<ConnectionUploadStreamChunkRequest>(), Arg.Any<CancellationToken>());
+            _driver.ConnectionUploadStreamChunkAsync(Arg.Any<ConnectionUploadStreamChunkRequest>(), Arg.Any<CancellationToken>());
+            _driver.ConnectionUploadStreamFinishAsync(Arg.Is<ConnectionUploadStreamFinishRequest>(request => request.UploadHandle.Equals(UploadHandle)), Arg.Any<CancellationToken>());
+            _driver.ResultSetExportStreamAsync(Arg.Is<ResultSetExportStreamRequest>(request => request.ResultSetHandle.Equals(ResultHandle)), Arg.Any<CancellationToken>());
+            _driver.ResultSetRelease(Arg.Is<ResultSetReleaseRequest>(request => request.ResultSetHandle.Equals(ResultHandle)));
+        });
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionUploadStreamAbortAsync(default!, default);
+        _driver.DidNotReceiveWithAnyArgs().StatementNewAsync(default!, default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutePutFromStreamSendsTheQueryTagWithTheBeginRequest()
+    {
+        ServeUpload([]);
+        UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
+
+        _statement.ExecutePutFromStream(new SnowflakeStatementCtx(PutSql, "nightly-load", null, DescribeOnly: false, Bindings: ParameterBindings.None), new MemoryStream([1]));
+
+        _ = _driver.Received(1).ConnectionUploadStreamBeginAsync(
+            Arg.Is<ConnectionUploadStreamBeginRequest>(request => request.HasQueryTag && request.QueryTag == "nightly-load"),
+            Arg.Any<CancellationToken>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutePutFromStreamRejectsParameterBindingsBeforeTouchingTheStream()
+    {
+        using var stream = new MemoryStream([1, 2, 3]);
+
+        var exception = Assert.Throws<SnowflakeDriverException>(() => _statement.ExecutePutFromStream(new SnowflakeStatementCtx(PutSql, null, null, DescribeOnly: false, Bindings: ScalarBindings), stream));
+
+        Assert.Equal(SFError.PUT_FROM_MEMORY_BINDINGS_NOT_SUPPORTED, exception.Error);
+        Assert.Equal(0, stream.Position);
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionUploadStreamBeginAsync(default!, default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutePutFromStreamLeavesTheQueryTagUnsetWhenTheCommandHasNone()
+    {
+        ServeUpload([]);
+        UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
+
+        _statement.ExecutePutFromStream(new SnowflakeStatementCtx(PutSql, null, null, DescribeOnly: false, Bindings: ParameterBindings.None), new MemoryStream([1]));
+
+        _ = _driver.Received(1).ConnectionUploadStreamBeginAsync(
+            Arg.Is<ConnectionUploadStreamBeginRequest>(request => !request.HasQueryTag),
+            Arg.Any<CancellationToken>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutePutFromStreamOfAnEmptyStreamSendsNoChunksAndStillFinishes()
+    {
+        var chunks = new List<byte[]>();
+        ServeUpload(chunks);
+        UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
+
+        _statement.ExecutePutFromStream(new SnowflakeStatementCtx(PutSql, null, null, DescribeOnly: false, Bindings: ParameterBindings.None), new MemoryStream());
+
+        Assert.Empty(chunks);
+        _ = _driver.Received(1).ConnectionUploadStreamFinishAsync(Arg.Any<ConnectionUploadStreamFinishRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutePutFromStreamAbortsTheUploadAndMapsTheErrorWhenFinishFails()
+    {
+        ServeUpload([]);
+        _driver.ConnectionUploadStreamFinishAsync(Arg.Any<ConnectionUploadStreamFinishRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionUploadStreamFinishResponse>(ServerError("SQL compilation error", 1003, FailedQueryId)));
+
+        var exception = Assert.Throws<SnowflakeServerException>(
+            () => _statement.ExecutePutFromStream(new SnowflakeStatementCtx(PutSql, null, null, DescribeOnly: false, Bindings: ParameterBindings.None), new MemoryStream([1, 2, 3])));
+
+        Assert.Equal(FailedQueryId, exception.QueryId);
+        Assert.Equal(FailedQueryId, _statement.LastQueryId);
+        _ = _driver.Received(1).ConnectionUploadStreamAbortAsync(Arg.Is<ConnectionUploadStreamAbortRequest>(request => request.UploadHandle.Equals(UploadHandle)), Arg.Any<CancellationToken>());
+        _driver.DidNotReceiveWithAnyArgs().ResultSetRelease(default!);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutePutFromStreamAbortsTheUploadWhenAChunkFails()
+    {
+        ServeUpload([]);
+        _driver.ConnectionUploadStreamChunkAsync(Arg.Any<ConnectionUploadStreamChunkRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionUploadStreamChunkResponse>(new ServiceException(new DriverException { Message = "chunk rejected" })));
+
+        Assert.Throws<SnowflakeDriverException>(
+            () => _statement.ExecutePutFromStream(new SnowflakeStatementCtx(PutSql, null, null, DescribeOnly: false, Bindings: ParameterBindings.None), new MemoryStream([1, 2, 3])));
+
+        _ = _driver.Received(1).ConnectionUploadStreamAbortAsync(Arg.Is<ConnectionUploadStreamAbortRequest>(request => request.UploadHandle.Equals(UploadHandle)), Arg.Any<CancellationToken>());
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionUploadStreamFinishAsync(default!, default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutePutFromStreamReportsTheOriginalErrorWhenTheAbortAlsoFails()
+    {
+        ServeUpload([]);
+        _driver.ConnectionUploadStreamFinishAsync(Arg.Any<ConnectionUploadStreamFinishRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionUploadStreamFinishResponse>(ServerError("SQL compilation error", 1003, FailedQueryId)));
+        _driver.ConnectionUploadStreamAbortAsync(Arg.Any<ConnectionUploadStreamAbortRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionUploadStreamAbortResponse>(new ServiceException(new DriverException { Message = "unknown upload" })));
+
+        var exception = Assert.Throws<SnowflakeServerException>(
+            () => _statement.ExecutePutFromStream(new SnowflakeStatementCtx(PutSql, null, null, DescribeOnly: false, Bindings: ParameterBindings.None), new MemoryStream([1])));
+
+        Assert.Equal("SQL compilation error", exception.Message);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutePutFromStreamRejectedByBeginReadsNoBytesAndAbortsNothing()
+    {
+        _driver.ConnectionUploadStreamBeginAsync(Arg.Any<ConnectionUploadStreamBeginRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionUploadStreamBeginResponse>(new ServiceException(new DriverException { Message = "requires PUT" })));
+        var stream = new MemoryStream([1, 2, 3]);
+
+        Assert.Throws<SnowflakeDriverException>(() => _statement.ExecutePutFromStream(new SnowflakeStatementCtx(Sql, null, null, DescribeOnly: false, Bindings: ParameterBindings.None), stream));
+
+        Assert.Equal(0, stream.Position);
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionUploadStreamChunkAsync(default!, default);
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionUploadStreamAbortAsync(default!, default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecutePutFromStreamOnAConnectionThatIsNotOpenFailsWithoutCallingCore()
+    {
+        _connection.ConnHandle.Returns((ConnectionHandle?)null);
+
+        var exception = Assert.Throws<SnowflakeDriverException>(
+            () => _statement.ExecutePutFromStream(new SnowflakeStatementCtx(PutSql, null, null, DescribeOnly: false, Bindings: ParameterBindings.None), new MemoryStream([1])));
+
+        Assert.Equal(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION, exception.Error);
+        _ = _driver.DidNotReceiveWithAnyArgs().ConnectionUploadStreamBeginAsync(default!, default);
+    }
+
     private void ServeResultWithColumns(params ColumnMetadata[] columns)
     {
         var response = SingleResult(ExecutedQueryId);
         response.Single.ResultDescriptor.Columns.Add(columns);
         _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(response);
         UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
+    }
+
+    private void ServeUpload(List<byte[]> receivedChunks)
+    {
+        _driver.ConnectionUploadStreamBeginAsync(Arg.Any<ConnectionUploadStreamBeginRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new ConnectionUploadStreamBeginResponse { UploadHandle = UploadHandle });
+        _driver.ConnectionUploadStreamChunkAsync(Arg.Any<ConnectionUploadStreamChunkRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                receivedChunks.Add(call.Arg<ConnectionUploadStreamChunkRequest>().Data.ToByteArray());
+                return new ConnectionUploadStreamChunkResponse();
+            });
+        _driver.ConnectionUploadStreamFinishAsync(Arg.Any<ConnectionUploadStreamFinishRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new ConnectionUploadStreamFinishResponse
+            {
+                ResultSetHandle = ResultHandle,
+                ResultDescriptor = new ResultSetDescriptor { QueryId = ExecutedQueryId },
+            });
+        _driver.ConnectionUploadStreamAbortAsync(Arg.Any<ConnectionUploadStreamAbortRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new ConnectionUploadStreamAbortResponse());
     }
 
     private static ExecuteQueryResponse SingleResult(string queryId, long? rowsAffected = null)

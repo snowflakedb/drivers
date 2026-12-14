@@ -199,11 +199,31 @@ public sealed class SnowflakeDbCommand : DbCommand
 
     /// <summary>
     /// Executes a PUT command uploading data from the provided in-memory stream instead of a local file.
+    /// The file name in the command's <c>file://</c> path names the file on the stage.
     /// The caller is responsible for disposing the stream and ensuring thread-safe access to it.
+    /// The stream must be positioned at its start; it is read to the end and left open.
     /// </summary>
     /// <returns>A <see cref="DbDataReader"/> containing the upload result metadata.</returns>
-    public DbDataReader ExecuteDbDataReaderWithMemoryStream(MemoryStream stream) =>
-        throw new NotImplementedException("Future milestone (SNOW-4429445), not yet implemented");
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
+    /// <exception cref="ObjectDisposedException"><paramref name="stream"/> is disposed.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="stream"/> is not positioned at its start.</exception>
+    public DbDataReader ExecuteDbDataReaderWithMemoryStream(MemoryStream stream)
+    {
+        if (stream is null)
+            throw new ArgumentNullException(nameof(stream));
+
+        if (!stream.CanRead)
+            throw new ObjectDisposedException(nameof(stream));
+
+        if (stream.Position != 0)
+            throw new InvalidOperationException("The stream must be positioned at its start; set Position to 0 before uploading it.");
+
+        return Run<DbDataReader>(nameof(ExecuteDbDataReaderWithMemoryStream), TelemetryActivities.ExecuteWithCustomUploadStream, _ =>
+        {
+            var ctx = GetStatementCtx(describeOnly: false);
+            return GetStatement().ExecutePutFromStream(ctx, stream);
+        });
+    }
 
     /// <summary>
     /// Execute a query in async mode.

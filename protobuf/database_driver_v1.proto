@@ -653,6 +653,11 @@ message ConnectionUploadStreamBeginRequest {
     // PUT SQL.
     StageUploadTarget stage = 3;
   }
+  // Tags the PUT query of the `sql` target for this call only, like the
+  // statement option `query_tag`; the connection's QUERY_TAG is unchanged.
+  // Absent keeps the connection's tag. Rejected together with the `stage`
+  // target, which submits no caller-shaped query.
+  optional string query_tag = 4;
 }
 
 // Destination of a chunked upload given without PUT SQL.

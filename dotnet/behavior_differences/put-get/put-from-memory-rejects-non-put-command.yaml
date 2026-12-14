@@ -1,0 +1,15 @@
+name: "ExecuteDbDataReaderWithMemoryStream rejects a command that is not a PUT instead of ignoring the stream"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  The stream upload runs in sf_core, which accepts only a PUT statement and rejects any other
+  command before it reads the stream.
+old_driver_behavior: |
+  `ExecuteDbDataReaderWithMemoryStream` runs a command that is not a PUT as an ordinary query
+  and never reads the stream.
+new_driver_behavior: |
+  `ExecuteDbDataReaderWithMemoryStream` throws when the command is not a PUT, so a stream passed
+  with the wrong command is reported instead of discarded.

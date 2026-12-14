@@ -723,10 +723,15 @@ impl DatabaseDriver for DatabaseDriverImpl {
         let upload_handle = match target {
             connection_upload_stream_begin_request::Target::Sql(sql) => {
                 self.driver
-                    .connection_upload_stream_begin(conn_handle.into(), sql)
+                    .connection_upload_stream_begin(conn_handle.into(), sql, input.query_tag)
                     .await
             }
             connection_upload_stream_begin_request::Target::Stage(stage) => {
+                if input.query_tag.is_some() {
+                    return Err(invalid_argument(
+                        "query_tag applies to an upload stream given as SQL, not to a stage target",
+                    ));
+                }
                 self.driver
                     .connection_stage_upload_stream_begin(
                         conn_handle.into(),

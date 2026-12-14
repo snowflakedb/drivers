@@ -32,6 +32,12 @@ internal interface ISnowflakeStatement : IDisposable
     /// <summary>Executes <paramref name="ctx"/> (describe-only when requested) and opens a reader over the result.</summary>
     Task<DbDataReader> ExecuteReaderAsync(SnowflakeStatementCtx ctx, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Runs the PUT in <paramref name="ctx"/> with the bytes of <paramref name="stream"/>, from its start, as the
+    /// source file, and opens a reader over the PUT result. The stream is read but left open.
+    /// </summary>
+    DbDataReader ExecutePutFromStream(SnowflakeStatementCtx ctx, MemoryStream stream);
+
     /// <summary>Submits <paramref name="ctx"/> without waiting for it to finish and returns its query ID.</summary>
     string ExecuteInAsyncMode(SnowflakeStatementCtx ctx);
 

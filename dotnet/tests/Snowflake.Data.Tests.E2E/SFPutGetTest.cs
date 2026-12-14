@@ -96,6 +96,53 @@ public sealed class SFPutGetTest : LiveE2ETestBase
     }
 
     [SnowflakeFact]
+    public async Task ShouldSendParameterBindingsWithPutAsync()
+    {
+        var inputFilePath = $"{Guid.NewGuid():N}_bound.csv";
+        using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
+        var names = CreateObjects(conn);
+        try
+        {
+            PrepareFileData(inputFilePath);
+            using var put = conn.CreateCommand();
+            put.CommandText = $"PUT file://{inputFilePath} @{names.Schema}.{names.Stage} AUTO_COMPRESS=FALSE";
+            AddParameter(put, "1", DbType.Int64, "not a number");
+
+            var ex = Assert.ThrowsAny<DbException>(() => put.ExecuteReader());
+            Assert.Contains("Invalid bind value (not a number) for type (FIXED)", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DropObjects(conn, names);
+            TryDeleteFile(inputFilePath);
+        }
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldSendMultiStatementCountWithPutAsync()
+    {
+        Skip.FutureMilestone("TODO(SNOW-4429197): multi-statement count is not sent yet");
+        var inputFilePath = $"{Guid.NewGuid():N}_count.csv";
+        using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
+        var names = CreateObjects(conn);
+        try
+        {
+            PrepareFileData(inputFilePath);
+            using var put = conn.CreateCommand();
+            put.CommandText = $"PUT file://{inputFilePath} @{names.Schema}.{names.Stage} AUTO_COMPRESS=FALSE";
+            AddParameter(put, "MULTI_STATEMENT_COUNT", DbType.Int16, (short)2);
+
+            var ex = Assert.ThrowsAny<DbException>(() => put.ExecuteReader());
+            Assert.Contains("did not match the desired statement count 2", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DropObjects(conn, names);
+            TryDeleteFile(inputFilePath);
+        }
+    }
+
+    [SnowflakeFact]
     public async Task ShouldUploadFilesFromDirectoriesMatchingAsteriskWildcardAsync()
     {
         await UploadFilesFromDirectoriesMatchingAsteriskWildcardAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -665,6 +712,15 @@ public sealed class SFPutGetTest : LiveE2ETestBase
         var readBytes = stream.Read(bytes, 0, (int)stream.Length);
         Assert.Equal(stream.Length, readBytes);
         return Encoding.UTF8.GetString(bytes).Split('\n');
+    }
+
+    private static void AddParameter(IDbCommand command, string name, DbType dbType, object value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.DbType = dbType;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
     }
 
     private static void PrepareFileData(string file)

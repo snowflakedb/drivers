@@ -1,0 +1,22 @@
+name: "FILE_TRANSFER_MEMORY_THRESHOLD is not recognized; PUT and GET temp-file spilling is fixed in core"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  The connection string accepts FILE_TRANSFER_MEMORY_THRESHOLD, the number of bytes that PUT
+  encryption and GET decryption keep in memory before they spill to a temporary file (default
+  1 MB, -1 keeps everything in memory). A PUT from an in-memory stream compresses in memory
+  unless SF_PUT_DISABLE_IN_MEMORY_COMPRESS is set, so the only temporary file it writes is the
+  encrypted payload, which is deleted after the transfer.
+new_driver_behavior: |
+  FILE_TRANSFER_MEMORY_THRESHOLD is not a recognized connection parameter and has no effect on
+  file transfers; the connection string forwards it as an unrecognized session parameter. The
+  PUT from an in-memory stream keeps the received bytes in memory up to 128 MiB and spills them
+  to a temporary file in the process temp directory beyond that. AUTO_COMPRESS writes the gzip
+  output to a temporary file for any source size. Encryption streams from the source and writes
+  no temporary file. The files are deleted when the call ends.
+rationale: |
+  The shared core fixes its in-memory limit for the upload stream spool and has no connection
+  option for it. The .NET wrapper does not map the old driver's key onto a core setting.

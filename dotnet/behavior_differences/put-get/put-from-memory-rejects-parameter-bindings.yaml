@@ -1,0 +1,16 @@
+name: "ExecuteDbDataReaderWithMemoryStream rejects a command that has parameters instead of binding them"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  The stream upload in sf_core takes the PUT text and the stream bytes only. Its begin request
+  has no field for parameter bindings.
+old_driver_behavior: |
+  `ExecuteDbDataReaderWithMemoryStream` sends the command's parameters with the PUT, as it does
+  for a PUT from a file, so the server validates them.
+new_driver_behavior: |
+  `ExecuteDbDataReaderWithMemoryStream` throws `SnowflakeNotSupportedException` with error code
+  270078 when the command has parameters, before it reads the stream, so parameters are never
+  dropped without notice.

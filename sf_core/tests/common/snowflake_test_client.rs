@@ -738,6 +738,7 @@ impl SnowflakeTestClient {
                 target: Some(connection_upload_stream_begin_request::Target::Sql(
                     sql.to_string(),
                 )),
+                query_tag: None,
             })
             .map_err(|e| format!("{e:?}"))?;
         let upload_handle = begin.upload_handle;

@@ -37,7 +37,7 @@ internal static class ErrorClassification
         SFError.IO_ERROR_ON_GETPUT_COMMAND => ErrorCategory.FileTransfer,
         SFError.INVALID_DATA_CONVERSION or SFError.STRUCTURED_TYPE_READ_ERROR or SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR => ErrorCategory.DataConversion,
         SFError.UNSUPPORTED_FEATURE or SFError.UNSUPPORTED_PLATFORM or SFError.UNSUPPORTED_DOTNET_TYPE
-            or SFError.UNSUPPORTED_SNOWFLAKE_TYPE_FOR_PARAM => ErrorCategory.NotSupported,
+            or SFError.UNSUPPORTED_SNOWFLAKE_TYPE_FOR_PARAM or SFError.PUT_FROM_MEMORY_BINDINGS_NOT_SUPPORTED => ErrorCategory.NotSupported,
         _ => ErrorCategory.General,
     };
 

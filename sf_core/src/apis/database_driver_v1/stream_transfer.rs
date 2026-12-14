@@ -51,6 +51,7 @@
 //! Both handlers reuse the connection-context + GS-execute helpers from
 //! `statement.rs` so the retry/refresh plumbing lives in one place.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -93,7 +94,10 @@ const DOWNLOAD_STREAM_MAX_CHUNK_LEN: usize = 8 * 1024 * 1024;
 /// Where a chunked upload goes: a PUT run through GS, or an upload through the
 /// XP backend (see `stage_upload`).
 pub(super) enum UploadStreamTarget {
-    Sql(String),
+    Sql {
+        sql: String,
+        query_tag: Option<String>,
+    },
     Xp(XpStreamUpload),
 }
 
@@ -239,6 +243,7 @@ impl DatabaseDriverV1 {
         &self,
         conn_handle: Handle,
         sql: String,
+        query_tag: Option<String>,
     ) -> Result<Handle, ApiError> {
         self.connections
             .get_obj(conn_handle)
@@ -253,7 +258,7 @@ impl DatabaseDriverV1 {
             .fail();
         }
 
-        Ok(self.add_upload_stream_session(conn_handle, UploadStreamTarget::Sql(sql)))
+        Ok(self.add_upload_stream_session(conn_handle, UploadStreamTarget::Sql { sql, query_tag }))
     }
 
     /// Begins a chunked upload to `stage_location`, a path that includes the
@@ -367,9 +372,15 @@ impl DatabaseDriverV1 {
         // Must outlive the upload below: it unlinks the spooled temp file on
         // drop, and the upload streams the PUT body from its path.
         let result = match &session.target {
-            UploadStreamTarget::Sql(sql) => {
-                self.run_put_stream_via_gs(cancellation, session.conn_handle, sql.clone(), source)
-                    .await
+            UploadStreamTarget::Sql { sql, query_tag } => {
+                self.run_put_stream_via_gs(
+                    cancellation,
+                    session.conn_handle,
+                    sql.clone(),
+                    query_tag.as_deref(),
+                    source,
+                )
+                .await
             }
             UploadStreamTarget::Xp(upload) => {
                 self.run_xp_stream_upload(session.conn_handle, upload.clone(), source)
@@ -406,6 +417,7 @@ impl DatabaseDriverV1 {
         cancellation: Option<(&OperationCtx, &AbortReport)>,
         conn_handle: Handle,
         sql: String,
+        query_tag: Option<&str>,
         source: ByteSource,
     ) -> Result<ResultSetInfo, ApiError> {
         let telemetry_id = self.telemetry_id_for_conn(conn_handle).await;
@@ -428,8 +440,14 @@ impl DatabaseDriverV1 {
 
             let query_transport = query_context(&conn_ptr).await?;
 
-            let response =
-                run_sql_against_gs(cancellation, &conn_ptr, &query_transport, sql.clone()).await?;
+            let response = run_sql_against_gs(
+                cancellation,
+                &conn_ptr,
+                &query_transport,
+                sql.clone(),
+                query_tag,
+            )
+            .await?;
             update_caches(&conn_ptr, &sql, &response).await;
 
             let gs_data = response.data;
@@ -592,9 +610,14 @@ impl DatabaseDriverV1 {
             let get_sql = build_get_sql(&stage_path, tmp_dir.path());
             drop(tmp_dir);
 
-            let response =
-                run_sql_against_gs(cancellation, &conn_ptr, &query_transport, get_sql.clone())
-                    .await?;
+            let response = run_sql_against_gs(
+                cancellation,
+                &conn_ptr,
+                &query_transport,
+                get_sql.clone(),
+                None,
+            )
+            .await?;
             update_caches(&conn_ptr, &get_sql, &response).await;
 
             let command_parallel = response.data.resolved_command_parallel();
@@ -803,12 +826,20 @@ async fn run_sql_against_gs(
     conn_ptr: &Arc<Mutex<Connection>>,
     transport: &QueryTransport,
     sql: String,
+    query_tag: Option<&str>,
 ) -> Result<query_response::Response, ApiError> {
+    let mut input = QueryInput::new(sql);
+    input.query_parameters = query_tag.map(|tag| {
+        HashMap::from([(
+            "QUERY_TAG".to_string(),
+            serde_json::Value::String(tag.to_string()),
+        )])
+    });
     submit_query(
         cancellation,
         conn_ptr,
         transport,
-        QueryInput::new(sql),
+        input,
         QueryExecutionMode::Blocking,
         uuid::Uuid::new_v4(),
         SubmitDeadline::Request(None),
@@ -1218,7 +1249,7 @@ mod tests {
     async fn upload_stream_begin_rejects_unknown_connection() {
         let driver = DatabaseDriverV1::new();
         let result = driver
-            .connection_upload_stream_begin(bogus_handle(), "PUT file://x @s".into())
+            .connection_upload_stream_begin(bogus_handle(), "PUT file://x @s".into(), None)
             .await;
         assert!(
             result.is_err(),
@@ -1231,7 +1262,7 @@ mod tests {
         let driver = DatabaseDriverV1::new();
         let conn_handle = register_bare_connection(&driver);
         let result = driver
-            .connection_upload_stream_begin(conn_handle, "SELECT 1".into())
+            .connection_upload_stream_begin(conn_handle, "SELECT 1".into(), None)
             .await;
         assert!(result.is_err(), "non-PUT SQL must be rejected");
     }
@@ -1241,7 +1272,7 @@ mod tests {
         let driver = DatabaseDriverV1::new();
         let conn_handle = register_bare_connection(&driver);
         let upload_handle = driver
-            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into())
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
             .await
             .expect("valid PUT SQL against a known connection must succeed");
 
@@ -1250,9 +1281,32 @@ mod tests {
             .get_obj(upload_handle)
             .expect("session must be registered under the returned handle");
         assert!(
-            matches!(&session.target, UploadStreamTarget::Sql(sql) if sql == "PUT file://x @s")
+            matches!(&session.target, UploadStreamTarget::Sql { sql, query_tag: None } if sql == "PUT file://x @s")
         );
         assert_eq!(session.conn_handle, conn_handle);
+    }
+
+    #[tokio::test]
+    async fn upload_stream_begin_keeps_the_query_tag_for_the_put_finish_runs() {
+        let driver = DatabaseDriverV1::new();
+        let conn_handle = register_bare_connection(&driver);
+        let upload_handle = driver
+            .connection_upload_stream_begin(
+                conn_handle,
+                "PUT file://x @s".into(),
+                Some("stream_tag".into()),
+            )
+            .await
+            .expect("valid PUT SQL against a known connection must succeed");
+
+        let session = driver
+            .upload_streams
+            .get_obj(upload_handle)
+            .expect("session must be registered under the returned handle");
+        assert!(matches!(
+            &session.target,
+            UploadStreamTarget::Sql { query_tag: Some(tag), .. } if tag == "stream_tag"
+        ));
     }
 
     #[tokio::test]
@@ -1272,8 +1326,10 @@ mod tests {
             .upload_streams
             .get_obj(upload_handle)
             .expect("session must be registered under the returned handle");
-        assert!(matches!(&session.target, UploadStreamTarget::Sql(sql)
-                if sql == "PUT file://name.csv @st/dir OVERWRITE=TRUE"),);
+        assert!(
+            matches!(&session.target, UploadStreamTarget::Sql { sql, query_tag: None }
+                if sql == "PUT file://name.csv @st/dir OVERWRITE=TRUE"),
+        );
     }
 
     #[tokio::test]
@@ -1307,7 +1363,7 @@ mod tests {
         let driver = DatabaseDriverV1::new();
         let conn_handle = register_bare_connection(&driver);
         let upload_handle = driver
-            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into())
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
             .await
             .unwrap();
 
@@ -1334,7 +1390,10 @@ mod tests {
         let conn_handle = register_bare_connection(&driver);
         let upload_handle = driver.upload_streams.add_handle(UploadStreamSession {
             conn_handle,
-            target: UploadStreamTarget::Sql("PUT file://x @s".into()),
+            target: UploadStreamTarget::Sql {
+                sql: "PUT file://x @s".into(),
+                query_tag: None,
+            },
             buffer: Mutex::new(SpooledBuffer::default()),
             spill_threshold: 16,
         });
@@ -1381,7 +1440,7 @@ mod tests {
         let driver = DatabaseDriverV1::new();
         let conn_handle = register_bare_connection(&driver);
         let upload_handle = driver
-            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into())
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
             .await
             .unwrap();
 
@@ -1409,11 +1468,11 @@ mod tests {
         let released_conn = register_bare_connection(&driver);
         let other_conn = register_bare_connection(&driver);
         let released_upload = driver
-            .connection_upload_stream_begin(released_conn, "PUT file://x @s".into())
+            .connection_upload_stream_begin(released_conn, "PUT file://x @s".into(), None)
             .await
             .unwrap();
         let other_upload = driver
-            .connection_upload_stream_begin(other_conn, "PUT file://x @s".into())
+            .connection_upload_stream_begin(other_conn, "PUT file://x @s".into(), None)
             .await
             .unwrap();
 
@@ -1442,7 +1501,7 @@ mod tests {
         let driver = DatabaseDriverV1::new();
         let conn_handle = register_bare_connection(&driver);
         let upload_handle = driver
-            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into())
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
             .await
             .unwrap();
         driver
@@ -1471,7 +1530,7 @@ mod tests {
         let driver = DatabaseDriverV1::new();
         let conn_handle = register_bare_connection(&driver);
         let upload_handle = driver
-            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into())
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
             .await
             .unwrap();
         driver
@@ -1517,7 +1576,7 @@ mod tests {
         let driver = Arc::new(DatabaseDriverV1::new());
         let conn_handle = register_bare_connection(&driver);
         let upload_handle = driver
-            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into())
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
             .await
             .unwrap();
         driver

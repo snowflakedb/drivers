@@ -891,10 +891,10 @@ impl DatabaseDriverV1 {
     ) -> Result<UploadStreamTarget, ApiError> {
         let Some(xp) = self.xp_backend_for(conn).await? else {
             let destination = parse_stream_destination(stage_location, StageNaming::Gs)?;
-            return Ok(UploadStreamTarget::Sql(render_stream_put_sql(
-                &destination,
-                &options,
-            )));
+            return Ok(UploadStreamTarget::Sql {
+                sql: render_stream_put_sql(&destination, &options),
+                query_tag: None,
+            });
         };
         Ok(UploadStreamTarget::Xp(XpStreamUpload {
             xp,

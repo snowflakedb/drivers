@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
+using Google.Protobuf;
 using Microsoft.Extensions.Logging;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
@@ -34,12 +36,15 @@ namespace Snowflake.Data.Core;
 /// </remarks>
 internal sealed class SnowflakeStatement : ISnowflakeStatement
 {
+    private const int UploadChunkSize = 8 * 1024 * 1024;
     private const int QueryCanceledSqlState = 57014;
     private const int QueryCanceledVendorCode = 604;
     private const string QueryCanceledMessage = "SQL execution canceled";
     private const string StageBindingThresholdParameter = "CLIENT_STAGE_ARRAY_BINDING_THRESHOLD";
     private const string TimeZoneParameter = "TIMEZONE";
     private const long DefaultStageBindingThreshold = 65280;
+
+    private static readonly TimeSpan UploadAbortTimeout = TimeSpan.FromSeconds(10);
 
     private readonly IConnectionHandleWrapper _connection;
     private readonly IResultSetInterpreter _resultSetInterpreter;
@@ -114,6 +119,15 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
     {
         using var scope = Register(OperationScope.Async(ctx.CommandTimeout, cancellationToken));
         return await ExecuteReaderCoreAsync(ctx, scope, scope.Token).ConfigureAwait(false);
+    }
+
+    public DbDataReader ExecutePutFromStream(SnowflakeStatementCtx ctx, MemoryStream stream)
+    {
+        if (!ctx.Bindings.IsEmpty)
+            throw new SnowflakeDriverException(SFError.PUT_FROM_MEMORY_BINDINGS_NOT_SUPPORTED, null);
+
+        using var scope = Register(OperationScope.Sync(ctx.CommandTimeout));
+        return SyncOverAsync.Wait(ExecutePutFromStreamCoreAsync(ctx, stream, scope, scope.Token));
     }
 
     public string ExecuteInAsyncMode(SnowflakeStatementCtx ctx)
@@ -250,6 +264,71 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         catch (Exception ex) when (UniversalCoreExceptions.IsUniversalCoreException(ex))
         {
             throw MapUniversalCoreException(ex, scope);
+        }
+    }
+
+    private async Task<DbDataReader> ExecutePutFromStreamCoreAsync(SnowflakeStatementCtx ctx, MemoryStream stream, OperationScope scope, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var beginRequest = new ConnectionUploadStreamBeginRequest { ConnHandle = GetConnectionHandle(), Sql = ctx.CommandText };
+            if (ctx.QueryTag is not null)
+                beginRequest.QueryTag = ctx.QueryTag;
+            var begin = await _driverService.ConnectionUploadStreamBeginAsync(beginRequest, cancellationToken).ConfigureAwait(false);
+
+            ConnectionUploadStreamFinishResponse finish;
+            try
+            {
+                await SendUploadChunksAsync(begin.UploadHandle, stream, cancellationToken).ConfigureAwait(false);
+                var finishRequest = new ConnectionUploadStreamFinishRequest { UploadHandle = begin.UploadHandle };
+                finish = await _driverService.ConnectionUploadStreamFinishAsync(finishRequest, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                using var abortTimeout = new CancellationTokenSource(UploadAbortTimeout);
+                await AbortUploadAsync(begin.UploadHandle, abortTimeout.Token).ConfigureAwait(false);
+                throw;
+            }
+
+            var resultSet = new ResultSetResponse { ResultSetHandle = finish.ResultSetHandle, ResultDescriptor = finish.ResultDescriptor };
+            SetLastQueryId(resultSet.ResultDescriptor.QueryId);
+            return await OpenSingleReaderAsync(resultSet, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (UniversalCoreExceptions.IsUniversalCoreException(ex))
+        {
+            throw MapUniversalCoreException(ex, scope);
+        }
+    }
+
+    private async Task SendUploadChunksAsync(UploadStreamHandle uploadHandle, MemoryStream stream, CancellationToken cancellationToken)
+    {
+        var remaining = stream.Length - stream.Position;
+        var chunkSize = (int)Math.Max(1, Math.Min(remaining, UploadChunkSize));
+        var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
+        try
+        {
+            int read;
+            while ((read = await stream.ReadAsync(buffer, 0, chunkSize, cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                var chunk = new ConnectionUploadStreamChunkRequest { UploadHandle = uploadHandle, Data = ByteString.CopyFrom(buffer, 0, read) };
+                await _driverService.ConnectionUploadStreamChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private async Task AbortUploadAsync(UploadStreamHandle uploadHandle, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _driverService.ConnectionUploadStreamAbortAsync(new ConnectionUploadStreamAbortRequest { UploadHandle = uploadHandle }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (UniversalCoreExceptions.IsUniversalCoreException(ex) || ex is OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Aborting the upload stream failed; the original error is reported.");
         }
     }
 

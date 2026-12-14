@@ -6,9 +6,11 @@ using System.Text;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
+using Snowflake.Data.Tests.Utilities;
 using NewQueryStatus = Snowflake.Data.QueryStatus;
 using NewSnowflakeDbCommand = Snowflake.Data.Client.SnowflakeDbCommand;
 using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
+using NewSnowflakeNotSupportedException = Snowflake.Data.Client.SnowflakeNotSupportedException;
 using OldQueryStatus = OldDriver::Snowflake.Data.Core.QueryStatus;
 using OldSnowflakeDbCommand = OldDriver::Snowflake.Data.Client.SnowflakeDbCommand;
 using OldSnowflakeDbDataReader = OldDriver::Snowflake.Data.Client.SnowflakeDbDataReader;
@@ -25,9 +27,16 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     private const int DestinationCompressionTypeOrdinal = 5;
     private const int ResultStatusOrdinal = 6;
     private const int ErrorDetailsOrdinal = 7;
+    private const int UploadChunkSize = 8 * 1024 * 1024;
+    private const int LargePayloadRows = 5_000_000;
+    private const int LargePayloadRows32Bit = 1_000_000;
     private const int ClosedConnectionErrorCode = 270059;
     private const int SyntaxErrorCode = 1003;
+    private const int InternalErrorCode = 270001;
+    private const int ParameterBindingsNotSupportedErrorCode = 270078;
+    private const int InvalidBindValueErrorCode = 2086;
     private const string SyntaxErrorSqlState = "42000";
+    private const string InvalidBindValueSqlState = "22000";
     private static readonly string[] s_colData = ["FIRST", "SECOND", "THIRD"];
 
     public SFPutFromMemoryTest(E2EITFixture fixture, ITestOutputHelper output)
@@ -52,8 +61,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [InlineData(StageType.TABLE, false, 200)]
     public async Task ShouldUploadCsvFromMemoryAsync(StageType stageType, bool autoCompress, int rows)
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
         await PutFromMemoryAndVerifyRoundTripAsync(MakeCsvBytes(rows), stageType, autoCompress, expectCsvRoundTrip: true, 1, TestContext.Current.CancellationToken)
             .ConfigureAwait(false);
     }
@@ -63,8 +70,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [InlineData(StageType.TABLE)]
     public async Task ShouldUploadEmptyStreamWithoutAutoCompressAsync(StageType stageType)
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
         await PutFromMemoryAndVerifyRoundTripAsync([], stageType, autoCompress: false, expectCsvRoundTrip: false, 1, TestContext.Current.CancellationToken)
             .ConfigureAwait(false);
     }
@@ -74,8 +79,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [InlineData(StageType.TABLE)]
     public async Task ShouldUploadEmptyStreamWithAutoCompressAsync(StageType stageType)
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
         await PutFromMemoryAndVerifyRoundTripAsync([], stageType, autoCompress: true, expectCsvRoundTrip: false, 1, TestContext.Current.CancellationToken)
             .ConfigureAwait(false);
     }
@@ -87,8 +90,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [InlineData(StageType.TABLE, false)]
     public async Task ShouldUploadBinaryDataFromMemoryAsync(StageType stageType, bool autoCompress)
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
         var binary = new byte[512];
         new Random(42).NextBytes(binary);
         await PutFromMemoryAndVerifyRoundTripAsync(binary, stageType, autoCompress, expectCsvRoundTrip: false, 1, TestContext.Current.CancellationToken)
@@ -100,9 +101,7 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [InlineData(StageType.TABLE, false)]
     public async Task ShouldUploadLargePayloadFromMemoryAsync(StageType stageType, bool autoCompress)
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
-        var csv = MakeCsvBytes(5_000_000);
+        var csv = MakeCsvBytes(Environment.Is64BitProcess ? LargePayloadRows : LargePayloadRows32Bit);
         await PutFromMemoryAndVerifyRoundTripAsync(csv, stageType, autoCompress, expectCsvRoundTrip: true, expectedFilesCount: 1, TestContext.Current.CancellationToken)
             .ConfigureAwait(false);
     }
@@ -110,9 +109,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldUploadSubsequentStreamsToSameStageAsync()
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
-
         var tableName = UniqueName("PUT_MEM");
         var stageName = UniqueName("STAGE_MEM");
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -175,19 +171,14 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [InlineData(StageType.TABLE, false)]
     public async Task ShouldDetectPreCompressedGzipStreamAsync(StageType stageType, bool autoCompress)
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
         var gzipped = MakeGzipBytes(MakeCsvBytes());
-        await PutFromMemoryAndVerifyUploadAsync(gzipped, stageType, autoCompress, expectedSourceCompression: autoCompress ? "gzip" : "none", TestContext.Current.CancellationToken)
+        await PutFromMemoryAndVerifyUploadAsync(gzipped, stageType, autoCompress, expectedSourceCompression: GzipSourceCompression(autoCompress), TestContext.Current.CancellationToken)
             .ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldKeepCallerStreamReadableAfterUploadAsync()
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
-
         var tableName = UniqueName("PUT_MEM");
         var stageName = UniqueName("STAGE_MEM");
         var data = MakeCsvBytes();
@@ -228,9 +219,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldUploadCompressedFileSmallerThanOriginalAsync()
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
-
         var tableName = UniqueName("PUT_MEM");
         var stageName = UniqueName("STAGE_MEM");
         var csv = MakeCsvBytes(500);
@@ -267,9 +255,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldExposeQueryIdAfterSuccessfulUploadAsync()
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
-
         var tableName = UniqueName("PUT_MEM");
         var stageName = UniqueName("STAGE_MEM");
         var data = MakeCsvBytes();
@@ -306,9 +291,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [SnowflakeFact]
     public void ShouldThrowWhenStreamIsNull()
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
-
         using var conn = Fixture.Factory.Create(Output);
         conn.Open();
         using var cmd = conn.CreateCommand();
@@ -319,9 +301,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [SnowflakeFact]
     public void ShouldThrowWhenStreamIsDisposed()
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
-
         var stream = new MemoryStream([1, 2, 3]);
         stream.Dispose();
 
@@ -335,9 +314,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [SnowflakeFact]
     public void ShouldThrowWhenStreamIsAtNonZeroPosition()
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
-
         using var stream = new MemoryStream([1, 2, 3]);
         stream.Position = 2;
 
@@ -351,9 +327,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [SnowflakeFact]
     public void ShouldThrowWithoutQueryIdWhenConnectionIsClosed()
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
-
         using var stream = new MemoryStream([1, 2, 3]);
         using var conn = Fixture.Factory.Create(Output);
         using var cmd = conn.CreateCommand();
@@ -366,9 +339,6 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldThrowWithQueryIdWhenSqlSyntaxIsInvalidAsync()
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
-
         using var stream = new MemoryStream([1, 2, 3]);
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         using var cmd = conn.CreateCommand();
@@ -379,18 +349,171 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
     }
 
     [SnowflakeFact]
-    public async Task ShouldIgnoreStreamForNonPutCommandAsync()
+    public async Task ShouldHandleStreamForNonPutCommandDifferentlyPerDriverAsync()
     {
-        // TODO(SNOW-4429445): in-memory PUT
-        Skip.FutureMilestone();
+        var newDriver = BehaviorDifference.NewDriverOnly("BD#put-from-memory-rejects-non-put-command");
 
         using var stream = new MemoryStream("this should be ignored"u8.ToArray());
         using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT 1 AS result";
+
+        if (newDriver)
+        {
+            var ex = Assert.ThrowsAny<DbException>(() => ExecutePutFromMemory(cmd, stream));
+            AssertNonPutCommandRejected(ex);
+            Assert.Equal(0, stream.Position);
+            return;
+        }
+
         using var reader = ExecutePutFromMemory(cmd, stream);
         Assert.True(reader.Read());
         Assert.Equal("1", reader.GetString(0));
+    }
+
+    [SnowflakeTheory]
+    [InlineData(20_000)]
+    [InlineData(2 * UploadChunkSize + 1234)]
+    public async Task ShouldReturnUploadedBytesUnchangedFromGetAsync(int payloadSize)
+    {
+        var payload = new byte[payloadSize];
+        new Random(7).NextBytes(payload);
+        const string fileName = "roundtrip.bin";
+        using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
+        var stage = CreateTemporaryStage(conn);
+
+        string destFileName;
+        using (var put = conn.CreateCommand())
+        {
+            put.CommandText = $"PUT file://{fileName} @{stage} AUTO_COMPRESS=FALSE OVERWRITE=TRUE";
+            using var reader = ExecutePutFromMemory(put, new MemoryStream(payload));
+            Assert.True(reader.Read());
+            Assert.Equal("UPLOADED", reader.GetString(ResultStatusOrdinal));
+            destFileName = reader.GetString(DestinationFileNameOrdinal);
+            Assert.EndsWith(fileName, destFileName, StringComparison.Ordinal);
+        }
+
+        using var downloadDirectory = new TemporaryDirectory();
+        DownloadFromStage(conn, stage, destFileName, downloadDirectory);
+
+        var downloaded = File.ReadAllBytes(Path.Combine(downloadDirectory.Path, destFileName));
+        Assert.Equal(payload.Length, downloaded.Length);
+        Assert.True(payload.AsSpan().SequenceEqual(downloaded), "The downloaded bytes differ from the uploaded bytes");
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldStoreGzipCompressedFileWhenAutoCompressIsTrueAsync()
+    {
+        var payload = MakeCsvBytes(500);
+        using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
+        var stage = CreateTemporaryStage(conn);
+
+        string destFileName;
+        using (var put = conn.CreateCommand())
+        {
+            put.CommandText = $"PUT file://compressed.csv @{stage} AUTO_COMPRESS=TRUE OVERWRITE=TRUE";
+            using var reader = ExecutePutFromMemory(put, new MemoryStream(payload));
+            Assert.True(reader.Read());
+            Assert.Equal("UPLOADED", reader.GetString(ResultStatusOrdinal));
+            destFileName = reader.GetString(DestinationFileNameOrdinal);
+        }
+
+        Assert.EndsWith(".gz", destFileName, StringComparison.Ordinal);
+
+        using var downloadDirectory = new TemporaryDirectory();
+        DownloadFromStage(conn, stage, destFileName, downloadDirectory);
+
+        using var compressed = File.OpenRead(Path.Combine(downloadDirectory.Path, destFileName));
+        using var gzip = new GZipStream(compressed, CompressionMode.Decompress);
+        using var decompressed = new MemoryStream();
+        gzip.CopyTo(decompressed);
+        Assert.Equal(payload, decompressed.ToArray());
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldTagStreamingPutWithTheCommandQueryTagWithoutChangingTheSessionTagAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var conn = Fixture.Factory.Create(Output);
+        conn.ConnectionString += ";query_tag=conn_tag_put";
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        var stage = CreateTemporaryStage(conn);
+
+        string queryId;
+        using (var put = conn.CreateCommand())
+        {
+            put.CommandText = $"PUT file://tagged.csv @{stage} AUTO_COMPRESS=FALSE OVERWRITE=TRUE";
+            SetQueryTag(put, "put_stmt_tag");
+            using var reader = ExecutePutFromMemory(put, new MemoryStream(MakeCsvBytes()));
+            Assert.True(reader.Read());
+            Assert.Equal("UPLOADED", reader.GetString(ResultStatusOrdinal));
+            queryId = ReaderQueryId(reader, put)!;
+        }
+
+        Assert.Equal("put_stmt_tag", QueryTagInHistory(conn, queryId));
+        Assert.Equal("conn_tag_put", CurrentQueryTag(conn));
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldKeepTheConnectionQueryTagOnStreamingPutWithoutCommandQueryTagAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var conn = Fixture.Factory.Create(Output);
+        conn.ConnectionString += ";query_tag=conn_tag_put";
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        var stage = CreateTemporaryStage(conn);
+
+        using var put = conn.CreateCommand();
+        put.CommandText = $"PUT file://untagged.csv @{stage} AUTO_COMPRESS=FALSE OVERWRITE=TRUE";
+        using var reader = ExecutePutFromMemory(put, new MemoryStream(MakeCsvBytes()));
+        Assert.True(reader.Read());
+        var queryId = ReaderQueryId(reader, put)!;
+
+        Assert.Equal("conn_tag_put", QueryTagInHistory(conn, queryId));
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldHandleParameterBindingsWithStreamingPutDifferentlyPerDriverAsync()
+    {
+        var newDriver = BehaviorDifference.NewDriverOnly("BD#put-from-memory-rejects-parameter-bindings");
+
+        using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
+        var stage = CreateTemporaryStage(conn);
+
+        using var put = conn.CreateCommand();
+        put.CommandText = $"PUT file://bound.csv @{stage} AUTO_COMPRESS=FALSE OVERWRITE=TRUE";
+        AddParameter(put, "1", DbType.Int64, "not a number");
+        using var stream = new MemoryStream(MakeCsvBytes());
+
+        var ex = Assert.ThrowsAny<DbException>(() => ExecutePutFromMemory(put, stream));
+        if (newDriver)
+        {
+            var neu = Assert.IsType<NewSnowflakeNotSupportedException>(ex);
+            Assert.Equal(ParameterBindingsNotSupportedErrorCode, neu.ErrorCode);
+            Assert.Equal(0, stream.Position);
+            return;
+        }
+
+        var old = Assert.IsType<OldSnowflakeDbException>(ex);
+        Assert.Equal(InvalidBindValueErrorCode, old.ErrorCode);
+        Assert.Equal(InvalidBindValueSqlState, old.SqlState);
+        Assert.NotNull(old.QueryId);
+        Assert.Contains("Invalid bind value (not a number) for type (FIXED)", old.Message, StringComparison.Ordinal);
+    }
+
+    [SnowflakeFact]
+    public async Task ShouldSendMultiStatementCountWithStreamingPutAsync()
+    {
+        Skip.FutureMilestone("TODO(SNOW-4429197): multi-statement count is not sent by streaming PUT");
+        using var conn = await OpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
+        var stage = CreateTemporaryStage(conn);
+
+        using var put = conn.CreateCommand();
+        put.CommandText = $"PUT file://count.csv @{stage} AUTO_COMPRESS=FALSE OVERWRITE=TRUE";
+        AddParameter(put, "MULTI_STATEMENT_COUNT", DbType.Int16, (short)2);
+
+        var ex = Assert.ThrowsAny<DbException>(() => ExecutePutFromMemory(put, new MemoryStream(MakeCsvBytes())));
+        Assert.Contains("did not match the desired statement count 2", ex.Message, StringComparison.Ordinal);
     }
 
     private async Task PutFromMemoryAndVerifyRoundTripAsync(
@@ -443,7 +566,7 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
 
             if (expectCsvRoundTrip && data.Length > 0)
             {
-                var expectedRows = Encoding.UTF8.GetString(data).Split('\n').Count(l => !string.IsNullOrEmpty(l));
+                var expectedRows = CountRows(data);
                 CopyIntoAndVerify(conn, schemaName, tableName, stageType, stagePath, destFileName, expectedRows);
             }
 
@@ -553,6 +676,29 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
         return conn;
     }
 
+    private static string CreateTemporaryStage(ISnowflakeDbConnection conn)
+    {
+        var stageName = UniqueName("STAGE_MEM_GET");
+        using var command = conn.CreateCommand();
+        command.CommandText = $"CREATE TEMPORARY STAGE {stageName}";
+        command.ExecuteNonQuery();
+        return stageName;
+    }
+
+    // GET runs through the synchronous API: the legacy driver rejects GET in async calls.
+    private static void DownloadFromStage(ISnowflakeDbConnection conn, string stage, string fileName, TemporaryDirectory directory)
+    {
+        using var get = conn.CreateCommand();
+        get.CommandText = $"GET @{stage}/{fileName} 'file://{directory.Path.Replace('\\', '/')}/'";
+        using var reader = get.ExecuteReader();
+        Assert.True(reader.Read(), "Expected a GET result row for the file");
+    }
+
+    private static string GzipSourceCompression(bool autoCompress) =>
+        autoCompress || BehaviorDifference.NewDriverOnly("BD#put-from-memory-detects-gzip-source-without-auto-compress")
+            ? "gzip"
+            : "none";
+
     private static string UniqueName(string prefix) => $"{prefix}_{Guid.NewGuid():N}";
 
     private static string CurrentSchema(ISnowflakeDbConnection conn)
@@ -611,8 +757,23 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
 
     private static byte[] MakeCsvBytes(int rows = 4)
     {
-        var row = $"{string.Join(",", s_colData)}\n";
-        return Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(row, rows)));
+        var row = Encoding.UTF8.GetBytes($"{string.Join(",", s_colData)}\n");
+        var csv = new byte[checked(row.Length * rows)];
+        for (var i = 0; i < rows; i++)
+            Buffer.BlockCopy(row, 0, csv, i * row.Length, row.Length);
+        return csv;
+    }
+
+    private static int CountRows(byte[] csv)
+    {
+        var rows = 0;
+        foreach (var b in csv)
+        {
+            if (b == (byte)'\n')
+                rows++;
+        }
+
+        return rows;
     }
 
     private static byte[] MakeGzipBytes(byte[] raw)
@@ -628,6 +789,55 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
         if (cmd is OldSnowflakeDbCommand oldCmd)
             return oldCmd.ExecuteDbDataReaderWithMemoryStream(stream!);
         return ((NewSnowflakeDbCommand)cmd).ExecuteDbDataReaderWithMemoryStream(stream!);
+    }
+
+    private static void AddParameter(IDbCommand command, string name, DbType dbType, object value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.DbType = dbType;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
+    }
+
+    private static void SetQueryTag(IDbCommand command, string queryTag)
+    {
+        switch (command)
+        {
+            case OldSnowflakeDbCommand oldCommand:
+                oldCommand.QueryTag = queryTag;
+                break;
+            case NewSnowflakeDbCommand newCommand:
+                newCommand.QueryTag = queryTag;
+                break;
+            default:
+                throw new InvalidOperationException($"Unexpected command type {command.GetType()}");
+        }
+    }
+
+    private static string CurrentQueryTag(ISnowflakeDbConnection conn)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT CURRENT_QUERY_TAG()";
+        return Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture)!;
+    }
+
+    private static string QueryTagInHistory(ISnowflakeDbConnection conn, string queryId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT QUERY_TAG FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(RESULT_LIMIT => 100)) WHERE QUERY_ID = '{queryId}'";
+        return Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture)!;
+    }
+
+    private static List<string> ListStageFileNames(ISnowflakeDbConnection conn, string stage)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"LIST @{stage}";
+        using var reader = cmd.ExecuteReader();
+        var names = new List<string>();
+        while (reader.Read())
+            names.Add(reader.GetString(0));
+        return names;
     }
 
     private static string? CommandQueryId(IDbCommand command) =>
@@ -670,6 +880,14 @@ public sealed class SFPutFromMemoryTest : LiveE2ETestBase
                 Assert.Fail($"Unexpected exception type {ex.GetType()}: {ex.Message}");
                 break;
         }
+    }
+
+    private static void AssertNonPutCommandRejected(Exception ex)
+    {
+        var neu = Assert.IsType<NewSnowflakeDbException>(ex);
+        Assert.Equal(InternalErrorCode, neu.ErrorCode);
+        Assert.Null(neu.SqlState);
+        Assert.Contains("Upload stream requires a PUT SQL statement", neu.Message, StringComparison.Ordinal);
     }
 
     private static void AssertSyntaxErrorWithQueryId(Exception ex)
