@@ -1,0 +1,19 @@
+name: "DECFLOAT GetBoolean is false only for zero"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  Default mode treats every non-zero DECFLOAT as true. The previous driver's JSON
+  path looks at the first character of the server text, so `20` and `0.5` are false.
+old_driver_behavior: |
+  JSON `GetBoolean` is true only when the server text starts with `1`, `t`, or `T`.
+  `0`, `0.5`, `-1.5`, `20`, and `255` are false. Arrow `GetBoolean` throws
+  `InvalidCastException` for every non-NULL value. NULL throws `InvalidCastException`
+  on both shapes.
+new_driver_behavior: |
+  Default mode returns false for zero and true for every other number, on both
+  result shapes. `20`, `255`, `0.5`, and `-1.5` are true.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.

@@ -19,8 +19,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public void ShouldCastDecfloatValuesToAppropriateType()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -48,8 +46,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public void ShouldSelectDecfloatLiterals()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -73,8 +69,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public void ShouldHandleFull38DigitPrecisionValuesFromLiterals()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -87,8 +81,28 @@ public class DecfloatTest : IClassFixture<ITFixture>
         // Then Result should preserve all 38 digits for each value
         Assert.True(reader.Read(), "Expected one row");
         Assert.Equal("12345678901234567890123456789012345678", reader.GetString(0));
-        Assert.Equal("1.2345678901234567890123456789012345678E100", reader.GetString(1), ignoreCase: true);
-        Assert.Equal("1.2345678901234567890123456789012345678E-100", reader.GetString(2), ignoreCase: true);
+        Assert.Equal(ExpectedText("1.2345678901234567890123456789012345678E100"), reader.GetString(1));
+        Assert.Equal(ExpectedText("1.2345678901234567890123456789012345678E-100"), reader.GetString(2));
+        Assert.False(reader.Read(), "Expected exactly one row");
+    }
+
+    // Scenario: should format decfloat getString at the plain character boundary
+    [SnowflakeFact]
+    public void ShouldFormatDecfloatGetStringAtThePlainCharacterBoundary()
+    {
+        // Given Snowflake client is logged in
+        using var connection = Fixture.Factory.Create(Output);
+        connection.Open();
+
+        // When a 38-digit DECFLOAT integer and 1.23e38 are selected
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT '12300000000000000000000000000000000000'::DECFLOAT, '1.23e38'::DECFLOAT";
+        using var reader = cmd.ExecuteReader();
+
+        // Then the 38-digit integer stays plain and 1.23e38 is normalized scientific
+        Assert.True(reader.Read(), "Expected one row");
+        Assert.Equal("12300000000000000000000000000000000000", reader.GetString(0));
+        Assert.Equal(ExpectedText("1.23E38"), reader.GetString(1));
         Assert.False(reader.Read(), "Expected exactly one row");
     }
 
@@ -98,8 +112,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [InlineData("'-1.234E+8000'::DECFLOAT, '9.876E-8000'::DECFLOAT", "-1.234E8000", "9.876E-8000")]
     public void ShouldHandleCaseExponentValuesFromLiterals(string queryValues, string expectedFirst, string expectedSecond)
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -111,8 +123,8 @@ public class DecfloatTest : IClassFixture<ITFixture>
 
         // Then Result should contain [<expected_values>]
         Assert.True(reader.Read(), "Expected one row");
-        Assert.Equal(expectedFirst, reader.GetString(0), ignoreCase: true);
-        Assert.Equal(expectedSecond, reader.GetString(1), ignoreCase: true);
+        Assert.Equal(ExpectedText(expectedFirst), reader.GetString(0));
+        Assert.Equal(ExpectedText(expectedSecond), reader.GetString(1));
         Assert.False(reader.Read(), "Expected exactly one row");
     }
 
@@ -120,8 +132,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public void ShouldHandleNullValuesFromLiteralsForDecfloat()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -143,8 +153,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public void ShouldDownloadLargeResultSetWithMultipleChunksFromGeneratorForDecfloat()
     {
-        Skip.FutureMilestone();
-
         const int rowCount = 20000;
 
         // Given Snowflake client is logged in
@@ -170,8 +178,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public void ShouldSelectDecfloatsFromTable()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -209,8 +215,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public void ShouldHandleFull38DigitPrecisionValuesFromTable()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -237,17 +241,15 @@ public class DecfloatTest : IClassFixture<ITFixture>
             results.Add(reader.GetString(0));
         }
         Assert.Equal(3, results.Count);
-        Assert.Contains("1.2345678901234567890123456789012345678E-100", results, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(ExpectedText("1.2345678901234567890123456789012345678E-100"), results);
         Assert.Contains("12345678901234567890123456789012345678", results);
-        Assert.Contains("1.2345678901234567890123456789012345678E100", results, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(ExpectedText("1.2345678901234567890123456789012345678E100"), results);
     }
 
     // Scenario: should handle extreme exponent values from table
     [SnowflakeFact]
     public void ShouldHandleExtremeExponentValuesFromTable()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -274,18 +276,16 @@ public class DecfloatTest : IClassFixture<ITFixture>
             results.Add(reader.GetString(0));
         }
         Assert.Equal(4, results.Count);
-        Assert.Contains("-1.234E8000", results, StringComparer.OrdinalIgnoreCase);
-        Assert.Contains("9.876E-8000", results, StringComparer.OrdinalIgnoreCase);
-        Assert.Contains("1E-16383", results, StringComparer.OrdinalIgnoreCase);
-        Assert.Contains("1E16384", results, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(ExpectedText("-1.234E8000"), results);
+        Assert.Contains(ExpectedText("9.876E-8000"), results);
+        Assert.Contains(ExpectedText("1E-16383"), results);
+        Assert.Contains(ExpectedText("1E16384"), results);
     }
 
     // Scenario: should handle NULL values from table for decfloat
     [SnowflakeFact]
     public void ShouldHandleNullValuesFromTableForDecfloat()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -321,8 +321,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public void ShouldDownloadLargeResultSetWithMultipleChunksFromTableForDecfloat()
     {
-        Skip.FutureMilestone();
-
         const int rowCount = 20000;
 
         // Given Snowflake client is logged in
@@ -358,8 +356,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public void ShouldSelectDecfloatUsingParameterBinding()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -402,8 +398,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [InlineData("-1.234E+8000", "-1.234E8000")]
     public void ShouldSelectCaseDecfloatUsingParameterBinding(string value, string expected)
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -422,7 +416,7 @@ public class DecfloatTest : IClassFixture<ITFixture>
 
         // Then Result should contain [<expected>]
         Assert.True(reader.Read(), "Expected one row");
-        Assert.Equal(expected, reader.GetString(0), ignoreCase: true);
+        Assert.Equal(ExpectedText(expected), reader.GetString(0));
         Assert.False(reader.Read(), "Expected exactly one row");
     }
 
@@ -430,8 +424,6 @@ public class DecfloatTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public void ShouldInsertDecfloatUsingParameterBinding()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -472,12 +464,75 @@ public class DecfloatTest : IClassFixture<ITFixture>
         Assert.False(reader.Read(), "Expected exactly 4 rows");
     }
 
+    // Scenario: should select null decfloat using parameter binding
+    [SnowflakeFact]
+    public void ShouldSelectNullDecfloatUsingParameterBinding()
+    {
+        // Given Snowflake client is logged in
+        using var connection = Fixture.Factory.Create(Output);
+        connection.Open();
+
+        // When Query "SELECT ?::DECFLOAT" is executed with bound NULL value
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT ?::DECFLOAT";
+        var param = cmd.CreateParameter();
+        param.ParameterName = "1";
+        param.Value = DBNull.Value;
+        cmd.Parameters.Add(param);
+        using var reader = cmd.ExecuteReader();
+
+        // Then Result should contain [NULL]
+        Assert.True(reader.Read(), "Expected one row");
+        Assert.True(reader.IsDBNull(0), "Expected NULL");
+        Assert.False(reader.Read(), "Expected exactly one row");
+    }
+
+    // Scenario: should insert decfloat values via stage binding
+    [SnowflakeFact]
+    public void ShouldInsertDecfloatValuesViaStageBinding()
+    {
+        // Given Snowflake client is logged in
+        using var connection = Fixture.Factory.Create(Output);
+        connection.Open();
+
+        // And CLIENT_STAGE_ARRAY_BINDING_THRESHOLD session parameter is set to 1
+        using var session = connection.CreateCommand();
+        session.CommandText = "ALTER SESSION SET CLIENT_STAGE_ARRAY_BINDING_THRESHOLD = 1";
+        session.ExecuteNonQuery();
+
+        // And Table with DECFLOAT column exists
+        var tableName = $"UD_DECF_STG_{Guid.NewGuid():N}".Substring(0, 30);
+        using var createCmd = connection.CreateCommand();
+        createCmd.CommandText = $"CREATE TEMPORARY TABLE {tableName} (col DECFLOAT)";
+        createCmd.ExecuteNonQuery();
+
+        // When legacy DECFLOAT edge values are inserted using multirow binding
+        using var insertCmd = connection.CreateCommand();
+        insertCmd.CommandText = $"INSERT INTO {tableName} (col) VALUES (?)";
+        var param = insertCmd.CreateParameter();
+        param.ParameterName = "1";
+        param.Value = new[] { "1e+16384", "1e-16383", "-1.234e8000" };
+        insertCmd.Parameters.Add(param);
+        insertCmd.ExecuteNonQuery();
+
+        // Then SELECT should return the same exact values
+        using var selectCmd = connection.CreateCommand();
+        selectCmd.CommandText = $"SELECT col FROM {tableName} ORDER BY col";
+        using var reader = selectCmd.ExecuteReader();
+        var results = new List<string>();
+        while (reader.Read())
+            results.Add(reader.GetString(0));
+
+        Assert.Equal(3, results.Count);
+        Assert.Contains(ExpectedText("-1.234E8000"), results);
+        Assert.Contains(ExpectedText("1E-16383"), results);
+        Assert.Contains(ExpectedText("1E16384"), results);
+    }
+
     // Scenario: should insert extreme decfloat values using parameter binding
     [SnowflakeFact]
     public void ShouldInsertExtremeDecfloatValuesUsingParameterBinding()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         connection.Open();
@@ -514,8 +569,16 @@ public class DecfloatTest : IClassFixture<ITFixture>
             results.Add(reader.GetString(0));
         }
         Assert.Equal(3, results.Count);
-        Assert.Contains("-1.234E8000", results, StringComparer.OrdinalIgnoreCase);
-        Assert.Contains("1E-16383", results, StringComparer.OrdinalIgnoreCase);
-        Assert.Contains("1E16384", results, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(ExpectedText("-1.234E8000"), results);
+        Assert.Contains(ExpectedText("1E-16383"), results);
+        Assert.Contains(ExpectedText("1E16384"), results);
+    }
+
+    private static string ExpectedText(string arrow)
+    {
+        if (ResultFormatLane.IsJson)
+            Skip.OnOldDriver("BD#decfloat-get-string-arrow-format", "the old driver lower-cases the exponent marker in a JSON result");
+
+        return arrow;
     }
 }

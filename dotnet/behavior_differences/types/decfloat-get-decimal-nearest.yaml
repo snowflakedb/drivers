@@ -1,0 +1,24 @@
+name: "DECFLOAT GetDecimal returns the nearest decimal"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: medium
+rationale: |
+  Default mode rounds a DECFLOAT to the nearest `decimal` (half to even, scale at
+  most 28) instead of rejecting text that contains an exponent. The previous driver
+  parses that shape's text with no exponent allowed, so whether a value reads
+  depends on how the result shape spells it.
+old_driver_behavior: |
+  Plain text inside the decimal range reads as that decimal, including
+  `0.1::FLOAT::DECFLOAT` on Arrow (`0.1000000000000000055511151231`). Scientific
+  text throws `FormatException`: the same value on JSON, and `1e-100` and
+  `1E-16383` on both shapes. A magnitude past `decimal.MaxValue` throws
+  `OverflowException` when the text is plain and `FormatException` when it is
+  scientific.
+new_driver_behavior: |
+  Default mode returns the nearest decimal on both result shapes. A magnitude below
+  decimal resolution, including `1e-100` and `1E-16383`, is `0`. A magnitude past
+  `decimal.MaxValue` throws `SnowflakeDataConversionException` with vendor code 270003.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.

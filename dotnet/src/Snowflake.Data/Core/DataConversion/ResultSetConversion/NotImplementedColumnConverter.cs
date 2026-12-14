@@ -6,7 +6,8 @@ namespace Snowflake.Data.Core.DataConversion.ResultSetConversion;
 /// Stands in for a column whose Snowflake type the driver does not read yet. Only <see cref="ColumnConverter.IsNull"/>
 /// works; <see cref="ColumnConverter.Get{T}"/> for every type, <see cref="ColumnConverter.GetBytes"/>,
 /// <see cref="ColumnConverter.GetChars"/>, <see cref="GetValue"/> and <see cref="FieldType"/> throw
-/// <see cref="NotImplementedException"/>.
+/// <see cref="NotImplementedException"/>. <see cref="ColumnConverter.Get{T}"/> of a NULL cell throws the NULL
+/// conversion error instead, because the NULL check comes before the unsupported-type check.
 /// </summary>
 /// <remarks>
 /// This class is a temporary placeholder and will be removed once every Snowflake type has its own

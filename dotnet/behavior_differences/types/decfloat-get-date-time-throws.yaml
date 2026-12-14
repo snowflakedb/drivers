@@ -1,0 +1,20 @@
+name: "DECFLOAT GetDateTime throws"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  The previous driver's Arrow reader parses some DECFLOAT text with `DateTime.Parse`,
+  so `1.5` becomes 5 January of the current year. Default mode rejects that conversion.
+old_driver_behavior: |
+  Arrow `GetDateTime` returns a date in the current year for text such as `1.5`
+  (5 January). Every other non-NULL Arrow value throws `FormatException`.
+  JSON `GetDateTime` throws `SnowflakeDbException` with vendor code 270003 for every
+  non-NULL value. NULL throws `InvalidCastException` on both shapes.
+new_driver_behavior: |
+  Default mode throws `SnowflakeDataConversionException` with vendor code 270003 for every
+  DECFLOAT value, including `1.5` and NULL. The flag restores the current-year date
+  for Arrow `1.5`.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.

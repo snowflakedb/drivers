@@ -40,6 +40,7 @@ public sealed class NotImplementedColumnConverterTest
         Assert.Throws<NotImplementedException>(() => _converter.Get<string>(0));
         Assert.Throws<NotImplementedException>(() => _converter.Get<long>(0));
         Assert.Throws<NotImplementedException>(() => _converter.Get<DateTime>(0));
+        ConversionAssert.FailsForNull(() => _converter.Get<long>(1), "DATE", typeof(long));
         Assert.Throws<NotImplementedException>(() => _converter.GetBytes(0, 0, null, 0, 0));
         Assert.Throws<NotImplementedException>(() => _converter.GetChars(0, 0, null, 0, 0));
     }

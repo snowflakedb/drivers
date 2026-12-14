@@ -1,0 +1,25 @@
+name: "DECFLOAT integer getters return an integral value or fail"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: medium
+rationale: |
+  Default mode returns `GetByte`, `GetInt16`, `GetInt32`, and `GetInt64` only when
+  the DECFLOAT is an integer inside that type. A fraction is not rounded or truncated.
+  The previous driver's JSON path scans the server text as digits and overflows
+  before it reaches a later non-digit; its Arrow path converts the formatted text
+  with `Convert.ToInt16`, `Convert.ToInt32`, and `Convert.ToInt64`.
+old_driver_behavior: |
+  JSON integer getters return integer text inside the target range and throw
+  `OverflowException` for integer text outside it. `1.5` and `15.0` throw
+  `FormatException`. `1234567890123456789012345.6789` throws `OverflowException`.
+  Arrow `GetInt16`, `GetInt32`, and `GetInt64` return integer text inside the target
+  range, and that same fraction throws `FormatException`. Arrow `GetByte` throws
+  `InvalidCastException` for every non-NULL value.
+new_driver_behavior: |
+  Default mode returns the integer when the value is integral and inside the target
+  range, on both result shapes. `15.0` is `15`. A fraction, or an integer outside
+  the target range, throws `SnowflakeDataConversionException` with vendor code 270003.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.

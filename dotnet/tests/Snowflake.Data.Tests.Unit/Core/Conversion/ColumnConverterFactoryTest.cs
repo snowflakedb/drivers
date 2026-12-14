@@ -123,6 +123,16 @@ public sealed class ColumnConverterFactoryTest
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("decfloat")]
+    [InlineData("DECFLOAT")]
+    public void DecfloatColumnsGetTheDecfloatConverter(string type)
+    {
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), ConversionOptions.Default);
+
+        Assert.IsType<DecfloatColumnConverter>(converter);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("real")]
     [InlineData("REAL")]
     public void RealColumnsGetTheRealConverter(string type)

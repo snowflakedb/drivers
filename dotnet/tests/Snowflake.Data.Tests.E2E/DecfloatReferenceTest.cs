@@ -35,8 +35,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldSelectDecfloatLiteralAsync()
     {
-        // TODO(SNOW-4483010): DECFLOAT GetDataTypeName/GetValue conversion
-        Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
@@ -62,8 +60,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldReadHighPrecisionDecfloatAsync()
     {
-        // TODO(SNOW-4483010): DECFLOAT GetValue conversion
-        Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
@@ -86,8 +82,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldReadNullDecfloatAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 next milestone");
-
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
 
@@ -107,8 +101,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldReadNegativeDecfloatAsync()
     {
-        // TODO(SNOW-4483010): DECFLOAT GetValue conversion
-        Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
@@ -131,8 +123,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldReadZeroDecfloatAsync()
     {
-        // TODO(SNOW-4483010): DECFLOAT GetValue conversion
-        Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
@@ -155,8 +145,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldReadDecfloatWithLargePositiveExponentAsync()
     {
-        // TODO(SNOW-4483010): DECFLOAT GetValue conversion
-        Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
@@ -179,8 +167,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldReadDecfloatWithSmallNegativeExponentAsync()
     {
-        // TODO(SNOW-4483010): DECFLOAT GetValue conversion
-        Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
@@ -203,8 +189,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldReadDecfloatColumnFromTableAsync()
     {
-        // TODO(SNOW-4483010): DECFLOAT GetDataTypeName/GetValue conversion
-        Skip.FutureMilestone();
 
         var tableName = $"DECFLOAT_{Guid.NewGuid():N}";
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -250,8 +234,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldReadMultipleDecfloatColumnsAsync()
     {
-        // TODO(SNOW-4483010): DECFLOAT GetDataTypeName/GetValue conversion
-        Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
@@ -283,8 +265,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldReadDecfloatWithCurrentDriverVersionAsync()
     {
-        // TODO(SNOW-4483010): DECFLOAT GetValue conversion
-        Skip.FutureMilestone();
 
         using var conn = await CreateAndOpenConnectionAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
         SetResultFormat(conn, ResultFormat);
@@ -316,8 +296,6 @@ public sealed class DecfloatReferenceTest : LiveE2ETestBase, IDisposable
     [SnowflakeFact]
     public async Task ShouldReadDecfloatWithOlderDriverVersionAsync()
     {
-        // TODO(SNOW-4483010): DECFLOAT GetValue conversion
-        Skip.FutureMilestone();
 
         var versionProp = GetDriverVersionProperty();
         versionProp.SetValue(null, "4.0.0");

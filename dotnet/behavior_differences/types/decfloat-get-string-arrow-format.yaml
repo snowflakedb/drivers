@@ -1,0 +1,30 @@
+name: "DECFLOAT text uses the Arrow plain-or-scientific format"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: medium
+rationale: |
+  Default mode formats the significand and exponent once, so a JSON result and an
+  Arrow result return the same text. The previous driver's JSON path returns the
+  server text, which can differ in exponent case and digit layout. sf_core parses
+  the JSON text into the significand and exponent, so the driver no longer has the
+  server text, and the flag cannot restore a server spelling that differs from the
+  formatted value.
+old_driver_behavior: |
+  JSON `GetString` returns the server text. Scientific values use a lower-case `e`
+  (`1e16384`, `1.23e38`, `-1.234e8000`). A float cast such as `0.1::FLOAT::DECFLOAT`
+  stays in scientific form (`1.0000000000000000555111512312578270212e-1`). Arrow
+  `GetString` returns plain digits while that form has at most 38 digits, otherwise
+  scientific notation with an upper-case `E` and no plus on a positive exponent
+  (`1E16384`). The same float cast is plain on Arrow
+  (`0.10000000000000000555111512312578270212`). Trailing zeros stay in the text.
+new_driver_behavior: |
+  Default mode returns the Arrow format on both result shapes. With the flag on, a
+  JSON result uses a lower-case `e`. The scientific spelling of `0.1::FLOAT::DECFLOAT`
+  does not come back: with the flag on, that JSON value reads as the plain
+  `0.10000000000000000555111512312578270212`, so `GetString`, `GetValue`, `GetChar`,
+  `GetBoolean`, `GetDecimal`, `GetBytes` and `GetChars` follow the plain text:
+  `GetChar` is `0` and `GetBoolean` is false, where the old driver returns `1` and true.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.

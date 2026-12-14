@@ -1,0 +1,21 @@
+name: "DECFLOAT GetChar throws"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  A character conversion that succeeds for `0` and fails for `12` is not a useful
+  reading of a number. Default mode rejects `GetChar` for every DECFLOAT value.
+old_driver_behavior: |
+  `GetChar` returns the first UTF-16 unit of that shape's text. JSON and Arrow can
+  differ when the texts differ: `0.1::FLOAT::DECFLOAT` starts with `1` on JSON and
+  `0` on Arrow. NULL is `NullReferenceException` on JSON and `InvalidCastException`
+  on Arrow.
+new_driver_behavior: |
+  Default mode throws `SnowflakeDataConversionException` with vendor code 270003 for every
+  DECFLOAT value, including `0` and NULL. With the flag on, a non-NULL value reads as
+  the first character of that shape's text, and NULL still throws
+  `SnowflakeDataConversionException` with vendor code 270003.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.

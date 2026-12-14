@@ -1,0 +1,22 @@
+name: "DECFLOAT GetFloat rejects a finite value outside the float range"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  A finite DECFLOAT that does not fit in `float` is not an infinity. Default mode
+  reports the conversion error instead of changing the value, on every target
+  framework. The previous driver parses that shape's text as a float, and the
+  runtime decides what an out-of-range text becomes.
+old_driver_behavior: |
+  On .NET Core 3.0 and later, `GetFloat` of `1e100`, `1e39`, and `1E16384` is
+  infinity on both result shapes. On .NET Framework the same values throw
+  `OverflowException` on both result shapes. A value that underflows, such as
+  `1e-100`, is `0`.
+new_driver_behavior: |
+  Default mode returns the nearest finite float. A finite value outside the float
+  range throws `SnowflakeDataConversionException` with vendor code 270003, on both result
+  shapes and every target framework. Underflow to `0` is unchanged.
+  Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1 to return the old driver's value for the result's shape
+  where the old driver returned one. Where the old driver threw, the default result applies.

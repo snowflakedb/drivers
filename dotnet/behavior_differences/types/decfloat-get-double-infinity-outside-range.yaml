@@ -1,0 +1,20 @@
+name: "DECFLOAT GetDouble is an infinity outside the double range on .NET Framework"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  `GetDouble` returns the same value on every target framework. The previous driver
+  parses that shape's text as a double, and .NET Framework rejects text outside the
+  double range where .NET Core 3.0 and later returns an infinity.
+  `GetFloat` differs: a finite value outside the float range throws 270003
+  (`BD#decfloat-get-float-finite-or-fail`).
+old_driver_behavior: |
+  On .NET Core 3.0 and later, `GetDouble` of `1E16384` is positive infinity and of
+  `-1.234E8000` is negative infinity, on both result shapes. On .NET Framework the
+  same values throw `OverflowException` on both result shapes.
+new_driver_behavior: |
+  `GetDouble` of a value past the double range is the infinity of its sign on both
+  result shapes and every target framework, in default mode and with
+  SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1.

@@ -29,7 +29,7 @@ Feature: DECFLOAT type support
     When Query "SELECT '12345678901234567890123456789012345678'::DECFLOAT, '1.2345678901234567890123456789012345678E+100'::DECFLOAT, '1.2345678901234567890123456789012345678E-100'::DECFLOAT" is executed
     Then Result should preserve all 38 digits for each value
 
-  @jdbc_e2e
+  @jdbc_e2e @dotnet_e2e
   Scenario: should format decfloat getString at the plain character boundary
     Given Snowflake client is logged in
     When a 38-digit DECFLOAT integer and 1.23e38 are selected
@@ -63,7 +63,7 @@ Feature: DECFLOAT type support
   # =========================================================================== #
 
   # TODO: Remove once all e2e tests run on both Arrow and JSON result formats.
-  @python_e2e
+  @python_e2e @dotnet_not_needed
   Scenario: should select decfloat literal with JSON result format
     Given Snowflake client is logged in
     And Session parameter PYTHON_CONNECTOR_QUERY_RESULT_FORMAT is set to JSON
@@ -95,7 +95,7 @@ Feature: DECFLOAT type support
     When Query "SELECT * FROM <table>" is executed
     Then Result should contain [1E+16384, 1E-16383, -1.234E+8000, 9.876E-8000]
 
-  @python_e2e
+  @python_e2e @dotnet_not_needed
   Scenario: should report fixed type code for decfloat arithmetic result
     Given Snowflake client is logged in
     And Table with a DECFLOAT column and a DOUBLE column exists with one row
@@ -126,7 +126,7 @@ Feature: DECFLOAT type support
     When Query "SELECT ?::DECFLOAT, ?::DECFLOAT, ?::DECFLOAT" is executed with bound DECFLOAT values [123.456, -789.012, 42.0]
     Then Result should contain [123.456, -789.012, 42.0]
 
-  @python_e2e @jdbc_e2e @nodejs_e2e
+  @python_e2e @jdbc_e2e @nodejs_e2e @dotnet_e2e
   Scenario: should select null decfloat using parameter binding
     Given Snowflake client is logged in
     When Query "SELECT ?::DECFLOAT" is executed with bound NULL value
@@ -158,7 +158,7 @@ Feature: DECFLOAT type support
     And Query "SELECT * FROM <table>" is executed
     Then SELECT should return the same exact values
 
-  @jdbc_e2e
+  @jdbc_e2e @dotnet_e2e
   Scenario: should insert decfloat values via stage binding
     Given Snowflake client is logged in
     And Table with DECFLOAT column exists
