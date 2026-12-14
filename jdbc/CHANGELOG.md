@@ -4,7 +4,7 @@
 
 In-progress notes are files under `changelog/unreleased/`.
 
-## 5.0.1 (December 11, 2026)
+## 5.0.1 (December 14, 2026)
 
 New features:
 
