@@ -528,9 +528,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldPreserveTimestampLtzInstantAsync()
     {
-        // TODO(SNOW-4483010): TIMESTAMP_LTZ conversion
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
         using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -1463,9 +1460,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [MemberData(nameof(TimestampLtzCases))]
     public async Task ShouldReadTimestampLtzAsync(string testValue, int scale, string expectedValue)
     {
-        // TODO(SNOW-4483010): TIMESTAMP_LTZ conversion
-        Skip.FutureMilestone();
-
         using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
 
         ExecuteNonQuery(conn, "ALTER SESSION SET TIMEZONE = 'America/Los_Angeles'");
@@ -1539,9 +1533,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldConvertTimestampLtzToSessionTimezoneAsync()
     {
-        // TODO(SNOW-4483010): TIMESTAMP_LTZ conversion honoring HonorSessionTimezone
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
         using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -1598,9 +1589,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldReadTimestampLtzWithMultipleSessionTimezonesAsync()
     {
-        // TODO(SNOW-4483010): TIMESTAMP_LTZ conversion honoring HonorSessionTimezone
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
         using var conn = await OpenConnectionWithHonorSessionTimezoneAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try
@@ -1642,9 +1630,6 @@ public sealed class SFDbDataReaderTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldConvertTimestampLtzToLocalTimezoneByDefaultAsync()
     {
-        // TODO(SNOW-4483010): TIMESTAMP_LTZ conversion to local time zone
-        Skip.FutureMilestone();
-
         var tableName = UniqueName();
         using var conn = await OpenConnectionAsync(ResultFormat, TestContext.Current.CancellationToken).ConfigureAwait(false);
         try

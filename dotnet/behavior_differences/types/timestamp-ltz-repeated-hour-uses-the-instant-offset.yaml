@@ -1,0 +1,20 @@
+name: "TIMESTAMP_LTZ in the repeated hour of a DST change keeps the instant"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  With `HonorSessionTimezone=true` and a session `TIMEZONE` other than the machine's local time zone,
+  a TIMESTAMP_LTZ value takes the offset of its wall clock in the session time zone. In the hour that
+  repeats when the clock goes back, that wall clock has two offsets and the standard one is used, so
+  the value names an instant one hour later. For example `2024-11-03 08:30:00 UTC` in
+  `America/Los_Angeles` reads as `2024-11-03 01:30:00 -08:00` for both result formats.
+new_driver_behavior: |
+  A TIMESTAMP_LTZ value takes the session time zone's offset for its instant, so
+  `2024-11-03 08:30:00 UTC` in `America/Los_Angeles` reads as `2024-11-03 01:30:00 -07:00`. The
+  old-conversions mode reads the same value.
+rationale: |
+  A TIMESTAMP_LTZ value is an instant, and the session time zone has exactly one offset for every
+  instant. The previous driver's value names a different instant, so the old-conversions mode does
+  not reproduce it.

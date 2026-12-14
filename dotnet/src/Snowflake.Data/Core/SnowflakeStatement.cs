@@ -4,6 +4,7 @@ using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
+using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Core.Handles;
@@ -445,7 +446,8 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         try
         {
             var recordsAffected = _resultSetInterpreter.CalculateRecordsAffected(descriptor);
-            return _resultSetReaderFactory.Create(batches, descriptor, recordsAffected);
+            var sessionTimeZone = await SessionTimeZoneAsync(descriptor, cancellationToken).ConfigureAwait(false);
+            return _resultSetReaderFactory.Create(batches, descriptor, recordsAffected, sessionTimeZone);
         }
         catch
         {
@@ -514,7 +516,8 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         try
         {
             var recordsAffected = _resultSetInterpreter.CalculateRecordsAffected(child.ResultDescriptor);
-            return _resultSetReaderFactory.CreateResultSet(batches, child.ResultDescriptor, recordsAffected);
+            var sessionTimeZone = await SessionTimeZoneAsync(child.ResultDescriptor, cancellationToken).ConfigureAwait(false);
+            return _resultSetReaderFactory.CreateResultSet(batches, child.ResultDescriptor, recordsAffected, sessionTimeZone);
         }
         catch
         {
@@ -544,6 +547,26 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
 
         return SfCoreRecordBatchSource.Open(_driverService, stream, resultSet.ResultDescriptor.QueryId);
     }
+
+    /// <summary>
+    /// The time zone the TIMESTAMP_LTZ columns of <paramref name="descriptor"/> are read in. sf_core is asked for
+    /// the session's TIMEZONE only when the connection honors it and the result has a TIMESTAMP_LTZ column.
+    /// </summary>
+    private async Task<TimeZoneInfo> SessionTimeZoneAsync(ResultSetDescriptor descriptor, CancellationToken cancellationToken)
+    {
+        if (!_connection.HonorSessionTimezone || !descriptor.Columns.Any(IsTimestampLtz))
+            return TimeZoneInfo.Local;
+
+        var request = new ConnectionGetParameterRequest { ConnHandle = GetConnectionHandle(), Key = SessionTimeZone.ParameterName };
+        var response = await _driverService.ConnectionGetParameterAsync(request, cancellationToken).ConfigureAwait(false);
+        var name = response.TypedValue is { ValueCase: ConfigSetting.ValueOneofCase.StringValue } setting
+            ? setting.StringValue
+            : null;
+        return SessionTimeZone.Resolve(name, _logger);
+    }
+
+    private static bool IsTimestampLtz(ColumnMetadata column) =>
+        SnowflakeTypes.TryParse(column.Type, out var type) && type == SFDataType.TIMESTAMP_LTZ;
 
     private async Task<NativeStatementHandle> CreateNativeStatementAsync(SnowflakeStatementCtx ctx, bool asyncExecution, CancellationToken cancellationToken)
     {

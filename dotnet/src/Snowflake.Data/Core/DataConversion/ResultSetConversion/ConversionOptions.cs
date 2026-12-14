@@ -31,7 +31,16 @@ internal enum ResultShape
 /// </summary>
 internal readonly record struct ConversionOptions(bool OldConversions, ResultShape Shape)
 {
+    private readonly TimeZoneInfo? _sessionTimeZone;
+
     internal static ConversionOptions Default { get; } = new(false, ResultShape.Arrow);
+
+    /// <summary>The time zone TIMESTAMP_LTZ values are read in: the machine's local time zone unless set.</summary>
+    internal TimeZoneInfo SessionTimeZone
+    {
+        get => _sessionTimeZone ?? TimeZoneInfo.Local;
+        init => _sessionTimeZone = value;
+    }
 
     internal ConversionMode Mode => !OldConversions
         ? ConversionMode.Default

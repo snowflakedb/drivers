@@ -1,0 +1,18 @@
+name: "GetDateTime on TIMESTAMP_LTZ has an unspecified kind"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  With `HonorSessionTimezone=true` and a session `TIMEZONE` other than the machine's local time zone,
+  `GetDateTime` on a TIMESTAMP_LTZ value in a JSON result is the wall clock in the session time zone
+  with `DateTimeKind.Local`, although it is not the machine's local time. For an Arrow result, and
+  for a JSON result in the machine's local time zone, the kind is `DateTimeKind.Unspecified`.
+new_driver_behavior: |
+  `GetDateTime` on a TIMESTAMP_LTZ value is the wall clock in the session time zone with
+  `DateTimeKind.Unspecified` for both result formats.
+rationale: |
+  `DateTimeKind.Local` claims the value is in the machine's local time zone, so `ToUniversalTime`
+  on the legacy JSON value converts from the wrong offset. The new driver reads every result through
+  one path and keeps the Arrow kind.

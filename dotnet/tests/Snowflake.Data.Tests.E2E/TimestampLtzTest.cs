@@ -18,7 +18,7 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should cast timestamp_ltz values to appropriate type
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldCastTimestampLtzValuesToAppropriateTypeAsync()
     {
         // Given Snowflake client is logged in
@@ -43,11 +43,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario Outline: should select timestamp_ltz <values>
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldSelectTimestampLtzValuesAsync()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync().ConfigureAwait(false);
@@ -68,11 +66,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario Outline: should select timestamp_ltz epoch
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldSelectTimestampLtzEpochAsync()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync().ConfigureAwait(false);
@@ -91,11 +87,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario Outline: should select timestamp_ltz microseconds
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldSelectTimestampLtzMicrosecondsAsync()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync().ConfigureAwait(false);
@@ -119,12 +113,14 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should select sub-second timestamp_ltz values before epoch
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldSelectSubSecondTimestampLtzValuesBeforeEpochAsync()
     {
-        Skip.FutureMilestone();
-        Skip.ForJsonResultSet("JSON format rounds TIMESTAMP_LTZ values before the epoch");
-        // TODO future milestone - reference driver doesn't support this scenario well.
+        var oldJson = ResultFormatLane.IsJson
+            && (!BehaviorDifference.NewDriverOnly("BD#timestamp-ltz-before-epoch-rounds-down-below-a-tick") || OldConversionsFlag.IsEnabled);
+        var expected = oldJson
+            ? new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+            : new DateTime(1969, 12, 31, 23, 59, 59, DateTimeKind.Utc).AddTicks(9_999_999);
 
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
@@ -138,17 +134,7 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
 
         // Then Result should contain the expected sub-second values before the epoch
         Assert.True(await reader1.ReadAsync().ConfigureAwait(false), "Expected one row");
-        var ts1 = reader1.GetDateTime(0);
-        Assert.Equal(1969, ts1.Year);
-        Assert.Equal(12, ts1.Month);
-        Assert.Equal(31, ts1.Day);
-        Assert.Equal(23, ts1.Hour);
-        Assert.Equal(59, ts1.Minute);
-        Assert.Equal(59, ts1.Second);
-#if NET6_0_OR_GREATER
-        Assert.Equal(999, ts1.Millisecond);
-        Assert.Equal(999, ts1.Microsecond);
-#endif
+        Assert.Equal(expected, reader1.GetDateTime(0).ToUniversalTime());
         Assert.False(await reader1.ReadAsync().ConfigureAwait(false), "Expected exactly one row");
 
         using var cmd2 = connection.CreateCommand();
@@ -161,11 +147,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should handle NULL values for timestamp_ltz
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldHandleNullValuesForTimestampLtzAsync()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync().ConfigureAwait(false);
@@ -185,11 +169,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should download large result set with multiple chunks for timestamp_ltz
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldDownloadLargeResultSetWithMultipleChunksForTimestampLtzAsync()
     {
-        Skip.FutureMilestone();
-
         const int rowCount = 50000;
 
         // Given Snowflake client is logged in
@@ -215,11 +197,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario Outline: should select <values> from table for timestamp_ltz
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldSelectValuesFromTableForTimestampLtzAsync()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync().ConfigureAwait(false);
@@ -249,11 +229,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario Outline: should select epoch from table for timestamp_ltz
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldSelectEpochFromTableForTimestampLtzAsync()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync().ConfigureAwait(false);
@@ -283,11 +261,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario Outline: should select null from table for timestamp_ltz
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldSelectNullFromTableForTimestampLtzAsync()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync().ConfigureAwait(false);
@@ -317,11 +293,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should download large result set with multiple chunks from table for timestamp_ltz
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldDownloadLargeResultSetWithMultipleChunksFromTableForTimestampLtzAsync()
     {
-        Skip.FutureMilestone();
-
         const int rowCount = 50000;
 
         // Given Snowflake client is logged in
@@ -357,11 +331,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should select timestamp_ltz using parameter binding
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldSelectTimestampLtzUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone();
-
         var ts1 = new DateTimeOffset(2024, 1, 15, 10, 30, 0, TimeSpan.Zero);
         var ts2 = new DateTimeOffset(2024, 6, 20, 14, 45, 30, TimeSpan.Zero);
 
@@ -396,11 +368,9 @@ public class TimestampLtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should select null timestamp_ltz using parameter binding
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldSelectNullTimestampLtzUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone();
-
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync().ConfigureAwait(false);

@@ -437,7 +437,7 @@ public class TimestampNtzTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should return aware datetime for TIMESTAMP alias when session mapping is TIMESTAMP_LTZ
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldReturnAwareDatetimeForTimestampAliasWhenSessionMappingIsTimestampLtzAsync()
     {
         // Given Snowflake client is logged in

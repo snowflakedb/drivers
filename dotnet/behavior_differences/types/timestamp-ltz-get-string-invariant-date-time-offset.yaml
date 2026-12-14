@@ -1,0 +1,25 @@
+name: "GetString on TIMESTAMP_LTZ is the invariant DateTimeOffset text"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetString` on a TIMESTAMP_LTZ value is the seconds since the Unix epoch with the column
+  scale's decimal places for a JSON result, for example `"1705314600.123"` for
+  `2024-01-15 10:30:00.123 UTC` in a TIMESTAMP_LTZ(3) column. For an Arrow result it is the
+  `DateTimeOffset` in the session time zone formatted in the current culture, for example
+  `"1/15/2024 11:30:00 AM +01:00"` in en-US with a `+01:00` time zone. `GetChars`, `GetBytes`,
+  `GetTextReader`, and `GetStream` follow that text.
+new_driver_behavior: |
+  `GetString` on a TIMESTAMP_LTZ value is the `DateTimeOffset` in the session time zone formatted
+  in the invariant culture with exactly the column scale's fractional digits after the seconds, for
+  both result formats: `"01/15/2024 11:30:00.123 +01:00"` in a TIMESTAMP_LTZ(3) column with a
+  `+01:00` time zone, and `"01/15/2024 11:30:00 +01:00"` in a TIMESTAMP_LTZ(0) column. `GetChars`,
+  `GetBytes`, `GetTextReader`, and `GetStream` follow that text.
+rationale: |
+  The two legacy result formats disagree on the text of a TIMESTAMP_LTZ value, and the Arrow text
+  depends on the machine's culture and drops the fractional seconds. The new driver reads every
+  result through one path and uses the Arrow text in the invariant culture, with the fractional
+  digits the column has, as the JSON text does. `GetBoolean` and the numeric getters read the JSON
+  seconds text. `GetChar` throws, because this text is longer than one character.

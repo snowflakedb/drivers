@@ -12,7 +12,7 @@ public sealed class ResultSetReaderFactoryTest
     {
         var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int64(42)));
 
-        using var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1);
+        using var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, TimeZoneInfo.Local);
 
         var snowflakeReader = Assert.IsType<SnowflakeDbDataReader>(reader);
         Assert.Equal("C1", snowflakeReader.GetName(0));
@@ -26,7 +26,7 @@ public sealed class ResultSetReaderFactoryTest
     public void ReaderFromCreateDisposesTheBatchesWhenClosed()
     {
         var source = new FakeRecordBatchSource();
-        var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), -1);
+        var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), -1, TimeZoneInfo.Local);
         Assert.Equal(0, source.DisposeCalls);
 
         reader.Close();
@@ -53,7 +53,7 @@ public sealed class ResultSetReaderFactoryTest
     {
         var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int64(42)));
 
-        using var resultSet = ResultSetReaderFactory.Instance.CreateResultSet(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 3);
+        using var resultSet = ResultSetReaderFactory.Instance.CreateResultSet(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 3, TimeZoneInfo.Local);
 
         Assert.Equal(3, resultSet.RecordsAffected);
         Assert.True(resultSet.Read());
@@ -70,7 +70,8 @@ public sealed class ResultSetReaderFactoryTest
             (queryId, _) => Task.FromResult(factory.CreateResultSet(
                 queryId == "child-1" ? firstSource : secondSource,
                 UnitBatches.Descriptor(UnitBatches.FixedColumn()),
-                -1)));
+                -1,
+                TimeZoneInfo.Local)));
         Assert.True(await multiResultSet.NextResultAsync(CancellationToken.None).ConfigureAwait(false));
         using var reader = factory.Create(multiResultSet);
 

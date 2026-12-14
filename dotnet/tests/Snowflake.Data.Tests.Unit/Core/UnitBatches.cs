@@ -19,6 +19,9 @@ internal static class UnitBatches
     internal static ColumnMetadata TimestampNtzColumn(string name = "C1", long scale = 9) =>
         new() { Name = name, Type = "timestamp_ntz", Scale = scale, Nullable = true };
 
+    internal static ColumnMetadata TimestampLtzColumn(string name = "C1", long scale = 9) =>
+        new() { Name = name, Type = "timestamp_ltz", Scale = scale, Nullable = true };
+
     internal static ColumnMetadata TimestampTzColumn(string name = "C1", long scale = 9) =>
         new() { Name = name, Type = "timestamp_tz", Scale = scale, Nullable = true };
 

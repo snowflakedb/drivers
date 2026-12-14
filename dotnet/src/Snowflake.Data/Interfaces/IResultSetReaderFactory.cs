@@ -14,7 +14,8 @@ internal interface IResultSetReaderFactory
     /// <param name="batches">The result's batches; the reader takes ownership and disposes it when it is closed.</param>
     /// <param name="descriptor">The column metadata and rows-affected count of the result.</param>
     /// <param name="recordsAffected">The value the reader reports as <see cref="DbDataReader.RecordsAffected"/>.</param>
-    DbDataReader Create(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected);
+    /// <param name="sessionTimeZone">The time zone TIMESTAMP_LTZ values are read in.</param>
+    DbDataReader Create(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected, TimeZoneInfo sessionTimeZone);
 
     /// <summary>
     /// Creates a reader over an existing <see cref="ISnowflakeResultSet"/>; the reader takes ownership and closes it on close.
@@ -27,7 +28,8 @@ internal interface IResultSetReaderFactory
     /// <param name="batches">The result's batches; the result set takes ownership and disposes it when it is closed.</param>
     /// <param name="descriptor">The column metadata and rows-affected count of the result.</param>
     /// <param name="recordsAffected">The value the result set reports as <see cref="ISnowflakeResultSet.RecordsAffected"/>.</param>
-    ISnowflakeResultSet CreateResultSet(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected);
+    /// <param name="sessionTimeZone">The time zone TIMESTAMP_LTZ values are read in.</param>
+    ISnowflakeResultSet CreateResultSet(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected, TimeZoneInfo sessionTimeZone);
 
     /// <summary>
     /// Creates a multi-statement result set positioned before its first statement; call

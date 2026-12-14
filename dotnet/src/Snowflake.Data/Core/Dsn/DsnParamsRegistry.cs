@@ -721,6 +721,17 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         Validators: [],
         Default: null);
 
+    /// <summary>
+    /// Whether TIMESTAMP_LTZ values are read in the session's TIMEZONE instead of the machine's local time zone.
+    /// </summary>
+    internal static readonly DsnParam<bool> HonorSessionTimezone = new(
+        Name: "HONORSESSIONTIMEZONE",
+        Forwarding: DsnParamForwarding.WrapperOnly,
+        WriteHandlers: [],
+        ReadHandlers: [],
+        Validators: [],
+        Default: false);
+
     private readonly List<DsnParam> _params;
     private readonly Dictionary<string, DsnParam> _byName;
 
@@ -791,6 +802,7 @@ internal sealed class DsnParamsRegistry : IEnumerable<DsnParam>
         CrlOnDiskCacheRemovalDelay,
         CrlCacheStartCleanup,
         ChunkDownloadReadTimeout,
+        HonorSessionTimezone,
     ]);
 
     /// <summary>Returns the parameters, in the order they were given.</summary>

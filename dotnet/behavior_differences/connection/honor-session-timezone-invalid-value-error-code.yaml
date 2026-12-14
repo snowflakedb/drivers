@@ -1,0 +1,18 @@
+name: "An invalid HonorSessionTimezone fails Open with 270008 instead of 270001"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  HonorSessionTimezone is not checked when the connection string is parsed. A value
+  other than true or false in any letter case fails Open with error code 270001
+  (INTERNAL_ERROR) and a message that starts with "Unable to connect".
+new_driver_behavior: |
+  A value other than a boolean token fails Open with a SnowflakeConfigurationException
+  with error code 270008 (INVALID_CONNECTION_STRING), before any request is sent.
+  Boolean tokens are true, 1 and on, and false, 0 and off, in any letter case.
+rationale: |
+  The .NET wrapper reads HonorSessionTimezone with its connection-string parameter
+  table, which checks every parameter before any handle is created and reports one
+  error code for an invalid value.

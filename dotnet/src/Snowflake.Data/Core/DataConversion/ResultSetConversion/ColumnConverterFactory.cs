@@ -25,6 +25,8 @@ internal sealed class ColumnConverterFactory : IColumnConverterFactory
             SFDataType.FIXED => new FixedColumnConverter(column.Scale, options),
             SFDataType.TIMESTAMP_NTZ => new TimestampNtzColumnConverter(
                 column.HasScale ? column.Scale : EpochTimestampArray.MaxScale, options),
+            SFDataType.TIMESTAMP_LTZ => new TimestampLtzColumnConverter(
+                column.HasScale ? column.Scale : EpochTimestampArray.MaxScale, options),
             SFDataType.TIMESTAMP_TZ => new TimestampTzColumnConverter(
                 column.HasScale ? column.Scale : EpochTimestampArray.MaxScale, options),
             SFDataType.DATE => new DateColumnConverter(options),

@@ -65,6 +65,18 @@ public sealed class ColumnConverterFactoryTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TimestampLtzColumnsGetTheTimestampLtzConverterInTheSessionTimeZone()
+    {
+        var options = ConversionOptions.Default with { SessionTimeZone = TimeZoneInfo.Utc };
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", "timestamp_ltz"), options);
+        converter.Bind(UnitBatches.Int64(1_500_000_000L));
+
+        Assert.IsType<TimestampLtzColumnConverter>(converter);
+        Assert.Equal(new DateTimeOffset(1970, 1, 1, 0, 0, 1, 500, TimeSpan.Zero), converter.Get<DateTimeOffset>(0));
+        Assert.Equal(TimeSpan.Zero, converter.Get<DateTimeOffset>(0).Offset);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void TimestampTzColumnsGetTheTimestampTzConverter()
     {
         var converter = ColumnConverterFactory.Instance.Create(UnitBatches.TimestampTzColumn(scale: 3), ConversionOptions.Default);
@@ -121,7 +133,6 @@ public sealed class ColumnConverterFactoryTest
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
-    [InlineData("timestamp_ltz")]
     [InlineData("variant")]
     [InlineData("geography")]
     [InlineData("a_type_the_driver_has_never_seen")]
