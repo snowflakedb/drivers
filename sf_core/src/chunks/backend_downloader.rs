@@ -10,7 +10,7 @@ use arrow::error::ArrowError;
 use reqwest::Client;
 
 use super::http_downloader::HttpChunkDownloader;
-use super::prefetch::DownloadChunk;
+use super::prefetch::{ChunkRetryState, DownloadChunk};
 use crate::config::retry::RetryPolicy;
 use crate::xp_backend::SnowflakeBackend;
 
@@ -86,18 +86,18 @@ impl DownloadChunk for ChunkTransport {
     async fn download_chunk_attempt(
         &self,
         chunk: &ChunkDownloadData,
-        spent: u32,
-    ) -> (Result<Vec<u8>, ArrowError>, Option<u32>) {
+        retries: &mut ChunkRetryState,
+    ) -> Result<Vec<u8>, ArrowError> {
         match self {
-            Self::Http(downloader) => downloader.download_chunk_attempt(chunk, spent).await,
-            Self::Backend(downloader) => downloader.download_chunk_attempt(chunk, spent).await,
+            Self::Http(downloader) => downloader.download_chunk_attempt(chunk, retries).await,
+            Self::Backend(downloader) => downloader.download_chunk_attempt(chunk, retries).await,
         }
     }
 
-    fn damaged_body_retry_delay(&self, requests: u32) -> Duration {
+    fn damaged_body_retry_delay(&self, retries: &mut ChunkRetryState) -> Option<Duration> {
         match self {
-            Self::Http(downloader) => downloader.damaged_body_retry_delay(requests),
-            Self::Backend(downloader) => downloader.damaged_body_retry_delay(requests),
+            Self::Http(downloader) => downloader.damaged_body_retry_delay(retries),
+            Self::Backend(downloader) => downloader.damaged_body_retry_delay(retries),
         }
     }
 }

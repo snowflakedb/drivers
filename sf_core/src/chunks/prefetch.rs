@@ -32,22 +32,35 @@ pub trait DownloadChunk: Send + Sync + Clone + 'static {
         chunk: ChunkDownloadData,
     ) -> impl Future<Output = Result<Vec<u8>, ArrowError>> + Send;
 
-    /// Downloads with `spent` requests of the chunk's retry budget already
-    /// made. Also returns the requests made so far, for a download repeated
-    /// after a damaged body, or `None` when the budget is used up.
+    /// Downloads a chunk whose earlier requests are recorded in `retries`, and
+    /// records its own there.
     fn download_chunk_attempt(
         &self,
         chunk: &ChunkDownloadData,
-        spent: u32,
-    ) -> impl Future<Output = (Result<Vec<u8>, ArrowError>, Option<u32>)> + Send {
-        async move { (self.download_chunk(chunk.clone()).await, Some(spent + 1)) }
+        retries: &mut ChunkRetryState,
+    ) -> impl Future<Output = Result<Vec<u8>, ArrowError>> + Send {
+        async move {
+            retries.requests += 1;
+            self.download_chunk(chunk.clone()).await
+        }
     }
 
-    /// How long to wait before downloading again after a damaged body, given
-    /// the requests made for the chunk so far.
-    fn damaged_body_retry_delay(&self, _requests: u32) -> Duration {
-        Duration::ZERO
+    /// How long to wait before downloading again after a damaged body, or
+    /// `None` when the chunk's retry budget is used up.
+    fn damaged_body_retry_delay(&self, _retries: &mut ChunkRetryState) -> Option<Duration> {
+        Some(Duration::ZERO)
     }
+}
+
+/// What the downloads of one chunk have used of its retry policy so far.
+#[derive(Default)]
+pub struct ChunkRetryState {
+    /// Requests issued for the chunk.
+    pub(super) requests: u32,
+    /// The backoff state the last delay left, so the next delay continues the
+    /// sequence. Jittered policies derive each delay from the one before, so
+    /// it cannot be rebuilt from the request count.
+    pub(super) backoff_ms: Option<f64>,
 }
 
 pub trait ParseChunk: Send + Sync + Clone + 'static {
@@ -81,7 +94,7 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
             "result chunk has a negative row count".to_string(),
         ));
     }
-    let mut spent = 0;
+    let mut retries = ChunkRetryState::default();
     let mut first_failure = None;
     // `spawn_blocking` leaves a scoped subscriber behind, and the driver's log
     // sink is one.
@@ -96,7 +109,7 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
             ),
             None => None,
         };
-        let (downloaded, budget) = downloader.download_chunk_attempt(&data, spent).await;
+        let downloaded = downloader.download_chunk_attempt(&data, &mut retries).await;
         drop(permit);
         let parsed = match downloaded {
             Ok(bytes) => {
@@ -121,24 +134,23 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
             // body; the decode failure that asked for it is the cause.
             Err(e) => return Err(first_failure.unwrap_or(e)),
         };
-        match (parsed, budget) {
-            // Only the kind is logged: a cell that fails conversion is quoted
-            // in the error.
-            (Err(e), Some(requests))
-                if first_failure.is_none() && damaged_body_kind(&e).is_some() =>
-            {
-                spent = requests;
-                tracing::debug!(
-                    kind = damaged_body_kind(&e),
-                    "Result chunk failed to decode; downloading it again"
-                );
-                first_failure = Some(e);
-                // The download permit is already released, so the wait does
-                // not hold up other chunks.
-                tokio::time::sleep(downloader.damaged_body_retry_delay(requests)).await;
-            }
-            (parsed, _) => return parsed,
-        }
+        let error = match parsed {
+            Err(e) if first_failure.is_none() && damaged_body_kind(&e).is_some() => e,
+            parsed => return parsed,
+        };
+        let Some(delay) = downloader.damaged_body_retry_delay(&mut retries) else {
+            return Err(error);
+        };
+        // Only the kind is logged: a cell that fails conversion is quoted in
+        // the error.
+        tracing::debug!(
+            kind = damaged_body_kind(&error),
+            "Result chunk failed to decode; downloading it again"
+        );
+        first_failure = Some(error);
+        // The download permit is already released, so the wait does not hold
+        // up other chunks.
+        tokio::time::sleep(delay).await;
     }
 }
 
@@ -567,8 +579,8 @@ mod tests {
                 .map_err(|message| ArrowError::ExternalError(message.into()))
         }
 
-        fn damaged_body_retry_delay(&self, _requests: u32) -> Duration {
-            self.retry_delay
+        fn damaged_body_retry_delay(&self, _retries: &mut ChunkRetryState) -> Option<Duration> {
+            Some(self.retry_delay)
         }
     }
 

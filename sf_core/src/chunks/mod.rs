@@ -546,9 +546,10 @@ pub struct InitialChunkData {
 /// stall is retried the same way; without one there is no inactivity timer.
 /// Status, header and body failures draw on the same attempts, so a chunk is
 /// never requested more than `max_attempts` times.
-/// [`get_chunk_data`] uses [`RetryPolicy::chunk_download`];
-/// the prefetch pipeline calls [`get_chunk_data_with_policy`] with
-/// [`RetryPolicy::chunk_download`].
+/// [`get_chunk_data`] uses [`RetryPolicy::chunk_download`] and starts a fresh
+/// budget, as [`get_chunk_data_with_policy`] does; the prefetch pipeline calls
+/// [`get_chunk_data_from_attempt`], which carries the budget across a download
+/// repeated for a damaged body.
 pub async fn get_chunk_data(
     client: Client,
     chunk: ChunkDownloadData,
@@ -564,50 +565,53 @@ pub(super) async fn get_chunk_data_with_policy(
     read_timeout: Option<Duration>,
     policy: &RetryPolicy,
 ) -> Result<Vec<u8>, ChunkError> {
-    get_chunk_data_from_attempt(client, &chunk, read_timeout, policy, 0)
-        .await
-        .0
+    get_chunk_data_from_attempt(
+        client,
+        &chunk,
+        read_timeout,
+        policy,
+        &mut prefetch::ChunkRetryState::default(),
+    )
+    .await
 }
 
-/// [`get_chunk_data_with_policy`] for a chunk that `spent` GETs were already
-/// issued for, as when a body that arrived whole did not decode: the policy's
-/// `max_attempts` shrinks by that many. Also returns the GETs issued so far.
+/// [`get_chunk_data_with_policy`] for a chunk whose earlier GETs and backoff
+/// are in `retries`, as when a body that arrived whole did not decode: the
+/// policy's `max_attempts` shrinks by the GETs already issued, and the delays
+/// continue from the last one. Records this download in `retries`.
 pub(super) async fn get_chunk_data_from_attempt(
     client: Client,
     chunk: &ChunkDownloadData,
     read_timeout: Option<Duration>,
     policy: &RetryPolicy,
-    spent: u32,
-) -> (Result<Vec<u8>, ChunkError>, u32) {
+    retries: &mut prefetch::ChunkRetryState,
+) -> Result<Vec<u8>, ChunkError> {
     let requests = AtomicU32::new(0);
     let remaining;
-    let policy = if spent == 0 {
+    let limited = if retries.requests == 0 {
         policy
     } else {
         remaining = RetryPolicy {
-            max_attempts: policy.max_attempts.saturating_sub(spent).max(1),
+            max_attempts: policy.max_attempts.saturating_sub(retries.requests).max(1),
             ..policy.clone()
         };
         &remaining
     };
-    let downloaded =
-        count_chunk_requests(client, chunk, read_timeout, policy, &requests, spent).await;
-    (downloaded, spent + requests.load(Ordering::Relaxed))
-}
-
-/// The backoff state and the latest delay after `requests` GETs of one chunk,
-/// so a retry that follows them continues the sequence instead of restarting
-/// it at the base delay.
-pub(super) fn backoff_after(
-    requests: u32,
-    backoff: &crate::config::retry::BackoffConfig,
-) -> (f64, f64) {
-    let mut state_ms = backoff.base.as_millis() as f64;
-    let mut delay_ms = 0.0;
-    for _ in 0..requests {
-        delay_ms = next_delay_ms(&mut state_ms, backoff);
-    }
-    (state_ms, delay_ms)
+    let mut sleep_ms = retries
+        .backoff_ms
+        .unwrap_or(policy.backoff.base.as_millis() as f64);
+    let downloaded = count_chunk_requests(
+        client,
+        chunk,
+        read_timeout,
+        limited,
+        &requests,
+        &mut sleep_ms,
+    )
+    .await;
+    retries.requests += requests.load(Ordering::Relaxed);
+    retries.backoff_ms = Some(sleep_ms);
+    downloaded
 }
 
 async fn count_chunk_requests(
@@ -616,7 +620,7 @@ async fn count_chunk_requests(
     read_timeout: Option<Duration>,
     policy: &RetryPolicy,
     requests: &AtomicU32,
-    spent: u32,
+    sleep_ms: &mut f64,
 ) -> Result<Vec<u8>, ChunkError> {
     let mut headers = HeaderMap::new();
     for (key, value) in chunk.headers.iter() {
@@ -635,7 +639,6 @@ async fn count_chunk_requests(
         client.get(chunk.url.as_str()).headers(headers.clone())
     };
 
-    let (mut sleep_ms, _) = backoff_after(spent, &policy.backoff);
     // Status retries inside one body attempt and the body attempts themselves
     // draw on the same GETs: each attempt gets what the earlier ones left.
     let mut remaining = policy.clone();
@@ -666,7 +669,7 @@ async fn count_chunk_requests(
                     %error,
                     "Retrying chunk download"
                 );
-                let delay_ms = next_delay_ms(&mut sleep_ms, &policy.backoff);
+                let delay_ms = next_delay_ms(sleep_ms, &policy.backoff);
                 tokio::time::sleep(Duration::from_millis(delay_ms as u64)).await;
             }
             Err(ChunkAttemptError::Retryable(error) | ChunkAttemptError::Fatal(error)) => {
@@ -1919,11 +1922,26 @@ mod tests {
                 ..RetryPolicy::default()
             },
         };
-        let delays: Vec<_> = (1..=3)
-            .map(|requests| downloader.damaged_body_retry_delay(requests))
+        let mut retries = prefetch::ChunkRetryState::default();
+        let delays: Vec<_> = (0..3)
+            .map(|_| downloader.damaged_body_retry_delay(&mut retries).unwrap())
             .collect();
         assert_eq!(delays[1], delays[0] * 2);
         assert_eq!(delays[2], delays[0] * 4);
+
+        // A delay taken by a broken-body retry inside a download counts too.
+        let mut after_download = prefetch::ChunkRetryState {
+            backoff_ms: retries.backoff_ms,
+            ..Default::default()
+        };
+        assert_eq!(
+            downloader.damaged_body_retry_delay(&mut after_download),
+            Some(delays[0] * 8)
+        );
+
+        // No delay once the requests are used up.
+        retries.requests = downloader.retry_policy.max_attempts;
+        assert_eq!(downloader.damaged_body_retry_delay(&mut retries), None);
     }
 
     /// A 503 and a broken body on one download draw on the same attempts.
