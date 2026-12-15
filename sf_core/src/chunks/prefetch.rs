@@ -31,10 +31,15 @@ pub trait DownloadChunk: Send + Sync + Clone + 'static {
         chunk: ChunkDownloadData,
     ) -> impl Future<Output = Result<Vec<u8>, ArrowError>> + Send;
 
-    /// Whether a body that arrived whole but does not decode may be downloaded
-    /// once more. False when the caller allowed a single attempt per chunk.
-    fn retries_damaged_body(&self) -> bool {
-        true
+    /// Downloads with `first_attempt` attempts of the chunk's retry budget
+    /// already spent. Also returns the attempt a download repeated for a
+    /// damaged body would start at, or `None` when the budget is used up.
+    fn download_chunk_attempt(
+        &self,
+        chunk: ChunkDownloadData,
+        first_attempt: u32,
+    ) -> impl Future<Output = (Result<Vec<u8>, ArrowError>, Option<u32>)> + Send {
+        async move { (self.download_chunk(chunk).await, Some(first_attempt + 1)) }
     }
 }
 
@@ -69,7 +74,8 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
             "result chunk has a negative row count".to_string(),
         ));
     }
-    let mut retry = downloader.retries_damaged_body().then(|| data.clone());
+    let mut retry = Some(data.clone());
+    let mut attempt = 1;
     let mut first_failure = None;
     // `spawn_blocking` leaves a scoped subscriber behind, and the driver's log
     // sink is one.
@@ -84,7 +90,7 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
             ),
             None => None,
         };
-        let downloaded = downloader.download_chunk(data).await;
+        let (downloaded, next_attempt) = downloader.download_chunk_attempt(data, attempt).await;
         drop(permit);
         let parsed = match downloaded {
             Ok(bytes) => {
@@ -109,10 +115,11 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
             // body; the decode failure that asked for it is the cause.
             Err(e) => return Err(first_failure.unwrap_or(e)),
         };
-        match (parsed, retry.take()) {
+        match (parsed, retry.take(), next_attempt) {
             // Only the kind is logged: a cell that fails conversion is quoted
             // in the error.
-            (Err(e), Some(again)) if damaged_body_kind(&e).is_some() => {
+            (Err(e), Some(again), Some(next)) if damaged_body_kind(&e).is_some() => {
+                attempt = next;
                 tracing::debug!(
                     kind = damaged_body_kind(&e),
                     "Result chunk failed to decode; downloading it again"
@@ -120,7 +127,7 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
                 first_failure = Some(e);
                 data = again;
             }
-            (parsed, _) => return parsed,
+            (parsed, ..) => return parsed,
         }
     }
 }

@@ -734,7 +734,9 @@ impl ColumnBuilder {
                             false
                         } else {
                             return Err(ArrowError::InvalidArgumentError(format!(
-                                "Cannot parse boolean: {s}",
+                                // Escaped: a NUL in the message aborts an
+                                // Arrow C stream consumer.
+                                "Cannot parse boolean: {s:?}",
                             )));
                         }
                     }

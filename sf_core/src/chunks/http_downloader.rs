@@ -4,7 +4,7 @@ use arrow::error::ArrowError;
 use reqwest::Client;
 
 use super::prefetch::DownloadChunk;
-use super::{ChunkDownloadData, get_chunk_data_with_policy};
+use super::{ChunkDownloadData, get_chunk_data_from_attempt};
 use crate::config::retry::RetryPolicy;
 
 #[derive(Clone)]
@@ -22,17 +22,25 @@ impl DownloadChunk for HttpChunkDownloader {
         skip_all
     )]
     async fn download_chunk(&self, chunk: ChunkDownloadData) -> Result<Vec<u8>, ArrowError> {
-        get_chunk_data_with_policy(
+        self.download_chunk_attempt(chunk, 1).await.0
+    }
+
+    async fn download_chunk_attempt(
+        &self,
+        chunk: ChunkDownloadData,
+        first_attempt: u32,
+    ) -> (Result<Vec<u8>, ArrowError>, Option<u32>) {
+        let (downloaded, attempt) = get_chunk_data_from_attempt(
             self.client.clone(),
             chunk,
             self.read_timeout,
             &self.retry_policy,
+            first_attempt,
         )
-        .await
-        .map_err(|e| ArrowError::ExternalError(Box::new(e)))
-    }
-
-    fn retries_damaged_body(&self) -> bool {
-        self.retry_policy.max_attempts > 1
+        .await;
+        (
+            downloaded.map_err(|e| ArrowError::ExternalError(Box::new(e))),
+            (attempt < self.retry_policy.max_attempts).then_some(attempt + 1),
+        )
     }
 }

@@ -865,8 +865,8 @@ mod tests {
                 .await
                 .unwrap();
             let stream: *mut FFI_ArrowArrayStream = response.stream.unwrap().into();
-            // SAFETY: the response hands over the stream the driver allocated.
-            let stream = unsafe { FFI_ArrowArrayStream::from_raw(stream) };
+            // SAFETY: the response hands over the stream the driver boxed.
+            let stream = unsafe { *Box::from_raw(stream) };
             let rows: usize = tokio::task::spawn_blocking(move || {
                 ArrowArrayStreamReader::try_new(stream)
                     .unwrap()

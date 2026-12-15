@@ -563,6 +563,34 @@ pub(super) async fn get_chunk_data_with_policy(
     read_timeout: Option<Duration>,
     policy: &RetryPolicy,
 ) -> Result<Vec<u8>, ChunkError> {
+    get_chunk_data_from_attempt(client, chunk, read_timeout, policy, 1)
+        .await
+        .0
+}
+
+/// [`get_chunk_data_with_policy`] with `first_attempt - 1` of the policy's
+/// attempts already spent, as when a body that arrived whole did not decode.
+/// Also returns the attempt the download ended on.
+pub(super) async fn get_chunk_data_from_attempt(
+    client: Client,
+    chunk: ChunkDownloadData,
+    read_timeout: Option<Duration>,
+    policy: &RetryPolicy,
+    first_attempt: u32,
+) -> (Result<Vec<u8>, ChunkError>, u32) {
+    let mut attempt = first_attempt;
+    let downloaded =
+        download_chunk_within_budget(client, chunk, read_timeout, policy, &mut attempt).await;
+    (downloaded, attempt)
+}
+
+async fn download_chunk_within_budget(
+    client: Client,
+    chunk: ChunkDownloadData,
+    read_timeout: Option<Duration>,
+    policy: &RetryPolicy,
+    attempt: &mut u32,
+) -> Result<Vec<u8>, ChunkError> {
     let mut headers = HeaderMap::new();
     for (key, value) in chunk.headers.iter() {
         let header_name = HeaderName::from_str(key).context(HeaderNameSnafu { key })?;
@@ -578,7 +606,6 @@ pub(super) async fn get_chunk_data_with_policy(
     let build_request = || client.get(chunk.url.as_str()).headers(headers.clone());
 
     let mut sleep_ms = policy.backoff.base.as_millis() as f64;
-    let mut attempt = 1;
     let bytes = loop {
         match download_chunk_body(
             &build_request,
@@ -590,14 +617,14 @@ pub(super) async fn get_chunk_data_with_policy(
         .await
         {
             Ok(bytes) => break bytes,
-            Err(ChunkAttemptError::Retryable(error)) if attempt < policy.max_attempts => {
+            Err(ChunkAttemptError::Retryable(error)) if *attempt < policy.max_attempts => {
                 let reason = if matches!(error, ChunkError::ChunkReadTimeout { .. }) {
                     "no data before the read timeout"
                 } else {
                     "transport error while reading the body"
                 };
                 tracing::debug!(
-                    attempt,
+                    attempt = *attempt,
                     path = chunk.url.split(['?', '#']).next().unwrap_or(""),
                     reason,
                     %error,
@@ -605,7 +632,7 @@ pub(super) async fn get_chunk_data_with_policy(
                 );
                 let delay_ms = next_delay_ms(&mut sleep_ms, &policy.backoff);
                 tokio::time::sleep(Duration::from_millis(delay_ms as u64)).await;
-                attempt += 1;
+                *attempt += 1;
             }
             Err(ChunkAttemptError::Retryable(error) | ChunkAttemptError::Fatal(error)) => {
                 return Err(error);
@@ -1831,6 +1858,46 @@ mod tests {
 
         assert_eq!(bytes, body);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    /// A download repeated for a body that does not decode draws on the same
+    /// attempts as the transport retries before it.
+    #[tokio::test]
+    async fn decode_retry_shares_the_chunk_attempt_budget() {
+        let truncated = br#"["1"#.to_vec();
+        // (attempt limit, expected connections)
+        for (max_attempts, connections) in [(2, 2), (3, 3)] {
+            let (url, accepted) =
+                chunk_server(vec![Serve::CloseMidBody, Serve::Full], truncated.clone()).await;
+            let downloader = http_downloader::HttpChunkDownloader {
+                client: Client::new(),
+                read_timeout: None,
+                retry_policy: RetryPolicy {
+                    max_attempts,
+                    ..fixed_backoff_policy(Duration::from_millis(1))
+                },
+            };
+            let parser = JsonChunkParser {
+                row_types: vec![RowType::text("t", true, 64, 256)],
+            };
+            let error = prefetch::download_and_parse(
+                &downloader,
+                parser,
+                served_chunk(url, &truncated),
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Json error: Malformed JSON chunk: truncated row"
+            );
+            assert_eq!(
+                accepted.load(Ordering::SeqCst),
+                connections,
+                "max_attempts {max_attempts}"
+            );
+        }
     }
 
     #[tokio::test]
