@@ -49,6 +49,6 @@ public sealed class HonorSessionTimezoneParamTest
         var options = _handler.ToCoreOptions(_store);
 
         Assert.DoesNotContain(options.Keys, key => key.Equals("HonorSessionTimezone", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal("UTC", options["TIMEZONE"].StringValue);
+        Assert.Equal("UTC", options["timezone"].StringValue);
     }
 }

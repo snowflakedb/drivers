@@ -13,6 +13,7 @@ namespace Snowflake.Data.Tests.Unit.Core.Dsn;
 [Trait("Category", "Dsn")]
 public sealed class DefaultTableOptionsTest
 {
+    private const int UnsupportedParameterIgnoredEventId = 2001;
     private const int InsecureSchemeEventId = 2017;
     private const int InvalidBooleanParameterIgnoredEventId = 2018;
     private const int PrivateKeyIgnoredForFileEventId = 2019;
@@ -36,17 +37,17 @@ public sealed class DefaultTableOptionsTest
         Assert.Equal(
             new Dictionary<string, string>
             {
-                ["ACCOUNT"] = "myacc",
-                ["USER"] = "u",
-                ["PASSWORD"] = "p",
-                ["APPLICATION"] = DriverMetadata.ProcessName,
-                ["LOGIN_TIMEOUT"] = "300",
-                ["RETRY_MAX_ATTEMPTS"] = "8",
-                ["AUTHENTICATION_TIMEOUT"] = "120",
-                ["CLEANUP_WAIT"] = "0",
-                ["ABORT_REQUEST_TIMEOUT"] = "120",
-                ["VALIDATE_DEFAULT_PARAMETERS"] = "true",
-                ["CLIENT_STORE_TEMPORARY_CREDENTIAL"] = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "true" : "false",
+                ["account"] = "myacc",
+                ["user"] = "u",
+                ["password"] = "p",
+                ["application"] = DriverMetadata.ProcessName,
+                ["login_timeout"] = "300",
+                ["retry_max_attempts"] = "8",
+                ["authentication_timeout"] = "120",
+                ["cleanup_wait"] = "0",
+                ["abort_request_timeout"] = "120",
+                ["validate_default_parameters"] = "true",
+                ["client_store_temporary_credential"] = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "true" : "false",
             },
             options);
     }
@@ -293,7 +294,7 @@ public sealed class DefaultTableOptionsTest
     {
         var options = Options($"account=myacc;allowUnderscoresInHost={value}");
 
-        Assert.Equal(expected, options["allowunderscoresinhost"]);
+        Assert.Equal(expected, options["preserve_underscores_in_hostname"]);
         AssertLogged(InvalidBooleanParameterIgnoredEventId, 0);
     }
 
@@ -304,7 +305,7 @@ public sealed class DefaultTableOptionsTest
     {
         var options = Options($"account=myacc;allowUnderscoresInHost={value}");
 
-        Assert.False(options.ContainsKey("allowunderscoresinhost"));
+        Assert.False(options.ContainsKey("preserve_underscores_in_hostname"));
         AssertLogged(InvalidBooleanParameterIgnoredEventId, 1);
     }
 
@@ -342,7 +343,7 @@ public sealed class DefaultTableOptionsTest
     {
         var options = Options($"account=myacc;scheme={scheme}");
 
-        Assert.Equal(scheme, options["scheme"]);
+        Assert.Equal(scheme, options["protocol"]);
         AssertLogged(InsecureSchemeEventId, warnings);
     }
 
@@ -416,7 +417,7 @@ public sealed class DefaultTableOptionsTest
     [InlineData("validate_default_parameters= false", "validate_default_parameters", "false")]
     [InlineData("authenticator=externalbrowser", "authenticator", "externalbrowser")]
     [InlineData("client_store_temporary_credential=true ", "client_store_temporary_credential", "true")]
-    [InlineData("oauthEnableSingleUseRefreshTokens= true", "oauthenablesingleuserefreshtokens", "true")]
+    [InlineData("oauthEnableSingleUseRefreshTokens= true", "oauth_enable_single_use_refresh_tokens", "true")]
     public void CallerValuesReplaceDefaults(string pair, string key, string expected)
     {
         Assert.Equal(expected, Options($"account=myacc;{pair}")[key]);

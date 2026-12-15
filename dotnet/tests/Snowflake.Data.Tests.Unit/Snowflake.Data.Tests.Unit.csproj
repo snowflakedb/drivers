@@ -19,10 +19,13 @@
   <ItemGroup>
     <ProjectReference Include="..\Snowflake.Data.Tests.Common\Snowflake.Data.Tests.Common.csproj" />
     <ProjectReference Include="..\..\src\Snowflake.Data\Snowflake.Data.csproj" />
+    <ProjectReference Include="..\..\src\Snowflake.Data.Generators\Snowflake.Data.Generators.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <PackageReference Include="Verify.SourceGenerators" Version="2.5.0" />
+    <PackageReference Include="Verify.XunitV3" Version="32.0.1" />
   </ItemGroup>
 
   <Target Name="CopyCustomContent" AfterTargets="AfterBuild">

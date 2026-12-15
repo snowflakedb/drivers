@@ -255,6 +255,8 @@ jobs:
               - 'ci/fips/test_release_evidence.py'
             dotnet:
               - 'dotnet/**'
+              # Compiled into the dotnet driver by Snowflake.Data.Generators.
+              - 'sf_params_spec/generated/dotnet.json'
               - '.github/workflows/test-dotnet.yml'
               - 'scripts/validate_behavior_differences.py'
             gosnowflake:

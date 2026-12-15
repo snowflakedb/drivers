@@ -45,40 +45,39 @@ public sealed class DsnHandlerTest
 
         var options = Handler().ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc" }, StringValues(options));
         var message = Assert.Single(LoggedMessages(UnknownParameterNotSentEventId));
         Assert.Contains("mycustomkey", message);
         Assert.DoesNotContain("Some Value", message);
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
-    [InlineData("password", "PASSWORD")]
-    [InlineData("token", "TOKEN")]
-    [InlineData("port", "PORT")]
-    [InlineData("query_tag", "QUERY_TAG")]
-    [InlineData("timezone", "TIMEZONE")]
+    [InlineData("password", "password")]
+    [InlineData("token", "token")]
+    [InlineData("port", "port")]
+    [InlineData("query_tag", "query_tag")]
+    [InlineData("timezone", "timezone")]
     [InlineData("client_session_keep_alive", "CLIENT_SESSION_KEEP_ALIVE")]
     [InlineData("client_session_keep_alive_heartbeat_frequency", "CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY")]
     [InlineData("client_prefetch_threads", "CLIENT_PREFETCH_THREADS")]
-    [InlineData("dotnet_query_result_format", "DOTNET_QUERY_RESULT_FORMAT")]
-    [InlineData("log_query_text", "LOG_QUERY_TEXT")]
-    [InlineData("log_query_parameters", "LOG_QUERY_PARAMETERS")]
-    [InlineData("log_max_query_length", "LOG_MAX_QUERY_LENGTH")]
-    [InlineData("oauthClientId", "OAUTHCLIENTID")]
-    [InlineData("oauth_client_id", "OAUTHCLIENTID")]
-    [InlineData("oauthClientSecret", "OAUTHCLIENTSECRET")]
-    [InlineData("oauth_client_secret", "OAUTHCLIENTSECRET")]
-    [InlineData("oauth_scope", "OAUTHSCOPE")]
-    [InlineData("oauth_authorization_url", "OAUTHAUTHORIZATIONURL")]
-    [InlineData("oauth_token_request_url", "OAUTHTOKENREQUESTURL")]
-    [InlineData("oauth_redirect_uri", "OAUTHREDIRECTURI")]
-    [InlineData("workload_identity_entra_resource", "WORKLOAD_IDENTITY_ENTRA_RESOURCE")]
-    [InlineData("workload_impersonation_path", "WORKLOAD_IMPERSONATION_PATH")]
-    [InlineData("workload_identity_impersonation_path", "WORKLOAD_IMPERSONATION_PATH")]
-    [InlineData("wif_host", "WORKLOAD_IDENTITY_HOST")]
-    [InlineData("private_key_password", "PRIVATE_KEY_PWD")]
-    [InlineData("preserve_underscores_in_hostname", "ALLOWUNDERSCORESINHOST")]
-    public void DriverKeysAndCoreNamesAreForwardedUnderDriverName(string key, string forwardedKey)
+    [InlineData("log_query_text", "log_query_text")]
+    [InlineData("log_query_parameters", "log_query_parameters")]
+    [InlineData("log_max_query_length", "log_max_query_length")]
+    [InlineData("oauthClientId", "oauth_client_id")]
+    [InlineData("oauth_client_id", "oauth_client_id")]
+    [InlineData("oauthClientSecret", "oauth_client_secret")]
+    [InlineData("oauth_client_secret", "oauth_client_secret")]
+    [InlineData("oauth_scope", "oauth_scope")]
+    [InlineData("oauth_authorization_url", "oauth_authorization_url")]
+    [InlineData("oauth_token_request_url", "oauth_token_request_url")]
+    [InlineData("oauth_redirect_uri", "oauth_redirect_uri")]
+    [InlineData("workload_identity_entra_resource", "workload_identity_entra_resource")]
+    [InlineData("workload_impersonation_path", "workload_identity_impersonation_path")]
+    [InlineData("workload_identity_impersonation_path", "workload_identity_impersonation_path")]
+    [InlineData("wif_host", "wif_host")]
+    [InlineData("private_key_password", "private_key_password")]
+    [InlineData("preserve_underscores_in_hostname", "preserve_underscores_in_hostname")]
+    public void DriverKeysAndCoreNamesAreForwardedUnderCanonicalName(string key, string forwardedKey)
     {
         var options = DefaultTableOptions($"account=myacc;{key}=1");
 
@@ -91,7 +90,7 @@ public sealed class DsnHandlerTest
     {
         var options = DefaultTableOptions("account=myacc;authenticator=username_password_mfa;passcode=1");
 
-        Assert.Equal("1", options["PASSCODE"]);
+        Assert.Equal("1", options["passcode"]);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -115,19 +114,41 @@ public sealed class DsnHandlerTest
         Assert.Empty(_store.Keys);
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void SchemeAndProtocolAreNamesOfOneParameter()
+    {
+        var handler = Handler(DsnParamsRegistry.Instance);
+
+        var exception = Assert.Throws<SnowflakeDriverException>(() => handler.Load("account=myacc;SCHEME=https;PROTOCOL=https", _store));
+
+        Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
+        Assert.Equal("Parameters scheme and protocol both set parameter SCHEME.", Assert.Single(exception.Args));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void KeyWrittenUnderCoreNameIsStoredUnderDriverNameAndSentUnderCoreName()
+    {
+        var options = DefaultTableOptions("account=myacc;database=mydb");
+
+        Assert.True(_store.TryGetValue("DB", out var stored));
+        Assert.Equal("mydb", stored);
+        Assert.Equal("mydb", options["database"]);
+        Assert.False(options.ContainsKey("db"));
+    }
+
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
-    [InlineData("PRIVATE_KEY_PWD")]
-    [InlineData("OAUTHCLIENTID")]
-    [InlineData("OAUTHCLIENTSECRET")]
-    public void SecretsWithCoreAliasAreForwarded(string key)
+    [InlineData("PRIVATE_KEY_PWD", "private_key_password")]
+    [InlineData("OAUTHCLIENTID", "oauth_client_id")]
+    [InlineData("OAUTHCLIENTSECRET", "oauth_client_secret")]
+    public void SecretsWithCoreAliasAreForwarded(string key, string forwardedKey)
     {
         _store.SetValue("account", "myacc");
         _store.SetValue(key, "s3cret");
 
         var options = StringValues(Handler(DsnParamsRegistry.Instance).ToCoreOptions(_store));
 
-        Assert.Equal("s3cret", options[key]);
-        Assert.Equal("myacc", options["ACCOUNT"]);
+        Assert.Equal("s3cret", options[forwardedKey]);
+        Assert.Equal("myacc", options["account"]);
         AssertLogged(LogLevel.Warning, UnsupportedParameterIgnoredEventId, times: 0);
     }
 
@@ -178,27 +199,27 @@ public sealed class DsnHandlerTest
 
         Assert.Equal(
             DefaultTableOptionsWith(
-                ("PROXYHOST", "proxy.snowflake.com"),
-                ("PROXYPORT", "8080"),
-                ("PROXYUSER", "u"),
-                ("PROXYPASSWORD", "s3cret"),
-                ("NO_PROXY", ".snowflake.com")),
+                ("proxy_host", "proxy.snowflake.com"),
+                ("proxy_port", "8080"),
+                ("proxy_user", "u"),
+                ("proxy_password", "s3cret"),
+                ("no_proxy", ".snowflake.com")),
             options);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void ProxyKeysWrittenUnderCoreNamesAreForwardedUnderDriverNames()
+    public void ProxyKeysWrittenUnderDriverNamesAreForwardedUnderCoreNames()
     {
         var options = DefaultTableOptions(
-            "account=myacc;USEPROXY=true;proxy_host=proxy.snowflake.com;proxy_port=8080;proxy_user=u;proxy_password=s3cret;no_proxy=a.snowflake.com");
+            "account=myacc;USEPROXY=true;PROXYHOST=proxy.snowflake.com;PROXYPORT=8080;PROXYUSER=u;PROXYPASSWORD=s3cret;no_proxy=a.snowflake.com");
 
         Assert.Equal(
             DefaultTableOptionsWith(
-                ("PROXYHOST", "proxy.snowflake.com"),
-                ("PROXYPORT", "8080"),
-                ("PROXYUSER", "u"),
-                ("PROXYPASSWORD", "s3cret"),
-                ("NO_PROXY", "a.snowflake.com")),
+                ("proxy_host", "proxy.snowflake.com"),
+                ("proxy_port", "8080"),
+                ("proxy_user", "u"),
+                ("proxy_password", "s3cret"),
+                ("no_proxy", "a.snowflake.com")),
             options);
     }
 
@@ -207,7 +228,7 @@ public sealed class DsnHandlerTest
     {
         var options = DefaultTableOptions("account=myacc;USEPROXY=true;USE_PROXY_ENV=true");
 
-        Assert.Equal(DefaultTableOptionsWith(("USE_PROXY_ENV", "true")), options);
+        Assert.Equal(DefaultTableOptionsWith(("use_proxy_env", "true")), options);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -215,7 +236,7 @@ public sealed class DsnHandlerTest
     {
         var options = DefaultTableOptions("account=myacc;USEPROXY=true;USE_PROXY_ENV=true;PROXYHOST=' ';PROXYUSER=' '");
 
-        Assert.Equal(DefaultTableOptionsWith(("USE_PROXY_ENV", "true")), options);
+        Assert.Equal(DefaultTableOptionsWith(("use_proxy_env", "true")), options);
         AssertLogged(LogLevel.Warning, EmptyParameterUsesDefaultEventId, times: 0);
     }
 
@@ -243,8 +264,8 @@ public sealed class DsnHandlerTest
         Skip.OnOldDriver("BD#nonproxyhosts-host-and-suffix-only", "pins the new driver's behavior");
         var options = DefaultTableOptions($"account=myacc;USEPROXY=true;PROXYHOST=proxy.snowflake.com;PROXYPORT=8080;NONPROXYHOSTS={nonProxyHosts}");
 
-        Assert.Equal(expected, options.TryGetValue("NO_PROXY", out var noProxy) ? noProxy : null);
-        Assert.False(options.ContainsKey("NONPROXYHOSTS"));
+        Assert.Equal(expected, options.TryGetValue("no_proxy", out var noProxy) ? noProxy : null);
+        Assert.False(options.ContainsKey("nonproxyhosts"));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -252,7 +273,7 @@ public sealed class DsnHandlerTest
     {
         var options = DefaultTableOptions("account=myacc;USEPROXY=true;PROXYHOST=proxy.snowflake.com;PROXYPORT=8080;NO_PROXY=x.com;NONPROXYHOSTS=a.com");
 
-        Assert.Equal("x.com", options["NO_PROXY"]);
+        Assert.Equal("x.com", options["no_proxy"]);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -322,7 +343,7 @@ public sealed class DsnHandlerTest
     {
         var options = DefaultTableOptions($"account=myacc;USEPROXY=true;PROXYHOST=proxy.snowflake.com;PROXYPORT={port}");
 
-        Assert.Equal(port, options["PROXYPORT"]);
+        Assert.Equal(port, options["proxy_port"]);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -352,7 +373,7 @@ public sealed class DsnHandlerTest
         var options = StringValues(Handler(ProductionRegistry()).ToCoreOptions(_store));
 
         Assert.False(options.ContainsKey(key));
-        Assert.Equal("myacc", options["ACCOUNT"]);
+        Assert.Equal("myacc", options["account"]);
         AssertLogged(LogLevel.Debug, WrapperOnlyParameterNotSentEventId);
     }
 
@@ -387,7 +408,7 @@ public sealed class DsnHandlerTest
     public void ApplyHandlersPassesParamAndNoRawValue()
     {
         var paramHandler = Substitute.For<IDsnParamWriteHandler>();
-        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [paramHandler], ReadHandlers: [], Validators: [], Default: null, Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [paramHandler], ReadHandlers: [], Validators: [], Default: null, Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") });
 
         handler.ApplyHandlers("mykey", _store);
 
@@ -402,7 +423,7 @@ public sealed class DsnHandlerTest
         var paramHandler = Substitute.For<IDsnParamWriteHandler>();
         paramHandler.When(h => h.OnWrite(Arg.Any<DsnParamContext>(), _store))
             .Do(_ => Assert.Equal("\" raw \"", _store.TryGetValue("mykey", out var value) ? value : throw new KeyNotFoundException("mykey")));
-        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [paramHandler], ReadHandlers: [], Validators: [], Default: null, Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [paramHandler], ReadHandlers: [], Validators: [], Default: null, Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") });
 
         handler.Load("account=myacc;MYKEY='\" raw \"'", _store);
 
@@ -433,7 +454,7 @@ public sealed class DsnHandlerTest
                 call.Arg<IDsnParamStore>().TryGetValue("MYKEY", out var stored);
                 seen.Add((stored!, call.Arg<DsnParamContext>().RawValue));
             });
-        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [recorder], ReadHandlers: [], Validators: [], Default: null, Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [recorder], ReadHandlers: [], Validators: [], Default: null, Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") });
 
         Parallel.For(0, 200, i => handler.Load($"MYKEY=v{i}", new DsnParamStore(NullLogger.Instance, _store.Registry)));
 
@@ -444,30 +465,30 @@ public sealed class DsnHandlerTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void DefaultsReachOptionsThroughHandlersButNotStore()
     {
-        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [TrimValue.Instance], ReadHandlers: [], Validators: [], Default: " 7 ", Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [TrimValue.Instance], ReadHandlers: [], Validators: [], Default: " 7 ", Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") });
         _store.SetValue("account", "myacc");
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal("7", options["MYKEY"].StringValue);
+        Assert.Equal("7", options["mykey"].StringValue);
         Assert.False(_store.TryGetValue("MYKEY", out _));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void EmptyValueOfForwardedParamIsSentAsDefault()
     {
-        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [], Default: "7", Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [], Default: "7", Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") });
         _store.SetValue("mykey", "");
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["MYKEY"] = "7" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["mykey"] = "7" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void EmptyConnectionStringGetsNoDefaultsSoConnectionsTomlIsNotOverridden()
     {
-        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [], Default: "7", Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [], Default: "7", Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") });
 
         var options = handler.ToCoreOptions(_store);
 
@@ -551,13 +572,13 @@ public sealed class DsnHandlerTest
                 ReadHandlers: [],
                 Validators: [],
                 Default: TimeSpan.FromSeconds(42),
-                Aliases: []),
+                Aliases: []) { Core = TestCoreParams.Named<TimeSpan>("MYTIMEOUT") },
         ]));
         _store.SetValue("account", "myacc");
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc", ["MYTIMEOUT"] = "42" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc", ["mytimeout"] = "42" }, StringValues(options));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -577,7 +598,7 @@ public sealed class DsnHandlerTest
                 ReadHandlers: [read],
                 Validators: [],
                 Default: TimeSpan.FromSeconds(42),
-                Aliases: []),
+                Aliases: []) { Core = TestCoreParams.Named<TimeSpan>("MYTIMEOUT") },
         ]));
         _store.SetValue("account", "myacc");
         if (raw is not null)
@@ -585,7 +606,7 @@ public sealed class DsnHandlerTest
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc", ["MYTIMEOUT"] = "90" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc", ["mytimeout"] = "90" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -598,7 +619,8 @@ public sealed class DsnHandlerTest
             ReadHandlers: [new CopyRawValue("DEFAULTED")],
             Validators: [],
             Default: "absent",
-            Aliases: []);
+            Aliases: [])
+        { Core = TestCoreParams.Named<string>("READER") };
         var defaulted = new DsnParam<string>(
             Name: "DEFAULTED",
             Forwarding: DsnParamForwarding.Forwarded,
@@ -606,7 +628,8 @@ public sealed class DsnHandlerTest
             ReadHandlers: [],
             Validators: [],
             Default: "fallback",
-            Aliases: []);
+            Aliases: [])
+        { Core = TestCoreParams.Named<string>("DEFAULTED") };
         var handler = Handler(new DsnParamsRegistry([DsnParamsRegistry.Account, reader, defaulted]));
         _store.SetValue("account", "myacc");
 
@@ -615,19 +638,19 @@ public sealed class DsnHandlerTest
 
         Assert.Equal("fallback", resolved.Read(reader));
         Assert.Equal(
-            new Dictionary<string, string> { ["ACCOUNT"] = "myacc", ["READER"] = "fallback", ["DEFAULTED"] = "fallback" },
+            new Dictionary<string, string> { ["account"] = "myacc", ["reader"] = "fallback", ["defaulted"] = "fallback" },
             StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void CallerValueWinsOverDefault()
     {
-        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [], Default: "7", Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [], Default: "7", Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") });
         _store.SetValue("mykey", "3");
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["MYKEY"] = "3" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["mykey"] = "3" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -635,13 +658,13 @@ public sealed class DsnHandlerTest
     {
         var handler = Handler(
             new DsnParam<string>(Name: "OLDKEY", Forwarding: DsnParamForwarding.Transposed, WriteHandlers: [new DeriveKey("new_key")], ReadHandlers: [], Validators: [], Default: null, Aliases: []),
-            new DsnParam<string>(Name: "NEW_KEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [], Default: null, Aliases: []));
+            new DsnParam<string>(Name: "NEW_KEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [], Default: null, Aliases: []) { Core = TestCoreParams.Named<string>("NEW_KEY") });
         _store.SetValue("oldkey", "5");
         handler.ApplyHandlers("oldkey", _store);
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["NEW_KEY"] = "5" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["new_key"] = "5" }, StringValues(options));
         Assert.Equal("5", _store.TryGetValue("oldkey", out var value) ? value : throw new KeyNotFoundException("oldkey"));
         AssertLogged(LogLevel.Debug, TransposedParameterNotSentEventId);
     }
@@ -655,7 +678,7 @@ public sealed class DsnHandlerTest
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc" }, StringValues(options));
         AssertLogged(LogLevel.Warning, UnsupportedParameterIgnoredEventId);
     }
 
@@ -666,24 +689,24 @@ public sealed class DsnHandlerTest
     {
         var read = Substitute.For<IDsnParamReadHandler<string>>();
         read.OnRead(default!, default!, default!).ReturnsForAnyArgs(string.Empty);
-        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [read], Validators: [], Default: defaultValue, Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [read], Validators: [], Default: defaultValue, Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") });
         _store.SetValue("account", "myacc");
         _store.SetValue("mykey", "x");
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void EmptyDefaultOfForwardedParamIsNotSent()
     {
-        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [], Default: string.Empty, Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [], Default: string.Empty, Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") });
         _store.SetValue("account", "myacc");
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -692,7 +715,7 @@ public sealed class DsnHandlerTest
         var first = new SnowflakeDriverException(SFError.INVALID_CONNECTION_PARAMETER_VALUE, null, "1bad", "APPLICATION");
         var second = new SnowflakeDriverException(SFError.INVALID_CONNECTION_STRING, null, "other");
         var firstValidator = new RecordingValidator(first);
-        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [firstValidator, new RecordingValidator(second)], Default: "7", Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [firstValidator, new RecordingValidator(second)], Default: "7", Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") });
         _store.SetValue("account", "myacc");
 
         var exception = Record.Exception(() => handler.ToCoreOptions(_store));
@@ -705,7 +728,7 @@ public sealed class DsnHandlerTest
     public void ResolveAddsForwardedDefaultsToCopyAndValidatesIt()
     {
         var validator = new RecordingValidator();
-        var handler = Handler(new DsnParam<string>(Name: "WITHDEFAULT", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [validator], Default: "7", Aliases: []));
+        var handler = Handler(new DsnParam<string>(Name: "WITHDEFAULT", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [validator], Default: "7", Aliases: []) { Core = TestCoreParams.Named<string>("WITHDEFAULT") });
         _store.SetValue("account", "myacc");
 
         var resolved = handler.Resolve(_store);
@@ -720,7 +743,7 @@ public sealed class DsnHandlerTest
     public void ResolveReturnsAStoreItResolvedWithoutValidatingItAgain()
     {
         var validator = new RecordingValidator();
-        var param = new DsnParam<string>(Name: "WITHDEFAULT", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [validator], Default: "7", Aliases: []);
+        var param = new DsnParam<string>(Name: "WITHDEFAULT", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [], Validators: [validator], Default: "7", Aliases: []) { Core = TestCoreParams.Named<string>("WITHDEFAULT") };
         var handler = Handler(param);
         var resolved = handler.Resolve(_store);
 
@@ -756,7 +779,7 @@ public sealed class DsnHandlerTest
 
         var options = Handler().ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -832,7 +855,7 @@ public sealed class DsnHandlerTest
 
         var options = handler.ToCoreOptions(_store);
 
-        Assert.Equal("oauth", options["AUTHENTICATOR"].StringValue);
+        Assert.Equal("oauth", options["authenticator"].StringValue);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -853,7 +876,7 @@ public sealed class DsnHandlerTest
 
         var options = Handler(ParamWithReadHandler(new Append("0"), fallback: null)).ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc", ["MYKEY"] = "10" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc", ["mykey"] = "10" }, StringValues(options));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -868,7 +891,7 @@ public sealed class DsnHandlerTest
 
         var options = Handler(param).ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc", ["MYKEY"] = "x" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc", ["mykey"] = "x" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -878,7 +901,7 @@ public sealed class DsnHandlerTest
 
         var options = Handler(ParamWithReadHandler(new Append("0"), fallback: string.Empty)).ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc", ["MYKEY"] = "0" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc", ["mykey"] = "0" }, StringValues(options));
         AssertLogged(LogLevel.Warning, EmptyParameterUsesDefaultEventId, times: 0);
     }
 
@@ -889,7 +912,7 @@ public sealed class DsnHandlerTest
 
         var options = Handler(ParamWithReadHandler(new Append(string.Empty), fallback: string.Empty)).ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -900,7 +923,7 @@ public sealed class DsnHandlerTest
 
         var options = Handler(ParamWithReadHandler(new Constant(string.Empty), fallback: null)).ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -912,7 +935,7 @@ public sealed class DsnHandlerTest
 
         var options = Handler(param).ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc" }, StringValues(options));
         AssertLogged(LogLevel.Debug, WrapperOnlyParameterNotSentEventId);
     }
 
@@ -923,7 +946,7 @@ public sealed class DsnHandlerTest
 
         var options = Handler(ParamWithReadHandler(new Constant(null), fallback: null)).ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -934,12 +957,12 @@ public sealed class DsnHandlerTest
 
         var options = Handler(param).ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "myacc" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "myacc" }, StringValues(options));
         AssertLogged(LogLevel.Warning, EmptyParameterUsesDefaultEventId, times: 0);
     }
 
     private static DsnParam<string> ParamWithReadHandler(IDsnParamReadHandler<string> handler, string? fallback) =>
-        new(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [handler], Validators: [], Default: fallback, Aliases: []);
+        new(Name: "MYKEY", Forwarding: DsnParamForwarding.Forwarded, WriteHandlers: [], ReadHandlers: [handler], Validators: [], Default: fallback, Aliases: []) { Core = TestCoreParams.Named<string>("MYKEY") };
 
     /// <summary>Creates a handler for a table of ACCOUNT and <paramref name="dsnParams"/>.</summary>
     private DsnHandler Handler(params DsnParam<string>[] dsnParams) => Handler(new DsnParamsRegistry([DsnParamsRegistry.Account, .. dsnParams]));

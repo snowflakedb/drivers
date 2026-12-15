@@ -32,3 +32,6 @@ parameters*.json
 toml_config_folder/
 *.toml
 *.p8
+
+# Verify snapshots a failing test writes for review
+*.received.*

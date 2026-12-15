@@ -12,6 +12,8 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
     <PackageReference Include="TimeZoneConverter" Version="7.2.0" />
     <ProjectReference Include="..\Snowflake.Data.Proto\Snowflake.Data.Proto.csproj" />
+    <ProjectReference Include="..\Snowflake.Data.Generators\Snowflake.Data.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" AdditionalProperties="IncludeAnalyzerDependencies=true" />
+    <AdditionalFiles Include="..\..\..\sf_params_spec\generated\dotnet.json" Link="Core\Dsn\dotnet.json" />
     <InternalsVisibleTo Include="Snowflake.Data.Tests.Unit" />
     <InternalsVisibleTo Include="Snowflake.Data.Tests.Common" />
     <InternalsVisibleTo Include="Snowflake.Data.Tests.E2E" />

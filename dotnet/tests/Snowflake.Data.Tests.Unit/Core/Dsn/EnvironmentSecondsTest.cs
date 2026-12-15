@@ -37,7 +37,7 @@ public sealed class EnvironmentSecondsTest
 
         var options = Handler().ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = expected }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName.ToLowerInvariant()] = expected }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -45,7 +45,7 @@ public sealed class EnvironmentSecondsTest
     {
         var options = Handler().ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -56,7 +56,7 @@ public sealed class EnvironmentSecondsTest
 
         var options = Handler().ToCoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = "120" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName.ToLowerInvariant()] = "120" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -90,7 +90,8 @@ public sealed class EnvironmentSecondsTest
         ReadHandlers: [new EnvironmentSeconds(EnvVars.ChunkDownloadIdleTimeout, _environment)],
         Validators: [],
         Default: null,
-        Aliases: []);
+        Aliases: [])
+    { Core = TestCoreParams.Named<long?>(ParamName) };
 
     private static Dictionary<string, string> StringValues(MapField<string, ConfigSetting> options) =>
         options.ToDictionary(option => option.Key, option => option.Value.StringValue);

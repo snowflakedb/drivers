@@ -4,10 +4,10 @@ namespace Snowflake.Data.Core.Dsn;
 internal enum DsnParamForwarding
 {
     /// <summary>
-    /// Sent to sf_core under the parameter's name, whatever casing or alias the builder holds the key in, with the value
-    /// its handlers left in the builder. A parameter with read handlers is sent as the value they read, formatted by
-    /// <see cref="DsnParser.FormatForCore{T}"/>. An empty value is not sent, and nothing is sent when the connection
-    /// string sets no key sent to sf_core.
+    /// Sent to sf_core under the canonical name of the parameter's <see cref="DsnParam.Core"/>, with the value its
+    /// handlers left in the builder.
+    /// A parameter with read handlers is sent as the value they read, formatted by <see cref="DsnParser"/>. It is not
+    /// sent when they read an empty value, or when the connection string sets no key.
     /// </summary>
     Forwarded,
 

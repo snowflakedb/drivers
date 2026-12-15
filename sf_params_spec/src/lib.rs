@@ -119,6 +119,7 @@ pub mod param_names {
     pub const CLIENT_OUT_OF_BAND_TELEMETRY_ENABLED: ParamKey =
         ParamKey("client_out_of_band_telemetry_enabled");
     pub const ODBC_QUERY_RESULT_FORMAT: ParamKey = ParamKey("odbc_query_result_format");
+    pub const DOTNET_QUERY_RESULT_FORMAT: ParamKey = ParamKey("dotnet_query_result_format");
     pub const SECONDARY_ROLES: ParamKey = ParamKey("secondary_roles");
     pub const CONNECTION_NAME: ParamKey = ParamKey("connection_name");
     pub const CUSTOM_ROOT_STORE_PATH: ParamKey = ParamKey("custom_root_store_path");
@@ -1483,12 +1484,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         // ODBC's LOGIN_TIMEOUT historically means authentication_timeout (it is an
         // auth-retry budget, not a socket timeout); for the other wrappers
         // `LOGIN_TIMEOUT` keeps matching the canonical `login_timeout` parameter
-        // below, case-insensitively. Legacy .NET's `BROWSER_RESPONSE_TIMEOUT`
-        // bounded only the external-browser and OAuth authorization-code
-        // callback wait; here it also bounds native Okta SSO.
+        // below, case-insensitively.
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "LOGIN_TIMEOUT"),
-            Alias::scoped(Wrapper::DotNet, "BROWSER_RESPONSE_TIMEOUT"),
             Alias::scoped_millis(Wrapper::NodeJs, "browserActionTimeout"),
         ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
@@ -1831,6 +1829,17 @@ static PARAM_DEFS: &[ParamDef] = &[
         .scopes(&[ParamScope::Session])
         .mutable_after_connect(true)
         .visible_to(visible_to!(Odbc))
+        .send_as_session_parameter(SendAsSessionParameter::Exact)
+        .build(),
+    ParamDef::builder()
+        .canonical_name(param_names::DOTNET_QUERY_RESULT_FORMAT.as_str())
+        .value_type(ValueType::String)
+        .sensitive(false)
+        .auth(false)
+        .description("Session query result format (JSON or ARROW)")
+        .scopes(&[ParamScope::Session])
+        .mutable_after_connect(true)
+        .visible_to(visible_to!(DotNet))
         .send_as_session_parameter(SendAsSessionParameter::Exact)
         .build(),
     ParamDef::builder()
@@ -3804,11 +3813,6 @@ mod tests {
             // Legacy Node.js login wall clock. Core `retry_timeout` is a different parameter.
             ("retryTimeout", "login_timeout", &[NodeJs]),
             ("browserActionTimeout", "authentication_timeout", &[NodeJs]),
-            (
-                "BROWSER_RESPONSE_TIMEOUT",
-                "authentication_timeout",
-                &[DotNet],
-            ),
             ("timeout", "retry_timeout", &[NodeJs]),
             ("HTTP_CLIENT_CONNECTION_TIMEOUT", "connect_timeout", &[Jdbc]),
             ("HTTP_CLIENT_SOCKET_TIMEOUT", "query_read_timeout", &[Jdbc]),
@@ -5168,6 +5172,26 @@ mod tests {
         assert!(!d.is_visible_to(Wrapper::Python));
         assert!(!d.is_visible_to(Wrapper::Jdbc));
         assert!(!d.is_visible_to(Wrapper::NodeJs));
+    }
+
+    #[test]
+    fn dotnet_query_result_format_is_a_dotnet_session_parameter() {
+        let r = registry();
+        assert!(r.resolve("dotnet_query_result_format").is_none());
+        let d = r
+            .resolve_for(Wrapper::DotNet, "DOTNET_QUERY_RESULT_FORMAT")
+            .expect("DOTNET_QUERY_RESULT_FORMAT should resolve for DotNet");
+        assert_eq!(d.canonical_name, "dotnet_query_result_format");
+        assert_eq!(d.value_type, ValueType::String);
+        assert_eq!(d.scopes, &[ParamScope::Session]);
+        assert!(d.mutable_after_connect);
+        assert!(matches!(
+            d.send_as_session_parameter,
+            Some(SendAsSessionParameter::Exact)
+        ));
+        assert!(d.is_visible_to(Wrapper::DotNet));
+        assert!(!d.is_visible_to(Wrapper::Odbc));
+        assert!(!d.is_visible_to(Wrapper::Python));
     }
 
     #[test]

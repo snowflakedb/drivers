@@ -15,3 +15,7 @@ tests/test_data/**/*.xz binary
 tests/test_data/**/*.zst binary
 tests/test_data/**/*.deflate binary
 tests/test_data/**/*.raw_deflate binary
+
+# Verify snapshot files are compared byte for byte.
+*.verified.cs text eol=lf
+*.verified.txt text eol=lf

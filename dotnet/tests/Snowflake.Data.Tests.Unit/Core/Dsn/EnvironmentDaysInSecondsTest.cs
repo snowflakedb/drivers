@@ -50,7 +50,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = expectedSeconds }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName.ToLowerInvariant()] = expectedSeconds }, StringValues(options));
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -63,7 +63,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = "120" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName.ToLowerInvariant()] = "120" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -85,7 +85,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
         var warning = Assert.Single(LogCalls(NegativeEnvironmentVariableIgnoredEventId));
         var arguments = warning.GetArguments();
         Assert.Equal(LogLevel.Warning, arguments[0]);
@@ -101,7 +101,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
         var warning = Assert.Single(LogCalls(EnvironmentVariableAboveMaximumIgnoredEventId));
         var arguments = warning.GetArguments();
         Assert.Equal(LogLevel.Warning, arguments[0]);
@@ -113,7 +113,7 @@ public sealed class EnvironmentDaysInSecondsTest
     {
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -123,7 +123,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = "120" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName.ToLowerInvariant()] = "120" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -134,7 +134,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a", [ParamName] = "86400" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a", [ParamName.ToLowerInvariant()] = "86400" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -144,7 +144,7 @@ public sealed class EnvironmentDaysInSecondsTest
 
         var options = CoreOptions(_store);
 
-        Assert.Equal(new Dictionary<string, string> { ["ACCOUNT"] = "a" }, StringValues(options));
+        Assert.Equal(new Dictionary<string, string> { ["account"] = "a" }, StringValues(options));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -201,10 +201,10 @@ public sealed class EnvironmentDaysInSecondsTest
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
-    [InlineData("crl_validity_time", "CRL_VALIDITY_TIME", "0")]
-    [InlineData("crl_on_disk_cache_removal_delay", "CRL_ON_DISK_CACHE_REMOVAL_DELAY", "0")]
-    [InlineData("crl_validity_time", "CRL_VALIDITY_TIME", "3153600000")]
-    [InlineData("crl_on_disk_cache_removal_delay", "CRL_ON_DISK_CACHE_REMOVAL_DELAY", "3153600000")]
+    [InlineData("crl_validity_time", "crl_validity_time", "0")]
+    [InlineData("crl_on_disk_cache_removal_delay", "crl_on_disk_cache_removal_delay", "0")]
+    [InlineData("crl_validity_time", "crl_validity_time", "3153600000")]
+    [InlineData("crl_on_disk_cache_removal_delay", "crl_on_disk_cache_removal_delay", "3153600000")]
     public void ConnectionStringValueOfCrlRowWithinRangeIsSent(string key, string sentKey, string written)
     {
         _store.SetValue(key, written);
@@ -314,7 +314,8 @@ public sealed class EnvironmentDaysInSecondsTest
         ReadHandlers: [new EnvironmentDaysInSeconds(EnvVars.CrlValidityTime, MaxDays, _environment)],
         Validators: [],
         Default: null,
-        Aliases: []);
+        Aliases: [])
+    { Core = TestCoreParams.Named<long?>(ParamName) };
 
     private static void AssertRow(DsnParam<long?> row, string expectedName, string expectedEnvironmentVariableName)
     {

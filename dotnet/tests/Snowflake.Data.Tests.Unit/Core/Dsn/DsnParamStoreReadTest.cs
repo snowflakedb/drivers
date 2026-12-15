@@ -270,7 +270,8 @@ public sealed class DsnParamStoreReadTest
             ReadHandlers: [],
             Validators: validators,
             Default: null,
-            Aliases: []);
+            Aliases: [])
+        { Core = TestCoreParams.Named<string>("MYTEXT") };
 
     private static DsnParam<long?> NoDefaultNumber(params IDsnParamReadHandler<long?>[] handlers) =>
         new(
@@ -280,7 +281,8 @@ public sealed class DsnParamStoreReadTest
             ReadHandlers: handlers,
             Validators: [],
             Default: null,
-            Aliases: []);
+            Aliases: [])
+        { Core = TestCoreParams.Named<long?>("MYNUMBER") };
 
     private static DsnParam<TimeSpan> Timeout(
         TimeSpan defaultValue,
@@ -293,7 +295,8 @@ public sealed class DsnParamStoreReadTest
             ReadHandlers: handlers ?? [],
             Validators: validators ?? [],
             Default: defaultValue,
-            Aliases: []);
+            Aliases: [])
+        { Core = TestCoreParams.Named<TimeSpan>("MYTIMEOUT") };
 
     private TimeSpan Read(DsnParam<TimeSpan> param) => _store.Read(param);
 

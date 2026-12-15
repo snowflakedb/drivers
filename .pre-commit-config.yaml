@@ -88,6 +88,13 @@ repos:
         # sf_params_spec/src/lib.rs doesn't silently stop triggering the hook.
         files: ^(sf_params_spec|sf_params_codegen)/src/.*\.rs$
         language: system
+    -   id: generate-dotnet-param-defs
+        name: Generate dotnet param defs JSON from Rust PARAM_DEFS
+        description: Regenerate sf_params_spec/generated/dotnet.json when the sf_params_spec registry or the generator changes
+        entry: bash -c 'set -euo pipefail; cargo run --locked -q -p sf_params_codegen --bin dotnet_param_defs_export > sf_params_spec/generated/dotnet.json && git add sf_params_spec/generated/dotnet.json'
+        pass_filenames: false
+        files: ^(sf_params_spec|sf_params_codegen)/src/.*\.rs$
+        language: system
     -   id: generate-python-stubs
         name: Generate sf_core_python.pyi from Rust source
         description: Regenerate type stubs when python_bridge/src/lib.rs changes

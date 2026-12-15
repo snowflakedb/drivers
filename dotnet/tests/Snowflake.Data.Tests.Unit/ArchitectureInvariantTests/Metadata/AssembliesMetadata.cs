@@ -43,10 +43,11 @@ public static class AssembliesMetadata
 {
     public static readonly AssemblyMetadata OldDriverAssembly = new("Snowflake.Data");
     public static readonly AssemblyMetadata ProtoAssembly = new("Snowflake.Data.Proto");
+    public static readonly AssemblyMetadata GeneratorsAssembly = new("Snowflake.Data.Generators");
     public static readonly AssemblyMetadata RootAssembly = new("Snowflake.Data.UD", "Snowflake.Data", ProtoAssembly);
     public static readonly AssemblyMetadata TestsCommonsAssembly = new("Snowflake.Data.Tests.Common", RootAssembly, ProtoAssembly);
     public static readonly AssemblyMetadata InteropTestsAssembly = new("Snowflake.Data.Tests.Interop", RootAssembly, ProtoAssembly, TestsCommonsAssembly);
-    public static readonly AssemblyMetadata TestsAssembly = new("Snowflake.Data.Tests.Unit", RootAssembly, ProtoAssembly, TestsCommonsAssembly);
+    public static readonly AssemblyMetadata TestsAssembly = new("Snowflake.Data.Tests.Unit", RootAssembly, ProtoAssembly, TestsCommonsAssembly, GeneratorsAssembly);
     public static readonly AssemblyMetadata E2ESharedTestsAssembly = new("Snowflake.Data.Tests.E2E.Shared", RootAssembly, ProtoAssembly, OldDriverAssembly, TestsCommonsAssembly);
     public static readonly AssemblyMetadata E2ETestsAssembly = new("Snowflake.Data.Tests.E2E", RootAssembly, ProtoAssembly, OldDriverAssembly, TestsCommonsAssembly, E2ESharedTestsAssembly);
     public static readonly AssemblyMetadata WiremockTestsAssembly = new("Snowflake.Data.Tests.Wiremock", RootAssembly, ProtoAssembly, OldDriverAssembly, TestsCommonsAssembly, E2ESharedTestsAssembly);
@@ -57,6 +58,7 @@ public static class AssembliesMetadata
     [
         RootAssembly,
         ProtoAssembly,
+        GeneratorsAssembly,
         TestsAssembly,
         TestsCommonsAssembly,
         InteropTestsAssembly,
@@ -69,6 +71,7 @@ public static class AssembliesMetadata
     [
         RootAssembly,
         ProtoAssembly,
+        GeneratorsAssembly,
     ];
 
     public static AssemblyMetadata[] DriverTestAssemblies =>

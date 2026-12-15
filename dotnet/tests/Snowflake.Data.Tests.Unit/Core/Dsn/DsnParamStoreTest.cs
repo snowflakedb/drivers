@@ -27,7 +27,8 @@ public sealed class DsnParamStoreTest
             ReadHandlers: [_handler],
             Validators: [],
             Default: TimeSpan.FromSeconds(42),
-            Aliases: []);
+            Aliases: [])
+        { Core = TestCoreParams.Named<TimeSpan>("MYTIMEOUT") };
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -81,7 +82,8 @@ public sealed class DsnParamStoreTest
             ReadHandlers: [],
             Validators: [],
             Default: null,
-            Aliases: []);
+            Aliases: [])
+        { Core = TestCoreParams.Named<string>("MYTEXT") };
         _store.SetValue(param.Name, "7");
 
         var frozen = _store.Freeze();

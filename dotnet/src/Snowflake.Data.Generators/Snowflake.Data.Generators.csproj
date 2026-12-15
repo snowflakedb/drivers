@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RootNamespace>Snowflake.Data.Generators</RootNamespace>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IsPackable>false</IsPackable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <!-- The diagnostics are internal to this repository's build, so they have no release notes to track. -->
+    <NoWarn>$(NoWarn);RS2008</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="3.11.0" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" Version="8.0.5" PrivateAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="System.Text.Encodings.Web" Version="8.0.0" PrivateAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" PrivateAssets="all" GeneratePathProperty="true" />
+    <InternalsVisibleTo Include="Snowflake.Data.Tests.Unit" />
+  </ItemGroup>
+
+  <!-- A project that references this generator as an analyzer loads only the assemblies GetTargetPath lists. The
+       compiler host provides Microsoft.CodeAnalysis and its own dependencies; System.Text.Json and the two assemblies
+       it needs beyond those ship next to the generator. Only an analyzer reference sets IncludeAnalyzerDependencies,
+       so a project that calls the generator directly, such as its tests, keeps its own System.Text.Json. -->
+  <PropertyGroup Condition="'$(IncludeAnalyzerDependencies)' == 'true'">
+    <GetTargetPathDependsOn>$(GetTargetPathDependsOn);GetDependencyTargetPaths</GetTargetPathDependsOn>
+  </PropertyGroup>
+  <!-- The analyzer reference and the direct reference (tests) build this project with different global properties, so MSBuild
+       builds it twice, possibly in parallel. Separate directories keep the two builds from writing the same files. -->
+  <PropertyGroup Condition="'$(IncludeAnalyzerDependencies)' == 'true'">
+    <OutputPath>bin\analyzer\$(Configuration)\</OutputPath>
+    <IntermediateOutputPath>obj\analyzer\$(Configuration)\</IntermediateOutputPath>
+  </PropertyGroup>
+  <Target Name="GetDependencyTargetPaths">
+    <ItemGroup>
+      <TargetPathWithTargetPlatformMoniker Include="$(PKGSystem_Text_Json)/lib/netstandard2.0/System.Text.Json.dll" IncludeRuntimeDependency="false" />
+      <TargetPathWithTargetPlatformMoniker Include="$(PKGSystem_Text_Encodings_Web)/lib/netstandard2.0/System.Text.Encodings.Web.dll" IncludeRuntimeDependency="false" />
+      <TargetPathWithTargetPlatformMoniker Include="$(PKGMicrosoft_Bcl_AsyncInterfaces)/lib/netstandard2.0/Microsoft.Bcl.AsyncInterfaces.dll" IncludeRuntimeDependency="false" />
+    </ItemGroup>
+  </Target>
+
+</Project>

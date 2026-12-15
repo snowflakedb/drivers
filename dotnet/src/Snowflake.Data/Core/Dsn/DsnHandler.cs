@@ -104,8 +104,8 @@ internal sealed class DsnHandler : IDsnHandler
 
             if (!resolved.Registry.TryGet(key, out var param) || !string.Equals(key, param.Name, StringComparison.OrdinalIgnoreCase))
                 _logger.UnknownParameterNotSent(key);
-            else if (IsForwarded(param) && value.Length > 0)
-                options[param.Name] = new ConfigSetting { StringValue = value };
+            else if (IsForwarded(param) && value.Length > 0 && param.Core?.CanonicalName is not null)
+                options[param.Core.CanonicalName] = new ConfigSetting { StringValue = value };
         }
 
         return options;

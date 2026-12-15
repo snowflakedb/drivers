@@ -353,8 +353,9 @@ jobs:
       - name: Run pre-commit
         if: steps.mirror-preview.outputs.no_changes != 'true'
         # Skip regenerate-and-git-add hooks in CI: they `git add` on an
-        # ephemeral runner. The Verify ConnectionConfig, Verify sf_core_python.pyi,
-        # and Verify sf_core_providers.h steps below replace them with drift checks.
+        # ephemeral runner. The Verify ConnectionConfig, Verify dotnet.json,
+        # Verify sf_core_python.pyi, and Verify sf_core_providers.h steps below
+        # replace them with drift checks.
         # pull_request and merge_group pass only the files this change touches,
         # so each hook's `files` / `types` filter skips unrelated checks.
         # The checkout is a merge with the current base branch, which can
@@ -372,7 +373,7 @@ jobs:
         # A Buildkite dispatch checks out the PR head itself, so it diffs the
         # merge base against that head. A manual dispatch checks the tree.
         env:
-          SKIP: generate-connection-config,generate-xp-providers-header,generate-python-stubs
+          SKIP: generate-connection-config,generate-dotnet-param-defs,generate-xp-providers-header,generate-python-stubs
           CHANGELOG_STRICT_LINKS: "1"
           CHANGELOG_PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number }}
           ADDED_LINES_BASE: ${{ env.BD_BASE_SHA }}
@@ -429,6 +430,17 @@ jobs:
           (cd python && hatch run precommit:fix) >/dev/null
           if ! git diff --exit-code -- "$target"; then
             echo "::error::connection_config.py is out of date. Run the 'generate-connection-config' pre-commit hook locally and commit the result."
+            exit 1
+          fi
+
+      - name: Verify dotnet.json is up to date
+        if: steps.mirror-preview.outputs.no_changes != 'true'
+        run: |
+          set -euo pipefail
+          target=sf_params_spec/generated/dotnet.json
+          cargo run --locked -q -p sf_params_codegen --bin dotnet_param_defs_export > "$target"
+          if ! git diff --exit-code -- "$target"; then
+            echo "::error::dotnet.json is out of date. Run the 'generate-dotnet-param-defs' pre-commit hook locally and commit the result."
             exit 1
           fi
 

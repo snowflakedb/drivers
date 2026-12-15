@@ -1,0 +1,803 @@
+{
+  "comment": "Auto-generated from PARAM_DEFS in sf_params_spec by the generate-dotnet-param-defs pre-commit hook (cargo run -p sf_params_codegen --bin dotnet_param_defs_export). DO NOT EDIT.",
+  "params": [
+    {
+      "alternative_names": [],
+      "canonical_name": "CLIENT_MEMORY_LIMIT",
+      "dotnet_name": "CLIENT_MEMORY_LIMIT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "CLIENT_PREFETCH_THREADS",
+      "dotnet_name": "CLIENT_PREFETCH_THREADS",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "CLIENT_SESSION_KEEP_ALIVE",
+      "dotnet_name": "CLIENT_SESSION_KEEP_ALIVE",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY",
+      "dotnet_name": "CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "abort_request_timeout",
+      "dotnet_name": "ABORT_REQUEST_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "account",
+      "dotnet_name": "ACCOUNT",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "allow_empty_proxy",
+      "dotnet_name": "ALLOW_EMPTY_PROXY",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "application",
+      "dotnet_name": "APPLICATION",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "async_execution",
+      "dotnet_name": "ASYNC_EXECUTION",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "authentication_timeout",
+      "dotnet_name": "AUTHENTICATION_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "authenticator",
+      "dotnet_name": "AUTHENTICATOR",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "autocommit",
+      "dotnet_name": "AUTOCOMMIT",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "chunk_download_read_timeout",
+      "dotnet_name": "CHUNK_DOWNLOAD_READ_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "cleanup_wait",
+      "dotnet_name": "CLEANUP_WAIT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "client_app_id",
+      "dotnet_name": "CLIENT_APP_ID",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "client_app_version",
+      "dotnet_name": "CLIENT_APP_VERSION",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "client_metadata_request_use_connection_ctx",
+      "dotnet_name": "CLIENT_METADATA_REQUEST_USE_CONNECTION_CTX",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "client_out_of_band_telemetry_enabled",
+      "dotnet_name": "CLIENT_OUT_OF_BAND_TELEMETRY_ENABLED",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "client_store_temporary_credential",
+      "dotnet_name": "CLIENT_STORE_TEMPORARY_CREDENTIAL",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "client_timestamp_type_mapping",
+      "dotnet_name": "CLIENT_TIMESTAMP_TYPE_MAPPING",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "connect_timeout",
+      "dotnet_name": "CONNECT_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "connection_diag_allowlist_path",
+      "dotnet_name": "CONNECTION_DIAG_ALLOWLIST_PATH",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "connection_diag_log_path",
+      "dotnet_name": "CONNECTION_DIAG_LOG_PATH",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "connection_name",
+      "dotnet_name": "CONNECTION_NAME",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_allow_certificates_without_crl_url",
+      "dotnet_name": "CRL_ALLOW_CERTIFICATES_WITHOUT_CRL_URL",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_cache_cleanup_interval",
+      "dotnet_name": "CRL_CACHE_CLEANUP_INTERVAL",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_cache_dir",
+      "dotnet_name": "CRL_CACHE_DIR",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_cache_start_cleanup",
+      "dotnet_name": "CRL_CACHE_START_CLEANUP",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_check_mode",
+      "dotnet_name": "CRL_CHECK_MODE",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_connection_timeout",
+      "dotnet_name": "CRL_CONNECTION_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_enable_disk_caching",
+      "dotnet_name": "CRL_ENABLE_DISK_CACHING",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_enable_memory_caching",
+      "dotnet_name": "CRL_ENABLE_MEMORY_CACHING",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_http_timeout",
+      "dotnet_name": "CRL_HTTP_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_max_download_size",
+      "dotnet_name": "CRL_MAX_DOWNLOAD_SIZE",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_on_disk_cache_removal_delay",
+      "dotnet_name": "CRL_ON_DISK_CACHE_REMOVAL_DELAY",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_unsafe_skip_file_permissions_check",
+      "dotnet_name": "CRL_UNSAFE_SKIP_FILE_PERMISSIONS_CHECK",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "crl_validity_time",
+      "dotnet_name": "CRL_VALIDITY_TIME",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "custom_root_store_path",
+      "dotnet_name": "CUSTOM_ROOT_STORE_PATH",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "cwd",
+      "dotnet_name": "CWD",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["database"],
+      "canonical_name": "database",
+      "dotnet_name": "DB",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "disable_parallel_user_prompt",
+      "dotnet_name": "DISABLE_PARALLEL_USER_PROMPT",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": ["disable_query_context_cache"],
+      "canonical_name": "disable_query_context_cache",
+      "dotnet_name": "DISABLEQUERYCONTEXTCACHE",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "disable_saml_url_check",
+      "dotnet_name": "DISABLE_SAML_URL_CHECK",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "dotnet_query_result_format",
+      "dotnet_name": "DOTNET_QUERY_RESULT_FORMAT",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "enable_connection_diag",
+      "dotnet_name": "ENABLE_CONNECTION_DIAG",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "enable_dpop_bound_session",
+      "dotnet_name": "ENABLE_DPOP_BOUND_SESSION",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "enable_server_session_keep_alive_auto_detection",
+      "dotnet_name": "ENABLE_SERVER_SESSION_KEEP_ALIVE_AUTO_DETECTION",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "external_session_id",
+      "dotnet_name": "EXTERNAL_SESSION_ID",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "gcs_use_downscoped_credential",
+      "dotnet_name": "GCS_USE_DOWNSCOPED_CREDENTIAL",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "host",
+      "dotnet_name": "HOST",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["include_retry_reason"],
+      "canonical_name": "include_retry_reason",
+      "dotnet_name": "INCLUDERETRYREASON",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "jwt_timeout",
+      "dotnet_name": "JWT_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "log_max_query_length",
+      "dotnet_name": "LOG_MAX_QUERY_LENGTH",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "log_query_parameters",
+      "dotnet_name": "LOG_QUERY_PARAMETERS",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "log_query_text",
+      "dotnet_name": "LOG_QUERY_TEXT",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "login_timeout",
+      "dotnet_name": "LOGIN_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "logout_error_strategy",
+      "dotnet_name": "LOGOUT_ERROR_STRATEGY",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "logout_max_attempts",
+      "dotnet_name": "LOGOUT_MAX_ATTEMPTS",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "logout_request_timeout_seconds",
+      "dotnet_name": "LOGOUT_REQUEST_TIMEOUT_SECONDS",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "logout_total_timeout_seconds",
+      "dotnet_name": "LOGOUT_TOTAL_TIMEOUT_SECONDS",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "master_token",
+      "dotnet_name": "MASTER_TOKEN",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "master_validity_in_seconds",
+      "dotnet_name": "MASTER_VALIDITY_IN_SECONDS",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "max_tls_version",
+      "dotnet_name": "MAX_TLS_VERSION",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "min_tls_version",
+      "dotnet_name": "MIN_TLS_VERSION",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "multi_statement_count",
+      "dotnet_name": "MULTI_STATEMENT_COUNT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "no_proxy",
+      "dotnet_name": "NO_PROXY",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["oauth_authorization_url"],
+      "canonical_name": "oauth_authorization_url",
+      "dotnet_name": "OAUTHAUTHORIZATIONURL",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["oauth_client_id"],
+      "canonical_name": "oauth_client_id",
+      "dotnet_name": "OAUTHCLIENTID",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["oauth_client_secret"],
+      "canonical_name": "oauth_client_secret",
+      "dotnet_name": "OAUTHCLIENTSECRET",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "oauth_credentials_in_body",
+      "dotnet_name": "OAUTH_CREDENTIALS_IN_BODY",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "oauth_disable_pkce",
+      "dotnet_name": "OAUTH_DISABLE_PKCE",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "oauth_enable_dpop",
+      "dotnet_name": "OAUTH_ENABLE_DPOP",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": ["oauth_enable_single_use_refresh_tokens"],
+      "canonical_name": "oauth_enable_single_use_refresh_tokens",
+      "dotnet_name": "OAUTHENABLESINGLEUSEREFRESHTOKENS",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": ["oauth_redirect_uri"],
+      "canonical_name": "oauth_redirect_uri",
+      "dotnet_name": "OAUTHREDIRECTURI",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["oauth_scope"],
+      "canonical_name": "oauth_scope",
+      "dotnet_name": "OAUTHSCOPE",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["oauth_token_request_url"],
+      "canonical_name": "oauth_token_request_url",
+      "dotnet_name": "OAUTHTOKENREQUESTURL",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "okta_username",
+      "dotnet_name": "OKTA_USERNAME",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "passcode",
+      "dotnet_name": "PASSCODE",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "passcodeInPassword",
+      "dotnet_name": "PASSCODEINPASSWORD",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "password",
+      "dotnet_name": "PASSWORD",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "port",
+      "dotnet_name": "PORT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": ["preserve_underscores_in_hostname"],
+      "canonical_name": "preserve_underscores_in_hostname",
+      "dotnet_name": "ALLOWUNDERSCORESINHOST",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "private_key",
+      "dotnet_name": "PRIVATE_KEY",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "private_key_file",
+      "dotnet_name": "PRIVATE_KEY_FILE",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["private_key_password"],
+      "canonical_name": "private_key_password",
+      "dotnet_name": "PRIVATE_KEY_PWD",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["protocol"],
+      "canonical_name": "protocol",
+      "dotnet_name": "SCHEME",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "proxy",
+      "dotnet_name": "PROXY",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["proxy_host"],
+      "canonical_name": "proxy_host",
+      "dotnet_name": "PROXYHOST",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["proxy_password"],
+      "canonical_name": "proxy_password",
+      "dotnet_name": "PROXYPASSWORD",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["proxy_port"],
+      "canonical_name": "proxy_port",
+      "dotnet_name": "PROXYPORT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "proxy_scheme",
+      "dotnet_name": "PROXY_SCHEME",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["proxy_user"],
+      "canonical_name": "proxy_user",
+      "dotnet_name": "PROXYUSER",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "put_get_max_attempts",
+      "dotnet_name": "PUT_GET_MAX_ATTEMPTS",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "query_tag",
+      "dotnet_name": "QUERY_TAG",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "query_timeout",
+      "dotnet_name": "QUERY_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "request_timeout",
+      "dotnet_name": "REQUEST_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "retry_backoff_base_ms",
+      "dotnet_name": "RETRY_BACKOFF_BASE_MS",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "retry_backoff_cap_ms",
+      "dotnet_name": "RETRY_BACKOFF_CAP_MS",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "retry_backoff_factor",
+      "dotnet_name": "RETRY_BACKOFF_FACTOR",
+      "value_type": "double"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "retry_backoff_jitter",
+      "dotnet_name": "RETRY_BACKOFF_JITTER",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "retry_extra_status_codes",
+      "dotnet_name": "RETRY_EXTRA_STATUS_CODES",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "retry_max_attempts",
+      "dotnet_name": "RETRY_MAX_ATTEMPTS",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "retry_timeout",
+      "dotnet_name": "RETRY_TIMEOUT",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "role",
+      "dotnet_name": "ROLE",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "schema",
+      "dotnet_name": "SCHEMA",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "secondary_roles",
+      "dotnet_name": "SECONDARY_ROLES",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "serialize_session_operations",
+      "dotnet_name": "SERIALIZE_SESSION_OPERATIONS",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "server_session_keep_alive",
+      "dotnet_name": "SERVER_SESSION_KEEP_ALIVE",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "server_url",
+      "dotnet_name": "SERVER_URL",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "service_name",
+      "dotnet_name": "SERVICE_NAME",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "session_token",
+      "dotnet_name": "SESSION_TOKEN",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "skip_upload_on_content_match",
+      "dotnet_name": "SKIP_UPLOAD_ON_CONTENT_MATCH",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "ssl",
+      "dotnet_name": "SSL",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "timezone",
+      "dotnet_name": "TIMEZONE",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "tls_prefer_post_quantum",
+      "dotnet_name": "TLS_PREFER_POST_QUANTUM",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "tls_skip_verify",
+      "dotnet_name": "TLS_SKIP_VERIFY",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "token",
+      "dotnet_name": "TOKEN",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "token_file_path",
+      "dotnet_name": "TOKEN_FILE_PATH",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "unsafe_file_write",
+      "dotnet_name": "UNSAFE_FILE_WRITE",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "unsafe_skip_config_file_permissions_check",
+      "dotnet_name": "UNSAFE_SKIP_CONFIG_FILE_PERMISSIONS_CHECK",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "use_current_catalog",
+      "dotnet_name": "USE_CURRENT_CATALOG",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "use_proxy_env",
+      "dotnet_name": "USE_PROXY_ENV",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "use_s3_regional_url",
+      "dotnet_name": "USE_S3_REGIONAL_URL",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "user",
+      "dotnet_name": "USER",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "validate_default_parameters",
+      "dotnet_name": "VALIDATE_DEFAULT_PARAMETERS",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "verify_certificates",
+      "dotnet_name": "VERIFY_CERTIFICATES",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "verify_hostname",
+      "dotnet_name": "VERIFY_HOSTNAME",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "warehouse",
+      "dotnet_name": "WAREHOUSE",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["wif_host"],
+      "canonical_name": "wif_host",
+      "dotnet_name": "WORKLOAD_IDENTITY_HOST",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "workload_identity_aws_use_outbound_token",
+      "dotnet_name": "WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "workload_identity_entra_resource",
+      "dotnet_name": "WORKLOAD_IDENTITY_ENTRA_RESOURCE",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": ["workload_identity_impersonation_path"],
+      "canonical_name": "workload_identity_impersonation_path",
+      "dotnet_name": "WORKLOAD_IMPERSONATION_PATH",
+      "value_type": "string"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "workload_identity_provider",
+      "dotnet_name": "WORKLOAD_IDENTITY_PROVIDER",
+      "value_type": "string"
+    }
+  ]
+}
