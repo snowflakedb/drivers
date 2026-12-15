@@ -492,10 +492,12 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
 
         let mut chunks = Vec::new();
 
-        let inline_base64 = match &chunk_data.inline {
-            InlineData::Json(rowset) => {
-                Some(descriptor_rowset_to_arrow_ipc_base64(rowset, &descriptor)?)
-            }
+        // The wire count has no unknown value, so use zero for counts that cannot be represented.
+        let inline = match chunk_data.inline {
+            InlineData::Json(rowset) => Some((
+                descriptor_rowset_to_arrow_ipc_base64(&rowset, &descriptor)?,
+                i32::try_from(rowset.len()).unwrap_or(0),
+            )),
             InlineData::SchemaOnly(rowtype) => {
                 let row_types = rowtype
                     .iter()
@@ -506,27 +508,34 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .to_protobuf()?;
-                Some(
+                Some((
                     json_rowset_to_arrow_ipc_base64(&[], &row_types)
                         .context(InlineJsonEncodeSnafu)
                         .to_protobuf()?,
-                )
+                    0,
+                ))
             }
-            InlineData::ArrowIpc(b64) => Some(b64.clone()),
+            InlineData::ArrowIpc(b64) => {
+                let row_count = descriptor
+                    .row_count
+                    .and_then(|total| {
+                        let inline_rows = chunk_data
+                            .remote_chunks
+                            .iter()
+                            .try_fold(total, |rows, c| rows.checked_sub(i64::from(c.row_count)))?;
+                        i32::try_from(inline_rows.max(0)).ok()
+                    })
+                    .unwrap_or(0);
+                Some((b64, row_count))
+            }
             InlineData::None => None,
         };
 
-        if let Some(base64_data) = inline_base64 {
-            let remote_rows: i32 = chunk_data.remote_chunks.iter().map(|c| c.row_count).sum();
-            let inline_row_count = descriptor
-                .rows_affected
-                .map(|total| (total as i32).saturating_sub(remote_rows))
-                .unwrap_or(0);
-
+        if let Some((base64_data, row_count)) = inline {
             chunks.push(ResultChunk {
                 format: ChunkFormat::ArrowIpc as i32,
                 data: Some(result_chunk::Data::Inline(base64_data)),
-                row_count: inline_row_count,
+                row_count,
             });
         }
 
@@ -789,14 +798,166 @@ impl From<ApiError> for DriverException {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apis::database_driver_v1::ApiError;
-    use crate::apis::database_driver_v1::error::ConfigError;
-    use crate::apis::database_driver_v1::error::RestError;
+    use crate::apis::database_driver_v1::error::{ConfigError, RestError};
+    use crate::apis::database_driver_v1::{ApiError, ChunkData};
     use crate::rest::snowflake::{
         GS_CODE_UNAVAILABLE, MASTER_TOKEN_EXPIRED, QueryIds, SESSION_TOKEN_EXPIRED,
         SQLSTATE_CONNECTION_WAS_NOT_ESTABLISHED,
     };
     use snafu::Location;
+
+    fn chunk_descriptor(
+        rows_affected: Option<i64>,
+        row_count: Option<i64>,
+    ) -> NativeResultSetDescriptor {
+        NativeResultSetDescriptor {
+            columns: vec![
+                ColumnMetadata {
+                    name: "FILE".into(),
+                    r#type: "TEXT".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+            rows_affected,
+            row_count,
+            query_id: String::new(),
+            statement_type_id: None,
+            sql_state: None,
+            stats: None,
+            query_result_format: None,
+            number_of_binds: 0,
+            array_bind_supported: false,
+            binds: Vec::new(),
+            final_session_names: Default::default(),
+        }
+    }
+
+    fn chunk_row_counts(
+        descriptor: NativeResultSetDescriptor,
+        format: ChunkFormatKind,
+        inline: InlineData,
+        remote_counts: &[i32],
+    ) -> Vec<i32> {
+        let response = ResultSetGetChunksResponse::try_from(ChunkDataWithDescriptor {
+            descriptor,
+            chunk_data: ChunkData {
+                format,
+                inline,
+                remote_chunks: remote_counts
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &row_count)| ChunkDownloadData {
+                        url: format!("https://example.com/chunk/{index}"),
+                        row_count,
+                        compressed_size: 128,
+                        uncompressed_size: 128,
+                        headers: Default::default(),
+                    })
+                    .collect(),
+            },
+        })
+        .unwrap();
+        response
+            .chunks
+            .into_iter()
+            .map(|chunk| chunk.row_count)
+            .collect()
+    }
+
+    fn arrow_chunk_row_counts(
+        rows_affected: Option<i64>,
+        total: Option<i64>,
+        remote_counts: &[i32],
+    ) -> Vec<i32> {
+        let descriptor = chunk_descriptor(rows_affected, total);
+        let inline =
+            descriptor_rowset_to_arrow_ipc_base64(&[vec![Some("a".into())]], &descriptor).unwrap();
+        chunk_row_counts(
+            descriptor,
+            ChunkFormatKind::ArrowIpc,
+            InlineData::ArrowIpc(inline),
+            remote_counts,
+        )
+    }
+
+    #[test]
+    fn inline_json_chunk_counts_status_rows_not_affected_rows() {
+        let rowset = vec![vec![Some("a.csv".into())], vec![Some("b.csv".into())]];
+        assert_eq!(
+            chunk_row_counts(
+                chunk_descriptor(Some(5), Some(2)),
+                ChunkFormatKind::Json,
+                InlineData::Json(rowset),
+                &[],
+            ),
+            [2]
+        );
+    }
+
+    #[test]
+    fn inline_json_chunk_counts_rows_without_a_reported_total() {
+        assert_eq!(
+            chunk_row_counts(
+                chunk_descriptor(None, None),
+                ChunkFormatKind::Json,
+                InlineData::Json(vec![vec![Some("a".into())]]),
+                &[],
+            ),
+            [1]
+        );
+    }
+
+    #[test]
+    fn inline_arrow_chunk_count_subtracts_remote_chunks_from_total() {
+        assert_eq!(arrow_chunk_row_counts(Some(6), Some(6), &[2, 3]), [1, 2, 3]);
+    }
+
+    #[test]
+    fn inline_arrow_chunk_count_allows_total_larger_than_i32() {
+        let total = Some(i64::from(i32::MAX) + 1);
+        assert_eq!(
+            arrow_chunk_row_counts(total, total, &[i32::MAX]),
+            [1, i32::MAX]
+        );
+    }
+
+    #[test]
+    fn inline_arrow_chunk_count_allows_remote_sum_larger_than_i32() {
+        let total = Some(i64::from(i32::MAX) + 2);
+        assert_eq!(
+            arrow_chunk_row_counts(total, total, &[i32::MAX, 1]),
+            [1, i32::MAX, 1]
+        );
+    }
+
+    #[test]
+    fn inline_arrow_chunk_count_comes_from_returned_rows_not_affected_rows() {
+        assert_eq!(arrow_chunk_row_counts(Some(8), Some(3), &[2]), [1, 2]);
+    }
+
+    #[test]
+    fn inline_arrow_chunk_without_a_representable_count_reports_zero() {
+        assert_eq!(arrow_chunk_row_counts(None, None, &[2]), [0, 2]);
+        assert_eq!(arrow_chunk_row_counts(Some(1), Some(1), &[2]), [0, 2]);
+        let total = Some(i64::from(i32::MAX) + 1);
+        assert_eq!(arrow_chunk_row_counts(total, total, &[]), [0]);
+    }
+
+    #[test]
+    fn schema_only_chunk_count_is_zero_even_with_a_reported_total() {
+        let column =
+            serde_json::from_str(r#"{"name":"FILE","type":"TEXT","nullable":false}"#).unwrap();
+        assert_eq!(
+            chunk_row_counts(
+                chunk_descriptor(Some(1), Some(1)),
+                ChunkFormatKind::ArrowIpc,
+                InlineData::SchemaOnly(vec![column]),
+                &[],
+            ),
+            [0]
+        );
+    }
 
     fn loc() -> Location {
         Location::new("test", 0, 0)
