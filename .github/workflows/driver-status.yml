@@ -198,6 +198,7 @@ jobs:
       jdbc_reference: ${{ steps.resolve.outputs.jdbc_reference }}
       jdbc_parity: ${{ steps.resolve.outputs.jdbc_parity }}
       odbc: ${{ steps.resolve.outputs.odbc }}
+      skip_odbc_linux_x64: ${{ steps.resolve.outputs.skip_odbc_linux_x64 }}
       odbc_reference: ${{ steps.resolve.outputs.odbc_reference }}
       rust_core: ${{ steps.resolve.outputs.rust_core }}
       nodejs: ${{ steps.resolve.outputs.nodejs }}
@@ -267,7 +268,7 @@ jobs:
 
           py=false; py_pkg=false; py_fips=false; py_ref=false
           jdbc=false; jdbc_lx=false; jdbc_ref=false; jdbc_parity=false
-          odbc=false; odbc_ref=false
+          odbc=false; odbc_ref=false; skip_odbc_linux_x64=false
           core=false
           node=false; node_main=false; node_fips=false; node_ref=false
           net=false; net_ub=false; net_ref=false
@@ -341,6 +342,7 @@ jobs:
               echo "jdbc_reference=$jdbc_ref"
               echo "jdbc_parity=$jdbc_parity"
               echo "odbc=$odbc"
+              echo "skip_odbc_linux_x64=$skip_odbc_linux_x64"
               echo "odbc_reference=$odbc_ref"
               echo "rust_core=$core"
               echo "nodejs=$node"
@@ -497,6 +499,12 @@ jobs:
                 jdbc_reference)    jdbc_ref=false ;;
                 jdbc_parity)       jdbc_parity=false ;;
                 odbc)              odbc=false ;;
+                odbc_linux_x64)
+                  if [[ -n "$BUILDKITE_JOB_ID" && "${BK_NIGHTLY,,}" == "true" && "$DISPATCH_DRIVER" == "odbc" \
+                        && -n "$EXPECTED_SHA" && "$EXPECTED_SHA" == "$HEAD_SHA" ]]; then
+                    skip_odbc_linux_x64=true
+                  fi
+                  ;;
                 odbc_reference)    odbc_ref=false ;;
                 odbc_long_running) odbc_long=false ;;
                 rust_core)         core=false ;;
@@ -589,6 +597,7 @@ jobs:
       ci_event: ${{ needs.plan.outputs.ci_event }}
       ci_labels: ${{ needs.plan.outputs.ci_labels }}
       run_odbc: ${{ needs.plan.outputs.odbc == 'true' }}
+      skip_odbc_linux_x64: ${{ needs.plan.outputs.skip_odbc_linux_x64 == 'true' }}
       run_odbc_reference: ${{ needs.plan.outputs.odbc_reference == 'true' }}
 
   rust-core:

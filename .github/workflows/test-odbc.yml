@@ -5,6 +5,10 @@ on:
   # suites to run and invokes only the affected driver workflows.
   workflow_call:
     inputs:
+      skip_odbc_linux_x64:
+        description: "Omit the Linux x64 debug build and its CTest cells when this Buildkite nightly runs them."
+        type: boolean
+        default: false
       run_odbc:
         description: "Run ODBC tests."
         type: boolean
@@ -177,6 +181,7 @@ jobs:
     with:
       ci_event: ${{ inputs.ci_event }}
       ci_labels: ${{ inputs.ci_labels }}
+      skip_odbc_linux_x64: ${{ inputs.skip_odbc_linux_x64 }}
 
   # Label-gated lane for `[long_running]`-tagged ODBC tests (e.g. the
   # multi-round-trip catalog metadata suites that would otherwise time out on a
