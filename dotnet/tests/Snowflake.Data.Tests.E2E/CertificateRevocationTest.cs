@@ -16,9 +16,7 @@ public sealed class CertificateRevocationTest : LiveE2ETestBase
         Skip.When(true, "Temporarily ignored");
         Skip.For(SkipCondition.SkipOnCI, "Test is skipped on CI.");
 
-        var crlSetting = BehaviorDifference.OldDriverOnly("BD#cert-revocation-check-mode-key-not-recognized")
-            ? "CERTREVOCATIONCHECKMODE=ENABLED"
-            : "crl_check_mode=ENABLED";
+        const string crlSetting = "CERTREVOCATIONCHECKMODE=ENABLED";
         using var probe = Fixture.Factory.Create(Output);
         var connectionString = $"{probe.ConnectionString};{crlSetting}";
         using var connection = Fixture.Factory.Create(Output, connectionString);

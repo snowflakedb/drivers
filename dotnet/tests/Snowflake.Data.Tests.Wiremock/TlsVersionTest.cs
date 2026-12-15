@@ -34,8 +34,8 @@ public sealed class TlsVersionTest : IClassFixture<ITFixture>
         await wiremock.AddMappingAsync("auth/login_success_any.json").ConfigureAwait(false);
         // And a client configured with min_tls_version tls12 and max_tls_version tls13
         var connectionString = BuildHttpsConnectionString(wiremock,
-            ("min_tls_version", "tls12"), ("mintls", "tls12"),
-            ("max_tls_version", "tls13"), ("maxtls", "tls13"));
+            ("mintls", "tls12"),
+            ("maxtls", "tls13"));
         // When a request is sent to the server
         using var connection = _fixture.Factory.Create(_output, connectionStringOverride: connectionString);
         connection.Open();
@@ -55,7 +55,7 @@ public sealed class TlsVersionTest : IClassFixture<ITFixture>
         await wiremock.AddMappingAsync("auth/login_success_any.json").ConfigureAwait(false);
         // And a client configured with min_tls_version tls13
         var connectionString = BuildHttpsConnectionString(wiremock,
-            ("min_tls_version", "tls13"), ("mintls", "tls13"));
+            ("mintls", "tls13"));
         // When a request is sent to the server
         using var connection = _fixture.Factory.Create(_output, connectionStringOverride: connectionString);
         // Then the handshake fails
@@ -64,8 +64,8 @@ public sealed class TlsVersionTest : IClassFixture<ITFixture>
 
         // Positive control: same server succeeds with a permissive window
         var permissiveConnectionString = BuildHttpsConnectionString(wiremock,
-            ("min_tls_version", "tls12"), ("mintls", "tls12"),
-            ("max_tls_version", "tls13"), ("maxtls", "tls13"));
+            ("mintls", "tls12"),
+            ("maxtls", "tls13"));
         using var permissiveConnection = _fixture.Factory.Create(_output, connectionStringOverride: permissiveConnectionString);
         permissiveConnection.Open();
         Assert.Equal(ConnectionState.Open, permissiveConnection.State);
@@ -82,9 +82,7 @@ public sealed class TlsVersionTest : IClassFixture<ITFixture>
             "user=test_user",
             "password=test_password",
             "host=localhost",
-            "scheme=https",
-            "min_tls_version=tls13", "mintls=tls13",
-            "max_tls_version=tls12", "maxtls=tls12");
+            "scheme=https", "mintls=tls13", "maxtls=tls12");
         // When the TLS configuration is built from settings
         using var connection = _fixture.Factory.Create(_output, connectionStringOverride: connectionString);
         var ex = Assert.ThrowsAny<Exception>(() => connection.Open());

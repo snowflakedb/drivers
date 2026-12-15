@@ -23,10 +23,7 @@ public class CrlEnabledTest : IClassFixture<ITFixture>
 
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
-        var crlSetting = BehaviorDifference.OldDriverOnly("BD#cert-revocation-check-mode-key-not-recognized")
-            ? "CERTREVOCATIONCHECKMODE=ENABLED"
-            : "crl_check_mode=ENABLED";
-        connection.ConnectionString += $";{crlSetting}";
+        connection.ConnectionString += ";CERTREVOCATIONCHECKMODE=ENABLED";
         await connection.OpenAsync(ct).ConfigureAwait(false);
 
         // When Query "SELECT 1" is executed

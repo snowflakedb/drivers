@@ -146,9 +146,9 @@
       "value_type": "string"
     },
     {
-      "alternative_names": [],
+      "alternative_names": ["crl_allow_certificates_without_crl_url"],
       "canonical_name": "crl_allow_certificates_without_crl_url",
-      "dotnet_name": "CRL_ALLOW_CERTIFICATES_WITHOUT_CRL_URL",
+      "dotnet_name": "ALLOWCERTIFICATESWITHOUTCRLURL",
       "value_type": "bool"
     },
     {
@@ -170,9 +170,9 @@
       "value_type": "bool"
     },
     {
-      "alternative_names": [],
+      "alternative_names": ["crl_check_mode"],
       "canonical_name": "crl_check_mode",
-      "dotnet_name": "CRL_CHECK_MODE",
+      "dotnet_name": "CERTREVOCATIONCHECKMODE",
       "value_type": "string"
     },
     {
@@ -182,27 +182,27 @@
       "value_type": "int"
     },
     {
-      "alternative_names": [],
+      "alternative_names": ["crl_enable_disk_caching"],
       "canonical_name": "crl_enable_disk_caching",
-      "dotnet_name": "CRL_ENABLE_DISK_CACHING",
+      "dotnet_name": "ENABLECRLDISKCACHING",
       "value_type": "bool"
     },
     {
-      "alternative_names": [],
+      "alternative_names": ["crl_enable_memory_caching"],
       "canonical_name": "crl_enable_memory_caching",
-      "dotnet_name": "CRL_ENABLE_MEMORY_CACHING",
+      "dotnet_name": "ENABLECRLINMEMORYCACHING",
       "value_type": "bool"
     },
     {
-      "alternative_names": [],
+      "alternative_names": ["crl_http_timeout"],
       "canonical_name": "crl_http_timeout",
-      "dotnet_name": "CRL_HTTP_TIMEOUT",
+      "dotnet_name": "CRLDOWNLOADTIMEOUT",
       "value_type": "int"
     },
     {
-      "alternative_names": [],
+      "alternative_names": ["crl_max_download_size"],
       "canonical_name": "crl_max_download_size",
-      "dotnet_name": "CRL_MAX_DOWNLOAD_SIZE",
+      "dotnet_name": "CRLDOWNLOADMAXSIZE",
       "value_type": "int"
     },
     {
@@ -374,15 +374,15 @@
       "value_type": "int"
     },
     {
-      "alternative_names": [],
+      "alternative_names": ["max_tls_version"],
       "canonical_name": "max_tls_version",
-      "dotnet_name": "MAX_TLS_VERSION",
+      "dotnet_name": "MAXTLS",
       "value_type": "string"
     },
     {
-      "alternative_names": [],
+      "alternative_names": ["min_tls_version"],
       "canonical_name": "min_tls_version",
-      "dotnet_name": "MIN_TLS_VERSION",
+      "dotnet_name": "MINTLS",
       "value_type": "string"
     },
     {

@@ -1,0 +1,17 @@
+name: "SERVICE_POINT_CONNECTION_LIMIT is ignored"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The new driver sends its requests through the shared core's HTTP client, which
+  does not use the .NET `ServicePointManager`, so there is no per-server
+  connection limit to set.
+old_driver_behavior: |
+  `SERVICE_POINT_CONNECTION_LIMIT` sets `ServicePointManager.DefaultConnectionLimit`
+  when it is lower, which limits the connections to one server on the .NET
+  Framework. Newer runtimes ignore that limit.
+new_driver_behavior: |
+  `SERVICE_POINT_CONNECTION_LIMIT` is not sent and logs a warning on every
+  connection. It has no effect on any runtime.

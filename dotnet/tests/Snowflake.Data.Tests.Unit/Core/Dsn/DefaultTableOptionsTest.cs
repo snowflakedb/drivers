@@ -21,6 +21,7 @@ public sealed class DefaultTableOptionsTest
     private const int DeprecatedParameterEventId = 2021;
     private const int MaxHttpRetriesIsZeroEventId = 2022;
     private const int MaxHttpRetriesRaisedToMinimumEventId = 2023;
+    private const int CertRevocationNativeUsesEnabledEventId = 2027;
 
     private readonly ILogger _logger = Substitute.For<ILogger>();
 
@@ -48,6 +49,11 @@ public sealed class DefaultTableOptionsTest
                 ["abort_request_timeout"] = "120",
                 ["validate_default_parameters"] = "true",
                 ["client_store_temporary_credential"] = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "true" : "false",
+                ["crl_enable_disk_caching"] = "true",
+                ["crl_enable_memory_caching"] = "true",
+                ["crl_allow_certificates_without_crl_url"] = "false",
+                ["crl_http_timeout"] = "10",
+                ["crl_max_download_size"] = "20971520",
             },
             options);
     }
@@ -463,6 +469,85 @@ public sealed class DefaultTableOptionsTest
 
         Assert.False(options.ContainsKey("disable_console_login"));
         AssertLogged(ConsoleLoginNotSupportedEventId, warnings);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("certRevocationCheckMode=ADVISORY", "crl_check_mode", "ADVISORY")]
+    [InlineData("enableCrlDiskCaching=false", "crl_enable_disk_caching", "false")]
+    [InlineData("enableCrlInMemoryCaching=false", "crl_enable_memory_caching", "false")]
+    [InlineData("allowCertificatesWithoutCrlUrl=true", "crl_allow_certificates_without_crl_url", "true")]
+    [InlineData("crlDownloadTimeout=30", "crl_http_timeout", "30")]
+    [InlineData("crlDownloadMaxSize=3000000000", "crl_max_download_size", "3000000000")]
+    [InlineData("minTls=tls13", "min_tls_version", "tls13")]
+    [InlineData("maxTls=tls12", "max_tls_version", "tls12")]
+    public void CrlAndTlsKeysAreSentUnderTheOldNames(string pair, string key, string expected)
+    {
+        var options = Options($"account=myacc;{pair}");
+
+        Assert.Equal(expected, options[key]);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void UnsetCrlKeysGetOldDriverDefaults()
+    {
+        var options = Options("account=myacc");
+
+        Assert.Equal("true", options["crl_enable_disk_caching"]);
+        Assert.Equal("true", options["crl_enable_memory_caching"]);
+        Assert.Equal("false", options["crl_allow_certificates_without_crl_url"]);
+        Assert.Equal("10", options["crl_http_timeout"]);
+        Assert.Equal("20971520", options["crl_max_download_size"]);
+        Assert.DoesNotContain(options.Keys, key => key.Equals("crl_check_mode", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("enabled", "ENABLED")]
+    [InlineData("Advisory", "ADVISORY")]
+    [InlineData("disabled", "DISABLED")]
+    [InlineData(" ENABLED ", "ENABLED")]
+    public void CertRevocationCheckModeIsSentInUpperCase(string value, string expected)
+    {
+        var options = Options($"account=myacc;certRevocationCheckMode={value}");
+
+        Assert.Equal(expected, options["crl_check_mode"]);
+        AssertLogged(CertRevocationNativeUsesEnabledEventId, 0);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("NATIVE")]
+    [InlineData("native")]
+    public void NativeCertRevocationCheckModeIsSentAsEnabledWithWarning(string value)
+    {
+        var options = Options($"account=myacc;certRevocationCheckMode={value}");
+
+        Assert.Equal("ENABLED", options["crl_check_mode"]);
+        AssertLogged(CertRevocationNativeUsesEnabledEventId, 1);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("certRevocationCheckMode=strict")]
+    [InlineData("enableCrlDiskCaching=maybe")]
+    [InlineData("enableCrlInMemoryCaching=maybe")]
+    [InlineData("allowCertificatesWithoutCrlUrl=maybe")]
+    [InlineData("crlDownloadTimeout=0")]
+    [InlineData("crlDownloadTimeout=-5")]
+    [InlineData("crlDownloadTimeout=soon")]
+    [InlineData("crlDownloadMaxSize=0")]
+    [InlineData("crlDownloadMaxSize=-1")]
+    [InlineData("crlDownloadMaxSize=big")]
+    public void InvalidCrlValueFailsWithInvalidConnectionString(string pair)
+    {
+        var exception = Assert.Throws<SnowflakeDriverException>(() => Options($"account=myacc;{pair}"));
+
+        Assert.Equal(SFError.INVALID_CONNECTION_STRING, exception.Error);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ServicePointConnectionLimitIsNotSent()
+    {
+        var options = Options("account=myacc;service_point_connection_limit=50");
+
+        Assert.DoesNotContain(options.Keys, key => key.Equals("service_point_connection_limit", StringComparison.OrdinalIgnoreCase));
     }
 
     private Dictionary<string, string> Options(string connectionString)

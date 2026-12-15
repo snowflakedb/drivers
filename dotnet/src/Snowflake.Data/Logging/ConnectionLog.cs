@@ -118,6 +118,11 @@ internal static partial class ConnectionLog
         Message = "Parameter {Parameter} has an entry with a character a host name cannot contain. The entry is ignored.")]
     internal static partial void NonProxyHostEntryNotAHost(this ILogger logger, string parameter);
 
+    /// <summary>The certificate revocation check mode is <c>NATIVE</c>, which the driver does not support, so it uses <c>ENABLED</c>.</summary>
+    [LoggerMessage(EventId = EventIdBase + 27, Level = LogLevel.Warning,
+        Message = "Parameter {Parameter} is NATIVE, which is not supported. ENABLED is used.")]
+    internal static partial void CertRevocationNativeUsesEnabled(this ILogger logger, string parameter);
+
     /// <summary>sf_core reported a warning while it applied the connection options.</summary>
     [LoggerMessage(EventId = EventIdBase + 2, Level = LogLevel.Warning,
         Message = "Connection option {Parameter}: {Warning}")]

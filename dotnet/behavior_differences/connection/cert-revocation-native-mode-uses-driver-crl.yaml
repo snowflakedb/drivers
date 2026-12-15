@@ -1,0 +1,17 @@
+name: "CERTREVOCATIONCHECKMODE NATIVE checks revocation lists, not the operating system"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  The shared core checks certificate revocation only through the revocation lists
+  it downloads. It has no mode that delegates the check to the operating system's
+  certificate store.
+old_driver_behavior: |
+  `CERTREVOCATIONCHECKMODE=NATIVE` leaves the revocation check to the operating
+  system's certificate validation.
+new_driver_behavior: |
+  `CERTREVOCATIONCHECKMODE=NATIVE` is read as `ENABLED` and logs a warning. The
+  driver downloads the certificate revocation lists and fails the connection when
+  a certificate is revoked.
