@@ -79,6 +79,14 @@ impl ParseChunk for JsonChunkParser {
             ));
         }
 
+        // Before any builder reserves space for rows that are not there.
+        if data.is_empty() {
+            check_row_count(expected_rows, 0)?;
+            return Ok(empty_batch_from_row_types(&self.row_types)?
+                .into_iter()
+                .collect());
+        }
+
         let capacity_hint = data.len() / (expected_cols.max(1) * 8);
         let capacity_hint = capacity_hint.max(64);
 
@@ -90,13 +98,7 @@ impl ParseChunk for JsonChunkParser {
 
         let (row_count, replaced_rows) = parse_json_rows(&data, &mut builders)?;
 
-        if let Some(expected_rows) = expected_rows
-            && usize::try_from(expected_rows).ok() != Some(row_count)
-        {
-            return Err(malformed(format_args!(
-                "expected {expected_rows} rows but got {row_count}",
-            )));
-        }
+        check_row_count(expected_rows, row_count)?;
 
         let batches = if row_count == 0 {
             empty_batch_from_row_types(&self.row_types)?
@@ -143,6 +145,17 @@ fn syntax_error<E>(_: E) -> ArrowError {
 
 fn malformed(detail: impl std::fmt::Display) -> ArrowError {
     ArrowError::JsonError(format!("Malformed JSON chunk: {detail}"))
+}
+
+fn check_row_count(expected_rows: Option<i32>, row_count: usize) -> Result<(), ArrowError> {
+    match expected_rows {
+        Some(expected_rows) if usize::try_from(expected_rows).ok() != Some(row_count) => {
+            Err(malformed(format_args!(
+                "expected {expected_rows} rows but got {row_count}"
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn column_count_error(expected: usize, actual: usize) -> ArrowError {

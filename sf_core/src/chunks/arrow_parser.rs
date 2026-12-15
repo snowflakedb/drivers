@@ -21,7 +21,17 @@ impl ParseChunk for ArrowChunkParser {
         data: Vec<u8>,
         _expected_rows: Option<i32>,
     ) -> Result<Vec<RecordBatch>, ArrowError> {
-        decode_ipc_in_place(data).map(|(_, batches)| batches)
+        decode_ipc_in_place(data)
+            .map(|(_, batches)| batches)
+            // Array validation reports a damaged buffer as an invalid
+            // argument; in a downloaded stream it is a damaged body like a
+            // framing error, and is retried as one.
+            .map_err(|error| match error {
+                ArrowError::InvalidArgumentError(message) => {
+                    ArrowError::IpcError(format!("Invalid array data: {message}"))
+                }
+                other => other,
+            })
     }
 }
 

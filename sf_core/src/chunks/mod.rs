@@ -590,7 +590,11 @@ pub(super) async fn get_chunk_data_from_attempt(
         };
         &remaining
     };
-    let downloaded = count_chunk_requests(client, chunk, read_timeout, policy, &requests).await;
+    // A first download keeps the separate status and body retry counts it
+    // always had; a repeated one draws every GET from what is left.
+    let one_budget = spent > 0;
+    let downloaded =
+        count_chunk_requests(client, chunk, read_timeout, policy, &requests, one_budget).await;
     (downloaded, spent + requests.load(Ordering::Relaxed))
 }
 
@@ -600,6 +604,7 @@ async fn count_chunk_requests(
     read_timeout: Option<Duration>,
     policy: &RetryPolicy,
     requests: &AtomicU32,
+    one_budget: bool,
 ) -> Result<Vec<u8>, ChunkError> {
     let mut headers = HeaderMap::new();
     for (key, value) in chunk.headers.iter() {
@@ -621,17 +626,33 @@ async fn count_chunk_requests(
     let mut sleep_ms = policy.backoff.base.as_millis() as f64;
     let mut attempt = 1;
     let bytes = loop {
-        match download_chunk_body(
+        let issued = requests.load(Ordering::Relaxed);
+        let remaining;
+        let attempt_policy = if one_budget {
+            remaining = RetryPolicy {
+                max_attempts: policy.max_attempts.saturating_sub(issued).max(1),
+                ..policy.clone()
+            };
+            &remaining
+        } else {
+            policy
+        };
+        let downloaded = download_chunk_body(
             &build_request,
             &http_ctx,
-            policy,
+            attempt_policy,
             uncompressed_size,
             read_timeout,
         )
-        .await
-        {
+        .await;
+        let attempts_left = if one_budget {
+            requests.load(Ordering::Relaxed) < policy.max_attempts
+        } else {
+            attempt < policy.max_attempts
+        };
+        match downloaded {
             Ok(bytes) => break bytes,
-            Err(ChunkAttemptError::Retryable(error)) if attempt < policy.max_attempts => {
+            Err(ChunkAttemptError::Retryable(error)) if attempts_left => {
                 let reason = if matches!(error, ChunkError::ChunkReadTimeout { .. }) {
                     "no data before the read timeout"
                 } else {
@@ -1656,6 +1677,7 @@ mod tests {
         StallBeforeHeaders,
         StallMidBody,
         CloseMidBody,
+        Unavailable,
         Full,
     }
 
@@ -1685,6 +1707,14 @@ mod tests {
                         Serve::CloseMidBody => {
                             let _ = socket.write_all(head.as_bytes()).await;
                             let _ = socket.write_all(&body[..body.len() / 2]).await;
+                            return;
+                        }
+                        Serve::Unavailable => {
+                            let _ = socket
+                                .write_all(
+                                    b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n",
+                                )
+                                .await;
                             return;
                         }
                         Serve::Full => {
@@ -1872,6 +1902,40 @@ mod tests {
 
         assert_eq!(bytes, body);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    /// Status and broken-body retries on the repeated download share what is
+    /// left of the budget.
+    #[tokio::test]
+    async fn mixed_retries_after_a_damaged_body_stay_within_the_attempt_budget() {
+        let truncated = br#"["1","2"#.to_vec();
+        let (url, accepted) = chunk_server(
+            vec![
+                Serve::Full,
+                Serve::Unavailable,
+                Serve::CloseMidBody,
+                Serve::Full,
+            ],
+            truncated.clone(),
+        )
+        .await;
+        let downloader = http_downloader::HttpChunkDownloader {
+            client: Client::new(),
+            read_timeout: None,
+            retry_policy: fixed_backoff_policy(Duration::from_millis(1)),
+        };
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        let error =
+            prefetch::download_and_parse(&downloader, parser, served_chunk(url, &truncated), None)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Json error: Malformed JSON chunk: truncated row"
+        );
+        assert_eq!(accepted.load(Ordering::SeqCst), TEST_MAX_ATTEMPTS as usize);
     }
 
     /// Status retries on the repeated download count too.

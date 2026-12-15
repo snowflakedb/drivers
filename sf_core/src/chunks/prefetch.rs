@@ -591,6 +591,54 @@ mod tests {
         }
     }
 
+    /// A stream that frames correctly but fails array validation is a damaged
+    /// body too.
+    #[tokio::test]
+    async fn arrow_body_with_damaged_array_data_is_downloaded_again() {
+        use arrow::array::{ArrayRef, StringArray};
+
+        let batch = RecordBatch::try_from_iter([(
+            "t",
+            Arc::new(StringArray::from(vec!["ab", "cd"])) as ArrayRef,
+        )])
+        .unwrap();
+        let mut good = Vec::new();
+        {
+            let mut writer =
+                arrow_ipc::writer::StreamWriter::try_new(&mut good, &batch.schema()).unwrap();
+            writer.write(&batch).unwrap();
+            writer.finish().unwrap();
+        }
+        // Offsets 0, 2, 4: point the last one past the four value bytes.
+        let offsets = [0i32, 2, 4].map(i32::to_le_bytes).concat();
+        let at = good
+            .windows(offsets.len())
+            .position(|window| window == offsets)
+            .expect("the offsets buffer should be in the stream");
+        let mut damaged = good.clone();
+        damaged[at + 8] = 100;
+        let error = crate::chunks::ArrowChunkParser
+            .parse_chunk(damaged.clone(), None)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("Ipc error: Invalid array data: "),
+            "{error}"
+        );
+
+        let downloader = ScriptedDownloader::new(vec![Ok(damaged), Ok(good)]);
+        let data = ChunkDownloadData {
+            row_count: Some(2),
+            ..chunk(0)
+        };
+        let batches = download_and_parse(&downloader, crate::chunks::ArrowChunkParser, data, None)
+            .await
+            .unwrap();
+        assert_eq!(batches, std::slice::from_ref(&batch));
+        assert_eq!(*downloader.calls.lock().unwrap(), 2);
+    }
+
     #[tokio::test]
     async fn chunk_metadata_no_body_can_satisfy_is_not_downloaded_twice() {
         let row = br#"["1"]"#.to_vec();
