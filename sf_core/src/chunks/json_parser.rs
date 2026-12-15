@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use arrow::array::{Array, RecordBatch, RecordBatchIterator, RecordBatchReader};
 use arrow::datatypes::{
-    DataType, Date32Type, Decimal128Type, Field, Fields, Float32Type, Int32Type, Int64Type, Schema,
+    DECIMAL128_MAX_SCALE, DataType, Date32Type, Decimal128Type, Field, Fields, Float32Type,
+    Int32Type, Int64Type, Schema,
 };
 use arrow::error::ArrowError;
 use num_traits::{CheckedAdd, CheckedMul};
@@ -14,7 +15,12 @@ use super::prefetch::ParseChunk;
 use crate::arrow_utils::{create_field, create_field_with_type};
 use crate::query_types::{RowType, VectorElementType};
 
+const MAX_FIXED_SCALE: u64 = DECIMAL128_MAX_SCALE as u64;
 const MAX_TEMPORAL_SCALE: u64 = 9;
+
+// The timezone token encodes the offset in minutes with a bias of 24 hours.
+const TZ_OFFSET_BIAS_MINUTES: i32 = 1440;
+const TZ_OFFSET_MAX_RAW: i32 = TZ_OFFSET_BIAS_MINUTES * 2;
 
 #[derive(Clone)]
 pub struct JsonChunkParser {
@@ -27,7 +33,7 @@ pub fn convert_string_rowset_to_arrow_reader(
     rowset: &[Vec<Option<String>>],
     row_types: &[RowType],
 ) -> Result<Box<dyn RecordBatchReader + Send>, ChunkError> {
-    validate_temporal_scales(row_types).context(ChunkReadSnafu)?;
+    validate_column_scales(row_types).context(ChunkReadSnafu)?;
     let capacity = rowset.len().max(64);
     let mut builders: Vec<ColumnBuilder> = row_types
         .iter()
@@ -67,7 +73,7 @@ impl ParseChunk for JsonChunkParser {
         skip_all
     )]
     fn parse_chunk(&self, data: Vec<u8>) -> Result<Vec<RecordBatch>, ArrowError> {
-        validate_temporal_scales(&self.row_types)?;
+        validate_column_scales(&self.row_types)?;
         let expected_cols = self.row_types.len();
         if expected_cols == 0 || data.is_empty() {
             return Ok(empty_batch_from_row_types(&self.row_types)?
@@ -96,20 +102,22 @@ impl ParseChunk for JsonChunkParser {
     }
 }
 
-fn validate_temporal_scales(row_types: &[RowType]) -> Result<(), ArrowError> {
+fn validate_column_scales(row_types: &[RowType]) -> Result<(), ArrowError> {
     for row_type in row_types {
-        match row_type {
+        let (name, scale, kind, max_scale) = match row_type {
+            RowType::Fixed { name, scale, .. } => (name, scale, "NUMBER", MAX_FIXED_SCALE),
             RowType::Time { name, scale, .. }
             | RowType::TimestampNtz { name, scale, .. }
             | RowType::TimestampLtz { name, scale, .. }
-            | RowType::TimestampTz { name, scale, .. }
-                if *scale > MAX_TEMPORAL_SCALE =>
-            {
-                return Err(ArrowError::InvalidArgumentError(format!(
-                    "Column {name:?} has invalid temporal scale {scale}; expected 0..={MAX_TEMPORAL_SCALE}",
-                )));
+            | RowType::TimestampTz { name, scale, .. } => {
+                (name, scale, "temporal", MAX_TEMPORAL_SCALE)
             }
-            _ => {}
+            _ => continue,
+        };
+        if *scale > max_scale {
+            return Err(ArrowError::InvalidArgumentError(format!(
+                "Column {name:?} has invalid {kind} scale {scale}; expected 0..={max_scale}",
+            )));
         }
     }
     Ok(())
@@ -1288,9 +1296,14 @@ fn split_tz(cell: &[u8]) -> Result<(&[u8], i32), ArrowError> {
     match memchr::memchr(b' ', cell) {
         Some(pos) => {
             let tz = parse_cell_int(&cell[pos + 1..])?;
+            if !(0..=TZ_OFFSET_MAX_RAW).contains(&tz) {
+                return Err(ArrowError::InvalidArgumentError(
+                    "TIMESTAMP_TZ offset out of range".into(),
+                ));
+            }
             Ok((&cell[..pos], tz))
         }
-        None => Ok((cell, 1440)),
+        None => Ok((cell, TZ_OFFSET_BIAS_MINUTES)),
     }
 }
 
@@ -1409,6 +1422,63 @@ mod tests {
             matches!(result, Err(ArrowError::InvalidArgumentError(_))),
             "expected NUMBER overflow, got {result:?}",
         );
+    }
+
+    #[test_case::test_case(4_294_967_296, br#"["1"]"# ; "truncating_scale")]
+    #[test_case::test_case(4_294_967_296, b"" ; "truncating_scale_empty")]
+    #[test_case::test_case(39, br#"["1"]"# ; "unsupported_scale")]
+    #[test_case::test_case(39, b"" ; "unsupported_scale_empty")]
+    fn remote_chunk_rejects_invalid_fixed_scale(scale: u64, data: &[u8]) {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::fixed("n", true, 38, scale)],
+        };
+        let error = parser.parse_chunk(data.to_vec()).unwrap_err();
+        assert_scale_error(error, "n", scale, 38);
+    }
+
+    #[test_case::test_case(4_294_967_296, true ; "truncating_scale")]
+    #[test_case::test_case(4_294_967_296, false ; "truncating_scale_empty")]
+    #[test_case::test_case(39, true ; "unsupported_scale")]
+    #[test_case::test_case(39, false ; "unsupported_scale_empty")]
+    fn inline_rowset_rejects_invalid_fixed_scale(scale: u64, has_row: bool) {
+        let row_types = [RowType::fixed("n", true, 38, scale)];
+        let rowset = if has_row {
+            vec![vec![Some("1".to_owned())]]
+        } else {
+            vec![]
+        };
+        match convert_string_rowset_to_arrow_reader(&rowset, &row_types) {
+            Err(ChunkError::ChunkRead { source, .. }) => assert_scale_error(source, "n", scale, 38),
+            Err(error) => panic!("expected a chunk read error, got {error:?}"),
+            Ok(_) => panic!("accepted invalid FIXED scale {scale}"),
+        }
+    }
+
+    #[test_case::test_case(0, 1, "1", 1 ; "integer")]
+    #[test_case::test_case(18, 1, "1", 1_000_000_000_000_000_000 ; "scale_above_precision")]
+    #[test_case::test_case(38, 38, "0.1", 10i128.pow(37) ; "max_decimal_scale")]
+    fn supported_fixed_scales_preserve_values(scale: u64, precision: u64, cell: &str, value: i128) {
+        let row_types = vec![RowType::fixed("n", true, precision, scale)];
+        let rowset = [vec![Some(cell.to_owned())]];
+        let inline = convert_string_rowset_to_arrow_reader(&rowset, &row_types)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let batches = parse(row_types, format!(r#"["{cell}"]"#).as_bytes());
+        assert_eq!(inline, batches[0]);
+
+        let column = inline.column(0).as_any();
+        if scale == 38 {
+            let column = column
+                .downcast_ref::<arrow::array::Decimal128Array>()
+                .unwrap();
+            assert_eq!(column.data_type(), &DataType::Decimal128(38, 38));
+            assert_eq!(column.value(0), value);
+        } else {
+            let column = column.downcast_ref::<Int64Array>().unwrap();
+            assert_eq!(i128::from(column.value(0)), value);
+        }
     }
 
     #[test]
@@ -1743,7 +1813,7 @@ mod tests {
         };
         for data in [format!(r#"["{cell}"]"#).into_bytes(), vec![]] {
             let error = parser.parse_chunk(data).unwrap_err();
-            assert_temporal_scale_error(error, name);
+            assert_scale_error(error, name, 10, 9);
         }
     }
 
@@ -1757,7 +1827,7 @@ mod tests {
                 convert_string_rowset_to_arrow_reader(&rowset, std::slice::from_ref(&row_type));
             match result {
                 Err(ChunkError::ChunkRead { source, .. }) => {
-                    assert_temporal_scale_error(source, name);
+                    assert_scale_error(source, name, 10, 9);
                 }
                 Err(error) => panic!("expected a chunk read error, got {error:?}"),
                 Ok(_) => panic!("accepted invalid temporal scale for {name}"),
@@ -1765,13 +1835,13 @@ mod tests {
         }
     }
 
-    fn assert_temporal_scale_error(error: ArrowError, name: &str) {
+    fn assert_scale_error(error: ArrowError, name: &str, scale: u64, max_scale: u64) {
         match error {
             ArrowError::InvalidArgumentError(message) => {
                 assert!(
                     message.contains(&format!("{name:?}"))
-                        && message.contains("scale 10")
-                        && message.contains("0..=9"),
+                        && message.contains(&format!("scale {scale}"))
+                        && message.contains(&format!("0..={max_scale}")),
                     "unexpected metadata error: {message}",
                 );
             }
@@ -1891,6 +1961,41 @@ mod tests {
         assert_eq!(epoch.value(0), 1609459200 * 1000 + 123);
         let tz = col.column(1).as_any().downcast_ref::<Int32Array>().unwrap();
         assert_eq!(tz.value(0), 1500);
+    }
+
+    #[test_case::test_case(3, -1 ; "two_children_below_range")]
+    #[test_case::test_case(3, 2881 ; "two_children_above_range")]
+    #[test_case::test_case(9, -1 ; "three_children_below_range")]
+    #[test_case::test_case(9, 2881 ; "three_children_above_range")]
+    fn timestamp_tz_rejects_out_of_range_timezone(scale: u64, offset: i32) {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::timestamp_tz("ts", true, scale)],
+        };
+        let result = parser.parse_chunk(format!(r#"["0 {offset}"]"#).into_bytes());
+        assert!(
+            matches!(result, Err(ArrowError::InvalidArgumentError(_))),
+            "expected an out-of-range offset error, got {result:?}",
+        );
+    }
+
+    #[test_case::test_case(3, 1 ; "two_children")]
+    #[test_case::test_case(9, 2 ; "three_children")]
+    fn timestamp_tz_preserves_valid_timezone_tokens(scale: u64, timezone_index: usize) {
+        let batches = parse(
+            vec![RowType::timestamp_tz("ts", true, scale)],
+            br#"["0 0"], ["0 1440"], ["0 2880"], ["0"]"#,
+        );
+        let column = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::StructArray>()
+            .unwrap();
+        let timezone = column
+            .column(timezone_index)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap();
+        assert_eq!(timezone.values().as_ref(), &[0, 1440, 2880, 1440]);
     }
 
     #[test]
