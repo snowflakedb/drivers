@@ -15,16 +15,16 @@ pub struct HttpChunkDownloader {
 }
 
 impl DownloadChunk for HttpChunkDownloader {
+    async fn download_chunk(&self, chunk: ChunkDownloadData) -> Result<Vec<u8>, ArrowError> {
+        self.download_chunk_attempt(chunk, 1).await.0
+    }
+
     #[tracing::instrument(
         name = "core_chunk_download",
         target = "sf_core::perf",
         level = "trace",
         skip_all
     )]
-    async fn download_chunk(&self, chunk: ChunkDownloadData) -> Result<Vec<u8>, ArrowError> {
-        self.download_chunk_attempt(chunk, 1).await.0
-    }
-
     async fn download_chunk_attempt(
         &self,
         chunk: ChunkDownloadData,
