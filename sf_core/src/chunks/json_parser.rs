@@ -292,6 +292,10 @@ fn scan_json_row_sonic(line: &str, builders: &mut [ColumnBuilder]) -> Result<(),
 
     let expected_cols = builders.len();
     let mut col_idx = 0;
+    // Held until the row's shape is known: a row that is also cut short or
+    // has the wrong width is a damaged body, which is retried, whereas a bad
+    // value in a well-formed row is not.
+    let mut conversion_error = None;
     for elem in sonic_rs::to_array_iter(line) {
         let value = elem.map_err(syntax_error)?;
         if col_idx >= expected_cols {
@@ -300,7 +304,11 @@ fn scan_json_row_sonic(line: &str, builders: &mut [ColumnBuilder]) -> Result<(),
         if value.is_null() {
             builders[col_idx].push_null();
         } else if let Some(s) = value.as_str() {
-            builders[col_idx].push_value(s)?;
+            if conversion_error.is_none()
+                && let Err(error) = builders[col_idx].push_value(s)
+            {
+                conversion_error = Some(error);
+            }
         } else if value.is_str() {
             // The lazy iterator accepts the string's extent and defers its
             // escapes, so a bad escape shows up as a string with no value.
@@ -319,7 +327,7 @@ fn scan_json_row_sonic(line: &str, builders: &mut [ColumnBuilder]) -> Result<(),
         return Err(column_count_error(expected_cols, col_idx));
     }
 
-    Ok(())
+    conversion_error.map_or(Ok(()), Err)
 }
 
 #[cfg(not(feature = "sonic-json"))]
@@ -1784,6 +1792,35 @@ mod tests {
             err.to_string(),
             "Json error: Malformed JSON chunk: row is not valid JSON",
         );
+    }
+
+    /// Both scanners must agree, or which failures are retried would depend on
+    /// the JSON library compiled in.
+    #[test]
+    fn a_malformed_row_outranks_a_bad_value_in_it() {
+        let parser = JsonChunkParser {
+            row_types: vec![
+                RowType::boolean("b", true),
+                RowType::text("t", true, 64, 256),
+            ],
+        };
+        for (data, error) in [
+            (
+                &br#"["truefalse"]"#[..],
+                "Json error: Expected 2 columns but got 1",
+            ),
+            (
+                br#"["truefalse","a","b"]"#,
+                "Json error: Row has more columns than expected (2)",
+            ),
+            (
+                br#"["truefalse","a"]"#,
+                "Invalid argument error: Cannot parse boolean: \"truefalse\"",
+            ),
+        ] {
+            let err = parser.parse_chunk(data.to_vec(), None).unwrap_err();
+            assert_eq!(err.to_string(), error);
+        }
     }
 
     #[test]

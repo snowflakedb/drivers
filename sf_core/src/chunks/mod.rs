@@ -590,8 +590,24 @@ pub(super) async fn get_chunk_data_from_attempt(
         };
         &remaining
     };
-    let downloaded = count_chunk_requests(client, chunk, read_timeout, policy, &requests).await;
+    let downloaded =
+        count_chunk_requests(client, chunk, read_timeout, policy, &requests, spent).await;
     (downloaded, spent + requests.load(Ordering::Relaxed))
+}
+
+/// The backoff state and the latest delay after `requests` GETs of one chunk,
+/// so a retry that follows them continues the sequence instead of restarting
+/// it at the base delay.
+pub(super) fn backoff_after(
+    requests: u32,
+    backoff: &crate::config::retry::BackoffConfig,
+) -> (f64, f64) {
+    let mut state_ms = backoff.base.as_millis() as f64;
+    let mut delay_ms = 0.0;
+    for _ in 0..requests {
+        delay_ms = next_delay_ms(&mut state_ms, backoff);
+    }
+    (state_ms, delay_ms)
 }
 
 async fn count_chunk_requests(
@@ -600,6 +616,7 @@ async fn count_chunk_requests(
     read_timeout: Option<Duration>,
     policy: &RetryPolicy,
     requests: &AtomicU32,
+    spent: u32,
 ) -> Result<Vec<u8>, ChunkError> {
     let mut headers = HeaderMap::new();
     for (key, value) in chunk.headers.iter() {
@@ -618,7 +635,7 @@ async fn count_chunk_requests(
         client.get(chunk.url.as_str()).headers(headers.clone())
     };
 
-    let mut sleep_ms = policy.backoff.base.as_millis() as f64;
+    let (mut sleep_ms, _) = backoff_after(spent, &policy.backoff);
     // Status retries inside one body attempt and the body attempts themselves
     // draw on the same GETs: each attempt gets what the earlier ones left.
     let mut remaining = policy.clone();
@@ -1885,6 +1902,28 @@ mod tests {
 
         assert_eq!(bytes, body);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn damaged_body_retry_delay_continues_the_backoff_sequence() {
+        let downloader = http_downloader::HttpChunkDownloader {
+            client: Client::new(),
+            read_timeout: None,
+            retry_policy: RetryPolicy {
+                backoff: BackoffConfig {
+                    base: Duration::from_millis(100),
+                    factor: 2.0,
+                    cap: Duration::from_secs(60),
+                    jitter: Jitter::None,
+                },
+                ..RetryPolicy::default()
+            },
+        };
+        let delays: Vec<_> = (1..=3)
+            .map(|requests| downloader.damaged_body_retry_delay(requests))
+            .collect();
+        assert_eq!(delays[1], delays[0] * 2);
+        assert_eq!(delays[2], delays[0] * 4);
     }
 
     /// A 503 and a broken body on one download draw on the same attempts.

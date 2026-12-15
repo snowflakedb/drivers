@@ -43,8 +43,9 @@ pub trait DownloadChunk: Send + Sync + Clone + 'static {
         async move { (self.download_chunk(chunk.clone()).await, Some(spent + 1)) }
     }
 
-    /// How long to wait before downloading again after a damaged body.
-    fn damaged_body_retry_delay(&self) -> Duration {
+    /// How long to wait before downloading again after a damaged body, given
+    /// the requests made for the chunk so far.
+    fn damaged_body_retry_delay(&self, _requests: u32) -> Duration {
         Duration::ZERO
     }
 }
@@ -134,7 +135,7 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
                 first_failure = Some(e);
                 // The download permit is already released, so the wait does
                 // not hold up other chunks.
-                tokio::time::sleep(downloader.damaged_body_retry_delay()).await;
+                tokio::time::sleep(downloader.damaged_body_retry_delay(requests)).await;
             }
             (parsed, _) => return parsed,
         }
@@ -566,9 +567,81 @@ mod tests {
                 .map_err(|message| ArrowError::ExternalError(message.into()))
         }
 
-        fn damaged_body_retry_delay(&self) -> Duration {
+        fn damaged_body_retry_delay(&self, _requests: u32) -> Duration {
             self.retry_delay
         }
+    }
+
+    /// Records the `replaced_rows` field of each replacement warning.
+    struct CaptureEvents(Arc<Mutex<Vec<Option<u64>>>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureEvents {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            #[derive(Default)]
+            struct Fields(String, Option<u64>);
+            impl tracing::field::Visit for Fields {
+                fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                    if field.name() == "replaced_rows" {
+                        self.1 = Some(value);
+                    }
+                }
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            if fields.0.starts_with("Replaced invalid UTF-8") {
+                self.0.lock().unwrap().push(fields.1);
+            }
+        }
+    }
+
+    /// The subscriber here is scoped to the test's thread, so the warning only
+    /// arrives if the parse on the blocking pool is run under it.
+    #[tokio::test]
+    async fn replacement_warning_reaches_the_scoped_subscriber_for_accepted_chunks_only() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(CaptureEvents(events.clone())),
+        );
+        let warnings = || std::mem::take(&mut *events.lock().unwrap());
+        let parser = crate::chunks::JsonChunkParser {
+            row_types: vec![crate::query_types::RowType::text("t", true, 64, 256)],
+        };
+        let rows = |row_count| ChunkDownloadData {
+            row_count: Some(row_count),
+            ..chunk(0)
+        };
+
+        // Three damaged bytes in two of three rows: one warning, counting rows.
+        let accepted = b"[\"a\xff\xfe\"],[\"ok\"],[\"\xff\"]".to_vec();
+        let downloader = ScriptedDownloader::new(vec![Ok(accepted)]);
+        download_and_parse(&downloader, parser.clone(), rows(3), None)
+            .await
+            .unwrap();
+        assert_eq!(warnings(), [Some(2)]);
+
+        // A body that is rejected says nothing about values the caller never sees.
+        let rejected = b"[\"a\xff\"],[\"cut".to_vec();
+        let clean = br#"["a"],["b"]"#.to_vec();
+        let downloader = ScriptedDownloader::new(vec![Ok(rejected), Ok(clean)]);
+        download_and_parse(&downloader, parser, rows(2), None)
+            .await
+            .unwrap();
+        assert_eq!(warnings(), []);
     }
 
     #[tokio::test(start_paused = true)]
