@@ -70,43 +70,38 @@ impl ParseChunk for JsonChunkParser {
         expected_rows: Option<i32>,
     ) -> Result<Vec<RecordBatch>, ArrowError> {
         let expected_cols = self.row_types.len();
-        // A DatabaseFetchChunk request that omits `columns` reaches here with rows
-        // and no builders to decode them into.
-        if expected_cols == 0 && !data.iter().copied().all(is_row_padding) {
-            // Not a damaged body: another download cannot supply the columns.
-            return Err(ArrowError::InvalidArgumentError(
-                "JSON chunk has data but no column metadata".to_string(),
-            ));
+        if expected_cols == 0 {
+            // A DatabaseFetchChunk request that omits `columns` reaches here with rows
+            // and no builders to decode them into.
+            if !data.iter().copied().all(is_row_padding) {
+                // Not a damaged body: another download cannot supply the columns.
+                return Err(ArrowError::InvalidArgumentError(
+                    "JSON chunk has data but no column metadata".to_string(),
+                ));
+            }
+            check_row_count(expected_rows, 0)?;
+            return Ok(vec![RecordBatch::new_empty(Arc::new(Schema::empty()))]);
         }
 
-        // Before any builder reserves space for rows that are not there.
+        let make_builders = |capacity| {
+            self.row_types
+                .iter()
+                .map(|rt| ColumnBuilder::new(rt, capacity))
+                .collect()
+        };
         if data.is_empty() {
             check_row_count(expected_rows, 0)?;
-            return Ok(empty_batch_from_row_types(&self.row_types)?
-                .into_iter()
-                .collect());
+            // Derive the same schema as a populated batch without reserving room for rows.
+            return builders_to_batches(make_builders(0), &self.row_types);
         }
 
-        let capacity_hint = data.len() / (expected_cols.max(1) * 8);
-        let capacity_hint = capacity_hint.max(64);
-
-        let mut builders: Vec<ColumnBuilder> = self
-            .row_types
-            .iter()
-            .map(|rt| ColumnBuilder::new(rt, capacity_hint))
-            .collect();
+        let capacity_hint = (data.len() / (expected_cols * 8)).max(64);
+        let mut builders = make_builders(capacity_hint);
 
         let (row_count, replaced_rows) = parse_json_rows(&data, &mut builders)?;
 
         check_row_count(expected_rows, row_count)?;
-
-        let batches = if row_count == 0 {
-            empty_batch_from_row_types(&self.row_types)?
-                .into_iter()
-                .collect()
-        } else {
-            builders_to_batches(builders, &self.row_types)?
-        };
+        let batches = builders_to_batches(builders, &self.row_types)?;
 
         // Only once the chunk is accepted: a rejected body is downloaded
         // again, and its replaced values never reach the caller.
@@ -1104,17 +1099,6 @@ pub(super) fn builders_to_batches(
 
     let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(schema, arrays)?;
-    Ok(vec![batch])
-}
-
-fn empty_batch_from_row_types(row_types: &[RowType]) -> Result<Vec<RecordBatch>, ArrowError> {
-    let err = |e: crate::arrow_utils::ArrowUtilsError| ArrowError::ExternalError(Box::new(e));
-    let fields: Vec<Field> = row_types
-        .iter()
-        .map(|rt| create_field(rt).map_err(err))
-        .collect::<Result<Vec<_>, _>>()?;
-    let schema = Arc::new(Schema::new(fields));
-    let batch = RecordBatch::new_empty(schema);
     Ok(vec![batch])
 }
 
@@ -2211,6 +2195,114 @@ mod tests {
         let batches = parse(rt, b"");
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].num_rows(), 0);
+    }
+
+    fn assert_empty_chunk_schema(
+        row_types: Vec<RowType>,
+        nonempty_data: &[u8],
+        expected_types: &[DataType],
+    ) {
+        let parser = JsonChunkParser { row_types };
+        let populated = parser.parse_chunk(nonempty_data.to_vec(), None).unwrap();
+        assert_eq!(populated[0].num_rows(), 1);
+
+        for data in [b"".as_slice(), b" \t\r\n"] {
+            let batches = parser
+                .parse_chunk(data.to_vec(), None)
+                .expect("empty JSON chunk should decode");
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].num_rows(), 0);
+            let schema = batches[0].schema();
+            assert_eq!(schema.fields().len(), expected_types.len());
+            for (field, expected_type) in schema.fields().iter().zip(expected_types) {
+                assert_eq!(field.data_type(), expected_type);
+            }
+            assert_eq!(schema, populated[0].schema());
+        }
+    }
+
+    #[test]
+    fn empty_chunk_with_fixed_column() {
+        assert_empty_chunk_schema(
+            vec![RowType::fixed("n", true, 38, 0)],
+            br#"["42"]"#,
+            &[DataType::Int64],
+        );
+    }
+
+    #[test]
+    fn empty_chunk_with_fixed_column_checks_row_count() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::fixed("n", true, 38, 0)],
+        };
+        for data in [b"".as_slice(), b" \t\r\n"] {
+            let batches = parser.parse_chunk(data.to_vec(), Some(0)).unwrap();
+            assert_eq!(batches[0].num_rows(), 0);
+            let err = parser.parse_chunk(data.to_vec(), Some(2)).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Json error: Malformed JSON chunk: expected 2 rows but got 0",
+            );
+        }
+    }
+
+    #[test]
+    fn truncated_chunk_with_fixed_column_returns_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::fixed("n", true, 38, 0)],
+        };
+        let err = parser.parse_chunk(br#"["42""#.to_vec(), None).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Json error: Malformed JSON chunk: truncated row",
+        );
+    }
+
+    #[test]
+    fn empty_chunk_with_scaled_fixed_column() {
+        assert_empty_chunk_schema(
+            vec![RowType::fixed("d", false, 38, 2)],
+            br#"["3.14"]"#,
+            &[DataType::Int64],
+        );
+    }
+
+    #[test]
+    fn empty_chunk_with_high_precision_day_time_interval() {
+        assert_empty_chunk_schema(
+            vec![RowType::interval_day_second("i", true, 153, 9)],
+            br#"["1000000000"]"#,
+            &[DataType::Decimal128(38, 0)],
+        );
+    }
+
+    #[test]
+    fn empty_chunk_with_mixed_column_types() {
+        assert_empty_chunk_schema(
+            vec![
+                RowType::text("t", false, 16, 64),
+                RowType::fixed("d", false, 38, 2),
+                RowType::boolean("b", true),
+                RowType::interval_day_second("i", true, 153, 9),
+            ],
+            br#"["text","3.14","true","1000000000"]"#,
+            &[
+                DataType::Utf8,
+                DataType::Int64,
+                DataType::Boolean,
+                DataType::Decimal128(38, 0),
+            ],
+        );
+    }
+
+    #[test]
+    fn empty_chunk_with_no_columns() {
+        for data in [b"".as_slice(), b" \t\r\n"] {
+            let batches = parse(Vec::new(), data);
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].num_rows(), 0);
+            assert_eq!(batches[0].schema().as_ref(), &Schema::empty());
+        }
     }
 
     #[test]
