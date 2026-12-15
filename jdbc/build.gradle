@@ -20,9 +20,9 @@ def oldJdbcVersion = '4.4.1'
 def slf4jVersion = '2.0.20'
 def lombokVersion = '1.18.48'
 // Stays on 2.x (Java 8); 3.x needs Java 17.
-def jacksonVersion = '2.22.4'
+def jacksonVersion = '2.23.1'
 // jackson-annotations dropped its patch segment at 2.20, so it trails core/databind.
-def jacksonAnnotationsVersion = '2.22'
+def jacksonAnnotationsVersion = '2.23'
 
 group = 'net.snowflake'
 version = '5.0.1'
