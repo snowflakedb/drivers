@@ -16,7 +16,7 @@ pub struct HttpChunkDownloader {
 
 impl DownloadChunk for HttpChunkDownloader {
     async fn download_chunk(&self, chunk: ChunkDownloadData) -> Result<Vec<u8>, ArrowError> {
-        self.download_chunk_attempt(chunk, 1).await.0
+        self.download_chunk_attempt(&chunk, 0).await.0
     }
 
     #[tracing::instrument(
@@ -27,20 +27,20 @@ impl DownloadChunk for HttpChunkDownloader {
     )]
     async fn download_chunk_attempt(
         &self,
-        chunk: ChunkDownloadData,
-        first_attempt: u32,
+        chunk: &ChunkDownloadData,
+        spent: u32,
     ) -> (Result<Vec<u8>, ArrowError>, Option<u32>) {
-        let (downloaded, attempt) = get_chunk_data_from_attempt(
+        let (downloaded, requests) = get_chunk_data_from_attempt(
             self.client.clone(),
             chunk,
             self.read_timeout,
             &self.retry_policy,
-            first_attempt,
+            spent,
         )
         .await;
         (
             downloaded.map_err(|e| ArrowError::ExternalError(Box::new(e))),
-            (attempt < self.retry_policy.max_attempts).then_some(attempt + 1),
+            (requests < self.retry_policy.max_attempts).then_some(requests),
         )
     }
 }

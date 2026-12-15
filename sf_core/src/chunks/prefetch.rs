@@ -31,15 +31,15 @@ pub trait DownloadChunk: Send + Sync + Clone + 'static {
         chunk: ChunkDownloadData,
     ) -> impl Future<Output = Result<Vec<u8>, ArrowError>> + Send;
 
-    /// Downloads with `first_attempt` attempts of the chunk's retry budget
-    /// already spent. Also returns the attempt a download repeated for a
-    /// damaged body would start at, or `None` when the budget is used up.
+    /// Downloads with `spent` requests of the chunk's retry budget already
+    /// made. Also returns the requests made so far, for a download repeated
+    /// after a damaged body, or `None` when the budget is used up.
     fn download_chunk_attempt(
         &self,
-        chunk: ChunkDownloadData,
-        first_attempt: u32,
+        chunk: &ChunkDownloadData,
+        spent: u32,
     ) -> impl Future<Output = (Result<Vec<u8>, ArrowError>, Option<u32>)> + Send {
-        async move { (self.download_chunk(chunk).await, Some(first_attempt + 1)) }
+        async move { (self.download_chunk(chunk.clone()).await, Some(spent + 1)) }
     }
 }
 
@@ -64,7 +64,7 @@ pub trait ParseChunk: Send + Sync + Clone + 'static {
 pub(super) async fn download_and_parse<P: ParseChunk>(
     downloader: &impl DownloadChunk,
     mut parser: P,
-    mut data: ChunkDownloadData,
+    data: ChunkDownloadData,
     downloads: Option<&Semaphore>,
 ) -> Result<Vec<RecordBatch>, ArrowError> {
     let expected_rows = data.row_count;
@@ -74,8 +74,7 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
             "result chunk has a negative row count".to_string(),
         ));
     }
-    let mut retry = Some(data.clone());
-    let mut attempt = 1;
+    let mut spent = 0;
     let mut first_failure = None;
     // `spawn_blocking` leaves a scoped subscriber behind, and the driver's log
     // sink is one.
@@ -90,7 +89,7 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
             ),
             None => None,
         };
-        let (downloaded, next_attempt) = downloader.download_chunk_attempt(data, attempt).await;
+        let (downloaded, budget) = downloader.download_chunk_attempt(&data, spent).await;
         drop(permit);
         let parsed = match downloaded {
             Ok(bytes) => {
@@ -115,19 +114,20 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
             // body; the decode failure that asked for it is the cause.
             Err(e) => return Err(first_failure.unwrap_or(e)),
         };
-        match (parsed, retry.take(), next_attempt) {
+        match (parsed, budget) {
             // Only the kind is logged: a cell that fails conversion is quoted
             // in the error.
-            (Err(e), Some(again), Some(next)) if damaged_body_kind(&e).is_some() => {
-                attempt = next;
+            (Err(e), Some(requests))
+                if first_failure.is_none() && damaged_body_kind(&e).is_some() =>
+            {
+                spent = requests;
                 tracing::debug!(
                     kind = damaged_body_kind(&e),
                     "Result chunk failed to decode; downloading it again"
                 );
                 first_failure = Some(e);
-                data = again;
             }
-            (parsed, ..) => return parsed,
+            (parsed, _) => return parsed,
         }
     }
 }

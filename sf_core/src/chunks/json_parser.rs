@@ -38,7 +38,7 @@ pub fn convert_string_rowset_to_arrow_reader(
         for (builder, cell) in builders.iter_mut().zip(row) {
             match cell {
                 None => builder.push_null(),
-                Some(val) => builder.push_value(val.as_bytes()).context(ChunkReadSnafu)?,
+                Some(val) => builder.push_value(val).context(ChunkReadSnafu)?,
             }
         }
     }
@@ -88,7 +88,7 @@ impl ParseChunk for JsonChunkParser {
             .map(|rt| ColumnBuilder::new(rt, capacity_hint))
             .collect();
 
-        let row_count = parse_json_rows(&data, &mut builders)?;
+        let (row_count, replaced_rows) = parse_json_rows(&data, &mut builders)?;
 
         if let Some(expected_rows) = expected_rows
             && usize::try_from(expected_rows).ok() != Some(row_count)
@@ -98,13 +98,25 @@ impl ParseChunk for JsonChunkParser {
             )));
         }
 
-        if row_count == 0 {
-            return Ok(empty_batch_from_row_types(&self.row_types)?
+        let batches = if row_count == 0 {
+            empty_batch_from_row_types(&self.row_types)?
                 .into_iter()
-                .collect());
+                .collect()
+        } else {
+            builders_to_batches(builders, &self.row_types)?
+        };
+
+        // Only once the chunk is accepted: a rejected body is downloaded
+        // again, and its replaced values never reach the caller.
+        if replaced_rows > 0 {
+            tracing::warn!(
+                replaced_rows,
+                row_count,
+                "Replaced invalid UTF-8 in a JSON result chunk with U+FFFD"
+            );
         }
 
-        builders_to_batches(builders, &self.row_types)
+        Ok(batches)
     }
 }
 
@@ -162,7 +174,12 @@ fn is_row_padding(b: u8) -> bool {
 /// Rows are scanned on the original bytes and replaced one at a time, so
 /// reported offsets are offsets into `data` and a chunk full of invalid bytes
 /// never exists in memory in its expanded form.
-fn parse_json_rows(data: &[u8], builders: &mut [ColumnBuilder]) -> Result<usize, ArrowError> {
+///
+/// Returns the number of rows and how many of them had bytes replaced.
+fn parse_json_rows(
+    data: &[u8],
+    builders: &mut [ColumnBuilder],
+) -> Result<(usize, usize), ArrowError> {
     enum DelimiterState {
         RowOnly,
         CommaOnly,
@@ -240,15 +257,7 @@ fn parse_json_rows(data: &[u8], builders: &mut [ColumnBuilder]) -> Result<usize,
         return Err(malformed("truncated row"));
     }
 
-    if replaced_rows > 0 {
-        tracing::warn!(
-            replaced_rows,
-            row_count,
-            "Replaced invalid UTF-8 in a JSON result chunk with U+FFFD"
-        );
-    }
-
-    Ok(row_count)
+    Ok((row_count, replaced_rows))
 }
 
 /// Parses a single JSON row `["v1","v2",null]` from validated UTF-8.
@@ -278,7 +287,7 @@ fn scan_json_row_sonic(line: &str, builders: &mut [ColumnBuilder]) -> Result<(),
         if value.is_null() {
             builders[col_idx].push_null();
         } else if let Some(s) = value.as_str() {
-            builders[col_idx].push_value(s.as_bytes())?;
+            builders[col_idx].push_value(s)?;
         } else if value.is_str() {
             // The lazy iterator accepts the string's extent and defers its
             // escapes, so a bad escape shows up as a string with no value.
@@ -312,7 +321,7 @@ fn scan_json_row_serde(line: &str, builders: &mut [ColumnBuilder]) -> Result<(),
         if value.is_null() {
             builders[col_idx].push_null();
         } else if let Some(s) = value.as_str() {
-            builders[col_idx].push_value(s.as_bytes())?;
+            builders[col_idx].push_value(s)?;
         } else {
             return Err(ArrowError::JsonError(format!(
                 "Expected string or null at column {col_idx}",
@@ -679,7 +688,8 @@ impl ColumnBuilder {
         }
     }
 
-    pub(super) fn push_value(&mut self, cell: &[u8]) -> Result<(), ArrowError> {
+    pub(super) fn push_value(&mut self, value: &str) -> Result<(), ArrowError> {
+        let cell = value.as_bytes();
         match self {
             ColumnBuilder::Fixed { scale, storage, .. } => match storage {
                 // Start with i64 for compactness. On the first value that overflows i64,
@@ -710,9 +720,7 @@ impl ColumnBuilder {
                 }
             },
             ColumnBuilder::Text { builder, .. } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                builder.append_value(s);
+                builder.append_value(value);
             }
             ColumnBuilder::Vector {
                 dimension,
@@ -727,7 +735,7 @@ impl ColumnBuilder {
                     b"true" | b"TRUE" | b"True" | b"1" => true,
                     b"false" | b"FALSE" | b"False" | b"0" => false,
                     _ => {
-                        let s = String::from_utf8_lossy(cell);
+                        let s = value;
                         if s.eq_ignore_ascii_case("true") {
                             true
                         } else if s.eq_ignore_ascii_case("false") {
@@ -744,9 +752,7 @@ impl ColumnBuilder {
                 builder.append_value(v);
             }
             ColumnBuilder::Real { builder } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                let v: f64 = s.parse().map_err(|e: std::num::ParseFloatError| {
+                let v: f64 = value.parse().map_err(|e: std::num::ParseFloatError| {
                     ArrowError::ExternalError(Box::new(e))
                 })?;
                 builder.append_value(v);
@@ -805,9 +811,7 @@ impl ColumnBuilder {
                 builder.append_value(secs * 10i64.pow(*scale as u32) + frac as i64);
             }
             ColumnBuilder::Binary { builder } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                let v = hex::decode(s).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+                let v = hex::decode(value).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
                 builder.append_value(v);
             }
             ColumnBuilder::Decfloat {
@@ -815,9 +819,7 @@ impl ColumnBuilder {
                 mant_builder,
                 nulls,
             } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                let (exp, mantissa) = parse_decfloat_str(s)?;
+                let (exp, mantissa) = parse_decfloat_str(value)?;
                 exp_builder.append_value(exp);
                 mant_builder.append_value(mantissa);
                 nulls.append(true);

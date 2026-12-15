@@ -939,16 +939,14 @@ fn validate_column_count(
     rowset: &[Vec<Option<String>>],
     row_types: &[RowType],
 ) -> Result<(), ReadBatchesError> {
-    if let Some(first_row) = rowset.first() {
-        let num_columns_rowset = first_row.len();
-        let num_columns_rowtype = row_types.len();
-        if num_columns_rowset != num_columns_rowtype {
-            return ColumnCountMismatchSnafu {
-                rowtype_count: num_columns_rowtype,
-                rowset_count: num_columns_rowset,
-            }
-            .fail();
+    let num_columns_rowtype = row_types.len();
+    // Every row, so a short row reports the same error wherever it sits.
+    if let Some(row) = rowset.iter().find(|row| row.len() != num_columns_rowtype) {
+        return ColumnCountMismatchSnafu {
+            rowtype_count: num_columns_rowtype,
+            rowset_count: row.len(),
         }
+        .fail();
     }
     Ok(())
 }
@@ -1471,6 +1469,30 @@ mod tests {
     use crate::rest::snowflake::SessionTokens;
     use wiremock::matchers::path;
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn a_short_row_is_a_column_count_mismatch_wherever_it_sits() {
+        let row_types = [
+            RowType::text("a", true, 8, 8),
+            RowType::text("b", true, 8, 8),
+        ];
+        let full = vec![Some("1".to_string()), Some("2".to_string())];
+        let short = vec![Some("1".to_string())];
+        for rowset in [
+            vec![short.clone(), full.clone()],
+            vec![full.clone(), short.clone()],
+        ] {
+            assert!(matches!(
+                validate_column_count(&rowset, &row_types),
+                Err(ReadBatchesError::ColumnCountMismatch {
+                    rowtype_count: 2,
+                    rowset_count: 1,
+                    ..
+                })
+            ));
+        }
+        validate_column_count(&[full], &row_types).unwrap();
+    }
 
     #[tokio::test]
     async fn stage_credential_refresh_honors_the_explicit_attempt_limit() {

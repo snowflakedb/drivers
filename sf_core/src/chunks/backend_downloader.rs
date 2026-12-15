@@ -85,20 +85,12 @@ impl DownloadChunk for ChunkTransport {
 
     async fn download_chunk_attempt(
         &self,
-        chunk: ChunkDownloadData,
-        first_attempt: u32,
+        chunk: &ChunkDownloadData,
+        spent: u32,
     ) -> (Result<Vec<u8>, ArrowError>, Option<u32>) {
         match self {
-            Self::Http(downloader) => {
-                downloader
-                    .download_chunk_attempt(chunk, first_attempt)
-                    .await
-            }
-            Self::Backend(downloader) => {
-                downloader
-                    .download_chunk_attempt(chunk, first_attempt)
-                    .await
-            }
+            Self::Http(downloader) => downloader.download_chunk_attempt(chunk, spent).await,
+            Self::Backend(downloader) => downloader.download_chunk_attempt(chunk, spent).await,
         }
     }
 }
