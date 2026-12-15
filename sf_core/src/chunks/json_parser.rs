@@ -103,20 +103,18 @@ impl ParseChunk for JsonChunkParser {
 }
 
 fn validate_column_scales(row_types: &[RowType]) -> Result<(), ArrowError> {
-    for row_type in row_types {
-        let (name, scale, kind, max_scale) = match row_type {
-            RowType::Fixed { name, scale, .. } => (name, scale, "NUMBER", MAX_FIXED_SCALE),
-            RowType::Time { name, scale, .. }
-            | RowType::TimestampNtz { name, scale, .. }
-            | RowType::TimestampLtz { name, scale, .. }
-            | RowType::TimestampTz { name, scale, .. } => {
-                (name, scale, "temporal", MAX_TEMPORAL_SCALE)
-            }
+    for (col_idx, row_type) in row_types.iter().enumerate() {
+        let (scale, kind, max_scale) = match row_type {
+            RowType::Fixed { scale, .. } => (scale, "NUMBER", MAX_FIXED_SCALE),
+            RowType::Time { scale, .. }
+            | RowType::TimestampNtz { scale, .. }
+            | RowType::TimestampLtz { scale, .. }
+            | RowType::TimestampTz { scale, .. } => (scale, "temporal", MAX_TEMPORAL_SCALE),
             _ => continue,
         };
         if *scale > max_scale {
             return Err(ArrowError::InvalidArgumentError(format!(
-                "Column {name:?} has invalid {kind} scale {scale}; expected 0..={max_scale}",
+                "Column {col_idx} has invalid {kind} scale; expected 0..={max_scale}",
             )));
         }
     }
@@ -200,7 +198,17 @@ fn scan_json_row_sonic(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<()
     let expected_cols = builders.len();
     let mut col_idx = 0;
     for elem in sonic_rs::to_array_iter(line) {
-        let value = elem.map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+        let value = elem.map_err(|e| {
+            // The parser's error includes a snippet of the result row.
+            ArrowError::ExternalError(
+                format!(
+                    "Cannot parse JSON row at line {} column {}",
+                    e.line(),
+                    e.column()
+                )
+                .into(),
+            )
+        })?;
         if col_idx >= expected_cols {
             return Err(ArrowError::InvalidArgumentError(format!(
                 "Row has more columns than expected ({expected_cols})",
@@ -653,21 +661,14 @@ impl ColumnBuilder {
                 nulls.append(true);
             }
             ColumnBuilder::Boolean { builder } => {
-                let v = match cell {
-                    b"true" | b"TRUE" | b"True" | b"1" => true,
-                    b"false" | b"FALSE" | b"False" | b"0" => false,
-                    _ => {
-                        let s = String::from_utf8_lossy(cell);
-                        if s.eq_ignore_ascii_case("true") {
-                            true
-                        } else if s.eq_ignore_ascii_case("false") {
-                            false
-                        } else {
-                            return Err(ArrowError::InvalidArgumentError(format!(
-                                "Cannot parse boolean: {s}",
-                            )));
-                        }
-                    }
+                let v = if cell == b"1" || cell.eq_ignore_ascii_case(b"true") {
+                    true
+                } else if cell == b"0" || cell.eq_ignore_ascii_case(b"false") {
+                    false
+                } else {
+                    return Err(ArrowError::InvalidArgumentError(
+                        "Cannot parse BOOLEAN value".into(),
+                    ));
                 };
                 builder.append_value(v);
             }
@@ -734,7 +735,14 @@ impl ColumnBuilder {
             ColumnBuilder::Binary { builder } => {
                 let s = std::str::from_utf8(cell)
                     .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                let v = hex::decode(s).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+                let v = hex::decode(s).map_err(|e| match e {
+                    hex::FromHexError::InvalidHexCharacter { index, .. } => {
+                        ArrowError::ExternalError(
+                            format!("Invalid hex digit in BINARY value at position {index}").into(),
+                        )
+                    }
+                    _ => ArrowError::ExternalError(Box::new(e)),
+                })?;
                 builder.append_value(v);
             }
             ColumnBuilder::Decfloat {
@@ -801,7 +809,11 @@ impl ColumnBuilder {
                     let arr = builder
                         .finish()
                         .with_precision_and_scale(precision as u8, scale as i8)
-                        .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+                        .map_err(|_| {
+                            ArrowError::ExternalError(
+                                "Invalid precision or scale for NUMBER column".into(),
+                            )
+                        })?;
                     Ok((
                         create_field_with_type(
                             row_type,
@@ -861,10 +873,10 @@ impl ColumnBuilder {
                 let field = create_field(row_type).map_err(err)?;
                 let struct_fields = match field.data_type() {
                     DataType::Struct(f) => f.clone(),
-                    dt => {
-                        return Err(ArrowError::InvalidArgumentError(format!(
-                            "Unsupported data type {dt:?} for timestamp struct"
-                        )));
+                    _ => {
+                        return Err(ArrowError::InvalidArgumentError(
+                            "Expected a struct for TIMESTAMP column".into(),
+                        ));
                     }
                 };
                 let epoch_arr: Arc<dyn Array> = Arc::new(epoch_builder.finish());
@@ -886,10 +898,10 @@ impl ColumnBuilder {
                 let field = create_field(row_type).map_err(err)?;
                 let struct_fields = match field.data_type() {
                     DataType::Struct(f) => f.clone(),
-                    dt => {
-                        return Err(ArrowError::InvalidArgumentError(format!(
-                            "Unsupported data type {dt:?} for timestamp_tz"
-                        )));
+                    _ => {
+                        return Err(ArrowError::InvalidArgumentError(
+                            "Expected a struct for TIMESTAMP_TZ column".into(),
+                        ));
                     }
                 };
                 let epoch_arr: Arc<dyn Array> = Arc::new(epoch_builder.finish());
@@ -912,10 +924,10 @@ impl ColumnBuilder {
                 let field = create_field(row_type).map_err(err)?;
                 let struct_fields = match field.data_type() {
                     DataType::Struct(f) => f.clone(),
-                    dt => {
-                        return Err(ArrowError::InvalidArgumentError(format!(
-                            "Unsupported data type {dt:?} for timestamp_tz"
-                        )));
+                    _ => {
+                        return Err(ArrowError::InvalidArgumentError(
+                            "Expected a struct for TIMESTAMP_TZ column".into(),
+                        ));
                     }
                 };
                 let epoch_arr: Arc<dyn Array> = Arc::new(epoch_builder.finish());
@@ -949,10 +961,10 @@ impl ColumnBuilder {
                 let field = create_field(row_type).map_err(err)?;
                 let struct_fields = match field.data_type() {
                     DataType::Struct(f) => f.clone(),
-                    dt => {
-                        return Err(ArrowError::InvalidArgumentError(format!(
-                            "Unsupported data type {dt:?} for decfloat"
-                        )));
+                    _ => {
+                        return Err(ArrowError::InvalidArgumentError(
+                            "Expected a struct for DECFLOAT column".into(),
+                        ));
                     }
                 };
                 let exp_arr: Arc<dyn Array> = Arc::new(exp_builder.finish());
@@ -1006,6 +1018,15 @@ pub(super) fn builders_to_batches(
         .into_iter()
         .unzip();
 
+    // Arrow reports the field name when a non-nullable column contains nulls.
+    for (col_idx, (field, array)) in fields.iter().zip(&arrays).enumerate() {
+        if !field.is_nullable() && array.null_count() > 0 {
+            return Err(ArrowError::InvalidArgumentError(format!(
+                "Non-nullable column {col_idx} contains null values",
+            )));
+        }
+    }
+
     let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(schema, arrays)?;
     Ok(vec![batch])
@@ -1044,8 +1065,17 @@ fn push_vector_value(
     dimension: usize,
     values: &mut VectorValuesBuilder,
 ) -> Result<(), ArrowError> {
-    let elems: Vec<serde_json::Value> =
-        serde_json::from_slice(cell).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+    let elems: Vec<serde_json::Value> = serde_json::from_slice(cell).map_err(|e| {
+        // A JSON type mismatch can include the offending value.
+        ArrowError::ExternalError(
+            format!(
+                "Cannot parse VECTOR value as a JSON array at line {} column {}",
+                e.line(),
+                e.column()
+            )
+            .into(),
+        )
+    })?;
     if elems.len() != dimension {
         return Err(ArrowError::InvalidArgumentError(format!(
             "VECTOR expected {dimension} elements, got {}",
@@ -1229,9 +1259,7 @@ where
     let frac = parse_uint_bytes(kept)?;
     // Truncating digits must not hide malformed input.
     if !discarded.iter().all(u8::is_ascii_digit) {
-        return Err(ArrowError::InvalidArgumentError(
-            "invalid digit in numeric value".into(),
-        ));
+        return Err(invalid_numeric_digit());
     }
     Ok(frac)
 }
@@ -1245,7 +1273,7 @@ where
     let mut result = T::from(0u8);
     for &b in bytes {
         if !b.is_ascii_digit() {
-            return Err(invalid_numeric_digit(bytes));
+            return Err(invalid_numeric_digit());
         }
         result = result
             .checked_mul(&ten)
@@ -1255,11 +1283,8 @@ where
     Ok(result)
 }
 
-fn invalid_numeric_digit(bytes: &[u8]) -> ArrowError {
-    ArrowError::InvalidArgumentError(format!(
-        "invalid digit in numeric value: {:?}",
-        String::from_utf8_lossy(bytes),
-    ))
+fn invalid_numeric_digit() -> ArrowError {
+    ArrowError::InvalidArgumentError("invalid digit in numeric value".into())
 }
 
 fn numeric_value_out_of_range() -> ArrowError {
@@ -1272,8 +1297,7 @@ fn parse_cell_int<T: std::str::FromStr<Err = std::num::ParseIntError>>(
 ) -> Result<T, ArrowError> {
     use std::num::IntErrorKind::{NegOverflow, PosOverflow};
 
-    let digits = bytes.strip_prefix(b"-").unwrap_or(bytes);
-    if digits.is_empty() {
+    if bytes.is_empty() || bytes == b"-" {
         return Err(ArrowError::InvalidArgumentError(
             "empty numeric value".into(),
         ));
@@ -1287,7 +1311,7 @@ fn parse_cell_int<T: std::str::FromStr<Err = std::num::ParseIntError>>(
         Some(Err(err)) if matches!(err.kind(), PosOverflow | NegOverflow) => {
             Err(numeric_value_out_of_range())
         }
-        _ => Err(invalid_numeric_digit(digits)),
+        _ => Err(invalid_numeric_digit()),
     }
 }
 
@@ -1424,16 +1448,19 @@ mod tests {
         );
     }
 
-    #[test_case::test_case(4_294_967_296, br#"["1"]"# ; "truncating_scale")]
+    #[test_case::test_case(4_294_967_296, br#"[null,"1"]"# ; "truncating_scale")]
     #[test_case::test_case(4_294_967_296, b"" ; "truncating_scale_empty")]
-    #[test_case::test_case(39, br#"["1"]"# ; "unsupported_scale")]
+    #[test_case::test_case(39, br#"[null,"1"]"# ; "unsupported_scale")]
     #[test_case::test_case(39, b"" ; "unsupported_scale_empty")]
     fn remote_chunk_rejects_invalid_fixed_scale(scale: u64, data: &[u8]) {
         let parser = JsonChunkParser {
-            row_types: vec![RowType::fixed("n", true, 38, scale)],
+            row_types: vec![
+                RowType::boolean("b", true),
+                RowType::fixed("n", true, 38, scale),
+            ],
         };
         let error = parser.parse_chunk(data.to_vec()).unwrap_err();
-        assert_scale_error(error, "n", scale, 38);
+        assert_scale_error(error, 1, "NUMBER", 38);
     }
 
     #[test_case::test_case(4_294_967_296, true ; "truncating_scale")]
@@ -1448,7 +1475,9 @@ mod tests {
             vec![]
         };
         match convert_string_rowset_to_arrow_reader(&rowset, &row_types) {
-            Err(ChunkError::ChunkRead { source, .. }) => assert_scale_error(source, "n", scale, 38),
+            Err(ChunkError::ChunkRead { source, .. }) => {
+                assert_scale_error(source, 0, "NUMBER", 38)
+            }
             Err(error) => panic!("expected a chunk read error, got {error:?}"),
             Ok(_) => panic!("accepted invalid FIXED scale {scale}"),
         }
@@ -1803,50 +1832,130 @@ mod tests {
         }
     }
 
-    #[test_case::test_case(RowType::time("t", true, 10), "t", "1.1" ; "time")]
-    #[test_case::test_case(RowType::timestamp_ntz("ntz", true, 10), "ntz", "1.1" ; "ntz")]
-    #[test_case::test_case(RowType::timestamp_ltz("ltz", true, 10), "ltz", "1.1" ; "ltz")]
-    #[test_case::test_case(RowType::timestamp_tz("tz", true, 10), "tz", "1.1 1500" ; "tz")]
-    fn remote_chunk_rejects_invalid_temporal_scale(row_type: RowType, name: &str, cell: &str) {
+    #[test_case::test_case(RowType::time("t", true, 10), "1.1" ; "time")]
+    #[test_case::test_case(RowType::timestamp_ntz("ntz", true, 10), "1.1" ; "ntz")]
+    #[test_case::test_case(RowType::timestamp_ltz("ltz", true, 10), "1.1" ; "ltz")]
+    #[test_case::test_case(RowType::timestamp_tz("tz", true, 10), "1.1 1500" ; "tz")]
+    fn remote_chunk_rejects_invalid_temporal_scale(row_type: RowType, cell: &str) {
         let parser = JsonChunkParser {
             row_types: vec![row_type],
         };
         for data in [format!(r#"["{cell}"]"#).into_bytes(), vec![]] {
             let error = parser.parse_chunk(data).unwrap_err();
-            assert_scale_error(error, name, 10, 9);
+            assert_scale_error(error, 0, "temporal", 9);
         }
     }
 
-    #[test_case::test_case(RowType::time("t", true, 10), "t", "1.1" ; "time")]
-    #[test_case::test_case(RowType::timestamp_ntz("ntz", true, 10), "ntz", "1.1" ; "ntz")]
-    #[test_case::test_case(RowType::timestamp_ltz("ltz", true, 10), "ltz", "1.1" ; "ltz")]
-    #[test_case::test_case(RowType::timestamp_tz("tz", true, 10), "tz", "1.1 1500" ; "tz")]
-    fn inline_rowset_rejects_invalid_temporal_scale(row_type: RowType, name: &str, cell: &str) {
+    #[test_case::test_case(RowType::time("t", true, 10), "1.1" ; "time")]
+    #[test_case::test_case(RowType::timestamp_ntz("ntz", true, 10), "1.1" ; "ntz")]
+    #[test_case::test_case(RowType::timestamp_ltz("ltz", true, 10), "1.1" ; "ltz")]
+    #[test_case::test_case(RowType::timestamp_tz("tz", true, 10), "1.1 1500" ; "tz")]
+    fn inline_rowset_rejects_invalid_temporal_scale(row_type: RowType, cell: &str) {
         for rowset in [vec![vec![Some(cell.to_owned())]], vec![]] {
             let result =
                 convert_string_rowset_to_arrow_reader(&rowset, std::slice::from_ref(&row_type));
             match result {
                 Err(ChunkError::ChunkRead { source, .. }) => {
-                    assert_scale_error(source, name, 10, 9);
+                    assert_scale_error(source, 0, "temporal", 9);
                 }
                 Err(error) => panic!("expected a chunk read error, got {error:?}"),
-                Ok(_) => panic!("accepted invalid temporal scale for {name}"),
+                Ok(_) => panic!("accepted invalid temporal scale for {row_type:?}"),
             }
         }
     }
 
-    fn assert_scale_error(error: ArrowError, name: &str, scale: u64, max_scale: u64) {
+    fn assert_scale_error(error: ArrowError, col_idx: usize, kind: &str, max_scale: u64) {
         match error {
             ArrowError::InvalidArgumentError(message) => {
                 assert!(
-                    message.contains(&format!("{name:?}"))
-                        && message.contains(&format!("scale {scale}"))
+                    message.contains(&format!("Column {col_idx}"))
+                        && message.contains(&format!("invalid {kind} scale"))
                         && message.contains(&format!("0..={max_scale}")),
                     "unexpected metadata error: {message}",
                 );
             }
             error => panic!("expected an invalid argument error, got {error:?}"),
         }
+    }
+
+    #[test]
+    fn json_result_errors_do_not_disclose_cell_values_or_column_names() {
+        let name = "private_result_column";
+        let cases = [
+            (RowType::fixed(name, true, 38, 0), Some("12345x_number")),
+            (
+                RowType::fixed(name, true, 38, 2),
+                Some("12345x_scaled_number"),
+            ),
+            (RowType::real(name, true), Some("12345x_real")),
+            (RowType::boolean(name, true), Some("distinctive_boolean")),
+            (RowType::date(name, true), Some("12345x_date")),
+            (RowType::time(name, true, 3), Some("12345x_time")),
+            (
+                RowType::timestamp_ntz(name, true, 3),
+                Some("12345x_timestamp_ntz"),
+            ),
+            (
+                RowType::timestamp_ltz(name, true, 9),
+                Some("12345x_timestamp_ltz"),
+            ),
+            (
+                RowType::timestamp_tz(name, true, 9),
+                Some("12345x_timestamp_tz"),
+            ),
+            (RowType::binary(name, true, 16, 16), Some("@1")),
+            (
+                RowType::interval_year_month(name, true, 4, 0),
+                Some("12345x_year_month"),
+            ),
+            (
+                RowType::interval_day_second(name, true, 153, 9),
+                Some("12345x_day_second"),
+            ),
+            (RowType::decfloat(name, true, 38), Some("12345x_decfloat")),
+            (
+                RowType::vector(name, true, 2, VectorElementType::Int32),
+                Some("\"distinctive_vector\""),
+            ),
+            (RowType::fixed(name, true, 38, 39), Some("12345")),
+            (RowType::time(name, true, 10), Some("12345.6")),
+            (RowType::boolean(name, false), None),
+        ];
+        for (row_type, cell) in cases {
+            let parser = JsonChunkParser {
+                row_types: vec![row_type],
+            };
+            let data = serde_json::to_vec(&[cell]).unwrap();
+            let remote = parser.parse_chunk(data).unwrap_err();
+            let inline_rowset = [vec![cell.map(str::to_owned)]];
+            let inline = convert_string_rowset_to_arrow_reader(&inline_rowset, &parser.row_types)
+                .err()
+                .expect("inline decoder accepted invalid input");
+            let ChunkError::ChunkRead { source, .. } = &inline else {
+                panic!("expected a chunk read error, got {inline:?}");
+            };
+            for message in [remote.to_string(), inline.to_string(), source.to_string()] {
+                assert!(!message.contains(name), "{message}");
+                if let Some(cell) = cell {
+                    assert!(!message.contains(cell), "{message}");
+                }
+                // The hex decoder reported just the first invalid character.
+                assert!(!message.contains('@'), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_json_chunk_error_does_not_disclose_nearby_cells() {
+        let parser = JsonChunkParser {
+            row_types: vec![
+                RowType::text("first", true, 8, 8),
+                RowType::text("second", true, 8, 8),
+            ],
+        };
+        let error = parser.parse_chunk(br#"["zxq","\q"]"#.to_vec()).unwrap_err();
+        assert!(matches!(error, ArrowError::ExternalError(_)));
+        assert!(!error.to_string().contains("zxq"), "{error}");
     }
 
     #[test_case::test_case(0, 1 ; "seconds")]
