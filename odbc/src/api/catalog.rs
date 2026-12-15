@@ -24,6 +24,7 @@ use crate::api::runtime::global;
 use crate::api::statement::{execute_show_query_collect_batch, set_state_for_catalog};
 use crate::api::utils::{
     ESCAPE_CHAR, catalog_arg_to_pattern, config_setting_bool, escape_like_wildcards,
+    ordinary_catalog_arg_to_pattern,
 };
 use crate::api::{
     ConnectionState, ExecutionOrigin, OdbcResult, StatementInner, StatementState, stmt_from_handle,
@@ -306,14 +307,12 @@ pub fn columns<E: OdbcEncoding>(
     // CLIENT_METADATA_REQUEST_USE_CONNECTION_CTX fills a catalog that is still
     // NULL, and a NULL schema only when that fill sets a catalog. Identifier
     // mode (metadata_id=TRUE) still requires non-NULL args → HY009.
-    let catalog_raw = if metadata_id {
-        catalog_raw
-    } else if use_current_catalog {
-        resolve_null_catalog_to_connection_context(catalog_raw, conn_handle)?
+    let catalog_pattern = ordinary_catalog_arg_to_pattern(catalog_raw.as_deref(), metadata_id)?;
+    let mut catalog_pattern = if use_current_catalog {
+        resolve_null_catalog_to_connection_context(catalog_pattern, conn_handle)?
     } else {
-        catalog_raw
+        catalog_pattern
     };
-    let mut catalog_pattern = catalog_arg_to_pattern(catalog_raw.as_deref(), metadata_id)?;
     let mut schema_pattern = catalog_arg_to_pattern(schema_raw.as_deref(), metadata_id)?;
     let table_pattern = catalog_arg_to_pattern(table_raw.as_deref(), metadata_id)?;
     let column_pattern = catalog_arg_to_pattern(column_raw.as_deref(), metadata_id)?;
@@ -2882,7 +2881,10 @@ fn execute_show_columns(
     column_name: Option<String>,
 ) -> OdbcResult<()> {
     // Empty string means "match nothing" (like_match("", non-empty) is false).
-    if matches!(table_name.as_deref(), Some("")) || matches!(column_name.as_deref(), Some("")) {
+    if [&catalog, &schema, &table_name, &column_name]
+        .iter()
+        .any(|arg| matches!(arg.as_deref(), Some("")))
+    {
         return set_static_empty_catalog_result(inner, flat_columns_schema());
     }
 
@@ -6330,6 +6332,97 @@ mod sqltables_tests {
                 None
             ),
             "SHOW COLUMNS IN TABLE \"SNOWFLAKE_SAMPLE_DATA\".\"TPCH_SF1\".\"ORDERS\""
+        );
+    }
+
+    #[test]
+    fn columns_pattern_mode_literal_catalog_with_underscore_scopes_to_table() {
+        let catalog = ordinary_catalog_arg_to_pattern(Some("SQLCOLS_DB"), false).unwrap();
+        let schema = catalog_arg_to_pattern(Some("PUBLIC"), false).unwrap();
+        let table = catalog_arg_to_pattern(Some("T1"), false).unwrap();
+        assert_eq!(
+            build_show_columns_sql(
+                catalog.as_deref(),
+                schema.as_deref(),
+                table.as_deref(),
+                None
+            ),
+            "SHOW COLUMNS IN TABLE \"SQLCOLS_DB\".\"PUBLIC\".\"T1\""
+        );
+    }
+
+    #[test]
+    fn columns_pattern_mode_match_all_catalog_scopes_to_account() {
+        let catalog = ordinary_catalog_arg_to_pattern(Some("%"), false).unwrap();
+        assert_eq!(
+            build_show_columns_sql(catalog.as_deref(), Some("PUBLIC"), Some("T1"), None),
+            "SHOW COLUMNS IN ACCOUNT"
+        );
+    }
+
+    #[test]
+    fn map_show_columns_to_odbc_does_not_match_catalog_as_pattern() {
+        let input_schema = Arc::new(Schema::new(vec![
+            Field::new("database_name", DataType::Utf8, true),
+            Field::new("schema_name", DataType::Utf8, true),
+            Field::new("table_name", DataType::Utf8, true),
+            Field::new("column_name", DataType::Utf8, true),
+            Field::new("data_type", DataType::Utf8, true),
+        ]));
+        let number = r#"{"type":"FIXED","nullable":true,"precision":38,"scale":0}"#;
+        let batch = RecordBatch::try_new(
+            input_schema,
+            vec![
+                Arc::new(StringArray::from(vec![
+                    Some("SQLCOLS_DB"),
+                    Some("SQLCOLS_DB"),
+                    Some("SQLCOLSXDB"),
+                ])) as ArrayRef,
+                Arc::new(StringArray::from(vec![
+                    Some("PUBLIC"),
+                    Some("PUBLIC"),
+                    Some("PUBLIC"),
+                ])) as ArrayRef,
+                Arc::new(StringArray::from(vec![Some("T1"), Some("T1"), Some("T1")])) as ArrayRef,
+                Arc::new(StringArray::from(vec![
+                    Some("C1"),
+                    Some("C2"),
+                    Some("DECOY_COL"),
+                ])) as ArrayRef,
+                Arc::new(StringArray::from(vec![
+                    Some(number),
+                    Some(number),
+                    Some(number),
+                ])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+
+        let catalog = ordinary_catalog_arg_to_pattern(Some("SQLCOLS_DB"), false).unwrap();
+        let flat = map_show_columns_to_odbc(
+            batch,
+            &NumericSettings::default(),
+            catalog.as_deref(),
+            Some("PUBLIC"),
+            Some("T1"),
+            None,
+        )
+        .unwrap();
+
+        let rows: Vec<(String, String)> = (0..flat.num_rows())
+            .map(|row| {
+                (
+                    utf8_value_at(&flat, 0, row).unwrap(),
+                    utf8_value_at(&flat, 3, row).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("SQLCOLS_DB".to_string(), "C1".to_string()),
+                ("SQLCOLS_DB".to_string(), "C2".to_string()),
+            ]
         );
     }
 

@@ -122,7 +122,10 @@ pub(crate) fn process_catalog_arg(
     }
 }
 
-/// Converts a catalog function string argument to a core search pattern.
+/// Converts a pattern-value (PV) catalog function argument to a core search pattern.
+///
+/// Ordinary arguments (OA) such as `SQLColumns` `CatalogName` use
+/// [`ordinary_catalog_arg_to_pattern`] instead.
 ///
 /// Pattern mode (metadata_id=false, ODBC default): pass through verbatim.
 ///   NULL → None (no filter); non-NULL → Some(as-is, app's wildcards carry core semantics).
@@ -152,6 +155,29 @@ pub(crate) fn catalog_arg_to_pattern(
             }
         }
     }
+}
+
+/// Converts an ordinary-argument (OA) catalog name to a core search pattern.
+///
+/// ODBC forbids a search pattern in an ordinary argument, so in pattern mode the
+/// name is matched literally: `%`, `_`, and `\` are escaped. The exact value `%`
+/// stays a match-all pattern, as in the 3.x driver. NULL stays `None`.
+///
+/// Identifier mode behaves as [`catalog_arg_to_pattern`].
+pub(crate) fn ordinary_catalog_arg_to_pattern(
+    arg: Option<&str>,
+    metadata_id: bool,
+) -> OdbcResult<Option<String>> {
+    if metadata_id {
+        return catalog_arg_to_pattern(arg, true);
+    }
+    Ok(arg.map(|s| {
+        if s == "%" {
+            s.to_string()
+        } else {
+            escape_like_wildcards(s)
+        }
+    }))
 }
 
 /// Escapes `%`, `_`, and `\` in a literal identifier so the core treats it as an
@@ -928,6 +954,50 @@ mod tests {
             catalog_arg_to_pattern(Some("foo\\bar"), true).unwrap(),
             Some("FOO\\\\BAR".to_string())
         );
+    }
+
+    #[test]
+    fn ordinary_catalog_pattern_mode_escapes_wildcards() {
+        assert_eq!(
+            ordinary_catalog_arg_to_pattern(Some("SQLCOLS_DB"), false).unwrap(),
+            Some("SQLCOLS\\_DB".to_string())
+        );
+        assert_eq!(
+            ordinary_catalog_arg_to_pattern(Some("SNOW%"), false).unwrap(),
+            Some("SNOW\\%".to_string())
+        );
+        assert_eq!(
+            ordinary_catalog_arg_to_pattern(Some("SQLCOLS\\_DB"), false).unwrap(),
+            Some("SQLCOLS\\\\\\_DB".to_string())
+        );
+        assert_eq!(
+            ordinary_catalog_arg_to_pattern(Some(""), false).unwrap(),
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn ordinary_catalog_pattern_mode_keeps_match_all_and_null() {
+        assert_eq!(
+            ordinary_catalog_arg_to_pattern(Some("%"), false).unwrap(),
+            Some("%".to_string())
+        );
+        assert_eq!(ordinary_catalog_arg_to_pattern(None, false).unwrap(), None);
+    }
+
+    #[test]
+    fn ordinary_catalog_identifier_mode_matches_catalog_arg_to_pattern() {
+        for arg in ["sqlcols_db", "\"Mixed_Case\"", "%", "FOO  "] {
+            assert_eq!(
+                ordinary_catalog_arg_to_pattern(Some(arg), true).unwrap(),
+                catalog_arg_to_pattern(Some(arg), true).unwrap(),
+                "{arg}"
+            );
+        }
+        assert!(matches!(
+            ordinary_catalog_arg_to_pattern(None, true),
+            Err(OdbcError::NullPointer { .. })
+        ));
     }
 
     #[test]

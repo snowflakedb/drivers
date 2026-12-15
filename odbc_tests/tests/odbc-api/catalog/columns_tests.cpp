@@ -19,6 +19,7 @@
 #include "SessionParameterOverride.hpp"
 #include "catalog_ird.hpp"
 #include "compatibility.hpp"
+#include "database_cleanup.hpp"
 #include "get_diag_rec.hpp"
 #include "odbc_cast.hpp"
 #include "test_macros.hpp"
@@ -924,12 +925,9 @@ TEST_CASE_METHOD(StmtSessionSchemaFixture, "SQLColumns: GEOGRAPHY/GEOMETRY sizes
   REQUIRE(dbNameLen > 0);
   const std::string catalog(dbName, dbNameLen);
 
-  // The database, schema, and table names all contain '_'. In pattern mode the
-  // drivers disagree on how to scope them: the new driver reads CatalogName as a
-  // pattern and needs '_' escaped to resolve an exact scope rather than widening
-  // SHOW COLUMNS to the account, while the reference driver matches CatalogName
-  // literally and finds nothing when it is escaped. Identifier mode is exact for
-  // all four arguments on both drivers, so neither escaping nor a wide scan applies.
+  // The schema and table names contain '_', which pattern mode reads as a
+  // wildcard in SchemaName and TableName. Identifier mode is exact for all four
+  // arguments on both drivers.
   ret = SQLSetStmtAttr(stmt_handle(), SQL_ATTR_METADATA_ID, reinterpret_cast<SQLPOINTER>(SQL_TRUE), 0);
   REQUIRE(ret == SQL_SUCCESS);
 
@@ -1735,4 +1733,95 @@ TEST_CASE_METHOD(ReadOnlyDbStmtFixture, "SQLColumns: SMALLINT and INTEGER result
   }
   require_catalog_wide_columns(stmt_handle(), {1, 2, 3, 4, 6, 12, 13, 18});
   require_catalog_wide_octet_length(stmt_handle(), 4, 255);
+}
+
+namespace {
+
+std::string execute_sqlstate(Connection& conn, const std::string& sql) {
+  auto stmt = conn.createStatement();
+  const SQLRETURN ret = SQLExecDirect(stmt.getHandle(), sqlchar(sql.c_str()), SQL_NTS);
+  return SQL_SUCCEEDED(ret) ? std::string() : get_sqlstate(stmt);
+}
+
+void create_transient_database_or_skip(Connection& conn, const std::string& database) {
+  const std::string state =
+      execute_sqlstate(conn, "CREATE TRANSIENT DATABASE " + database + " DATA_RETENTION_TIME_IN_DAYS = 0");
+  if (state == "42501") {
+    SKIP("CREATE DATABASE is not permitted for this role");
+  }
+  REQUIRE(state == "");
+}
+
+std::string replace_first_underscore(std::string name) {
+  name[name.find('_')] = 'X';
+  return name;
+}
+
+// The literal database's name, read as a LIKE pattern, also matches the decoy's name.
+struct DecoyCatalogDatabases {
+  Connection& conn;
+  std::string literalDb;
+  std::string decoyDb;
+  DropDatabase dropLiteral;
+  DropDatabase dropDecoy;
+
+  explicit DecoyCatalogDatabases(Connection& connection)
+      : conn(connection),
+        literalDb(unique_ident("ODBC_SQLCOLS_")),
+        decoyDb(replace_first_underscore(literalDb)),
+        dropLiteral{conn, "", literalDb},
+        dropDecoy{conn, "", decoyDb} {
+    create_transient_database_or_skip(conn, literalDb);
+    create_transient_database_or_skip(conn, decoyDb);
+    REQUIRE(execute_sqlstate(conn, "CREATE TABLE " + literalDb + ".PUBLIC.T1 (C1 INT, C2 INT, C3 INT)") == "");
+    REQUIRE(execute_sqlstate(conn, "CREATE TABLE " + decoyDb + ".PUBLIC.T1 (DECOY_COL INT)") == "");
+  }
+};
+
+}  // namespace
+
+TEST_CASE("SQLColumns: literal CatalogName containing _ does not match other databases as a pattern",
+          "[odbc-api][columns][catalog]") {
+  // Given Two databases where the first name is also a LIKE pattern matching the second
+  Connection conn;
+  DecoyCatalogDatabases dbs(conn);
+
+  // When SQLColumns is called in pattern mode with the literal database name
+  auto stmt = conn.createStatement();
+  const SQLRETURN ret = SQLColumns(stmt.getHandle(), sqlchar(dbs.literalDb.c_str()), SQL_NTS, sqlchar("PUBLIC"),
+                                   SQL_NTS, sqlchar("T1"), SQL_NTS, nullptr, 0);
+  REQUIRE_ODBC(ret, stmt);
+
+  // Then Only the columns of the named database are returned
+  const auto rows = sqlcolumns_drain_name_and_type(stmt.getHandle());
+  std::vector<std::string> columns;
+  for (const auto& row : rows) {
+    CHECK(row.catalog == dbs.literalDb);
+    columns.push_back(row.name);
+  }
+  CHECK(columns == std::vector<std::string>{"C1", "C2", "C3"});
+}
+
+// CatalogName is an ordinary argument, so in pattern mode a backslash is part of the name, not an escape.
+TEST_CASE("SQLColumns: escaped CatalogName is matched literally and finds no database",
+          "[odbc-api][columns][catalog]") {
+  // Given Two databases where the first name is also a LIKE pattern matching the second
+  Connection conn;
+  DecoyCatalogDatabases dbs(conn);
+  std::string escapedDb;
+  for (const char ch : dbs.literalDb) {
+    if (ch == '_') {
+      escapedDb += '\\';
+    }
+    escapedDb += ch;
+  }
+
+  // When SQLColumns is called in pattern mode with each '_' of the database name escaped
+  auto stmt = conn.createStatement();
+  const SQLRETURN ret = SQLColumns(stmt.getHandle(), sqlchar(escapedDb.c_str()), SQL_NTS, sqlchar("PUBLIC"), SQL_NTS,
+                                   sqlchar("T1"), SQL_NTS, nullptr, 0);
+  REQUIRE_ODBC(ret, stmt);
+
+  // Then No columns are returned
+  CHECK(sqlcolumns_drain_name_and_type(stmt.getHandle()).empty());
 }
