@@ -51,6 +51,8 @@ pub struct ResultSetDescriptor {
     pub columns: Vec<ColumnMetadata>,
     pub rows_affected: Option<i64>,
     pub row_count: Option<i64>,
+    /// Rows returned across inline and remote payloads, which may be fewer than the cursor reports.
+    pub payload_row_count: Option<i64>,
     pub statement_type_id: Option<i64>,
     pub sql_state: Option<String>,
     pub stats: Option<Stats>,
@@ -349,6 +351,7 @@ pub(super) fn response_to_descriptor(
         columns,
         rows_affected,
         row_count: cursor_reported_rows(data, &wrapper_presets.put_get_resultset_flavor),
+        payload_row_count: data.returned.or(data.total),
         statement_type_id,
         sql_state: data.sql_state.clone(),
         stats: data.stats.clone(),
@@ -839,13 +842,19 @@ impl DatabaseDriverV1 {
 
         let chunk_base64 = BASE64.encode(&buf);
         let data = RowsetData::ArrowSingleChunk { chunk_base64 };
-        Ok(self.register_rowset(data, Vec::new(), http_client))
+        Ok(self.register_rowset(
+            data,
+            Vec::new(),
+            i64::try_from(batch.num_rows()).ok(),
+            http_client,
+        ))
     }
 
     pub(crate) fn register_rowset(
         &self,
         data: RowsetData,
         columns: Vec<ColumnMetadata>,
+        payload_row_count: Option<i64>,
         http_client: reqwest::Client,
     ) -> ResultSetInfo {
         let descriptor = ResultSetDescriptor {
@@ -853,6 +862,7 @@ impl DatabaseDriverV1 {
             columns,
             rows_affected: Some(-1),
             row_count: None,
+            payload_row_count,
             statement_type_id: None,
             sql_state: None,
             stats: None,
@@ -1163,6 +1173,80 @@ mod tests {
         drop(runtime);
     }
 
+    async fn capped_arrow_chunk_row_counts(remote_rows: Option<i32>) -> Vec<i32> {
+        use crate::protobuf::generated::database_driver_v1::ResultSetGetChunksResponse;
+        use crate::rest::snowflake::query_response::Chunk;
+
+        let wrapper_presets = WrapperPresets::jdbc();
+        let mut data: Data = serde_json::from_str(ARROW_DATA).unwrap();
+        data.statement_type_id = Some(4096);
+        data.total = Some(100);
+        data.returned = Some(2 + i64::from(remote_rows.unwrap_or(0)));
+        data.rowset_base64 = Some(arrow_ipc_rowset_base64());
+        data.chunks = remote_rows.map(|row_count| {
+            vec![Chunk {
+                url: "https://example.com/chunk".to_owned(),
+                row_count,
+                compressed_size: 128,
+                uncompressed_size: 128,
+            }]
+        });
+        let descriptor = response_to_descriptor(&data, &wrapper_presets);
+        assert_eq!(descriptor.row_count, Some(100));
+        assert_eq!(descriptor.rows_affected, Some(100));
+
+        let driver = DatabaseDriverV1::with_providers(DriverProviders {
+            wrapper_presets,
+            ..Default::default()
+        });
+        let handle = driver.create_result_set(
+            descriptor,
+            data.into_rowset_data(),
+            ReaderContext {
+                http_client: reqwest::Client::new(),
+                prefetch_config: PrefetchConfig::default(),
+                xp_backend: None,
+            },
+        );
+        let chunks = driver.result_set_get_chunks(handle).await.unwrap();
+        ResultSetGetChunksResponse::try_from(chunks)
+            .unwrap()
+            .chunks
+            .into_iter()
+            .map(|chunk| chunk.row_count)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn result_set_get_chunks_counts_only_rows_returned_inline() {
+        assert_eq!(capped_arrow_chunk_row_counts(None).await, [2]);
+    }
+
+    #[tokio::test]
+    async fn result_set_get_chunks_counts_only_rows_returned_with_remote_chunks() {
+        assert_eq!(capped_arrow_chunk_row_counts(Some(28)).await, [2, 28]);
+    }
+
+    #[tokio::test]
+    async fn result_set_get_chunks_counts_rows_in_a_registered_arrow_batch() {
+        use crate::protobuf::generated::database_driver_v1::ResultSetGetChunksResponse;
+
+        let driver = DatabaseDriverV1::new();
+        let batch = RecordBatch::try_from_iter([(
+            "ID",
+            Arc::new(Int64Array::from(vec![1, 2])) as Arc<dyn Array>,
+        )])
+        .unwrap();
+        let result = driver
+            .register_arrow_batch_as_result_set(&batch, reqwest::Client::new())
+            .unwrap();
+        let chunks = driver.result_set_get_chunks(result.handle).await.unwrap();
+        let response = ResultSetGetChunksResponse::try_from(chunks).unwrap();
+
+        assert_eq!(response.chunks.len(), 1);
+        assert_eq!(response.chunks[0].row_count as usize, batch.num_rows());
+    }
+
     #[test]
     fn result_set_get_chunks_returns_schema_only_inline_chunk_for_empty_arrow_result() {
         use crate::protobuf::generated::database_driver_v1::{
@@ -1401,6 +1485,7 @@ mod tests {
             columns,
             rows_affected: Some(-1),
             row_count: None,
+            payload_row_count: None,
             statement_type_id: None,
             sql_state: None,
             stats: None,

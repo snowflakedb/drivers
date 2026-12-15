@@ -517,12 +517,14 @@ impl TryFrom<ChunkDataWithDescriptor> for ResultSetGetChunksResponse {
             }
             InlineData::ArrowIpc(b64) => {
                 let row_count = descriptor
-                    .row_count
-                    .and_then(|total| {
+                    .payload_row_count
+                    .and_then(|payload_rows| {
                         let inline_rows = chunk_data
                             .remote_chunks
                             .iter()
-                            .try_fold(total, |rows, c| rows.checked_sub(i64::from(c.row_count)))?;
+                            .try_fold(payload_rows, |rows, c| {
+                                rows.checked_sub(i64::from(c.row_count))
+                            })?;
                         i32::try_from(inline_rows.max(0)).ok()
                     })
                     .unwrap_or(0);
@@ -808,7 +810,7 @@ mod tests {
 
     fn chunk_descriptor(
         rows_affected: Option<i64>,
-        row_count: Option<i64>,
+        payload_row_count: Option<i64>,
     ) -> NativeResultSetDescriptor {
         NativeResultSetDescriptor {
             columns: vec![
@@ -820,7 +822,8 @@ mod tests {
                 .into(),
             ],
             rows_affected,
-            row_count,
+            row_count: payload_row_count,
+            payload_row_count,
             query_id: String::new(),
             statement_type_id: None,
             sql_state: None,
@@ -867,10 +870,10 @@ mod tests {
 
     fn arrow_chunk_row_counts(
         rows_affected: Option<i64>,
-        total: Option<i64>,
+        payload_rows: Option<i64>,
         remote_counts: &[i32],
     ) -> Vec<i32> {
-        let descriptor = chunk_descriptor(rows_affected, total);
+        let descriptor = chunk_descriptor(rows_affected, payload_rows);
         let inline =
             descriptor_rowset_to_arrow_ipc_base64(&[vec![Some("a".into())]], &descriptor).unwrap();
         chunk_row_counts(
@@ -909,7 +912,7 @@ mod tests {
     }
 
     #[test]
-    fn inline_arrow_chunk_count_subtracts_remote_chunks_from_total() {
+    fn inline_arrow_chunk_count_subtracts_remote_chunks_from_payload_count() {
         assert_eq!(arrow_chunk_row_counts(Some(6), Some(6), &[2, 3]), [1, 2, 3]);
     }
 
