@@ -228,8 +228,8 @@ fn scan_json_row_serde(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<()
     Ok(())
 }
 
-/// i64 fast-path storage for FIXED columns. Falls back to Vec<Option<i128>> only when
-/// a value's digit count exceeds 18 (i.e., won't fit in i64).
+/// i64 fast-path storage for FIXED columns. Promotes to Decimal128 only when an
+/// unscaled value cannot fit in i64.
 pub(super) enum FixedStorage {
     /// All values so far fit in i64. Builder appends directly to Arrow buffer.
     I64 {
@@ -591,24 +591,19 @@ impl ColumnBuilder {
                 // promote the entire column to Decimal128 and stay there for all
                 // subsequent values in this chunk.
                 FixedStorage::I64 { builder } => {
-                    if cell.len() <= 18 {
-                        let v = parse_i64_fixed_unchecked(cell, *scale);
+                    let v128 = parse_fixed_from_bytes(cell, *scale, true)?;
+                    if let Ok(v) = i64::try_from(v128) {
                         builder.append_value(v);
                     } else {
-                        let v128 = parse_i128_from_bytes(cell, *scale)?;
-                        if let Ok(v) = i64::try_from(v128) {
-                            builder.append_value(v);
-                        } else {
-                            let mut decimal_builder = convert_i64_to_decimal128(builder);
-                            decimal_builder.append_value(v128);
-                            *storage = FixedStorage::I128 {
-                                builder: decimal_builder,
-                            };
-                        }
+                        let mut decimal_builder = convert_i64_to_decimal128(builder);
+                        decimal_builder.append_value(v128);
+                        *storage = FixedStorage::I128 {
+                            builder: decimal_builder,
+                        };
                     }
                 }
                 FixedStorage::I128 { builder } => {
-                    let v = parse_i128_from_bytes(cell, *scale)?;
+                    let v = parse_fixed_from_bytes(cell, *scale, false)?;
                     builder.append_value(v);
                 }
             },
@@ -1127,83 +1122,70 @@ fn minimal_twos_complement(bytes: &[u8]) -> Vec<u8> {
     bytes[start..].to_vec()
 }
 
-/// Fast i64 parser for FIXED values. Caller guarantees the value fits in i64
-/// (cell.len() <= 18, so at most 18 digit bytes).
 #[inline]
-fn parse_i64_fixed_unchecked(bytes: &[u8], scale: u32) -> i64 {
+fn parse_fixed_from_bytes(bytes: &[u8], scale: u32, prefer_i64: bool) -> Result<i128, ArrowError> {
     if scale == 0 {
-        let (negative, digits) = if !bytes.is_empty() && bytes[0] == b'-' {
-            (true, &bytes[1..])
+        return if prefer_i64 && bytes.len() <= 18 {
+            parse_int_bytes::<i64>(bytes).map(i128::from)
         } else {
-            (false, bytes)
+            parse_int_bytes::<i128>(bytes)
         };
-        let mut result: i64 = 0;
-        for &b in digits {
-            result = result * 10 + (b - b'0') as i64;
-        }
-        if negative { -result } else { result }
-    } else {
-        let dot_pos = memchr::memchr(b'.', bytes);
-        let (int_part, frac_part) = match dot_pos {
-            Some(pos) => (&bytes[..pos], &bytes[pos + 1..]),
-            None => (bytes, &[] as &[u8]),
-        };
-        let negative = !int_part.is_empty() && int_part[0] == b'-';
-        let digits = if negative { &int_part[1..] } else { int_part };
-
-        let mut abs_int: i64 = 0;
-        for &b in digits {
-            abs_int = abs_int * 10 + (b - b'0') as i64;
-        }
-
-        let frac_scaled: i64 = if frac_part.is_empty() {
-            0
-        } else {
-            let scale_usize = scale as usize;
-            let mut frac: i64 = 0;
-            let take = frac_part.len().min(scale_usize);
-            for &b in &frac_part[..take] {
-                frac = frac * 10 + (b - b'0') as i64;
-            }
-            if frac_part.len() < scale_usize {
-                for _ in 0..(scale_usize - frac_part.len()) {
-                    frac *= 10;
-                }
-            }
-            frac
-        };
-
-        let unscaled = abs_int * 10i64.pow(scale) + frac_scaled;
-        if negative { -unscaled } else { unscaled }
     }
-}
-
-#[inline]
-fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
-    if scale == 0 {
-        return parse_int_bytes::<i128>(bytes);
-    }
+    let unsigned = bytes.strip_prefix(b"-");
+    let negative = unsigned.is_some();
+    let bytes = unsigned.unwrap_or(bytes);
     let (int_part, frac_part) = match memchr::memchr(b'.', bytes) {
         Some(pos) => (&bytes[..pos], &bytes[pos + 1..]),
         None => (bytes, &[] as &[u8]),
     };
-    let negative = !int_part.is_empty() && int_part[0] == b'-';
-    let digits = if negative { &int_part[1..] } else { int_part };
-    let abs_int: i128 = parse_uint_bytes(digits)?;
+    if int_part.is_empty() && frac_part.is_empty() {
+        return Err(ArrowError::InvalidArgumentError(
+            "empty numeric value".into(),
+        ));
+    }
 
-    let frac_scaled: i128 = if frac_part.is_empty() {
-        0
+    // The scale counts toward the unscaled width even when no fraction was sent.
+    if prefer_i64 && int_part.len() + scale as usize <= 18 {
+        parse_scaled_fixed(int_part, frac_part, negative, scale, |n| 10i64.pow(n)).map(i128::from)
     } else {
-        let scale_usize = scale as usize;
-        if frac_part.len() >= scale_usize {
-            parse_uint_bytes(&frac_part[..scale_usize])?
-        } else {
-            let base: i128 = parse_uint_bytes(frac_part)?;
-            base * 10i128.pow((scale_usize - frac_part.len()) as u32)
+        parse_scaled_fixed(int_part, frac_part, negative, scale, |n| 10i128.pow(n))
+    }
+}
+
+#[inline]
+fn parse_scaled_fixed<T>(
+    int_part: &[u8],
+    frac_part: &[u8],
+    negative: bool,
+    scale: u32,
+    pow10: impl Fn(u32) -> T,
+) -> Result<T, ArrowError>
+where
+    T: From<u8>
+        + std::ops::Mul<Output = T>
+        + std::ops::Add<Output = T>
+        + std::ops::Neg<Output = T>
+        + Copy,
+{
+    let abs_int: T = parse_uint_bytes(int_part)?;
+    let frac_scaled = if frac_part.is_empty() {
+        T::from(0)
+    } else if frac_part.len() >= scale as usize {
+        let (kept, discarded) = frac_part.split_at(scale as usize);
+        let frac = parse_uint_bytes(kept)?;
+        // Truncating digits must not hide malformed input.
+        if !discarded.iter().all(u8::is_ascii_digit) {
+            return Err(ArrowError::InvalidArgumentError(
+                "invalid digit in numeric value".into(),
+            ));
         }
+        frac
+    } else {
+        let frac: T = parse_uint_bytes(frac_part)?;
+        frac * pow10(scale - frac_part.len() as u32)
     };
 
-    let unscaled = abs_int * 10i128.pow(scale) + frac_scaled;
+    let unscaled = abs_int * pow10(scale) + frac_scaled;
     Ok(if negative { -unscaled } else { unscaled })
 }
 
@@ -1216,16 +1198,14 @@ where
         + std::ops::Neg<Output = T>
         + Copy,
 {
-    if bytes.is_empty() {
+    let unsigned = bytes.strip_prefix(b"-");
+    let negative = unsigned.is_some();
+    let digits = unsigned.unwrap_or(bytes);
+    if digits.is_empty() {
         return Err(ArrowError::InvalidArgumentError(
             "empty numeric value".into(),
         ));
     }
-    let (negative, digits) = if bytes[0] == b'-' {
-        (true, &bytes[1..])
-    } else {
-        (false, bytes)
-    };
     let v: T = parse_uint_bytes(digits)?;
     Ok(if negative { -v } else { v })
 }
@@ -1323,16 +1303,100 @@ mod tests {
     #[test]
     fn fixed_decimals_scale2() {
         let rt = vec![RowType::fixed("d", true, 10, 2)];
-        let data = b"[\"3.14\"],\n[\"-0.01\"],\n[null],\n";
+        let data = br#"["3.14"], ["-0.01"], ["-.5"], ["7.123"], ["4."], [null]"#;
         let batches = parse(rt, data);
         let col = batches[0]
             .column(0)
             .as_any()
             .downcast_ref::<Int64Array>()
             .unwrap();
-        assert_eq!(col.value(0), 314);
-        assert_eq!(col.value(1), -1);
-        assert!(col.is_null(2));
+        assert_eq!(
+            col.iter().collect::<Vec<_>>(),
+            [Some(314), Some(-1), Some(-50), Some(712), Some(400), None],
+        );
+    }
+
+    #[test]
+    fn fixed_rejects_malformed_integer_cells() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::fixed("n", true, 38, 0)],
+        };
+        let accepted: Vec<_> = [
+            r#"["1a"]"#,
+            r#"[""]"#,
+            r#"["-"]"#,
+            r#"["99999999999999999999"], ["-"]"#,
+        ]
+        .into_iter()
+        .filter(|data| {
+            !matches!(
+                parser.parse_chunk(data.as_bytes().to_vec()),
+                Err(ArrowError::InvalidArgumentError(_))
+            )
+        })
+        .collect();
+        assert!(accepted.is_empty(), "malformed chunks: {accepted:?}");
+    }
+
+    #[test]
+    fn fixed_rejects_malformed_fractional_cells() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::fixed("n", true, 38, 2)],
+        };
+        let accepted: Vec<_> = ["1.a", "1.23a", "1.23.4", ".", "-.", "", "-"]
+            .into_iter()
+            .flat_map(|cell| {
+                // Exercise both before and after the column has promoted to Decimal128.
+                [
+                    format!(r#"["{cell}"]"#),
+                    format!(r#"["9999999999999999999"], ["{cell}"]"#),
+                ]
+            })
+            .filter(|data| {
+                !matches!(
+                    parser.parse_chunk(data.as_bytes().to_vec()),
+                    Err(ArrowError::InvalidArgumentError(_))
+                )
+            })
+            .collect();
+        assert!(accepted.is_empty(), "malformed chunks: {accepted:?}");
+    }
+
+    #[test]
+    fn fixed_scale_can_promote_a_short_cell() {
+        let rt = vec![RowType::fixed("n", true, 38, 18)];
+        let batches = parse(rt, br#"["10"]"#);
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::Decimal128Array>()
+            .unwrap();
+        assert_eq!(col.data_type(), &DataType::Decimal128(38, 18));
+        assert_eq!(col.value(0), 10_000_000_000_000_000_000);
+    }
+
+    #[test]
+    fn fixed_scale_promotion_preserves_earlier_rows() {
+        let rt = vec![RowType::fixed("n", true, 38, 18)];
+        let batches = parse(
+            rt,
+            br#"["-0.1"], [null], ["1"], ["10"], ["0.1234567890123456789"]"#,
+        );
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::Decimal128Array>()
+            .unwrap();
+        assert_eq!(
+            col.iter().collect::<Vec<_>>(),
+            [
+                Some(-100_000_000_000_000_000),
+                None,
+                Some(1_000_000_000_000_000_000),
+                Some(10_000_000_000_000_000_000),
+                Some(123_456_789_012_345_678),
+            ],
+        );
     }
 
     #[test]
