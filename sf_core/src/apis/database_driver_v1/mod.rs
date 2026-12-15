@@ -41,7 +41,7 @@ pub use crate::config::settings::Setting;
 pub use crate::handle_manager::Handle;
 pub use async_query_registry::AsyncQueryRegistry;
 pub use connection::{Connection, ConnectionInfo, ConnectionUsability};
-pub use error::{ApiError, CancellationAbortResult};
+pub use error::{ApiError, CancellationAbortResult, ErrorDiagnostics};
 pub use error_kind::{ErrorKind, HttpStatus};
 pub use get_objects::{
     ColumnDescriptor, DEPTH_CATALOGS, DEPTH_COLUMNS, DEPTH_DB_SCHEMAS, DEPTH_TABLES,
