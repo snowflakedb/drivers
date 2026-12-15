@@ -5,6 +5,7 @@ use arrow::datatypes::{
     DataType, Date32Type, Decimal128Type, Field, Fields, Float32Type, Int32Type, Int64Type, Schema,
 };
 use arrow::error::ArrowError;
+use num_traits::{CheckedAdd, CheckedMul};
 use snafu::ResultExt;
 
 use super::ChunkError;
@@ -12,6 +13,8 @@ use super::error::*;
 use super::prefetch::ParseChunk;
 use crate::arrow_utils::{create_field, create_field_with_type};
 use crate::query_types::{RowType, VectorElementType};
+
+const MAX_TEMPORAL_SCALE: u64 = 9;
 
 #[derive(Clone)]
 pub struct JsonChunkParser {
@@ -24,6 +27,7 @@ pub fn convert_string_rowset_to_arrow_reader(
     rowset: &[Vec<Option<String>>],
     row_types: &[RowType],
 ) -> Result<Box<dyn RecordBatchReader + Send>, ChunkError> {
+    validate_temporal_scales(row_types).context(ChunkReadSnafu)?;
     let capacity = rowset.len().max(64);
     let mut builders: Vec<ColumnBuilder> = row_types
         .iter()
@@ -63,6 +67,7 @@ impl ParseChunk for JsonChunkParser {
         skip_all
     )]
     fn parse_chunk(&self, data: Vec<u8>) -> Result<Vec<RecordBatch>, ArrowError> {
+        validate_temporal_scales(&self.row_types)?;
         let expected_cols = self.row_types.len();
         if expected_cols == 0 || data.is_empty() {
             return Ok(empty_batch_from_row_types(&self.row_types)?
@@ -89,6 +94,25 @@ impl ParseChunk for JsonChunkParser {
 
         builders_to_batches(builders, &self.row_types)
     }
+}
+
+fn validate_temporal_scales(row_types: &[RowType]) -> Result<(), ArrowError> {
+    for row_type in row_types {
+        match row_type {
+            RowType::Time { name, scale, .. }
+            | RowType::TimestampNtz { name, scale, .. }
+            | RowType::TimestampLtz { name, scale, .. }
+            | RowType::TimestampTz { name, scale, .. }
+                if *scale > MAX_TEMPORAL_SCALE =>
+            {
+                return Err(ArrowError::InvalidArgumentError(format!(
+                    "Column {name:?} has invalid temporal scale {scale}; expected 0..={MAX_TEMPORAL_SCALE}",
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Scans JSON chunk bytes, dispatching each cell directly to column builders.
@@ -648,7 +672,7 @@ impl ColumnBuilder {
                 builder.append_value(v);
             }
             ColumnBuilder::Date { builder } => {
-                builder.append_value(parse_temporal_int(cell)?);
+                builder.append_value(parse_cell_int(cell)?);
             }
             ColumnBuilder::TimestampI64 { scale, builder } => {
                 let (epoch, frac) = parse_epoch_fraction(cell, *scale)?;
@@ -662,7 +686,7 @@ impl ColumnBuilder {
             } => {
                 let (epoch, frac) = parse_epoch_fraction(cell, *scale)?;
                 epoch_builder.append_value(epoch);
-                frac_builder.append_value(frac * 10i32.pow((9 - *scale) as u32));
+                frac_builder.append_value(frac * 10i32.pow((MAX_TEMPORAL_SCALE - *scale) as u32));
                 nulls.append(true);
             }
             ColumnBuilder::TimestampTz2 {
@@ -687,7 +711,7 @@ impl ColumnBuilder {
                 let (epoch_part, tz) = split_tz(cell)?;
                 let (epoch, frac) = parse_epoch_fraction(epoch_part, *scale)?;
                 epoch_builder.append_value(epoch);
-                frac_builder.append_value(frac * 10i32.pow((9 - *scale) as u32));
+                frac_builder.append_value(frac * 10i32.pow((MAX_TEMPORAL_SCALE - *scale) as u32));
                 tz_builder.append_value(tz);
                 nulls.append(true);
             }
@@ -718,19 +742,19 @@ impl ColumnBuilder {
                 nulls.append(true);
             }
             ColumnBuilder::IntervalYearMonth { builder } => {
-                let months = parse_int_bytes::<i64>(cell)?;
+                let months = parse_cell_int::<i64>(cell)?;
                 builder.append_value(months);
             }
             ColumnBuilder::IntervalDaySecond { storage } => match storage {
                 // Compound intervals with high precision always use Decimal128
                 IntervalDaySecondStorage::I128 { builder } => {
-                    let nanoseconds = parse_int_bytes::<i128>(cell)?;
+                    let nanoseconds = parse_cell_int::<i128>(cell)?;
                     builder.append_value(nanoseconds);
                 }
                 // Low-precision compound intervals and simple intervals use Int64,
                 // with promotion to Decimal128 if value exceeds i64 range
                 IntervalDaySecondStorage::I64 { builder } => {
-                    let nanoseconds_i128 = parse_int_bytes::<i128>(cell)?;
+                    let nanoseconds_i128 = parse_cell_int::<i128>(cell)?;
                     if let Ok(nanoseconds_i64) = i64::try_from(nanoseconds_i128) {
                         builder.append_value(nanoseconds_i64);
                     } else {
@@ -1125,9 +1149,9 @@ fn minimal_twos_complement(bytes: &[u8]) -> Vec<u8> {
 fn parse_fixed_from_bytes(bytes: &[u8], scale: u32, prefer_i64: bool) -> Result<i128, ArrowError> {
     if scale == 0 {
         return if prefer_i64 && bytes.len() <= 18 {
-            parse_int_bytes::<i64>(bytes).map(i128::from)
+            parse_cell_int::<i64>(bytes).map(i128::from)
         } else {
-            parse_int_bytes::<i128>(bytes)
+            parse_cell_int::<i128>(bytes)
         };
     }
     let unsigned = bytes.strip_prefix(b"-");
@@ -1145,9 +1169,14 @@ fn parse_fixed_from_bytes(bytes: &[u8], scale: u32, prefer_i64: bool) -> Result<
 
     // The scale counts toward the unscaled width even when no fraction was sent.
     if prefer_i64 && int_part.len() + scale as usize <= 18 {
-        parse_scaled_fixed(int_part, frac_part, negative, scale, |n| 10i64.pow(n)).map(i128::from)
+        parse_scaled_fixed(int_part, frac_part, negative, scale, |n| {
+            10i64.checked_pow(n)
+        })
+        .map(i128::from)
     } else {
-        parse_scaled_fixed(int_part, frac_part, negative, scale, |n| 10i128.pow(n))
+        parse_scaled_fixed(int_part, frac_part, negative, scale, |n| {
+            10i128.checked_pow(n)
+        })
     }
 }
 
@@ -1157,62 +1186,52 @@ fn parse_scaled_fixed<T>(
     frac_part: &[u8],
     negative: bool,
     scale: u32,
-    pow10: impl Fn(u32) -> T,
+    pow10: impl Fn(u32) -> Option<T>,
 ) -> Result<T, ArrowError>
 where
-    T: From<u8>
-        + std::ops::Mul<Output = T>
-        + std::ops::Add<Output = T>
-        + std::ops::Neg<Output = T>
-        + Copy,
+    T: From<u8> + CheckedMul + CheckedAdd + std::ops::Neg<Output = T>,
 {
+    let factor = pow10(scale).ok_or_else(numeric_value_out_of_range)?;
     let abs_int: T = parse_uint_bytes(int_part)?;
     let frac_scaled = if frac_part.is_empty() {
         T::from(0)
     } else if frac_part.len() >= scale as usize {
-        let (kept, discarded) = frac_part.split_at(scale as usize);
-        let frac = parse_uint_bytes(kept)?;
-        // Truncating digits must not hide malformed input.
-        if !discarded.iter().all(u8::is_ascii_digit) {
-            return Err(ArrowError::InvalidArgumentError(
-                "invalid digit in numeric value".into(),
-            ));
-        }
-        frac
+        parse_truncated_fraction(frac_part, scale as usize)?
     } else {
         let frac: T = parse_uint_bytes(frac_part)?;
-        frac * pow10(scale - frac_part.len() as u32)
+        // The padded fraction is smaller than the scale factor.
+        let padding =
+            pow10(scale - frac_part.len() as u32).ok_or_else(numeric_value_out_of_range)?;
+        frac * padding
     };
 
-    let unscaled = abs_int * pow10(scale) + frac_scaled;
+    let unscaled = abs_int
+        .checked_mul(&factor)
+        .and_then(|value| value.checked_add(&frac_scaled))
+        .ok_or_else(numeric_value_out_of_range)?;
     Ok(if negative { -unscaled } else { unscaled })
 }
 
 #[inline]
-fn parse_int_bytes<T>(bytes: &[u8]) -> Result<T, ArrowError>
+fn parse_truncated_fraction<T>(bytes: &[u8], scale: usize) -> Result<T, ArrowError>
 where
-    T: From<u8>
-        + std::ops::Mul<Output = T>
-        + std::ops::Add<Output = T>
-        + std::ops::Neg<Output = T>
-        + Copy,
+    T: From<u8> + CheckedMul + CheckedAdd,
 {
-    let unsigned = bytes.strip_prefix(b"-");
-    let negative = unsigned.is_some();
-    let digits = unsigned.unwrap_or(bytes);
-    if digits.is_empty() {
+    let (kept, discarded) = bytes.split_at(scale);
+    let frac = parse_uint_bytes(kept)?;
+    // Truncating digits must not hide malformed input.
+    if !discarded.iter().all(u8::is_ascii_digit) {
         return Err(ArrowError::InvalidArgumentError(
-            "empty numeric value".into(),
+            "invalid digit in numeric value".into(),
         ));
     }
-    let v: T = parse_uint_bytes(digits)?;
-    Ok(if negative { -v } else { v })
+    Ok(frac)
 }
 
 #[inline]
 fn parse_uint_bytes<T>(bytes: &[u8]) -> Result<T, ArrowError>
 where
-    T: From<u8> + std::ops::Mul<Output = T> + std::ops::Add<Output = T> + Copy,
+    T: From<u8> + CheckedMul + CheckedAdd,
 {
     let ten = T::from(10u8);
     let mut result = T::from(0u8);
@@ -1220,7 +1239,10 @@ where
         if !b.is_ascii_digit() {
             return Err(invalid_numeric_digit(bytes));
         }
-        result = result * ten + T::from(b - b'0');
+        result = result
+            .checked_mul(&ten)
+            .and_then(|value| value.checked_add(&T::from(b - b'0')))
+            .ok_or_else(numeric_value_out_of_range)?;
     }
     Ok(result)
 }
@@ -1237,7 +1259,7 @@ fn numeric_value_out_of_range() -> ArrowError {
 }
 
 #[inline]
-fn parse_temporal_int<T: std::str::FromStr<Err = std::num::ParseIntError>>(
+fn parse_cell_int<T: std::str::FromStr<Err = std::num::ParseIntError>>(
     bytes: &[u8],
 ) -> Result<T, ArrowError> {
     use std::num::IntErrorKind::{NegOverflow, PosOverflow};
@@ -1265,7 +1287,7 @@ fn parse_temporal_int<T: std::str::FromStr<Err = std::num::ParseIntError>>(
 fn split_tz(cell: &[u8]) -> Result<(&[u8], i32), ArrowError> {
     match memchr::memchr(b' ', cell) {
         Some(pos) => {
-            let tz = parse_temporal_int(&cell[pos + 1..])?;
+            let tz = parse_cell_int(&cell[pos + 1..])?;
             Ok((&cell[..pos], tz))
         }
         None => Ok((cell, 1440)),
@@ -1278,13 +1300,13 @@ fn parse_epoch_fraction(bytes: &[u8], scale: u64) -> Result<(i64, i32), ArrowErr
         Some(pos) => (&bytes[..pos], &bytes[pos + 1..]),
         None => (bytes, &[] as &[u8]),
     };
-    let mut epoch: i64 = parse_temporal_int(epoch_part)?;
+    let mut epoch: i64 = parse_cell_int(epoch_part)?;
     let mut fraction: i32 = if frac_part.is_empty() {
         0
     } else {
         let scale_usize = scale as usize;
         if frac_part.len() >= scale_usize {
-            parse_uint_bytes(&frac_part[..scale_usize])?
+            parse_truncated_fraction(frac_part, scale_usize)?
         } else {
             let base: i32 = parse_uint_bytes(frac_part)?;
             base * 10i32.pow((scale_usize - frac_part.len()) as u32)
@@ -1371,6 +1393,21 @@ mod tests {
         assert_eq!(
             col.iter().collect::<Vec<_>>(),
             [Some(314), Some(-1), Some(-50), Some(712), Some(400), None],
+        );
+    }
+
+    #[test_case::test_case(0, "340282366920938463463374607431768211457" ; "integer_digits")]
+    #[test_case::test_case(2, "340282366920938463463374607431768211457.00" ; "scaled_digits")]
+    #[test_case::test_case(38, "2" ; "scale_multiplication")]
+    #[test_case::test_case(1, "17014118346046923173168730371588410572.8" ; "fraction_addition")]
+    fn fixed_rejects_overflow(scale: u64, cell: &str) {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::fixed("n", true, 38, scale)],
+        };
+        let result = parser.parse_chunk(format!(r#"["{cell}"]"#).into_bytes());
+        assert!(
+            matches!(result, Err(ArrowError::InvalidArgumentError(_))),
+            "expected NUMBER overflow, got {result:?}",
         );
     }
 
@@ -1673,6 +1710,126 @@ mod tests {
         );
     }
 
+    #[test_case::test_case(RowType::date("d", true), &["-", ""] ; "date_days")]
+    #[test_case::test_case(RowType::time("t", true, 0), &["-", ""] ; "time_seconds")]
+    #[test_case::test_case(RowType::timestamp_ntz("ts", true, 0), &["-", ""] ; "ntz_epoch")]
+    #[test_case::test_case(RowType::timestamp_ltz("ts", true, 9), &["-.1", ".1", "18446744073709551617"] ; "ltz_epoch")]
+    #[test_case::test_case(RowType::timestamp_tz("ts", true, 9), &["- 1440", " 1440", "18446744073709551617 1440"] ; "tz_epoch")]
+    #[test_case::test_case(RowType::timestamp_tz("ts", true, 3), &["0 -", "0 "] ; "tz_offset")]
+    #[test_case::test_case(RowType::time("t", true, 0), &["1.-", "1.1-"] ; "time_discarded_fraction")]
+    #[test_case::test_case(RowType::timestamp_ntz("ts", true, 3), &["1.000-", "1.000x"] ; "timestamp_discarded_fraction")]
+    #[test_case::test_case(RowType::interval_year_month("i", true, 4, 0), &["-", "", "18446744073709551617"] ; "interval_year_month")]
+    #[test_case::test_case(RowType::interval_day_second("i", true, 153, 9), &["-", "", "340282366920938463463374607431768211457"] ; "interval_day_second")]
+    fn temporal_cells_reject_malformed_parts(row_type: RowType, cells: &[&str]) {
+        let parser = JsonChunkParser {
+            row_types: vec![row_type],
+        };
+        for cell in cells {
+            let result = parser.parse_chunk(format!(r#"["{cell}"]"#).into_bytes());
+            assert!(
+                matches!(result, Err(ArrowError::InvalidArgumentError(_))),
+                "expected {cell:?} to fail, got {result:?}",
+            );
+        }
+    }
+
+    #[test_case::test_case(RowType::time("t", true, 10), "t", "1.1" ; "time")]
+    #[test_case::test_case(RowType::timestamp_ntz("ntz", true, 10), "ntz", "1.1" ; "ntz")]
+    #[test_case::test_case(RowType::timestamp_ltz("ltz", true, 10), "ltz", "1.1" ; "ltz")]
+    #[test_case::test_case(RowType::timestamp_tz("tz", true, 10), "tz", "1.1 1500" ; "tz")]
+    fn remote_chunk_rejects_invalid_temporal_scale(row_type: RowType, name: &str, cell: &str) {
+        let parser = JsonChunkParser {
+            row_types: vec![row_type],
+        };
+        for data in [format!(r#"["{cell}"]"#).into_bytes(), vec![]] {
+            let error = parser.parse_chunk(data).unwrap_err();
+            assert_temporal_scale_error(error, name);
+        }
+    }
+
+    #[test_case::test_case(RowType::time("t", true, 10), "t", "1.1" ; "time")]
+    #[test_case::test_case(RowType::timestamp_ntz("ntz", true, 10), "ntz", "1.1" ; "ntz")]
+    #[test_case::test_case(RowType::timestamp_ltz("ltz", true, 10), "ltz", "1.1" ; "ltz")]
+    #[test_case::test_case(RowType::timestamp_tz("tz", true, 10), "tz", "1.1 1500" ; "tz")]
+    fn inline_rowset_rejects_invalid_temporal_scale(row_type: RowType, name: &str, cell: &str) {
+        for rowset in [vec![vec![Some(cell.to_owned())]], vec![]] {
+            let result =
+                convert_string_rowset_to_arrow_reader(&rowset, std::slice::from_ref(&row_type));
+            match result {
+                Err(ChunkError::ChunkRead { source, .. }) => {
+                    assert_temporal_scale_error(source, name);
+                }
+                Err(error) => panic!("expected a chunk read error, got {error:?}"),
+                Ok(_) => panic!("accepted invalid temporal scale for {name}"),
+            }
+        }
+    }
+
+    fn assert_temporal_scale_error(error: ArrowError, name: &str) {
+        match error {
+            ArrowError::InvalidArgumentError(message) => {
+                assert!(
+                    message.contains(&format!("{name:?}"))
+                        && message.contains("scale 10")
+                        && message.contains("0..=9"),
+                    "unexpected metadata error: {message}",
+                );
+            }
+            error => panic!("expected an invalid argument error, got {error:?}"),
+        }
+    }
+
+    #[test_case::test_case(0, 1 ; "seconds")]
+    #[test_case::test_case(3, 1_123 ; "milliseconds")]
+    #[test_case::test_case(9, 1_123_456_789 ; "nanoseconds")]
+    fn supported_temporal_scales_preserve_layout_and_precision(scale: u64, scaled: i64) {
+        use arrow::array::StructArray;
+
+        let row_types = vec![
+            RowType::time("t", true, scale),
+            RowType::timestamp_ntz("ntz", true, scale),
+            RowType::timestamp_ltz("ltz", true, scale),
+            RowType::timestamp_tz("tz", true, scale),
+        ];
+        let cells = [
+            "1.123456789",
+            "1.123456789",
+            "1.123456789",
+            "1.123456789 1500",
+        ];
+        let data = serde_json::to_vec(&cells).unwrap();
+        let rowset = [cells.map(|cell| Some(cell.to_owned())).to_vec()];
+        let inline = convert_string_rowset_to_arrow_reader(&rowset, &row_types)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let batches = parse(row_types, &data);
+        assert_eq!(inline, batches[0]);
+
+        let i32_value =
+            |col: &dyn Array| col.as_any().downcast_ref::<Int32Array>().unwrap().value(0);
+        let i64_value =
+            |col: &dyn Array| col.as_any().downcast_ref::<Int64Array>().unwrap().value(0);
+        let cols = inline.columns();
+        if scale == 9 {
+            assert_eq!(i64_value(cols[0].as_ref()), scaled);
+            for col in &cols[1..] {
+                let parts = col.as_any().downcast_ref::<StructArray>().unwrap();
+                assert_eq!(i64_value(parts.column(0).as_ref()), 1);
+                assert_eq!(i32_value(parts.column(1).as_ref()), 123_456_789);
+            }
+        } else {
+            assert_eq!(i64::from(i32_value(cols[0].as_ref())), scaled);
+            assert_eq!(i64_value(cols[1].as_ref()), scaled);
+            assert_eq!(i64_value(cols[2].as_ref()), scaled);
+        }
+        let tz = cols[3].as_any().downcast_ref::<StructArray>().unwrap();
+        let (epoch, tz_index) = if scale == 9 { (1, 2) } else { (scaled, 1) };
+        assert_eq!(i64_value(tz.column(0).as_ref()), epoch);
+        assert_eq!(i32_value(tz.column(tz_index).as_ref()), 1500);
+    }
+
     #[test]
     fn temporal_timestamp_i64_preserves_scaled_limits() {
         let batches = parse(
@@ -1690,7 +1847,7 @@ mod tests {
     #[test]
     fn date_values() {
         let rt = vec![RowType::date("d", true)];
-        let data = b"[\"19000\"],\n[null],\n[\"0\"],\n";
+        let data = b"[\"19000\"],\n[null],\n[\"0\"],\n[\"-1\"],\n";
         let batches = parse(rt, data);
         let col = batches[0]
             .column(0)
@@ -1700,6 +1857,7 @@ mod tests {
         assert_eq!(col.value(0), 19000);
         assert!(col.is_null(1));
         assert_eq!(col.value(2), 0);
+        assert_eq!(col.value(3), -1);
     }
 
     #[test]
