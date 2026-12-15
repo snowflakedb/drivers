@@ -21,6 +21,12 @@
 #     Omitted means AZURE, then AWS, then GCP. A named cloud still runs in that order.
 #   * everything else goes to the lane's wrapper.
 #
+# Environment:
+#   * SNOWFLAKE_WIF_SSH_PORT (default 443) is the sshd port of the VMs, for ssh and scp. Jenkins keeps the
+#     default (the VMs are reached through a 443 tunnel there); the Buildkite WLE steps set 22,
+#     because WLE egress blocks SSH on 443.
+#   * WIF_RUNTIME_IMAGE / WIF_NODEJS_RUNTIME_IMAGE override the runtime images on the VM.
+#
 # Examples (the lane's artifact must already be in tests/auth/wif/artifacts/):
 #   ./tests/auth/run_wif.sh sf_core
 #   ./tests/auth/run_wif.sh nodejs                                        # universal (e2e)
@@ -50,6 +56,16 @@ export ARTIFACT_DIR="$THIS_DIR/wif/artifacts"
 RUNTIME_IMAGE="${WIF_RUNTIME_IMAGE:-rockylinux:8}"
 NODEJS_RUNTIME_IMAGE="${WIF_NODEJS_RUNTIME_IMAGE:-node:22-slim}"
 DOTNET_RUNTIME_IMAGE="${WIF_DOTNET_RUNTIME_IMAGE:-mcr.microsoft.com/dotnet/runtime:10.0}"
+
+SNOWFLAKE_WIF_SSH_PORT="${SNOWFLAKE_WIF_SSH_PORT:-443}"
+if [[ ! "$SNOWFLAKE_WIF_SSH_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( SNOWFLAKE_WIF_SSH_PORT < 1 || SNOWFLAKE_WIF_SSH_PORT > 65535 )); then
+  echo "ERROR: SNOWFLAKE_WIF_SSH_PORT must be a port number (got '$SNOWFLAKE_WIF_SSH_PORT')" >&2
+  exit 1
+fi
+
+# TODO(SNOW-4642806): StrictHostKeyChecking=no stays as on Jenkins. Pinning the three VMs'
+# host keys (a hashed tests/auth/wif/known_hosts, public data) needs a VM owner to verify the
+# fingerprints, so it is left for the native flip.
 
 if [[ -n "${WIF_LANE:-}" ]]; then
   echo "ERROR: WIF_LANE is unused; pass the lane as the first argument" >&2
@@ -177,8 +193,8 @@ set_wif_remote_opts() {
     -o ServerAliveInterval=30
     -o ServerAliveCountMax=10
   )
-  ssh_opts=("${ssh_common[@]}" -p 443)
-  scp_opts=("${ssh_common[@]}" -P 443)
+  ssh_opts=("${ssh_common[@]}" -p "$SNOWFLAKE_WIF_SSH_PORT")
+  scp_opts=("${ssh_common[@]}" -P "$SNOWFLAKE_WIF_SSH_PORT")
 }
 
 ACTIVE_REMOTE_HOST=""
@@ -283,7 +299,7 @@ run_wif_tests() {
   for spec in "${transfers[@]}"; do
     src="${spec%%|*}"
     dst="${spec##*|}"
-    # The artifact is hundreds of megabytes over a 443 tunnel and scp prints no
+    # The artifact is hundreds of megabytes over the ssh port and scp prints no
     # progress when stdout is not a terminal, so the size and duration here are
     # the only signal that a long pause is a transfer rather than a hang.
     log "${provider}: sending ${dst} ($(du -h "$src" | cut -f1))"
