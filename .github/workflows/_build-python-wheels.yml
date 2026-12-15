@@ -321,6 +321,44 @@ jobs:
           key: ${{ runner.os }}-${{ matrix.artifact_id }}-rustup-stable-minimal-v1
           restore-keys: ${{ runner.os }}-${{ matrix.artifact_id }}-rustup-stable-minimal-
 
+      - name: Pull manylinux images with retry
+        if: runner.os == 'Linux'
+        env:
+          CONTAINER: ${{ matrix.container }}
+          CIBW_ARCH: ${{ matrix.cibw_arch }}
+          # Match the cibuildwheel action below so it uses the pre-pulled digest.
+          CIBW_PIN_REF: v4.2.0
+        run: |
+          set -euo pipefail
+          pull_image() {
+            local image="$1"
+            local delay
+            for delay in 15 30 45 60; do
+              if docker pull "$image"; then
+                return
+              fi
+              sleep "$delay"
+            done
+            docker pull "$image"
+          }
+
+          pull_image "$CONTAINER"
+          pinned_image="$(
+            curl --fail --silent --show-error --location --retry 4 --retry-all-errors --max-time 30 \
+              "https://raw.githubusercontent.com/pypa/cibuildwheel/$CIBW_PIN_REF/cibuildwheel/resources/pinned_docker_images.cfg" \
+            | python3 -c '
+          import configparser
+          import os
+          import sys
+
+          config = configparser.ConfigParser(inline_comment_prefixes=("#",))
+          config.read_file(sys.stdin)
+          arch = os.environ["CIBW_ARCH"].removeprefix("manylinux_")
+          print(config[arch]["manylinux_2_28"])
+          '
+          )"
+          pull_image "$pinned_image"
+
       - name: Build python_bridge for all versions in manylinux container
         if: runner.os == 'Linux'
         env:
