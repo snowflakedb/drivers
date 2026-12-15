@@ -648,12 +648,11 @@ impl ColumnBuilder {
                 builder.append_value(v);
             }
             ColumnBuilder::Date { builder } => {
-                let v = parse_i32_from_bytes(cell)?;
-                builder.append_value(v);
+                builder.append_value(parse_temporal_int(cell)?);
             }
             ColumnBuilder::TimestampI64 { scale, builder } => {
                 let (epoch, frac) = parse_epoch_fraction(cell, *scale)?;
-                builder.append_value(epoch * 10i64.pow(*scale as u32) + frac as i64);
+                builder.append_value(scale_epoch(epoch, frac, *scale)?);
             }
             ColumnBuilder::TimestampStruct {
                 scale,
@@ -674,7 +673,7 @@ impl ColumnBuilder {
             } => {
                 let (epoch_part, tz) = split_tz(cell)?;
                 let (epoch, frac) = parse_epoch_fraction(epoch_part, *scale)?;
-                epoch_builder.append_value(epoch * 10i64.pow(*scale as u32) + frac as i64);
+                epoch_builder.append_value(scale_epoch(epoch, frac, *scale)?);
                 tz_builder.append_value(tz);
                 nulls.append(true);
             }
@@ -693,12 +692,12 @@ impl ColumnBuilder {
                 nulls.append(true);
             }
             ColumnBuilder::TimeI32 { scale, builder } => {
-                let (secs, frac) = parse_epoch_fraction(cell, *scale)?;
-                builder.append_value(secs as i32 * 10i32.pow(*scale as u32) + frac);
+                let time = parse_time(cell, *scale)?;
+                builder
+                    .append_value(i32::try_from(time).map_err(|_| numeric_value_out_of_range())?);
             }
             ColumnBuilder::TimeI64 { scale, builder } => {
-                let (secs, frac) = parse_epoch_fraction(cell, *scale)?;
-                builder.append_value(secs * 10i64.pow(*scale as u32) + frac as i64);
+                builder.append_value(parse_time(cell, *scale)?);
             }
             ColumnBuilder::Binary { builder } => {
                 let s = std::str::from_utf8(cell)
@@ -1219,26 +1218,54 @@ where
     let mut result = T::from(0u8);
     for &b in bytes {
         if !b.is_ascii_digit() {
-            return Err(ArrowError::InvalidArgumentError(format!(
-                "invalid digit in numeric value: {:?}",
-                String::from_utf8_lossy(bytes),
-            )));
+            return Err(invalid_numeric_digit(bytes));
         }
         result = result * ten + T::from(b - b'0');
     }
     Ok(result)
 }
 
+fn invalid_numeric_digit(bytes: &[u8]) -> ArrowError {
+    ArrowError::InvalidArgumentError(format!(
+        "invalid digit in numeric value: {:?}",
+        String::from_utf8_lossy(bytes),
+    ))
+}
+
+fn numeric_value_out_of_range() -> ArrowError {
+    ArrowError::InvalidArgumentError("numeric value out of range".into())
+}
+
 #[inline]
-fn parse_i32_from_bytes(bytes: &[u8]) -> Result<i32, ArrowError> {
-    parse_int_bytes::<i32>(bytes)
+fn parse_temporal_int<T: std::str::FromStr<Err = std::num::ParseIntError>>(
+    bytes: &[u8],
+) -> Result<T, ArrowError> {
+    use std::num::IntErrorKind::{NegOverflow, PosOverflow};
+
+    let digits = bytes.strip_prefix(b"-").unwrap_or(bytes);
+    if digits.is_empty() {
+        return Err(ArrowError::InvalidArgumentError(
+            "empty numeric value".into(),
+        ));
+    }
+    match std::str::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.starts_with('+'))
+        .map(str::parse)
+    {
+        Some(Ok(value)) => Ok(value),
+        Some(Err(err)) if matches!(err.kind(), PosOverflow | NegOverflow) => {
+            Err(numeric_value_out_of_range())
+        }
+        _ => Err(invalid_numeric_digit(digits)),
+    }
 }
 
 #[inline]
 fn split_tz(cell: &[u8]) -> Result<(&[u8], i32), ArrowError> {
     match memchr::memchr(b' ', cell) {
         Some(pos) => {
-            let tz = parse_i32_from_bytes(&cell[pos + 1..])?;
+            let tz = parse_temporal_int(&cell[pos + 1..])?;
             Ok((&cell[..pos], tz))
         }
         None => Ok((cell, 1440)),
@@ -1251,7 +1278,7 @@ fn parse_epoch_fraction(bytes: &[u8], scale: u64) -> Result<(i64, i32), ArrowErr
         Some(pos) => (&bytes[..pos], &bytes[pos + 1..]),
         None => (bytes, &[] as &[u8]),
     };
-    let mut epoch: i64 = parse_int_bytes(epoch_part)?;
+    let mut epoch: i64 = parse_temporal_int(epoch_part)?;
     let mut fraction: i32 = if frac_part.is_empty() {
         0
     } else {
@@ -1264,10 +1291,41 @@ fn parse_epoch_fraction(bytes: &[u8], scale: u64) -> Result<(i64, i32), ArrowErr
         }
     };
     if negative && fraction != 0 {
-        epoch -= 1;
+        epoch = epoch
+            .checked_sub(1)
+            .ok_or_else(numeric_value_out_of_range)?;
         fraction = 10i32.pow(scale as u32) - fraction;
     }
     Ok((epoch, fraction))
+}
+
+fn scale_epoch(seconds: i64, fraction: i32, scale: u64) -> Result<i64, ArrowError> {
+    let factor = 10i64.pow(scale as u32);
+    let fraction = i64::from(fraction);
+    // Scaling a floor-normalized negative epoch can underflow even when adding
+    // the fraction would bring the result back into range.
+    let (seconds, fraction) = if seconds < 0 && fraction != 0 {
+        (seconds + 1, fraction - factor)
+    } else {
+        (seconds, fraction)
+    };
+    seconds
+        .checked_mul(factor)
+        .and_then(|value| value.checked_add(fraction))
+        .ok_or_else(numeric_value_out_of_range)
+}
+
+fn parse_time(bytes: &[u8], scale: u64) -> Result<i64, ArrowError> {
+    let (seconds, fraction) = parse_epoch_fraction(bytes, scale)?;
+    // Truncating fractional digits must not turn a negative time into zero.
+    if !(0..86_400).contains(&seconds)
+        || (bytes.starts_with(b"-") && bytes.iter().any(|byte| matches!(byte, b'1'..=b'9')))
+    {
+        return Err(ArrowError::InvalidArgumentError(
+            "TIME value out of range".into(),
+        ));
+    }
+    scale_epoch(seconds, fraction, scale)
 }
 
 #[cfg(test)]
@@ -1528,6 +1586,105 @@ mod tests {
         assert!((col.value(0) - 1.5).abs() < f64::EPSILON);
         assert!((col.value(1) + 2.25).abs() < f64::EPSILON);
         assert!(col.is_null(2));
+    }
+
+    #[test]
+    fn time_rejects_wrapping_seconds() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::time("t", true, 0)],
+        };
+        let result = parser.parse_chunk(br#"["4294967297"]"#.to_vec());
+        assert!(
+            matches!(result, Err(ArrowError::InvalidArgumentError(_))),
+            "expected 4294967297 to fail for TIME(0), got {result:?}",
+        );
+    }
+
+    #[test]
+    fn time_values_preserve_scale() {
+        let data = br#"["0"], ["86399"], ["86399.999999999"], ["0.0075"], ["12.4"], ["-0.000"]"#;
+        for (scale, expected) in [
+            (0, [0, 86_399, 86_399, 0, 12, 0]),
+            (3, [0, 86_399_000, 86_399_999, 7, 12_400, 0]),
+            (
+                9,
+                [
+                    0,
+                    86_399_000_000_000,
+                    86_399_999_999_999,
+                    7_500_000,
+                    12_400_000_000,
+                    0,
+                ],
+            ),
+        ] {
+            let batches = parse(vec![RowType::time("t", true, scale)], data);
+            let col = batches[0].column(0).as_any();
+            let actual: Vec<i64> = if scale == 9 {
+                col.downcast_ref::<Int64Array>().unwrap().values().to_vec()
+            } else {
+                col.downcast_ref::<Int32Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied()
+                    .map(i64::from)
+                    .collect()
+            };
+            assert_eq!(actual, expected, "TIME({scale})");
+        }
+    }
+
+    #[test_case::test_case(0 ; "seconds")]
+    #[test_case::test_case(3 ; "milliseconds")]
+    #[test_case::test_case(9 ; "nanoseconds")]
+    fn time_rejects_out_of_range(scale: u64) {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::time("t", true, scale)],
+        };
+        for cell in ["86400", "-1", "-0.0000000001"] {
+            assert!(
+                matches!(
+                    parser.parse_chunk(format!(r#"["{cell}"]"#).into_bytes()),
+                    Err(ArrowError::InvalidArgumentError(_))
+                ),
+                "expected {cell} to fail for TIME({scale})",
+            );
+        }
+    }
+
+    #[test_case::test_case(RowType::date("d", true), "4294967297" ; "date_days")]
+    #[test_case::test_case(RowType::timestamp_ntz("ts", true, 3), "9223372036854776" ; "ntz_scale_multiplication")]
+    #[test_case::test_case(RowType::timestamp_ltz("ts", true, 3), "9223372036854775.808" ; "ltz_fraction_addition")]
+    #[test_case::test_case(RowType::timestamp_tz("ts", true, 3), "9223372036854776 1440" ; "tz_scale_multiplication")]
+    #[test_case::test_case(RowType::timestamp_ntz("ts", true, 9), "18446744073709551617" ; "ntz_struct_seconds")]
+    #[test_case::test_case(RowType::timestamp_ltz("ts", true, 9), "-9223372036854775808.000000001" ; "ltz_struct_fraction_below_minimum")]
+    #[test_case::test_case(RowType::timestamp_tz("ts", true, 9), "0 4294967297" ; "tz_struct_offset")]
+    fn temporal_cells_reject_overflow(row_type: RowType, cell: &str) {
+        let parser = JsonChunkParser {
+            row_types: vec![row_type],
+        };
+        assert!(
+            matches!(
+                parser.parse_chunk(format!(r#"["{cell}"]"#).into_bytes()),
+                Err(ArrowError::InvalidArgumentError(_))
+            ),
+            "expected {cell} to fail",
+        );
+    }
+
+    #[test]
+    fn temporal_timestamp_i64_preserves_scaled_limits() {
+        let batches = parse(
+            vec![RowType::timestamp_ntz("ts", true, 3)],
+            br#"["-9223372036854775.808"], ["9223372036854775.807"]"#,
+        );
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(col.values().as_ref(), &[i64::MIN, i64::MAX]);
     }
 
     #[test]
