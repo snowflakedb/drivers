@@ -206,7 +206,7 @@ use crate::compression::{CompressionError, compress_to_tempfile};
 use crate::compression_types::{CompressionType, CompressionTypeError, try_guess_compression_type};
 use crate::config::retry::RetryPolicy;
 use crate::tls::error::TlsError;
-use crate::xp_backend::BackendError;
+use crate::xp_backend::XpHostError;
 use azure_transfer::{
     AzurePreparedUpload, azure_get_streaming, download_from_azure_streaming_admitted,
     upload_to_azure_or_skip_admitted,
@@ -1032,7 +1032,7 @@ async fn upload_to_xp_backend_or_skip(
 
     if !overwrite {
         if destination.to_ascii_lowercase().starts_with("snow://") {
-            return Err(BackendError::new(
+            return Err(XpHostError::new(
                 crate::xp_backend::error_codes::UNSUPPORTED,
                 "overwrite=false is not supported for snow:// URLs",
             ))
@@ -1096,7 +1096,7 @@ pub(crate) async fn list_xp_backend_stage_files(
     .context(XpBackendTransferSnafu)?;
     let files: Vec<StageFile> = serde_json::from_str(&listing)
         .map_err(|e| {
-            BackendError::protocol(format!(
+            XpHostError::protocol(format!(
                 "list_stage_files: expected a JSON array of objects with a name: {e}"
             ))
         })
@@ -1104,14 +1104,14 @@ pub(crate) async fn list_xp_backend_stage_files(
     Ok(files.into_iter().map(|file| file.name).collect())
 }
 
-fn stage_listing_is_nonempty(listing: &str) -> Result<bool, BackendError> {
+fn stage_listing_is_nonempty(listing: &str) -> Result<bool, XpHostError> {
     let rows: Vec<serde_json::Value> = serde_json::from_str(listing).map_err(|e| {
-        BackendError::protocol(format!("list_stage_files: expected a JSON array: {e}"))
+        XpHostError::protocol(format!("list_stage_files: expected a JSON array: {e}"))
     })?;
     Ok(!rows.is_empty())
 }
 
-fn parse_upload_stream_response(response: &str) -> Result<i64, BackendError> {
+fn parse_upload_stream_response(response: &str) -> Result<i64, XpHostError> {
     #[derive(serde::Deserialize)]
     struct UploadStreamResponse {
         padded_file_size: i64,
@@ -1119,7 +1119,7 @@ fn parse_upload_stream_response(response: &str) -> Result<i64, BackendError> {
     serde_json::from_str::<UploadStreamResponse>(response)
         .map(|parsed| parsed.padded_file_size)
         .map_err(|e| {
-            BackendError::protocol(format!(
+            XpHostError::protocol(format!(
                 "upload_stream: expected a JSON object with an integer padded_file_size: {e}"
             ))
         })
@@ -2285,7 +2285,7 @@ pub async fn open_download_stream_for_stage(
 /// buffer through the same pipeline the cloud streams use, with no producer
 /// task.
 pub async fn open_xp_backend_download_stream(
-    backend: &dyn crate::xp_backend::SnowflakeBackend,
+    backend: &dyn crate::xp_backend::XpHost,
     src_location: &str,
     decompress: bool,
 ) -> Result<DownloadStreamOpen, FileManagerError> {
@@ -2905,7 +2905,7 @@ pub enum FileManagerError {
     },
     #[snafu(display("XP backend file transfer failed: {source}"))]
     XpBackendTransfer {
-        source: BackendError,
+        source: XpHostError,
         #[snafu(implicit)]
         location: Location,
     },

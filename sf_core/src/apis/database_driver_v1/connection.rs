@@ -47,7 +47,7 @@ use crate::sensitive::SensitiveString;
 use crate::stage_binding::{AtomicStageState, StageState};
 use crate::tls::config::ProxyConfig;
 use crate::tls::tcp_stats;
-use crate::xp_backend::{SnowflakeBackend, XpSlot};
+use crate::xp_backend::{XpHost, XpSlot};
 use std::time::Duration;
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{Mutex, Notify, OwnedMutexGuard, RwLock as AsyncRwLock, RwLockWriteGuard};
@@ -1547,7 +1547,7 @@ impl Connection {
         }
     }
 
-    pub(crate) fn xp_backend_arc(&self) -> Result<Option<Arc<dyn SnowflakeBackend>>, RestError> {
+    pub(crate) fn xp_backend_arc(&self) -> Result<Option<Arc<dyn XpHost>>, RestError> {
         Ok(self.xp_slot.active()?.cloned())
     }
 
@@ -2077,7 +2077,7 @@ pub struct RefreshContext {
     client_info: ClientInfo,
     state: RefreshState,
     renewal: Arc<SessionRenewal>,
-    xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn XpHost>>,
     skip_session_refresh: bool,
     external_session_id: Option<SensitiveString>,
     dpop_key: Option<DPoPSessionKey>,
@@ -2123,7 +2123,7 @@ impl RefreshContext {
         server_url: String,
         client_info: ClientInfo,
         renewal: Arc<SessionRenewal>,
-        xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+        xp_backend: Option<Arc<dyn XpHost>>,
     ) -> Self {
         Self {
             tokens_lock,
@@ -6544,7 +6544,7 @@ mod tests {
             master_expires_at: None,
             master_validity: None,
         };
-        let backend: Arc<dyn SnowflakeBackend> = Arc::new(crate::xp_backend::TestBackend);
+        let backend: Arc<dyn XpHost> = Arc::new(crate::xp_backend::TestBackend);
         let ctx = RefreshContext::from_parts(
             Arc::new(AsyncRwLock::new(Some(tokens.clone()))),
             reqwest::Client::new(),

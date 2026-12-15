@@ -14,8 +14,8 @@ use crate::handle_manager::Handle;
 use crate::rest::snowflake::{LoginResult, QueryInput, query_response};
 use crate::utils::sync::MutexRecoverExt;
 use crate::xp_backend::{
-    BackendCancelOutcome, BackendCancelTarget, BackendError, BackendQueryOptions, BackendResult,
-    SnowflakeBackend, error_codes,
+    BackendCancelOutcome, BackendCancelTarget, XpHost, XpHostError, XpHostQueryOptions,
+    XpHostResult, error_codes,
 };
 
 /// Answers `list_stage_files` with `listing` and `download_stream` with
@@ -52,12 +52,12 @@ impl StageBackend {
 }
 
 #[async_trait]
-impl SnowflakeBackend for StageBackend {
+impl XpHost for StageBackend {
     async fn authenticate(
         &self,
         _params: &LoginParameters,
         _session_parameters: Option<&HashMap<String, String>>,
-    ) -> BackendResult<LoginResult> {
+    ) -> XpHostResult<LoginResult> {
         unimplemented!()
     }
 
@@ -65,35 +65,35 @@ impl SnowflakeBackend for StageBackend {
         &self,
         input: &QueryInput<'_>,
         _params: &QueryParameters,
-        _options: BackendQueryOptions,
-    ) -> BackendResult<query_response::Response> {
+        _options: XpHostQueryOptions,
+    ) -> XpHostResult<query_response::Response> {
         self.queries.lock_recover().push(input.sql.clone());
-        Err(BackendError::new(
+        Err(XpHostError::new(
             error_codes::UNSUPPORTED,
             "execute_query is not served by the stage test backend",
         ))
     }
 
-    async fn get_query_status(&self, _query_id: &str) -> BackendResult<String> {
+    async fn get_query_status(&self, _query_id: &str) -> XpHostResult<String> {
         unimplemented!()
     }
 
-    async fn get_query_result(&self, _query_id: &str) -> BackendResult<query_response::Response> {
+    async fn get_query_result(&self, _query_id: &str) -> XpHostResult<query_response::Response> {
         unimplemented!()
     }
 
     async fn cancel_query(
         &self,
         _target: BackendCancelTarget<'_>,
-    ) -> BackendResult<BackendCancelOutcome> {
+    ) -> XpHostResult<BackendCancelOutcome> {
         unimplemented!()
     }
 
-    async fn get_session_parameters(&self) -> BackendResult<HashMap<String, String>> {
+    async fn get_session_parameters(&self) -> XpHostResult<HashMap<String, String>> {
         unimplemented!()
     }
 
-    async fn download_stream(&self, source: &str, _metadata_json: &str) -> BackendResult<Vec<u8>> {
+    async fn download_stream(&self, source: &str, _metadata_json: &str) -> XpHostResult<Vec<u8>> {
         self.download_sources
             .lock_recover()
             .push(source.to_string());
@@ -107,7 +107,7 @@ impl SnowflakeBackend for StageBackend {
         &self,
         _stage_location: &str,
         _is_exact_match: bool,
-    ) -> BackendResult<String> {
+    ) -> XpHostResult<String> {
         Ok(self.listing.to_string())
     }
 
@@ -120,7 +120,7 @@ impl SnowflakeBackend for StageBackend {
 /// and has the transport fields a query would need, without a login.
 pub(super) fn xp_stage_driver(
     presets: WrapperPresets,
-    backend: Arc<impl SnowflakeBackend + 'static>,
+    backend: Arc<impl XpHost + 'static>,
 ) -> (DatabaseDriverV1, Handle) {
     let driver = DatabaseDriverV1::with_providers(DriverProviders {
         wrapper_presets: presets,

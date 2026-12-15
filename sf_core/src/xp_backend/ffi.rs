@@ -33,7 +33,7 @@
 //!   boundary and report through [`SfCoreFfiError`]. Panics inside the driver's
 //!   own adapter code are caught here.
 //! * Function pointers may be null for an operation the host does not implement,
-//!   except the six [`SnowflakeBackend`] methods without a default. Registration
+//!   except the six [`XpHost`] methods without a default. Registration
 //!   is rejected if one of those is null, rather than crashing on first use.
 
 use std::collections::HashMap;
@@ -45,8 +45,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BackendCancelOutcome, BackendCancelTarget, BackendError, BackendQueryOptions, BackendResult,
-    SnowflakeBackend, error_codes, registry,
+    BackendCancelOutcome, BackendCancelTarget, XpHost, XpHostError, XpHostQueryOptions,
+    XpHostResult, error_codes, registry,
 };
 use crate::config::rest_parameters::{LoginParameters, QueryParameters};
 use crate::config::settings::Setting;
@@ -472,11 +472,9 @@ impl From<XpSessionInfo> for LoginResult {
 /// # Safety
 ///
 /// Same contract as [`sf_core_register_xp_backend`].
-unsafe fn adapter_from_host(
-    callbacks: *const XpBackendCallbacks,
-) -> BackendResult<CBackendAdapter> {
+unsafe fn adapter_from_host(callbacks: *const XpBackendCallbacks) -> XpHostResult<CBackendAdapter> {
     if callbacks.is_null() {
-        return Err(BackendError::invalid_argument(
+        return Err(XpHostError::invalid_argument(
             "callbacks pointer is null".to_string(),
         ));
     }
@@ -485,7 +483,7 @@ unsafe fn adapter_from_host(
     let abi_version = unsafe { std::ptr::addr_of!((*header).abi_version).read_unaligned() };
 
     if abi_version != XP_BACKEND_ABI_VERSION {
-        return Err(BackendError::abi_mismatch(
+        return Err(XpHostError::abi_mismatch(
             XP_BACKEND_ABI_VERSION,
             abi_version,
         ));
@@ -494,7 +492,7 @@ unsafe fn adapter_from_host(
     let struct_size = unsafe { std::ptr::addr_of!((*header).struct_size).read_unaligned() };
     let expected_size = std::mem::size_of::<XpBackendCallbacks>();
     if struct_size != expected_size {
-        return Err(BackendError::new(
+        return Err(XpHostError::new(
             error_codes::ABI_MISMATCH,
             format!(
                 "backend callbacks struct size mismatch: driver expects {expected_size} \
@@ -506,7 +504,7 @@ unsafe fn adapter_from_host(
     // SAFETY: the validated size and the caller's contract guarantee the full layout.
     let callbacks = unsafe { &*callbacks };
     if let Some(slot) = callbacks.reserved.iter().position(Option::is_some) {
-        return Err(BackendError::new(
+        return Err(XpHostError::new(
             error_codes::ABI_MISMATCH,
             format!("reserved callback slot {slot} is set; this driver defines no callback there"),
         ));
@@ -603,7 +601,7 @@ pub unsafe extern "C" fn sf_core_free_string(ptr: *mut c_char) {
 // Adapter
 // ---------------------------------------------------------------------------
 
-/// Implements [`SnowflakeBackend`] by calling the host's C callbacks.
+/// Implements [`XpHost`] by calling the host's C callbacks.
 struct CBackendAdapter {
     context: HostContext,
     execute_query: ExecuteQueryFn,
@@ -632,7 +630,7 @@ struct UploadStreamCallbacks {
 }
 
 impl UploadStreamCallbacks {
-    fn from_host(cb: &XpBackendCallbacks) -> BackendResult<Option<Self>> {
+    fn from_host(cb: &XpBackendCallbacks) -> XpHostResult<Option<Self>> {
         match (
             cb.upload_stream_begin,
             cb.upload_stream_write,
@@ -646,7 +644,7 @@ impl UploadStreamCallbacks {
                 finish,
                 abort,
             })),
-            _ => Err(BackendError::invalid_argument(
+            _ => Err(XpHostError::invalid_argument(
                 "upload_stream_begin, upload_stream_write, upload_stream_finish and \
                  upload_stream_abort must be all set or all null",
             )),
@@ -671,8 +669,8 @@ impl CBackendAdapter {
     async fn execute_query_payload(
         &self,
         input: &QueryInput<'_>,
-        options: BackendQueryOptions,
-    ) -> BackendResult<String> {
+        options: XpHostQueryOptions,
+    ) -> XpHostResult<String> {
         const OP: &str = "execute_query";
         let (request, sql) = guard(OP, || {
             Ok((
@@ -716,10 +714,10 @@ impl CBackendAdapter {
 
     /// Checking the required callbacks here makes a null pointer a rejected
     /// registration rather than a segfault on the first query.
-    fn new(cb: &XpBackendCallbacks) -> BackendResult<Self> {
-        fn required<T>(slot: Option<T>, name: &str) -> BackendResult<T> {
+    fn new(cb: &XpBackendCallbacks) -> XpHostResult<Self> {
+        fn required<T>(slot: Option<T>, name: &str) -> XpHostResult<T> {
             slot.ok_or_else(|| {
-                BackendError::invalid_argument(format!("required callback `{name}` is null"))
+                XpHostError::invalid_argument(format!("required callback `{name}` is null"))
             })
         }
 
@@ -741,10 +739,9 @@ impl CBackendAdapter {
 
 /// Not an `unwrap`: SQL arrives from user code and can contain anything, and a
 /// stray NUL byte would panic across the ABI.
-fn to_c_string(value: &str, what: &str) -> BackendResult<CString> {
-    CString::new(value).map_err(|_| {
-        BackendError::invalid_argument(format!("{what} contains an interior NUL byte"))
-    })
+fn to_c_string(value: &str, what: &str) -> XpHostResult<CString> {
+    CString::new(value)
+        .map_err(|_| XpHostError::invalid_argument(format!("{what} contains an interior NUL byte")))
 }
 
 /// Consume a callback's return code, output, and error, taking ownership of all
@@ -758,9 +755,9 @@ unsafe fn take_result<T>(
     ret: i32,
     error: SfCoreFfiError,
     operation: &str,
-    take_output: impl FnOnce() -> BackendResult<T>,
+    take_output: impl FnOnce() -> XpHostResult<T>,
     discard_output: impl FnOnce(),
-) -> BackendResult<T> {
+) -> XpHostResult<T> {
     let host_message = unsafe { take_c_string(error.message) };
 
     if ret != 0 || host_message.is_some() {
@@ -772,7 +769,7 @@ unsafe fn take_result<T>(
         } else {
             error_codes::PROTOCOL
         };
-        return Err(BackendError::new(code, message));
+        return Err(XpHostError::new(code, message));
     }
 
     take_output()
@@ -783,7 +780,7 @@ unsafe fn take_string_result(
     result: *mut c_char,
     error: SfCoreFfiError,
     operation: &str,
-) -> BackendResult<Option<String>> {
+) -> XpHostResult<Option<String>> {
     unsafe {
         take_result(
             ret,
@@ -818,25 +815,25 @@ unsafe fn take_c_string(ptr: *mut c_char) -> Option<String> {
     Some(owned)
 }
 
-fn require_payload(payload: Option<String>, operation: &str) -> BackendResult<String> {
+fn require_payload(payload: Option<String>, operation: &str) -> XpHostResult<String> {
     payload.ok_or_else(|| {
-        BackendError::protocol(format!(
+        XpHostError::protocol(format!(
             "backend operation `{operation}` reported success but returned no payload"
         ))
     })
 }
 
-fn parse_json<T: serde::de::DeserializeOwned>(json: &str, operation: &str) -> BackendResult<T> {
+fn parse_json<T: serde::de::DeserializeOwned>(json: &str, operation: &str) -> XpHostResult<T> {
     serde_json::from_str(json).map_err(|e| {
-        BackendError::protocol(format!(
+        XpHostError::protocol(format!(
             "backend operation `{operation}` returned a payload the driver could not parse: {e}"
         ))
     })
 }
 
-fn to_json<T: Serialize>(value: &T, operation: &str) -> BackendResult<String> {
+fn to_json<T: Serialize>(value: &T, operation: &str) -> XpHostResult<String> {
     serde_json::to_string(value).map_err(|e| {
-        BackendError::protocol(format!(
+        XpHostError::protocol(format!(
             "could not serialize the request for backend operation `{operation}`: {e}"
         ))
     })
@@ -844,9 +841,9 @@ fn to_json<T: Serialize>(value: &T, operation: &str) -> BackendResult<String> {
 
 fn query_context_json(
     query_context: &query_request::QueryContext,
-) -> BackendResult<Option<serde_json::Value>> {
+) -> XpHostResult<Option<serde_json::Value>> {
     let value = serde_json::to_value(query_context).map_err(|e| {
-        BackendError::protocol(format!(
+        XpHostError::protocol(format!(
             "could not serialize the request for backend operation `execute_query`: {e}"
         ))
     })?;
@@ -860,12 +857,12 @@ fn query_context_json(
 /// conversion, JSON parsing — so a bug there surfaces as a failed query rather
 /// than unwinding into a host that cannot handle it. A C++ exception escaping the
 /// callback itself is already undefined behaviour; see the module docs.
-fn guard<T>(operation: &str, f: impl FnOnce() -> BackendResult<T>) -> BackendResult<T> {
+fn guard<T>(operation: &str, f: impl FnOnce() -> XpHostResult<T>) -> XpHostResult<T> {
     match panic::catch_unwind(AssertUnwindSafe(f)) {
         Ok(result) => result,
         Err(_) => {
             tracing::error!(operation, "panic caught in backend adapter");
-            Err(BackendError::panicked(operation))
+            Err(XpHostError::panicked(operation))
         }
     }
 }
@@ -887,8 +884,8 @@ fn read_chunk(source: &mut dyn std::io::Read, buffer: &mut [u8]) -> std::io::Res
 
 async fn run_callback<T: Send + 'static>(
     operation: &'static str,
-    callback: impl FnOnce() -> BackendResult<T> + Send + 'static,
-) -> BackendResult<T> {
+    callback: impl FnOnce() -> XpHostResult<T> + Send + 'static,
+) -> XpHostResult<T> {
     match tokio::task::spawn_blocking(move || guard(operation, callback)).await {
         Ok(result) => result,
         Err(error) => {
@@ -898,18 +895,18 @@ async fn run_callback<T: Send + 'static>(
                 "backend callback task failed"
             );
             tracing::debug!(operation, %error, "backend callback task failure detail");
-            Err(BackendError::panicked(operation))
+            Err(XpHostError::panicked(operation))
         }
     }
 }
 
 #[async_trait]
-impl SnowflakeBackend for CBackendAdapter {
+impl XpHost for CBackendAdapter {
     async fn authenticate(
         &self,
         params: &LoginParameters,
         session_parameters: Option<&HashMap<String, String>>,
-    ) -> BackendResult<LoginResult> {
+    ) -> XpHostResult<LoginResult> {
         const OP: &str = "authenticate";
         let request = guard(OP, || {
             Ok(XpAuthRequest {
@@ -948,8 +945,8 @@ impl SnowflakeBackend for CBackendAdapter {
         &self,
         input: &QueryInput<'_>,
         _params: &QueryParameters,
-        options: BackendQueryOptions,
-    ) -> BackendResult<query_response::Response> {
+        options: XpHostQueryOptions,
+    ) -> XpHostResult<query_response::Response> {
         let payload = self.execute_query_payload(input, options).await?;
         guard("execute_query", || parse_json(&payload, "execute_query"))
     }
@@ -957,12 +954,12 @@ impl SnowflakeBackend for CBackendAdapter {
     async fn execute_query_json(
         &self,
         input: &QueryInput<'_>,
-        options: BackendQueryOptions,
-    ) -> BackendResult<String> {
+        options: XpHostQueryOptions,
+    ) -> XpHostResult<String> {
         self.execute_query_payload(input, options).await
     }
 
-    async fn get_query_status(&self, query_id: &str) -> BackendResult<String> {
+    async fn get_query_status(&self, query_id: &str) -> XpHostResult<String> {
         const OP: &str = "get_query_status";
         let query_id = query_id.to_string();
         let context = self.context;
@@ -985,7 +982,7 @@ impl SnowflakeBackend for CBackendAdapter {
         guard(OP, || require_payload(payload, OP))
     }
 
-    async fn get_query_result(&self, query_id: &str) -> BackendResult<query_response::Response> {
+    async fn get_query_result(&self, query_id: &str) -> XpHostResult<query_response::Response> {
         const OP: &str = "get_query_result";
         let query_id = query_id.to_string();
         let context = self.context;
@@ -1011,7 +1008,7 @@ impl SnowflakeBackend for CBackendAdapter {
     async fn cancel_query(
         &self,
         target: BackendCancelTarget<'_>,
-    ) -> BackendResult<BackendCancelOutcome> {
+    ) -> XpHostResult<BackendCancelOutcome> {
         const OP: &str = "cancel_query";
         let request = guard(OP, || {
             Ok(match target {
@@ -1052,7 +1049,7 @@ impl SnowflakeBackend for CBackendAdapter {
         })
     }
 
-    async fn get_session_parameters(&self) -> BackendResult<HashMap<String, String>> {
+    async fn get_session_parameters(&self) -> XpHostResult<HashMap<String, String>> {
         const OP: &str = "get_session_parameters";
         let context = self.context;
         let callback = self.get_session_parameters;
@@ -1071,10 +1068,10 @@ impl SnowflakeBackend for CBackendAdapter {
         destination: &str,
         metadata_json: &str,
         mut source: Box<dyn std::io::Read + Send>,
-    ) -> BackendResult<String> {
+    ) -> XpHostResult<String> {
         const OP: &str = "upload_stream";
         let Some(callbacks) = self.upload_stream else {
-            return Err(BackendError::unsupported(OP));
+            return Err(XpHostError::unsupported(OP));
         };
         let destination = destination.to_string();
         let metadata_json = metadata_json.to_string();
@@ -1098,7 +1095,7 @@ impl SnowflakeBackend for CBackendAdapter {
             // SAFETY: `error.message` is host-allocated per the callback contract.
             unsafe { take_result(ret, error, OP, || Ok(()), || {}) }?;
 
-            let abort = |err: BackendError| {
+            let abort = |err: XpHostError| {
                 // SAFETY: `upload` came from a successful begin and has not been
                 // finished or aborted.
                 unsafe { (callbacks.abort)(context.as_ptr(), upload) };
@@ -1110,7 +1107,7 @@ impl SnowflakeBackend for CBackendAdapter {
                     Ok(0) => break,
                     Ok(len) => len,
                     Err(e) => {
-                        return abort(BackendError::new(
+                        return abort(XpHostError::new(
                             error_codes::SOURCE_READ,
                             format!("reading the upload source failed: {e}"),
                         ));
@@ -1142,10 +1139,10 @@ impl SnowflakeBackend for CBackendAdapter {
         guard(OP, || require_payload(payload, OP))
     }
 
-    async fn download_stream(&self, source: &str, metadata_json: &str) -> BackendResult<Vec<u8>> {
+    async fn download_stream(&self, source: &str, metadata_json: &str) -> XpHostResult<Vec<u8>> {
         const OP: &str = "download_stream";
         let Some(callback) = self.download_stream else {
-            return Err(BackendError::unsupported(OP));
+            return Err(XpHostError::unsupported(OP));
         };
         let source = source.to_string();
         let metadata_json = metadata_json.to_string();
@@ -1184,10 +1181,10 @@ impl SnowflakeBackend for CBackendAdapter {
         &self,
         stage_location: &str,
         is_exact_match: bool,
-    ) -> BackendResult<String> {
+    ) -> XpHostResult<String> {
         const OP: &str = "list_stage_files";
         let Some(callback) = self.list_stage_files else {
-            return Err(BackendError::unsupported(OP));
+            return Err(XpHostError::unsupported(OP));
         };
         let stage_location = stage_location.to_string();
         let context = self.context;
@@ -1218,10 +1215,10 @@ impl SnowflakeBackend for CBackendAdapter {
         &self,
         url: &str,
         headers: &HashMap<String, String>,
-    ) -> BackendResult<Vec<u8>> {
+    ) -> XpHostResult<Vec<u8>> {
         const OP: &str = "download_query_chunk";
         let Some(callback) = self.download_query_chunk else {
-            return Err(BackendError::unsupported(OP));
+            return Err(XpHostError::unsupported(OP));
         };
         let url = url.to_string();
         let headers = headers.clone();
@@ -1257,10 +1254,10 @@ impl SnowflakeBackend for CBackendAdapter {
     }
 }
 
-unsafe fn take_host_buffer(ptr: *mut u8, len: usize, operation: &str) -> BackendResult<Vec<u8>> {
+unsafe fn take_host_buffer(ptr: *mut u8, len: usize, operation: &str) -> XpHostResult<Vec<u8>> {
     if ptr.is_null() {
         if len != 0 {
-            return Err(BackendError::protocol(format!(
+            return Err(XpHostError::protocol(format!(
                 "backend operation `{operation}` reported {len} bytes but no buffer"
             )));
         }
@@ -1469,7 +1466,7 @@ mod tests {
 
     #[test]
     fn guard_converts_a_panic_into_an_error() {
-        let err = guard("execute_query", || -> BackendResult<()> {
+        let err = guard("execute_query", || -> XpHostResult<()> {
             panic!("simulated adapter bug");
         })
         .expect_err("panic should be caught");
@@ -1697,7 +1694,7 @@ mod tests {
         let body = adapter
             .execute_query_json(
                 &input,
-                BackendQueryOptions {
+                XpHostQueryOptions {
                     execution_mode: QueryExecutionMode::Async,
                     request_id,
                 },

@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn backend_server_code_is_exposed_as_vendor_code() {
         let err = RestError::Backend {
-            source: crate::xp_backend::BackendError::new(1003, "syntax error"),
+            source: crate::xp_backend::XpHostError::new(1003, "syntax error"),
             location: loc(),
         };
 
@@ -258,7 +258,7 @@ mod tests {
     #[test]
     fn backend_driver_code_is_not_exposed_as_vendor_code() {
         let err = RestError::Backend {
-            source: crate::xp_backend::BackendError::unsupported("upload_stream"),
+            source: crate::xp_backend::XpHostError::unsupported("upload_stream"),
             location: loc(),
         };
 

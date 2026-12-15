@@ -12,16 +12,16 @@ use reqwest::Client;
 use super::http_downloader::HttpChunkDownloader;
 use super::prefetch::DownloadChunk;
 use crate::config::retry::RetryPolicy;
-use crate::xp_backend::SnowflakeBackend;
+use crate::xp_backend::XpHost;
 
 use super::ChunkDownloadData;
 
-/// Downloads a result chunk through [`SnowflakeBackend::download_query_chunk`]
+/// Downloads a result chunk through [`XpHost::download_query_chunk`]
 /// rather than an outbound HTTP request — the path XP mode uses, since the
 /// sandbox has no route to cloud storage.
 #[derive(Clone)]
 pub(crate) struct BackendChunkDownloader {
-    pub(crate) backend: Arc<dyn SnowflakeBackend>,
+    pub(crate) backend: Arc<dyn XpHost>,
 }
 
 impl DownloadChunk for BackendChunkDownloader {
@@ -62,7 +62,7 @@ impl ChunkTransport {
         client: Client,
         read_timeout: Option<Duration>,
         retry_policy: RetryPolicy,
-        xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+        xp_backend: Option<Arc<dyn XpHost>>,
     ) -> Self {
         match xp_backend {
             Some(backend) => Self::Backend(BackendChunkDownloader { backend }),
@@ -94,23 +94,23 @@ mod tests {
     use crate::config::rest_parameters::LoginParameters;
     use crate::rest::snowflake::{LoginResult, QueryInput, query_response};
     use crate::xp_backend::{
-        BackendCancelOutcome, BackendCancelTarget, BackendError, BackendQueryOptions,
-        BackendResult, error_codes,
+        BackendCancelOutcome, BackendCancelTarget, XpHostError, XpHostQueryOptions, XpHostResult,
+        error_codes,
     };
 
     struct RecordingBackend {
         requested_url: std::sync::Mutex<Option<String>>,
         requested_headers: std::sync::Mutex<Option<HashMap<String, String>>>,
-        response: BackendResult<Vec<u8>>,
+        response: XpHostResult<Vec<u8>>,
     }
 
     #[async_trait]
-    impl SnowflakeBackend for RecordingBackend {
+    impl XpHost for RecordingBackend {
         async fn authenticate(
             &self,
             _params: &LoginParameters,
             _session_parameters: Option<&HashMap<String, String>>,
-        ) -> BackendResult<LoginResult> {
+        ) -> XpHostResult<LoginResult> {
             unimplemented!()
         }
 
@@ -118,30 +118,30 @@ mod tests {
             &self,
             _input: &QueryInput<'_>,
             _params: &crate::config::rest_parameters::QueryParameters,
-            _options: BackendQueryOptions,
-        ) -> BackendResult<query_response::Response> {
+            _options: XpHostQueryOptions,
+        ) -> XpHostResult<query_response::Response> {
             unimplemented!()
         }
 
-        async fn get_query_status(&self, _query_id: &str) -> BackendResult<String> {
+        async fn get_query_status(&self, _query_id: &str) -> XpHostResult<String> {
             unimplemented!()
         }
 
         async fn get_query_result(
             &self,
             _query_id: &str,
-        ) -> BackendResult<query_response::Response> {
+        ) -> XpHostResult<query_response::Response> {
             unimplemented!()
         }
 
         async fn cancel_query(
             &self,
             _target: BackendCancelTarget<'_>,
-        ) -> BackendResult<BackendCancelOutcome> {
+        ) -> XpHostResult<BackendCancelOutcome> {
             unimplemented!()
         }
 
-        async fn get_session_parameters(&self) -> BackendResult<HashMap<String, String>> {
+        async fn get_session_parameters(&self) -> XpHostResult<HashMap<String, String>> {
             unimplemented!()
         }
 
@@ -149,7 +149,7 @@ mod tests {
             &self,
             url: &str,
             headers: &HashMap<String, String>,
-        ) -> BackendResult<Vec<u8>> {
+        ) -> XpHostResult<Vec<u8>> {
             *self.requested_url.lock().unwrap() = Some(url.to_string());
             *self.requested_headers.lock().unwrap() = Some(headers.clone());
             self.response.clone()
@@ -174,7 +174,7 @@ mod tests {
             response: Ok(b"chunk bytes".to_vec()),
         });
         let downloader = BackendChunkDownloader {
-            backend: Arc::clone(&backend) as Arc<dyn SnowflakeBackend>,
+            backend: Arc::clone(&backend) as Arc<dyn XpHost>,
         };
 
         let bytes = downloader
@@ -210,7 +210,7 @@ mod tests {
             response: Ok(encoder.finish().unwrap()),
         });
         let downloader = BackendChunkDownloader {
-            backend: backend as Arc<dyn SnowflakeBackend>,
+            backend: backend as Arc<dyn XpHost>,
         };
 
         let bytes = downloader
@@ -225,10 +225,10 @@ mod tests {
         let backend = Arc::new(RecordingBackend {
             requested_url: std::sync::Mutex::new(None),
             requested_headers: std::sync::Mutex::new(None),
-            response: Err(BackendError::new(error_codes::PROTOCOL, "boom")),
+            response: Err(XpHostError::new(error_codes::PROTOCOL, "boom")),
         });
         let downloader = BackendChunkDownloader {
-            backend: backend as Arc<dyn SnowflakeBackend>,
+            backend: backend as Arc<dyn XpHost>,
         };
 
         let err = downloader
@@ -250,7 +250,7 @@ mod tests {
             Client::new(),
             None,
             RetryPolicy::default(),
-            Some(Arc::clone(&backend) as Arc<dyn SnowflakeBackend>),
+            Some(Arc::clone(&backend) as Arc<dyn XpHost>),
         );
 
         let bytes = transport

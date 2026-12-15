@@ -1999,7 +1999,7 @@ mod tests {
         use snafu::IntoError;
         for code in [2003, 2043, 3030, 1003, 3001] {
             let err = QuerySnafu.into_error(RestError::Backend {
-                source: crate::xp_backend::BackendError::new(code, "SHOW failed"),
+                source: crate::xp_backend::XpHostError::new(code, "SHOW failed"),
                 location: snafu::Location::new("test", 1, 1),
             });
             let result = map_execute_show_error(err, "SHOW TABLES", false);

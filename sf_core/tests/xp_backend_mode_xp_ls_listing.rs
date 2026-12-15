@@ -25,7 +25,7 @@ use sf_core::apis::database_driver_v1::{
     DatabaseDriverV1, ErrorKind, Handle, StageTransferOptions,
 };
 #[cfg(target_os = "linux")]
-use sf_core::xp_backend::BackendError;
+use sf_core::xp_backend::XpHostError;
 #[cfg(target_os = "linux")]
 use sf_core::xp_backend::ffi::sf_core_register_xp_backend;
 
@@ -356,8 +356,8 @@ async fn failed_ls_keeps_its_error_code(fixture: &Fixture) {
         std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |e| {
             e.source()
         })
-        .find_map(|e| e.downcast_ref::<BackendError>())
-        .expect("the GET error must carry the listing's BackendError");
+        .find_map(|e| e.downcast_ref::<XpHostError>())
+        .expect("the GET error must carry the listing's XpHostError");
     assert_eq!(backend_error.code, 2003);
 }
 

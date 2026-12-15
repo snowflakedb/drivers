@@ -26,7 +26,7 @@ use crate::tls::RootStoreProvider;
 use crate::tls::client_slot::ClientSlot;
 use crate::token_cache::{KeyringTokenCache, TokenCache, TokenCacheError};
 use crate::utils::sync::RwLockRecoverExt;
-use crate::xp_backend::{SnowflakeBackend, XpSlot};
+use crate::xp_backend::{XpHost, XpSlot};
 
 /// Telemetry context of a logged-in connection. Recording through it takes no lock, so
 /// wrappers can report errors from threads that must not block.
@@ -267,7 +267,7 @@ pub struct DriverProviders {
     pub root_store_provider: Option<RootStoreProvider>,
     /// Host-owned query/login transport. Production XP hosts register after
     /// construction via [`DatabaseDriverV1::register_xp_backend`].
-    pub xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    pub xp_backend: Option<Arc<dyn XpHost>>,
     /// When `None`, [`DatabaseDriverV1::with_providers`] reads
     /// [`crate::env_vars::SNOWFLAKE_RUNNING_INSIDE_XP`].
     pub running_inside_xp: Option<bool>,
@@ -391,15 +391,13 @@ impl DatabaseDriverV1 {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn register_xp_backend(
         &self,
-        backend: Arc<dyn SnowflakeBackend>,
-    ) -> Result<(), crate::xp_backend::BackendError> {
+        backend: Arc<dyn XpHost>,
+    ) -> Result<(), crate::xp_backend::XpHostError> {
         self.xp_slot.register(backend)
     }
 
     #[cfg(any(test, feature = "test-utils"))]
-    pub fn xp_backend(
-        &self,
-    ) -> Result<Option<&Arc<dyn SnowflakeBackend>>, crate::xp_backend::BackendError> {
+    pub fn xp_backend(&self) -> Result<Option<&Arc<dyn XpHost>>, crate::xp_backend::XpHostError> {
         self.xp_slot.active()
     }
 
@@ -950,7 +948,7 @@ mod tests {
 
     #[test]
     fn injected_backend_is_active_in_xp() {
-        let backend: Arc<dyn SnowflakeBackend> = Arc::new(TestBackend);
+        let backend: Arc<dyn XpHost> = Arc::new(TestBackend);
         let driver = DatabaseDriverV1::with_providers(DriverProviders {
             running_inside_xp: Some(true),
             xp_backend: Some(Arc::clone(&backend)),
@@ -970,7 +968,7 @@ mod tests {
             running_inside_xp: Some(true),
             ..Default::default()
         });
-        let backend: Arc<dyn SnowflakeBackend> = Arc::new(TestBackend);
+        let backend: Arc<dyn XpHost> = Arc::new(TestBackend);
         driver
             .register_xp_backend(Arc::clone(&backend))
             .expect("registration should succeed");
@@ -984,7 +982,7 @@ mod tests {
 
     #[tokio::test]
     async fn connection_new_shares_the_driver_slot() {
-        let backend: Arc<dyn SnowflakeBackend> = Arc::new(TestBackend);
+        let backend: Arc<dyn XpHost> = Arc::new(TestBackend);
         let driver = DatabaseDriverV1::with_providers(DriverProviders {
             running_inside_xp: Some(true),
             xp_backend: Some(Arc::clone(&backend)),

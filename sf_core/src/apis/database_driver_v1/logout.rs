@@ -430,7 +430,7 @@ mod tests {
     async fn send_logout_request_skips_http_when_host_backend_active() {
         use tokio::sync::RwLock as AsyncRwLock;
 
-        let backend: std::sync::Arc<dyn crate::xp_backend::SnowflakeBackend> =
+        let backend: std::sync::Arc<dyn crate::xp_backend::XpHost> =
             std::sync::Arc::new(crate::xp_backend::TestBackend);
         let refresh_ctx = RefreshContext::from_parts(
             std::sync::Arc::new(AsyncRwLock::new(None)),

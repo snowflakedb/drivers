@@ -106,7 +106,7 @@ pub(crate) enum StorageHttpClient {
     S3(crate::tls::aws_http_client::AwsSdkReqwestClient),
     Reqwest(reqwest::Client),
     /// An XP-backend transfer goes through
-    /// `SnowflakeBackend::upload_stream`/`download_stream`, so it holds no
+    /// `XpHost::upload_stream`/`download_stream`, so it holds no
     /// HTTP client.
     XpBackend,
 }

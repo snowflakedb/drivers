@@ -195,7 +195,7 @@ pub struct ChunkDataWithDescriptor {
 pub(super) struct ReaderContext {
     pub http_client: reqwest::Client,
     pub prefetch_config: PrefetchConfig,
-    pub xp_backend: Option<Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    pub xp_backend: Option<Arc<dyn crate::xp_backend::XpHost>>,
 }
 
 /// A handle-managed result set. The Arrow stream is built lazily from the stored
@@ -522,7 +522,7 @@ struct ReaderInputs {
     prefetch_config: PrefetchConfig,
     nullable_flags: Option<Vec<bool>>,
     columns: Vec<ColumnMetadata>,
-    xp_backend: Option<Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn crate::xp_backend::XpHost>>,
 }
 
 fn external_type_name(column: &ColumnMetadata) -> Option<&'static str> {

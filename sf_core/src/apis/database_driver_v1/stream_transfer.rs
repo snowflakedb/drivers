@@ -484,7 +484,7 @@ impl DatabaseDriverV1 {
 
             if query_transport.xp_backend.is_some() {
                 return Err(RestError::from(
-                    crate::xp_backend::BackendError::unsupported("upload_stream"),
+                    crate::xp_backend::XpHostError::unsupported("upload_stream"),
                 ))
                 .context(QuerySnafu);
             }

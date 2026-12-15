@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::xp_backend::BackendError;
+use crate::xp_backend::XpHostError;
 
 pub(crate) const NESTED_STAGE_PREFIX: &str = "snow://";
 
@@ -57,10 +57,10 @@ pub(crate) fn normalize_stage_path(path: &str) -> String {
 /// stage's type.
 pub(crate) fn stage_name_length_and_type(
     stage_location: &str,
-) -> Result<(usize, StageType), BackendError> {
+) -> Result<(usize, StageType), XpHostError> {
     if stage_location.starts_with(NESTED_STAGE_PREFIX) {
         let nested = NESTED_STAGE.find(stage_location).ok_or_else(|| {
-            BackendError::invalid_argument(format!(
+            XpHostError::invalid_argument(format!(
                 "Invalid nested stage notation stage_location={stage_location}"
             ))
         })?;
@@ -90,7 +90,7 @@ pub(crate) fn stage_name_length_and_type(
     let stage_name = STAGE_NAME
         .find_iter(full_stage_name)
         .last()
-        .ok_or_else(|| BackendError::invalid_argument(format!("Invalid stage {stage_location}")))?;
+        .ok_or_else(|| XpHostError::invalid_argument(format!("Invalid stage {stage_location}")))?;
     let stage_type = if stage_name.as_str().starts_with('%') {
         StageType::Table
     } else {
@@ -148,14 +148,14 @@ pub(crate) fn original_file_name(
     stage_identifier_length: usize,
     stage_type: StageType,
     stage_url: Option<&str>,
-) -> Result<String, BackendError> {
+) -> Result<String, XpHostError> {
     if matches!(stage_type, StageType::Table | StageType::Nested) {
         return Ok(format!("{stage_name}/{ls_file_name}"));
     }
 
     if let Some(url) = stage_url.filter(|url| !url.is_empty()) {
         let relative = strip_prefix_ignore_ascii_case(ls_file_name, url).ok_or_else(|| {
-            BackendError::protocol(format!(
+            XpHostError::protocol(format!(
                 "ls reported {ls_file_name}, which is not under the stage URL {url}"
             ))
         })?;

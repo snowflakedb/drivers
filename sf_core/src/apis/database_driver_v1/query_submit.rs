@@ -25,7 +25,7 @@ use crate::rest::snowflake::{
     snowflake_query_with_client_detachable,
 };
 use crate::utils::sync::MutexRecoverExt;
-use crate::xp_backend::SnowflakeBackend;
+use crate::xp_backend::XpHost;
 
 const STATEMENT_TIMEOUT_GRACE: Duration = Duration::from_secs(60);
 
@@ -34,7 +34,7 @@ pub(super) struct QueryTransport {
     pub(super) query_parameters: QueryParameters,
     pub(super) http_client: reqwest::Client,
     pub(super) retry_policy: RetryPolicy,
-    pub(super) xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    pub(super) xp_backend: Option<Arc<dyn XpHost>>,
     /// Bound on the abort POST itself, from `abort_request_timeout`; `None`
     /// leaves it unbounded. Distinct from `cleanup_wait`, which bounds how long
     /// a cancelled or timed-out caller blocks.

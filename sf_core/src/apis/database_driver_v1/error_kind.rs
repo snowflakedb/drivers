@@ -163,7 +163,7 @@ fn kind_from_query_response(value: &QueryResponseProcessingError) -> ErrorKind {
 }
 
 /// Classify a REST failure that escaped through `ApiError::Query`.
-fn kind_from_backend_error(source: &crate::xp_backend::BackendError) -> ErrorKind {
+fn kind_from_backend_error(source: &crate::xp_backend::XpHostError) -> ErrorKind {
     match source.code {
         crate::xp_backend::error_codes::UNSUPPORTED => ErrorKind::NotImplemented,
         crate::xp_backend::error_codes::INVALID_ARGUMENT => ErrorKind::InvalidArgument,
@@ -405,7 +405,7 @@ mod tests {
             location: loc(),
             source: Box::new(QueryResponseProcessingError::BatchRead {
                 source: crate::apis::database_driver_v1::query::ReadBatchesError::Backend {
-                    source: crate::xp_backend::BackendError::unsupported("download_query_chunk"),
+                    source: crate::xp_backend::XpHostError::unsupported("download_query_chunk"),
                     location: loc(),
                 },
                 location: loc(),
@@ -432,7 +432,7 @@ mod tests {
             ),
         ] {
             let err = query(RestError::Backend {
-                source: crate::xp_backend::BackendError::new(code, "backend error"),
+                source: crate::xp_backend::XpHostError::new(code, "backend error"),
                 location: loc(),
             });
             assert_eq!(err.kind(), expected);
@@ -443,7 +443,7 @@ mod tests {
     fn login_backend_error_kind_preserves_actionable_categories() {
         let err = ApiError::Login {
             source: Box::new(RestError::Backend {
-                source: crate::xp_backend::BackendError::invalid_argument("invalid login input"),
+                source: crate::xp_backend::XpHostError::invalid_argument("invalid login input"),
                 location: loc(),
             }),
             location: loc(),

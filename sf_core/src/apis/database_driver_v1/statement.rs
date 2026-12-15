@@ -592,7 +592,7 @@ impl DatabaseDriverV1 {
                             _ => "file_transfer",
                         };
                         return Err(crate::rest::snowflake::RestError::from(
-                            crate::xp_backend::BackendError::unsupported(operation),
+                            crate::xp_backend::XpHostError::unsupported(operation),
                         ))
                         .context(QuerySnafu);
                     }
@@ -1541,7 +1541,7 @@ mod tests {
     fn query_backend_with_code(code: i32) -> ApiError {
         ApiError::Query {
             source: Box::new(crate::rest::snowflake::RestError::Backend {
-                source: crate::xp_backend::BackendError::new(code, "backend error"),
+                source: crate::xp_backend::XpHostError::new(code, "backend error"),
                 location: snafu::location!(),
             }),
             location: snafu::location!(),
@@ -2370,12 +2370,12 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::xp_backend::SnowflakeBackend for DescribeBackend {
+    impl crate::xp_backend::XpHost for DescribeBackend {
         async fn authenticate(
             &self,
             _params: &crate::config::rest_parameters::LoginParameters,
             _session_parameters: Option<&HashMap<String, String>>,
-        ) -> crate::xp_backend::BackendResult<crate::rest::snowflake::LoginResult> {
+        ) -> crate::xp_backend::XpHostResult<crate::rest::snowflake::LoginResult> {
             unimplemented!()
         }
 
@@ -2383,8 +2383,8 @@ mod tests {
             &self,
             _input: &crate::rest::snowflake::QueryInput<'_>,
             _params: &crate::config::rest_parameters::QueryParameters,
-            _options: crate::xp_backend::BackendQueryOptions,
-        ) -> crate::xp_backend::BackendResult<crate::rest::snowflake::query_response::Response>
+            _options: crate::xp_backend::XpHostQueryOptions,
+        ) -> crate::xp_backend::XpHostResult<crate::rest::snowflake::query_response::Response>
         {
             Ok(serde_json::from_str(self.response).expect("fixture must be a query response"))
         }
@@ -2392,14 +2392,14 @@ mod tests {
         async fn get_query_status(
             &self,
             _query_id: &str,
-        ) -> crate::xp_backend::BackendResult<String> {
+        ) -> crate::xp_backend::XpHostResult<String> {
             unimplemented!()
         }
 
         async fn get_query_result(
             &self,
             _query_id: &str,
-        ) -> crate::xp_backend::BackendResult<crate::rest::snowflake::query_response::Response>
+        ) -> crate::xp_backend::XpHostResult<crate::rest::snowflake::query_response::Response>
         {
             unimplemented!()
         }
@@ -2407,13 +2407,13 @@ mod tests {
         async fn cancel_query(
             &self,
             _target: crate::xp_backend::BackendCancelTarget<'_>,
-        ) -> crate::xp_backend::BackendResult<crate::xp_backend::BackendCancelOutcome> {
+        ) -> crate::xp_backend::XpHostResult<crate::xp_backend::BackendCancelOutcome> {
             unimplemented!()
         }
 
         async fn get_session_parameters(
             &self,
-        ) -> crate::xp_backend::BackendResult<HashMap<String, String>> {
+        ) -> crate::xp_backend::XpHostResult<HashMap<String, String>> {
             unimplemented!()
         }
     }
