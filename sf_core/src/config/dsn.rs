@@ -2,12 +2,18 @@
 //!
 //! Supports `user[:password]@<account>/db/schema`, `.../db`, and
 //! `user[:password]@host:port/db/schema?account=<account>` forms, with an
-//! optional case-insensitive `snowflake://` prefix. Only parameters sf_core
+//! optional case-insensitive `snowflake://` prefix. An authority without a
+//! port is an account, unless it is a bracketed IPv6 literal or contains
+//! `.snowflakecomputing.`, in which case it is a host. Only parameters sf_core
 //! recognizes (per [`crate::config::param_registry`]) are emitted; every other
 //! key is dropped into [`ParsedDsn::warnings`]. Host derivation from `account`
 //! is left to [`crate::config::resolver`].
+//!
+//! The user name and password must percent-encode `:`, `@`, `/`, `?` and `#`
+//! (`%3A`, `%40`, `%2F`, `%3F`, `%23`).
 
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use snafu::{Location, ResultExt, Snafu};
 
@@ -48,12 +54,31 @@ pub enum DsnError {
         #[snafu(implicit)]
         location: Location,
     },
-    /// The `host:port` authority carried a non-numeric or out-of-range port.
-    /// The offending value is deliberately excluded so a mistyped credential
-    /// (e.g. `user:secret` with no host) can never leak through the error.
-    #[snafu(display("invalid port in connection string"))]
+    /// The `host:port` authority carried an empty, non-numeric, or
+    /// out-of-range port. The offending value is deliberately excluded so a
+    /// mistyped credential (e.g. `user:secret` with no host) can never leak
+    /// through the error.
+    #[snafu(display(
+        "invalid port in connection string; percent-encode any ':', '@', '/', '?' or '#' in the user name or password"
+    ))]
     InvalidPort {
         source: std::num::ParseIntError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+    /// A bracketed IPv6 host is missing its `]` or is followed by something
+    /// other than `:port`.
+    #[snafu(display("invalid bracketed IPv6 host in connection string"))]
+    InvalidHost {
+        #[snafu(implicit)]
+        location: Location,
+    },
+    /// An `@` follows the first `?` or `#` before any `=`, which means the user
+    /// name or password holds an unencoded `?` or `#` that cut the string short.
+    #[snafu(display(
+        "connection string has an '@' after a '?' or '#'; percent-encode '?' (%3F) and '#' (%23) in the user name or password"
+    ))]
+    UnencodedUserinfoDelimiter {
         #[snafu(implicit)]
         location: Location,
     },
@@ -76,31 +101,39 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
         return EmptySnafu.fail();
     }
 
+    // Query keys never contain '@', so an '@' before the first '=' after the
+    // first '?' or '#' can only be the userinfo terminator of a user name or
+    // password whose '?' or '#' was left unencoded.
+    if let Some(delim) = stripped.find(['?', '#']) {
+        let first_key = stripped[delim + 1..].split(['=', '&']).next().unwrap_or("");
+        if first_key.contains('@') {
+            return UnencodedUserinfoDelimiterSnafu.fail();
+        }
+    }
+
     let no_fragment = stripped.split('#').next().unwrap_or(stripped);
     let (main, query) = match no_fragment.split_once('?') {
         Some((m, q)) => (m, Some(q)),
         None => (no_fragment, None),
     };
 
-    let mut params: HashMap<String, Setting> = HashMap::new();
-    let mut warnings: Vec<String> = Vec::new();
+    let mut b = Builder::default();
 
     let (userinfo, host_and_path) = match main.rfind('@') {
-        Some(at) => (Some(&main[..at]), &main[at + 1..]),
-        None => (None, main),
+        Some(at) => (&main[..at], &main[at + 1..]),
+        None => ("", main),
     };
 
-    if let Some(ui) = userinfo {
-        match ui.split_once(':') {
-            Some((u, pw)) => {
-                set_str(&mut params, param_names::USER, &query_unescape("user", u)?);
-                set_str(
-                    &mut params,
-                    param_names::PASSWORD,
-                    &query_unescape("password", pw)?,
-                );
-            }
-            None => set_str(&mut params, param_names::USER, &query_unescape("user", ui)?),
+    if !userinfo.is_empty() {
+        let (user, password) = match userinfo.split_once(':') {
+            Some((u, pw)) => (u, Some(pw)),
+            None => (userinfo, None),
+        };
+        if !user.is_empty() {
+            b.set_str(param_names::USER, &query_unescape("user", user)?);
+        }
+        if let Some(pw) = password {
+            b.set_str(param_names::PASSWORD, &query_unescape("password", pw)?);
         }
     }
 
@@ -109,31 +142,30 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
         None => (host_and_path, None),
     };
 
-    if let Some((host, port_str)) = authority.split_once(':') {
-        let port: u16 = port_str.parse().context(InvalidPortSnafu)?;
-        if !host.is_empty() {
-            set_str(&mut params, param_names::HOST, host);
+    let (host, port) = split_authority(authority)?;
+    match port {
+        Some(port_str) => {
+            let port: u16 = port_str.parse().context(InvalidPortSnafu)?;
+            if !host.is_empty() {
+                b.set_str(param_names::HOST, host);
+            }
+            b.params
+                .insert(param_names::PORT.into(), Setting::Int(i64::from(port)));
         }
-        params.insert(param_names::PORT.into(), Setting::Int(i64::from(port)));
-    } else if !authority.is_empty() {
-        set_str(&mut params, param_names::ACCOUNT, authority);
+        None if host.is_empty() => {}
+        None if host.starts_with('[') || is_snowflake_host(host) => {
+            b.set_str(param_names::HOST, host);
+        }
+        None => b.set_from_path(param_names::ACCOUNT, host),
     }
 
     if let Some(path) = path {
         let mut segs = path.splitn(3, '/');
         if let Some(db) = segs.next().filter(|s| !s.is_empty()) {
-            set_str(
-                &mut params,
-                param_names::DATABASE,
-                &query_unescape("database", db)?,
-            );
+            b.set_from_path(param_names::DATABASE, &query_unescape("database", db)?);
         }
         if let Some(schema) = segs.next().filter(|s| !s.is_empty()) {
-            set_str(
-                &mut params,
-                param_names::SCHEMA,
-                &query_unescape("schema", schema)?,
-            );
+            b.set_from_path(param_names::SCHEMA, &query_unescape("schema", schema)?);
         }
     }
 
@@ -142,24 +174,28 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
             if pair.is_empty() {
                 continue;
             }
-            let Some((key, raw_value)) = pair.split_once('=') else {
-                warnings.push(
-                    "dropped a malformed connection-string parameter (missing '='); content omitted in case it is sensitive".to_string(),
-                );
-                continue;
-            };
-            let value = query_unescape("parameter value", raw_value)?;
-            apply_query_param(&mut params, &mut warnings, key, &value);
+            match pair.split_once('=') {
+                Some((key, raw_value)) if !key.is_empty() => {
+                    let value = query_unescape("parameter value", raw_value)?;
+                    b.apply_query_param(key, &value);
+                }
+                _ => b.warnings.push(
+                    "dropped a malformed connection-string parameter (missing key or '='); content omitted in case it is sensitive".to_string(),
+                ),
+            }
         }
     }
 
-    if !params.contains_key(param_names::ACCOUNT.as_str())
-        && !params.contains_key(param_names::HOST.as_str())
+    if !b.params.contains_key(param_names::ACCOUNT.as_str())
+        && !b.params.contains_key(param_names::HOST.as_str())
     {
         return MissingAccountAndHostSnafu.fail();
     }
 
-    Ok(ParsedDsn { params, warnings })
+    Ok(ParsedDsn {
+        params: b.params,
+        warnings: b.warnings,
+    })
 }
 
 /// Returns the remainder after a `snowflake://` prefix (case-insensitive), the
@@ -192,6 +228,37 @@ fn strip_optional_scheme(s: &str) -> Result<&str, DsnError> {
     }
 }
 
+/// Splits an authority into host and optional port. A bracketed IPv6 literal
+/// keeps its brackets so it can be dropped straight into a URL.
+fn split_authority(authority: &str) -> Result<(&str, Option<&str>), DsnError> {
+    if !authority.starts_with('[') {
+        return Ok(match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        });
+    }
+    let end = authority
+        .find(']')
+        .ok_or_else(|| InvalidHostSnafu.build())?;
+    let (host, rest) = authority.split_at(end + 1);
+    match rest {
+        "" => Ok((host, None)),
+        _ => match rest.strip_prefix(':') {
+            Some(port) => Ok((host, Some(port))),
+            None => InvalidHostSnafu.fail(),
+        },
+    }
+}
+
+/// Matches the reference driver's rule: a port-less authority containing
+/// `.snowflakecomputing.` is a host, not an account.
+fn is_snowflake_host(host: &str) -> bool {
+    const MARKER: &[u8] = b".snowflakecomputing.";
+    host.as_bytes()
+        .windows(MARKER.len())
+        .any(|w| w.eq_ignore_ascii_case(MARKER))
+}
+
 /// URL-unescape one component with `QueryUnescape` semantics: `+` → space, then
 /// percent-decode.
 fn query_unescape(component: &'static str, s: &str) -> Result<String, DsnError> {
@@ -199,49 +266,6 @@ fn query_unescape(component: &'static str, s: &str) -> Result<String, DsnError> 
     urlencoding::decode(&plus_as_space)
         .map(|cow| cow.into_owned())
         .context(PercentDecodeSnafu { component })
-}
-
-fn set_str(params: &mut HashMap<String, Setting>, key: ParamKey, value: &str) {
-    params.insert(key.into(), Setting::String(value.to_string()));
-}
-
-/// Sets a value from the query, warning when it overrides one already taken
-/// from the DSN path/authority.
-fn set_override(
-    params: &mut HashMap<String, Setting>,
-    warnings: &mut Vec<String>,
-    key: ParamKey,
-    dsn_key: &str,
-    value: &str,
-) {
-    if value.is_empty() {
-        warnings.push(format!("ignored empty query parameter `{dsn_key}`"));
-        return;
-    }
-    if params.contains_key(key.as_str()) {
-        warnings.push(format!(
-            "query parameter `{dsn_key}` overrides the value from the connection-string path/authority"
-        ));
-    }
-    set_str(params, key, value);
-}
-
-/// Stores a parsed boolean under `key`, flipping polarity when `invert` is set;
-/// warns on an unparseable boolean.
-fn set_bool(
-    params: &mut HashMap<String, Setting>,
-    warnings: &mut Vec<String>,
-    key: ParamKey,
-    dsn_key: &str,
-    value: &str,
-    invert: bool,
-) {
-    match parse_bool(value) {
-        Some(b) => {
-            params.insert(key.into(), Setting::Bool(b ^ invert));
-        }
-        None => warnings.push(format!("dropped `{dsn_key}`: value is not a valid boolean")),
-    }
 }
 
 /// The boolean token set accepted by the reference DSN parser (`ParseBool`).
@@ -253,140 +277,294 @@ fn parse_bool(s: &str) -> Option<bool> {
     }
 }
 
-/// Map one DSN query key/value onto sf_core's canonical set, or drop it with a
-/// warning when sf_core has no equivalent.
-fn apply_query_param(
-    params: &mut HashMap<String, Setting>,
-    warnings: &mut Vec<String>,
-    key: &str,
-    value: &str,
-) {
-    use param_names as p;
-    match key {
-        "account" => set_override(params, warnings, p::ACCOUNT, "account", value),
-        "database" => set_override(params, warnings, p::DATABASE, "database", value),
-        "schema" => set_override(params, warnings, p::SCHEMA, "schema", value),
+#[derive(Default)]
+struct Builder {
+    params: HashMap<String, Setting>,
+    warnings: Vec<String>,
+    /// Keys set from the path/authority that no query parameter has
+    /// overridden yet; distinguishes an override from a repeated query key.
+    from_path: Vec<ParamKey>,
+}
 
-        "warehouse" => set_str(params, p::WAREHOUSE, value),
-        "role" => set_str(params, p::ROLE, value),
-        "protocol" => set_str(params, p::PROTOCOL, value),
-        "passcode" => set_str(params, p::PASSCODE, value),
-        "token" => set_str(params, p::TOKEN, value),
-        "application" => set_str(params, p::APPLICATION, value),
-        "privateKey" => set_str(params, p::PRIVATE_KEY, value),
-        "oauthClientId" => set_str(params, p::OAUTH_CLIENT_ID, value),
-        "oauthClientSecret" => set_str(params, p::OAUTH_CLIENT_SECRET, value),
-        "oauthAuthorizationUrl" => set_str(params, p::OAUTH_AUTHORIZATION_URL, value),
-        "oauthTokenRequestUrl" => set_str(params, p::OAUTH_TOKEN_REQUEST_URL, value),
-        "oauthRedirectUri" => set_str(params, p::OAUTH_REDIRECT_URI, value),
-        "oauthScope" => set_str(params, p::OAUTH_SCOPE, value),
-        "workloadIdentityProvider" => set_str(params, p::WORKLOAD_IDENTITY_PROVIDER, value),
-        "workloadIdentityEntraResource" => {
-            set_str(params, p::WORKLOAD_IDENTITY_ENTRA_RESOURCE, value)
-        }
-        "workloadIdentityImpersonationPath" => {
-            set_str(params, p::WORKLOAD_IDENTITY_IMPERSONATION_PATH, value)
-        }
-        "proxyHost" => set_str(params, p::PROXY_HOST, value),
-        "proxyPort" => set_str(params, p::PROXY_PORT, value),
-        "proxyUser" => set_str(params, p::PROXY_USER, value),
-        "proxyPassword" => set_str(params, p::PROXY_PASSWORD, value),
-        "noProxy" => set_str(params, p::NO_PROXY, value),
-        "connectionDiagnosticsAllowlistFile" => {
-            set_str(params, p::CONNECTION_DIAG_ALLOWLIST_PATH, value)
-        }
+impl Builder {
+    fn set_str(&mut self, key: ParamKey, value: &str) {
+        self.params
+            .insert(key.into(), Setting::String(value.to_string()));
+    }
 
-        "loginTimeout" => set_str(params, p::LOGIN_TIMEOUT, value),
-        "requestTimeout" => set_str(params, p::QUERY_TIMEOUT, value),
-        "crlHttpClientTimeout" => set_str(params, p::CRL_HTTP_TIMEOUT, value),
-        "crlDownloadMaxSize" => set_str(params, p::CRL_MAX_DOWNLOAD_SIZE, value),
+    fn set_from_path(&mut self, key: ParamKey, value: &str) {
+        self.set_str(key, value);
+        self.from_path.push(key);
+    }
 
-        "passcodeInPassword" => {
-            set_bool(params, warnings, p::PASSCODE_IN_PASSWORD, key, value, false)
+    /// Sets a value from the query, warning when it overrides one taken from
+    /// the path/authority or repeats an earlier query parameter.
+    fn set_override(&mut self, key: ParamKey, dsn_key: &str, value: &str) {
+        if value.is_empty() {
+            self.warnings
+                .push(format!("ignored empty query parameter `{dsn_key}`"));
+            return;
         }
-        "enableSingleUseRefreshTokens" => set_bool(
-            params,
-            warnings,
-            p::OAUTH_ENABLE_SINGLE_USE_REFRESH_TOKENS,
-            key,
-            value,
-            false,
-        ),
-        "validateDefaultParameters" => {
-            set_bool(params, warnings, p::VALIDATE_DEFAULT_PARAMETERS, key, value, false)
+        if let Some(i) = self.from_path.iter().position(|k| *k == key) {
+            self.from_path.swap_remove(i);
+            self.warnings.push(format!(
+                "query parameter `{dsn_key}` overrides the value from the connection-string path/authority"
+            ));
+        } else if self.params.contains_key(key.as_str()) {
+            self.warnings.push(format!(
+                "query parameter `{dsn_key}` is repeated; the last value wins"
+            ));
         }
-        "clientStoreTemporaryCredential" => set_bool(
-            params,
-            warnings,
-            p::CLIENT_STORE_TEMPORARY_CREDENTIAL,
-            key,
-            value,
-            false,
-        ),
-        "logQueryText" => set_bool(params, warnings, p::LOG_QUERY_TEXT, key, value, false),
-        "logQueryParameters" => {
-            set_bool(params, warnings, p::LOG_QUERY_PARAMETERS, key, value, false)
-        }
-        "disableSamlURLCheck" => {
-            set_bool(params, warnings, p::DISABLE_SAML_URL_CHECK, key, value, false)
-        }
-        "serverSessionKeepAlive" => {
-            set_bool(params, warnings, p::SERVER_SESSION_KEEP_ALIVE, key, value, false)
-        }
-        "crlAllowCertificatesWithoutCrlURL" => set_bool(
-            params,
-            warnings,
-            p::CRL_ALLOW_CERTIFICATES_WITHOUT_CRL_URL,
-            key,
-            value,
-            false,
-        ),
-        "connectionDiagnosticsEnabled" => {
-            set_bool(params, warnings, p::ENABLE_CONNECTION_DIAG, key, value, false)
-        }
+        self.set_str(key, value);
+    }
 
-        "singleAuthenticationPrompt" => {
-            set_bool(params, warnings, p::DISABLE_PARALLEL_USER_PROMPT, key, value, false)
-        }
-        "crlInMemoryCacheDisabled" => {
-            set_bool(params, warnings, p::CRL_ENABLE_MEMORY_CACHING, key, value, true)
-        }
-        "crlOnDiskCacheDisabled" => {
-            set_bool(params, warnings, p::CRL_ENABLE_DISK_CACHING, key, value, true)
-        }
-
-        "authenticator" => {
-            if value.eq_ignore_ascii_case("tokenaccessor") {
-                warnings.push(
-                    "dropped `authenticator=tokenaccessor`: no sf_core equivalent".to_string(),
-                );
-            } else {
-                set_str(params, p::AUTHENTICATOR, value);
+    /// Stores a parsed boolean under `key`, flipping polarity when `invert` is
+    /// set; warns on an unparseable boolean.
+    fn set_bool(&mut self, key: ParamKey, dsn_key: &str, value: &str, invert: bool) {
+        match parse_bool(value) {
+            Some(b) => {
+                self.params.insert(key.into(), Setting::Bool(b ^ invert));
             }
+            None => self
+                .warnings
+                .push(format!("dropped `{dsn_key}`: value is not a valid boolean")),
         }
+    }
 
-        "certRevocationCheckMode" => match value.to_ascii_lowercase().as_str() {
-            "disabled" => set_str(params, p::CRL_CHECK_MODE, "DISABLED"),
-            "advisory" => set_str(params, p::CRL_CHECK_MODE, "ADVISORY"),
-            "enabled" => set_str(params, p::CRL_CHECK_MODE, "ENABLED"),
-            _ => warnings.push(
-                "dropped `certRevocationCheckMode`: value is not disabled/advisory/enabled"
+    /// Stores an integer parsed as `T` (whose range bounds the value); warns
+    /// when the value does not parse.
+    fn set_int<T: FromStr + Into<i64>>(&mut self, key: ParamKey, dsn_key: &str, value: &str) {
+        match value.parse::<T>() {
+            Ok(n) => {
+                self.params.insert(key.into(), Setting::Int(n.into()));
+            }
+            Err(_) => self.warnings.push(format!(
+                "dropped `{dsn_key}`: value is not a valid integer in range"
+            )),
+        }
+    }
+
+    /// Map one DSN query key/value onto sf_core's canonical set, or drop it
+    /// with a warning when sf_core has no equivalent.
+    fn apply_query_param(&mut self, key: &str, value: &str) {
+        use param_names as p;
+        match key {
+            "account" => self.set_override(p::ACCOUNT, key, value),
+            "database" => self.set_override(p::DATABASE, key, value),
+            "schema" => self.set_override(p::SCHEMA, key, value),
+
+            "warehouse" => self.set_str(p::WAREHOUSE, value),
+            "role" => self.set_str(p::ROLE, value),
+            "protocol" => self.set_str(p::PROTOCOL, value),
+            "passcode" => self.set_str(p::PASSCODE, value),
+            "token" => self.set_str(p::TOKEN, value),
+            "application" => self.set_str(p::APPLICATION, value),
+            "privateKey" => self.set_str(p::PRIVATE_KEY, value),
+            "oauthClientId" => self.set_str(p::OAUTH_CLIENT_ID, value),
+            "oauthClientSecret" => self.set_str(p::OAUTH_CLIENT_SECRET, value),
+            "oauthAuthorizationUrl" => self.set_str(p::OAUTH_AUTHORIZATION_URL, value),
+            "oauthTokenRequestUrl" => self.set_str(p::OAUTH_TOKEN_REQUEST_URL, value),
+            "oauthRedirectUri" => self.set_str(p::OAUTH_REDIRECT_URI, value),
+            "oauthScope" => self.set_str(p::OAUTH_SCOPE, value),
+            "workloadIdentityProvider" => self.set_str(p::WORKLOAD_IDENTITY_PROVIDER, value),
+            "workloadIdentityEntraResource" => {
+                self.set_str(p::WORKLOAD_IDENTITY_ENTRA_RESOURCE, value)
+            }
+            "workloadIdentityImpersonationPath" => {
+                self.set_str(p::WORKLOAD_IDENTITY_IMPERSONATION_PATH, value)
+            }
+            "proxyHost" => self.set_str(p::PROXY_HOST, value),
+            "proxyUser" => self.set_str(p::PROXY_USER, value),
+            "proxyPassword" => self.set_str(p::PROXY_PASSWORD, value),
+            "noProxy" => self.set_str(p::NO_PROXY, value),
+            "connectionDiagnosticsAllowlistFile" => {
+                self.set_str(p::CONNECTION_DIAG_ALLOWLIST_PATH, value)
+            }
+
+            "proxyPort" => self.set_int::<u16>(p::PROXY_PORT, key, value),
+            "loginTimeout" => self.set_int::<i64>(p::LOGIN_TIMEOUT, key, value),
+            "requestTimeout" => self.set_int::<i64>(p::QUERY_TIMEOUT, key, value),
+            "crlHttpClientTimeout" => self.set_int::<i64>(p::CRL_HTTP_TIMEOUT, key, value),
+            "crlDownloadMaxSize" => self.set_int::<i64>(p::CRL_MAX_DOWNLOAD_SIZE, key, value),
+
+            "passcodeInPassword" => self.set_bool(p::PASSCODE_IN_PASSWORD, key, value, false),
+            "enableSingleUseRefreshTokens" => {
+                self.set_bool(p::OAUTH_ENABLE_SINGLE_USE_REFRESH_TOKENS, key, value, false)
+            }
+            "validateDefaultParameters" => {
+                self.set_bool(p::VALIDATE_DEFAULT_PARAMETERS, key, value, false)
+            }
+            "clientStoreTemporaryCredential" => {
+                self.set_bool(p::CLIENT_STORE_TEMPORARY_CREDENTIAL, key, value, false)
+            }
+            "logQueryText" => self.set_bool(p::LOG_QUERY_TEXT, key, value, false),
+            "logQueryParameters" => self.set_bool(p::LOG_QUERY_PARAMETERS, key, value, false),
+            "disableSamlURLCheck" => self.set_bool(p::DISABLE_SAML_URL_CHECK, key, value, false),
+            "serverSessionKeepAlive" => {
+                self.set_bool(p::SERVER_SESSION_KEEP_ALIVE, key, value, false)
+            }
+            "crlAllowCertificatesWithoutCrlURL" => {
+                self.set_bool(p::CRL_ALLOW_CERTIFICATES_WITHOUT_CRL_URL, key, value, false)
+            }
+            "connectionDiagnosticsEnabled" => {
+                self.set_bool(p::ENABLE_CONNECTION_DIAG, key, value, false)
+            }
+            "singleAuthenticationPrompt" => {
+                self.set_bool(p::DISABLE_PARALLEL_USER_PROMPT, key, value, false)
+            }
+            "crlInMemoryCacheDisabled" => {
+                self.set_bool(p::CRL_ENABLE_MEMORY_CACHING, key, value, true)
+            }
+            "crlOnDiskCacheDisabled" => self.set_bool(p::CRL_ENABLE_DISK_CACHING, key, value, true),
+
+            "authenticator" => {
+                if value.eq_ignore_ascii_case("tokenaccessor") {
+                    self.warnings.push(
+                        "dropped `authenticator=tokenaccessor`: no sf_core equivalent".to_string(),
+                    );
+                } else {
+                    self.set_str(p::AUTHENTICATOR, value);
+                }
+            }
+
+            "certRevocationCheckMode" => match value.to_ascii_lowercase().as_str() {
+                "disabled" => self.set_str(p::CRL_CHECK_MODE, "DISABLED"),
+                "advisory" => self.set_str(p::CRL_CHECK_MODE, "ADVISORY"),
+                "enabled" => self.set_str(p::CRL_CHECK_MODE, "ENABLED"),
+                _ => self.warnings.push(
+                    "dropped `certRevocationCheckMode`: value is not disabled/advisory/enabled"
+                        .to_string(),
+                ),
+            },
+
+            "region" => self.warnings.push(
+                "dropped `region`: sf_core has no region parameter; encode the region in the account identifier (account.region)"
                     .to_string(),
             ),
-        },
 
-        "region" => warnings.push(
-            "dropped `region`: sf_core has no region parameter; encode the region in the account identifier (account.region)"
-                .to_string(),
-        ),
-
-        other => warnings.push(format!("dropped unsupported connection-string parameter `{other}`")),
+            other => self
+                .warnings
+                .push(format!("dropped unsupported connection-string parameter `{other}`")),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const STRING_KEYS: &[(&str, ParamKey)] = &[
+        ("warehouse", param_names::WAREHOUSE),
+        ("role", param_names::ROLE),
+        ("protocol", param_names::PROTOCOL),
+        ("passcode", param_names::PASSCODE),
+        ("token", param_names::TOKEN),
+        ("application", param_names::APPLICATION),
+        ("privateKey", param_names::PRIVATE_KEY),
+        ("oauthClientId", param_names::OAUTH_CLIENT_ID),
+        ("oauthClientSecret", param_names::OAUTH_CLIENT_SECRET),
+        (
+            "oauthAuthorizationUrl",
+            param_names::OAUTH_AUTHORIZATION_URL,
+        ),
+        ("oauthTokenRequestUrl", param_names::OAUTH_TOKEN_REQUEST_URL),
+        ("oauthRedirectUri", param_names::OAUTH_REDIRECT_URI),
+        ("oauthScope", param_names::OAUTH_SCOPE),
+        (
+            "workloadIdentityProvider",
+            param_names::WORKLOAD_IDENTITY_PROVIDER,
+        ),
+        (
+            "workloadIdentityEntraResource",
+            param_names::WORKLOAD_IDENTITY_ENTRA_RESOURCE,
+        ),
+        (
+            "workloadIdentityImpersonationPath",
+            param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
+        ),
+        ("proxyHost", param_names::PROXY_HOST),
+        ("proxyUser", param_names::PROXY_USER),
+        ("proxyPassword", param_names::PROXY_PASSWORD),
+        ("noProxy", param_names::NO_PROXY),
+        (
+            "connectionDiagnosticsAllowlistFile",
+            param_names::CONNECTION_DIAG_ALLOWLIST_PATH,
+        ),
+        ("authenticator", param_names::AUTHENTICATOR),
+    ];
+
+    const INT_KEYS: &[(&str, ParamKey)] = &[
+        ("proxyPort", param_names::PROXY_PORT),
+        ("loginTimeout", param_names::LOGIN_TIMEOUT),
+        ("requestTimeout", param_names::QUERY_TIMEOUT),
+        ("crlHttpClientTimeout", param_names::CRL_HTTP_TIMEOUT),
+        ("crlDownloadMaxSize", param_names::CRL_MAX_DOWNLOAD_SIZE),
+    ];
+
+    /// `(dsn key, canonical key, inverted)`.
+    const BOOL_KEYS: &[(&str, ParamKey, bool)] = &[
+        (
+            "passcodeInPassword",
+            param_names::PASSCODE_IN_PASSWORD,
+            false,
+        ),
+        (
+            "enableSingleUseRefreshTokens",
+            param_names::OAUTH_ENABLE_SINGLE_USE_REFRESH_TOKENS,
+            false,
+        ),
+        (
+            "validateDefaultParameters",
+            param_names::VALIDATE_DEFAULT_PARAMETERS,
+            false,
+        ),
+        (
+            "clientStoreTemporaryCredential",
+            param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL,
+            false,
+        ),
+        ("logQueryText", param_names::LOG_QUERY_TEXT, false),
+        (
+            "logQueryParameters",
+            param_names::LOG_QUERY_PARAMETERS,
+            false,
+        ),
+        (
+            "disableSamlURLCheck",
+            param_names::DISABLE_SAML_URL_CHECK,
+            false,
+        ),
+        (
+            "serverSessionKeepAlive",
+            param_names::SERVER_SESSION_KEEP_ALIVE,
+            false,
+        ),
+        (
+            "crlAllowCertificatesWithoutCrlURL",
+            param_names::CRL_ALLOW_CERTIFICATES_WITHOUT_CRL_URL,
+            false,
+        ),
+        (
+            "connectionDiagnosticsEnabled",
+            param_names::ENABLE_CONNECTION_DIAG,
+            false,
+        ),
+        (
+            "singleAuthenticationPrompt",
+            param_names::DISABLE_PARALLEL_USER_PROMPT,
+            false,
+        ),
+        (
+            "crlInMemoryCacheDisabled",
+            param_names::CRL_ENABLE_MEMORY_CACHING,
+            true,
+        ),
+        (
+            "crlOnDiskCacheDisabled",
+            param_names::CRL_ENABLE_DISK_CACHING,
+            true,
+        ),
+    ];
 
     fn parse(dsn: &str) -> ParsedDsn {
         parse_dsn(dsn).unwrap_or_else(|e| panic!("parse_dsn({dsn:?}) failed: {e}"))
@@ -403,6 +581,30 @@ mod tests {
         match p.params.get(key.as_str()) {
             Some(Setting::Bool(b)) => Some(*b),
             _ => None,
+        }
+    }
+
+    fn get_int(p: &ParsedDsn, key: ParamKey) -> Option<i64> {
+        match p.params.get(key.as_str()) {
+            Some(Setting::Int(i)) => Some(*i),
+            _ => None,
+        }
+    }
+
+    /// `acct` plus exactly one `key = value` entry.
+    fn account_and(key: ParamKey, value: Setting) -> HashMap<String, Setting> {
+        HashMap::from([
+            (param_names::ACCOUNT.into(), Setting::String("acct".into())),
+            (key.into(), value),
+        ])
+    }
+
+    fn assert_no_leak(haystack: &str, secrets: &[&str]) {
+        for secret in secrets {
+            assert!(
+                !haystack.contains(secret),
+                "{secret:?} leaked into {haystack:?}"
+            );
         }
     }
 
@@ -432,12 +634,12 @@ mod tests {
 
     #[test]
     fn form3_host_port_with_account_query() {
-        let p = parse("user:pass@host.example.com:443/db/schema?account=acme");
-        assert_eq!(get_str(&p, param_names::HOST), Some("host.example.com"));
+        let p = parse("user:pass@myaccount.snowflakecomputing.com:443/db/schema?account=acme");
         assert_eq!(
-            p.params.get(param_names::PORT.as_str()),
-            Some(&Setting::Int(443))
+            get_str(&p, param_names::HOST),
+            Some("myaccount.snowflakecomputing.com")
         );
+        assert_eq!(get_int(&p, param_names::PORT), Some(443));
         assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acme"));
         assert_eq!(get_str(&p, param_names::DATABASE), Some("db"));
         assert_eq!(get_str(&p, param_names::SCHEMA), Some("schema"));
@@ -482,41 +684,299 @@ mod tests {
 
     #[test]
     fn unescapes_credentials_and_path_and_plus_as_space() {
-        let p = parse("user%40name:p%2Fw@acct/d+b?role=a+b");
+        let p = parse("user%40name:p%2Fw%3F%23@acct/d+b?role=a+b");
         assert_eq!(get_str(&p, param_names::USER), Some("user@name"));
-        assert_eq!(get_str(&p, param_names::PASSWORD), Some("p/w"));
+        assert_eq!(get_str(&p, param_names::PASSWORD), Some("p/w?#"));
         assert_eq!(get_str(&p, param_names::DATABASE), Some("d b"));
         assert_eq!(get_str(&p, param_names::ROLE), Some("a b"));
     }
 
     #[test]
-    fn empty_password_with_colon() {
+    fn userinfo_shapes() {
         let p = parse("user:@acct");
         assert_eq!(get_str(&p, param_names::USER), Some("user"));
         assert_eq!(get_str(&p, param_names::PASSWORD), Some(""));
+
+        // Only the first ':' separates user from password.
+        let p = parse("user:pa:ss@acct");
+        assert_eq!(get_str(&p, param_names::USER), Some("user"));
+        assert_eq!(get_str(&p, param_names::PASSWORD), Some("pa:ss"));
+
+        // The last '@' ends the userinfo, so an unencoded '@' or '/' stays in
+        // the password.
+        let p = parse("user:p@s/s@acct/db");
+        assert_eq!(get_str(&p, param_names::PASSWORD), Some("p@s/s"));
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct"));
+        assert_eq!(get_str(&p, param_names::DATABASE), Some("db"));
+
+        let p = parse("user@acct");
+        assert_eq!(get_str(&p, param_names::USER), Some("user"));
+        assert_eq!(p.params.get(param_names::PASSWORD.as_str()), None);
+
+        let p = parse(":pw@acct");
+        assert_eq!(p.params.get(param_names::USER.as_str()), None);
+        assert_eq!(get_str(&p, param_names::PASSWORD), Some("pw"));
+
+        let p = parse("@acct");
+        assert_eq!(p.params.len(), 1);
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct"));
+    }
+
+    #[test]
+    fn unencoded_question_or_hash_in_password_errors_without_leaking() {
+        for dsn in [
+            "u:S3C#R3T@acct",
+            "u:S3C?R3T@acct",
+            "u:S3C?R3T@acct/db?warehouse=wh",
+            "u:S3C#R3T@acct/db?warehouse=wh",
+            "u:p@S3C?R3T@acct",
+        ] {
+            let err = parse_dsn(dsn).unwrap_err();
+            assert!(
+                matches!(err, DsnError::UnencodedUserinfoDelimiter { .. }),
+                "{dsn:?}: {err:?}"
+            );
+            assert_no_leak(&format!("{err} {err:?}"), &["S3C", "R3T"]);
+        }
+
+        // With an '=' before the '@' the cut cannot be told apart from a query
+        // value; the port error then names the likely cause.
+        let err = parse_dsn("u:S3C?k=R3T@acct").unwrap_err();
+        assert!(matches!(err, DsnError::InvalidPort { .. }), "{err:?}");
+        assert!(err.to_string().contains("percent-encode"), "{err}");
+        assert_no_leak(&format!("{err} {err:?}"), &["S3C", "R3T"]);
+    }
+
+    #[test]
+    fn at_sign_in_query_value_is_not_userinfo() {
+        let p = parse("u:pw@acct?proxyUser=a@b&oauthRedirectUri=http://x@y/cb");
+        assert_eq!(get_str(&p, param_names::USER), Some("u"));
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct"));
+        assert_eq!(get_str(&p, param_names::PROXY_USER), Some("a@b"));
+        assert_eq!(
+            get_str(&p, param_names::OAUTH_REDIRECT_URI),
+            Some("http://x@y/cb")
+        );
+        assert!(p.warnings.is_empty(), "warnings: {:?}", p.warnings);
     }
 
     #[test]
     fn dotted_account_authority_is_verbatim_not_truncated() {
         let p = parse("u:pw@acct.us-east-1/db");
         assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct.us-east-1"));
+        assert_eq!(p.params.get(param_names::HOST.as_str()), None);
     }
 
     #[test]
-    fn direct_and_translated_mappings() {
-        let p = parse(
-            "u:pw@acct?oauthClientId=abc&serverSessionKeepAlive=true&proxyHost=proxy&loginTimeout=30&requestTimeout=0&certRevocationCheckMode=advisory",
-        );
-        assert_eq!(get_str(&p, param_names::OAUTH_CLIENT_ID), Some("abc"));
-        assert_eq!(
-            get_bool(&p, param_names::SERVER_SESSION_KEEP_ALIVE),
-            Some(true)
-        );
-        assert_eq!(get_str(&p, param_names::PROXY_HOST), Some("proxy"));
-        assert_eq!(get_str(&p, param_names::LOGIN_TIMEOUT), Some("30"));
-        assert_eq!(get_str(&p, param_names::QUERY_TIMEOUT), Some("0"));
-        assert_eq!(get_str(&p, param_names::CRL_CHECK_MODE), Some("ADVISORY"));
+    fn host_only_authority() {
+        for host in [
+            "myacct.snowflakecomputing.com",
+            "MyAcct.us-east-1.SNOWFLAKECOMPUTING.COM",
+            "myacct.snowflakecomputing.cn",
+        ] {
+            let p = parse(&format!("u:pw@{host}/db"));
+            assert_eq!(get_str(&p, param_names::HOST), Some(host));
+            assert_eq!(p.params.get(param_names::ACCOUNT.as_str()), None);
+            assert_eq!(p.params.get(param_names::PORT.as_str()), None);
+            assert_eq!(get_str(&p, param_names::DATABASE), Some("db"));
+        }
+    }
+
+    #[test]
+    fn ipv6_authority() {
+        let p = parse("u:pw@[::1]:443/db?account=acct");
+        assert_eq!(get_str(&p, param_names::HOST), Some("[::1]"));
+        assert_eq!(get_int(&p, param_names::PORT), Some(443));
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct"));
+
+        let p = parse("u:pw@[::1]/db");
+        assert_eq!(get_str(&p, param_names::HOST), Some("[::1]"));
+        assert_eq!(p.params.get(param_names::PORT.as_str()), None);
+        assert_eq!(p.params.get(param_names::ACCOUNT.as_str()), None);
+
+        for dsn in ["u:pw@[::1/db", "u:pw@[::1]x/db"] {
+            assert!(
+                matches!(parse_dsn(dsn), Err(DsnError::InvalidHost { .. })),
+                "{dsn:?}"
+            );
+        }
+        assert!(matches!(
+            parse_dsn("u:pw@[::1]:/db"),
+            Err(DsnError::InvalidPort { .. })
+        ));
+    }
+
+    #[test]
+    fn empty_host_or_port() {
+        // Empty host with a port: only the port is taken; the account must come
+        // from the query.
+        let p = parse("u:pw@:443/db?account=acct");
+        assert_eq!(p.params.get(param_names::HOST.as_str()), None);
+        assert_eq!(get_int(&p, param_names::PORT), Some(443));
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct"));
+        assert!(matches!(
+            parse_dsn("u:pw@:443/db"),
+            Err(DsnError::MissingAccountAndHost { .. })
+        ));
+
+        assert!(matches!(
+            parse_dsn("u:pw@host:/db"),
+            Err(DsnError::InvalidPort { .. })
+        ));
+    }
+
+    #[test]
+    fn no_userinfo_account_from_query() {
+        let p = parse("host:8080/db/sc?account=acme");
+        assert_eq!(get_str(&p, param_names::HOST), Some("host"));
+        assert_eq!(get_int(&p, param_names::PORT), Some(8080));
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acme"));
+    }
+
+    #[test]
+    fn invalid_ports_error() {
+        for dsn in [
+            "u:pw@host:notaport/db",
+            "u:pw@host:70000/db",
+            "u:pw@host:-1/db",
+        ] {
+            assert!(
+                matches!(parse_dsn(dsn), Err(DsnError::InvalidPort { .. })),
+                "{dsn:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_credential_like_port_is_redacted() {
+        let err = parse_dsn("user:secret").unwrap_err();
+        assert!(matches!(err, DsnError::InvalidPort { .. }));
+        assert_no_leak(&err.to_string(), &["secret"]);
+    }
+
+    #[test]
+    fn every_string_mapping() {
+        for (i, (dsn_key, key)) in STRING_KEYS.iter().enumerate() {
+            let value = format!("value-{i}");
+            let p = parse(&format!("acct?{dsn_key}={value}"));
+            assert_eq!(
+                p.params,
+                account_and(*key, Setting::String(value)),
+                "{dsn_key}"
+            );
+            assert!(p.warnings.is_empty(), "{dsn_key}: {:?}", p.warnings);
+        }
+    }
+
+    #[test]
+    fn every_integer_mapping() {
+        for (i, (dsn_key, key)) in INT_KEYS.iter().enumerate() {
+            let value = 1000 + i as i64;
+            let p = parse(&format!("acct?{dsn_key}={value}"));
+            assert_eq!(
+                p.params,
+                account_and(*key, Setting::Int(value)),
+                "{dsn_key}"
+            );
+            assert!(p.warnings.is_empty(), "{dsn_key}: {:?}", p.warnings);
+        }
+    }
+
+    #[test]
+    fn invalid_integers_are_dropped_without_leaking() {
+        for (dsn_key, value) in [
+            ("proxyPort", "S3CRET"),
+            ("proxyPort", "70000"),
+            ("proxyPort", "-1"),
+            ("loginTimeout", "S3CRET"),
+            ("loginTimeout", "1.5"),
+            ("crlDownloadMaxSize", ""),
+        ] {
+            let p = parse(&format!("acct?{dsn_key}={value}"));
+            assert_eq!(p.params.len(), 1, "{dsn_key}={value}: {:?}", p.params);
+            assert_eq!(
+                p.warnings,
+                [format!(
+                    "dropped `{dsn_key}`: value is not a valid integer in range"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn every_boolean_mapping_both_polarities() {
+        for (dsn_key, key, inverted) in BOOL_KEYS {
+            for input in [true, false] {
+                let p = parse(&format!("acct?{dsn_key}={input}"));
+                assert_eq!(
+                    p.params,
+                    account_and(*key, Setting::Bool(input ^ inverted)),
+                    "{dsn_key}={input}"
+                );
+                assert!(p.warnings.is_empty(), "{dsn_key}: {:?}", p.warnings);
+            }
+        }
+    }
+
+    #[test]
+    fn boolean_tokens() {
+        for (token, expected) in [
+            ("1", true),
+            ("t", true),
+            ("T", true),
+            ("TRUE", true),
+            ("true", true),
+            ("True", true),
+            ("0", false),
+            ("f", false),
+            ("F", false),
+            ("FALSE", false),
+            ("false", false),
+            ("False", false),
+        ] {
+            let p = parse(&format!("acct?logQueryText={token}"));
+            assert_eq!(
+                get_bool(&p, param_names::LOG_QUERY_TEXT),
+                Some(expected),
+                "{token:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_boolean_is_dropped_without_leaking() {
+        for token in ["S3CRET", "yes", "TrUe", ""] {
+            let p = parse(&format!("acct?crlInMemoryCacheDisabled={token}"));
+            assert_eq!(p.params.len(), 1, "{token:?}: {:?}", p.params);
+            assert_eq!(
+                p.warnings,
+                ["dropped `crlInMemoryCacheDisabled`: value is not a valid boolean"]
+            );
+        }
+    }
+
+    #[test]
+    fn query_account_database_schema_mappings() {
+        let p = parse("host:443?account=a&database=d&schema=s");
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("a"));
+        assert_eq!(get_str(&p, param_names::DATABASE), Some("d"));
+        assert_eq!(get_str(&p, param_names::SCHEMA), Some("s"));
         assert!(p.warnings.is_empty(), "warnings: {:?}", p.warnings);
+    }
+
+    #[test]
+    fn cert_revocation_check_mode() {
+        for (input, expected) in [
+            ("disabled", "DISABLED"),
+            ("Advisory", "ADVISORY"),
+            ("ENABLED", "ENABLED"),
+        ] {
+            let p = parse(&format!("acct?certRevocationCheckMode={input}"));
+            assert_eq!(get_str(&p, param_names::CRL_CHECK_MODE), Some(expected));
+        }
+        let p = parse("acct?certRevocationCheckMode=strict");
+        assert_eq!(p.params.get(param_names::CRL_CHECK_MODE.as_str()), None);
+        assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
     }
 
     #[test]
@@ -533,43 +993,10 @@ mod tests {
     }
 
     #[test]
-    fn inverted_crl_cache_booleans() {
-        let p = parse("u:pw@acct?crlInMemoryCacheDisabled=true&crlOnDiskCacheDisabled=true");
-        assert_eq!(
-            get_bool(&p, param_names::CRL_ENABLE_MEMORY_CACHING),
-            Some(false)
-        );
-        assert_eq!(
-            get_bool(&p, param_names::CRL_ENABLE_DISK_CACHING),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn single_authentication_prompt_maps_without_inversion() {
-        let t = parse("u:pw@acct?singleAuthenticationPrompt=true");
-        assert_eq!(
-            get_bool(&t, param_names::DISABLE_PARALLEL_USER_PROMPT),
-            Some(true)
-        );
-        let f = parse("u:pw@acct?singleAuthenticationPrompt=false");
-        assert_eq!(
-            get_bool(&f, param_names::DISABLE_PARALLEL_USER_PROMPT),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn authenticator_passthrough_and_tokenaccessor_dropped() {
-        let p = parse("u:pw@acct?authenticator=EXTERNALBROWSER");
-        assert_eq!(
-            get_str(&p, param_names::AUTHENTICATOR),
-            Some("EXTERNALBROWSER")
-        );
-
-        let p2 = parse("u:pw@acct?authenticator=tokenaccessor");
-        assert_eq!(p2.params.get(param_names::AUTHENTICATOR.as_str()), None);
-        assert_eq!(p2.warnings.len(), 1);
+    fn authenticator_tokenaccessor_dropped() {
+        let p = parse("u:pw@acct?authenticator=TokenAccessor");
+        assert_eq!(p.params.get(param_names::AUTHENTICATOR.as_str()), None);
+        assert_eq!(p.warnings.len(), 1);
     }
 
     #[test]
@@ -591,54 +1018,54 @@ mod tests {
     }
 
     #[test]
-    fn query_account_override_warns() {
+    fn query_override_of_path_warns_once() {
         let p = parse("acct/db1/sch1?database=db2");
         assert_eq!(get_str(&p, param_names::DATABASE), Some("db2"));
-        assert!(
-            p.warnings.iter().any(|w| w.contains("database")),
-            "expected override warning, got {:?}",
-            p.warnings
-        );
-    }
-
-    #[test]
-    fn no_userinfo_account_from_query() {
-        let p = parse("host:8080/db/sc?account=acme");
-        assert_eq!(get_str(&p, param_names::HOST), Some("host"));
         assert_eq!(
-            p.params.get(param_names::PORT.as_str()),
-            Some(&Setting::Int(8080))
+            p.warnings,
+            [
+                "query parameter `database` overrides the value from the connection-string path/authority"
+            ]
         );
-        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acme"));
+
+        let p = parse("acct?account=other");
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("other"));
+        assert_eq!(
+            p.warnings,
+            [
+                "query parameter `account` overrides the value from the connection-string path/authority"
+            ]
+        );
     }
 
     #[test]
-    fn invalid_port_errors() {
-        assert!(matches!(
-            parse_dsn("u:pw@host:notaport/db"),
-            Err(DsnError::InvalidPort { .. })
-        ));
-    }
+    fn repeated_query_key_is_not_reported_as_path_override() {
+        let p = parse("acct?database=a&database=b&schema=x&schema=y");
+        assert_eq!(get_str(&p, param_names::DATABASE), Some("b"));
+        assert_eq!(get_str(&p, param_names::SCHEMA), Some("y"));
+        assert_eq!(
+            p.warnings,
+            [
+                "query parameter `database` is repeated; the last value wins",
+                "query parameter `schema` is repeated; the last value wins",
+            ]
+        );
 
-    #[test]
-    fn out_of_range_and_negative_ports_error() {
-        assert!(matches!(
-            parse_dsn("u:pw@host:70000/db"),
-            Err(DsnError::InvalidPort { .. })
-        ));
-        assert!(matches!(
-            parse_dsn("u:pw@host:-1/db"),
-            Err(DsnError::InvalidPort { .. })
-        ));
-    }
+        let p = parse("acct/db0?database=a&database=b");
+        assert_eq!(get_str(&p, param_names::DATABASE), Some("b"));
+        assert_eq!(
+            p.warnings,
+            [
+                "query parameter `database` overrides the value from the connection-string path/authority",
+                "query parameter `database` is repeated; the last value wins",
+            ]
+        );
 
-    #[test]
-    fn malformed_credential_like_port_is_redacted() {
-        let err = parse_dsn("user:secret").unwrap_err();
-        assert!(matches!(err, DsnError::InvalidPort { .. }));
-        assert!(
-            !format!("{err}").contains("secret"),
-            "error must not leak the value: {err}"
+        let p = parse("host:443?account=a&account=b");
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("b"));
+        assert_eq!(
+            p.warnings,
+            ["query parameter `account` is repeated; the last value wins"]
         );
     }
 
@@ -654,21 +1081,47 @@ mod tests {
     fn empty_account_override_does_not_clobber() {
         let p = parse("acct/db?account=");
         assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct"));
-        assert!(p.warnings.iter().any(|w| w.contains("account")));
+        assert_eq!(p.warnings, ["ignored empty query parameter `account`"]);
     }
 
     #[test]
-    fn key_only_query_pair_is_dropped_without_leaking_content() {
-        let p = parse("u:pw@acct?SuperSecretToken");
-        assert!(
-            p.warnings.iter().any(|w| w.contains("malformed")),
-            "expected a malformed-parameter warning, got {:?}",
-            p.warnings
+    fn empty_query_and_empty_pairs_are_silent() {
+        for dsn in ["acct?", "acct?&&", "acct?&warehouse=wh&"] {
+            let p = parse(dsn);
+            assert!(p.warnings.is_empty(), "{dsn:?}: {:?}", p.warnings);
+        }
+        assert_eq!(parse("acct?").params.len(), 1);
+        assert_eq!(
+            get_str(&parse("acct?&warehouse=wh&"), param_names::WAREHOUSE),
+            Some("wh")
         );
-        assert!(
-            !p.warnings.iter().any(|w| w.contains("SuperSecretToken")),
-            "warning must not echo the raw segment: {:?}",
-            p.warnings
+    }
+
+    #[test]
+    fn value_keeps_everything_after_first_equals() {
+        let p = parse("acct?warehouse=a=b%3Dc");
+        assert_eq!(get_str(&p, param_names::WAREHOUSE), Some("a=b=c"));
+    }
+
+    #[test]
+    fn malformed_pairs_are_dropped_without_leaking() {
+        for dsn in ["u:pw@acct?SuperSecretToken", "u:pw@acct?=SuperSecretToken"] {
+            let p = parse(dsn);
+            assert_eq!(p.params.len(), 3, "{dsn:?}: {:?}", p.params);
+            assert_eq!(p.warnings.len(), 1, "{dsn:?}: {:?}", p.warnings);
+            assert!(p.warnings[0].contains("malformed"), "{:?}", p.warnings);
+            assert_no_leak(&p.warnings[0], &["SuperSecretToken"]);
+        }
+    }
+
+    #[test]
+    fn percent_encoded_keys_are_not_decoded() {
+        // Matches the reference parser, which unescapes values only.
+        let p = parse("acct?ware%68ouse=wh");
+        assert_eq!(p.params.get(param_names::WAREHOUSE.as_str()), None);
+        assert_eq!(
+            p.warnings,
+            ["dropped unsupported connection-string parameter `ware%68ouse`"]
         );
     }
 
@@ -695,13 +1148,25 @@ mod tests {
 
     #[test]
     fn every_emitted_key_resolves_in_registry() {
-        let p = parse(
-            "u:pw@acct/db/sc?warehouse=wh&role=r&oauthClientId=c&proxyHost=p&loginTimeout=1&serverSessionKeepAlive=true&certRevocationCheckMode=enabled&singleAuthenticationPrompt=true",
-        );
         let registry = crate::config::param_registry::registry();
-        for key in p.params.keys() {
+        let keys = STRING_KEYS
+            .iter()
+            .chain(INT_KEYS)
+            .map(|(_, k)| *k)
+            .chain(BOOL_KEYS.iter().map(|(_, k, _)| *k))
+            .chain([
+                param_names::USER,
+                param_names::PASSWORD,
+                param_names::ACCOUNT,
+                param_names::HOST,
+                param_names::PORT,
+                param_names::DATABASE,
+                param_names::SCHEMA,
+                param_names::CRL_CHECK_MODE,
+            ]);
+        for key in keys {
             assert!(
-                registry.resolve(key).is_some(),
+                registry.resolve(key.as_str()).is_some(),
                 "emitted key {key:?} does not resolve in the param registry"
             );
         }
