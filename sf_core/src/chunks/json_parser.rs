@@ -678,6 +678,18 @@ impl ColumnBuilder {
                 let v: f64 = s.parse().map_err(|e: std::num::ParseFloatError| {
                     ArrowError::ExternalError(Box::new(e))
                 })?;
+                if !v.is_finite() {
+                    // Rust also parses overflowing decimal literals as infinity.
+                    let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
+                    if !unsigned.eq_ignore_ascii_case("inf")
+                        && !unsigned.eq_ignore_ascii_case("infinity")
+                        && !unsigned.eq_ignore_ascii_case("nan")
+                    {
+                        return Err(ArrowError::InvalidArgumentError(
+                            "REAL value overflows its numeric range".into(),
+                        ));
+                    }
+                }
                 builder.append_value(v);
             }
             ColumnBuilder::Date { builder } => {
@@ -1077,13 +1089,10 @@ fn push_vector_value(
         )
     })?;
     if elems.len() != dimension {
-        return Err(ArrowError::InvalidArgumentError(format!(
-            "VECTOR expected {dimension} elements, got {}",
-            elems.len()
-        )));
+        return Err(ArrowError::InvalidArgumentError(
+            "VECTOR element count does not match the declared dimension".into(),
+        ));
     }
-    // VECTOR(INT) elements are i32 and VECTOR(FLOAT) elements are f32 on the server
-    // side, so these narrowing casts are lossless for conformant server output.
     match values {
         VectorValuesBuilder::Int32(builder) => {
             for elem in elems {
@@ -1092,7 +1101,12 @@ fn push_vector_value(
                         "VECTOR(INT) element must be a JSON integer".to_string(),
                     )
                 })?;
-                builder.append_value(v as i32);
+                let v = i32::try_from(v).map_err(|_| {
+                    ArrowError::InvalidArgumentError(
+                        "VECTOR(INT) element overflows its numeric range".into(),
+                    )
+                })?;
+                builder.append_value(v);
             }
         }
         VectorValuesBuilder::Float32(builder) => {
@@ -1102,7 +1116,14 @@ fn push_vector_value(
                         "VECTOR(FLOAT) element must be a JSON number".to_string(),
                     )
                 })?;
-                builder.append_value(v as f32);
+                // Check after rounding so values that round to a finite boundary still decode.
+                let v = v as f32;
+                if !v.is_finite() {
+                    return Err(ArrowError::InvalidArgumentError(
+                        "VECTOR(FLOAT) element overflows its numeric range".into(),
+                    ));
+                }
+                builder.append_value(v);
             }
         }
     }
@@ -1390,7 +1411,10 @@ fn parse_time(bytes: &[u8], scale: u64) -> Result<i64, ArrowError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow::array::{Array, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray};
+    use arrow::array::{
+        Array, BooleanArray, FixedSizeListArray, Float32Array, Float64Array, Int32Array,
+        Int64Array, StringArray,
+    };
 
     fn parse(row_types: Vec<RowType>, data: &[u8]) -> Vec<RecordBatch> {
         let parser = JsonChunkParser { row_types };
@@ -1722,6 +1746,44 @@ mod tests {
         assert!((col.value(0) - 1.5).abs() < f64::EPSILON);
         assert!((col.value(1) + 2.25).abs() < f64::EPSILON);
         assert!(col.is_null(2));
+    }
+
+    #[test]
+    fn real_rejects_overflow_but_preserves_explicit_non_finite_values() {
+        let row_types = vec![RowType::real("r", true)];
+        let batches = parse(
+            row_types.clone(),
+            br#"["inf"], ["+INF"], ["-iNF"], ["Infinity"], ["+iNfInItY"], ["-INFINITY"],
+                ["NaN"], ["+nAn"], ["-NAN"], ["1.7976931348623157e308"], ["-1.7976931348623157e308"]"#,
+        );
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap();
+        assert_eq!(
+            &col.values()[..6],
+            &[
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ],
+        );
+        assert!(col.values()[6..9].iter().all(|v| v.is_nan()));
+        assert_eq!(&col.values()[9..], &[f64::MAX, -f64::MAX]);
+
+        let parser = JsonChunkParser { row_types };
+        let results = [br#"["1e309"]"#.as_slice(), br#"["-1e309"]"#]
+            .map(|data| parser.parse_chunk(data.to_vec()));
+        assert!(
+            results
+                .iter()
+                .all(|result| matches!(result, Err(ArrowError::InvalidArgumentError(_)))),
+            "expected REAL overflow errors, got {results:?}",
+        );
     }
 
     #[test]
@@ -2319,6 +2381,53 @@ mod tests {
     }
 
     #[test]
+    fn vector_rejects_element_overflow_but_preserves_boundaries() {
+        let row_types = vec![
+            RowType::vector("i", true, 1, VectorElementType::Int32),
+            RowType::vector("f", true, 1, VectorElementType::Float32),
+        ];
+        let batches = parse(
+            row_types.clone(),
+            br#"["[-2147483648]","[-3.4028234663852886e38]"], ["[2147483647]","[3.4028234663852886e38]"]"#,
+        );
+        let ints = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<FixedSizeListArray>()
+            .unwrap()
+            .values()
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap();
+        let floats = batches[0]
+            .column(1)
+            .as_any()
+            .downcast_ref::<FixedSizeListArray>()
+            .unwrap()
+            .values()
+            .as_any()
+            .downcast_ref::<Float32Array>()
+            .unwrap();
+        assert_eq!(ints.values(), &[i32::MIN, i32::MAX]);
+        assert_eq!(floats.values(), &[-f32::MAX, f32::MAX]);
+
+        let parser = JsonChunkParser { row_types };
+        let results = [
+            br#"["[2147483648]",null]"#.as_slice(),
+            br#"["[-2147483649]",null]"#,
+            br#"[null,"[1e39]"]"#,
+            br#"[null,"[-1e39]"]"#,
+        ]
+        .map(|data| parser.parse_chunk(data.to_vec()));
+        assert!(
+            results
+                .iter()
+                .all(|result| matches!(result, Err(ArrowError::InvalidArgumentError(_)))),
+            "expected VECTOR element overflow errors, got {results:?}",
+        );
+    }
+
+    #[test]
     fn vector_dimension_mismatch_is_error() {
         let rt = vec![RowType::vector(
             "v",
@@ -2328,8 +2437,16 @@ mod tests {
         )];
         let data = b"[\"[1,2]\"],\n";
         let parser = JsonChunkParser { row_types: rt };
-        let result = parser.parse_chunk(data.to_vec());
-        assert!(result.is_err());
+        let error = parser.parse_chunk(data.to_vec()).unwrap_err();
+        match error {
+            ArrowError::InvalidArgumentError(message) => {
+                assert_eq!(
+                    message,
+                    "VECTOR element count does not match the declared dimension"
+                );
+            }
+            error => panic!("expected an invalid argument error, got {error:?}"),
+        }
     }
 
     #[test]
