@@ -64,7 +64,7 @@ fn should_return_schema_only_inline_chunk_for_empty_distributed_fetch_result() {
         matches!(&chunk.data, Some(result_chunk::Data::Inline(_))),
         "The chunk should be inline"
     );
-    assert_eq!(chunk.row_count, 0);
+    assert_eq!(chunk.row_count, Some(0));
 
     // And fetching the inline chunk should return 0 rows with 2 columns
     let response = client.fetch_chunk(chunk.clone());

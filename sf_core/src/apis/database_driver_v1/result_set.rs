@@ -1192,7 +1192,7 @@ mod tests {
         assert_eq!(response.chunks.len(), 1);
         let chunk = &response.chunks[0];
         assert_eq!(chunk.format, ChunkFormat::ArrowIpc as i32);
-        assert_eq!(chunk.row_count, 0);
+        assert_eq!(chunk.row_count, Some(0));
         let Some(result_chunk::Data::Inline(inline)) = &chunk.data else {
             panic!("the chunk should be inline, got {:?}", chunk.data);
         };
