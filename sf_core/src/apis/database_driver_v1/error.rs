@@ -473,7 +473,8 @@ pub struct ErrorDiagnostics {
     /// assigns for the failure type (`28000` rejected credentials, `08001`
     /// connection not established or re-authentication required, `HYT00`
     /// timeout), else one mapped from the vendor code when sf_core has a
-    /// canonical mapping.
+    /// canonical mapping. Token and session-refresh errors with a vendor code
+    /// always get `08001`, so the mapping never applies to them.
     pub sql_state: Option<String>,
     /// Server-assigned Snowflake query ID.
     pub query_id: Option<String>,
@@ -488,8 +489,9 @@ impl ApiError {
     /// the SQLSTATE for the failure type (`28000` rejected login credentials,
     /// `08001` connection not established or re-authentication required for
     /// login, session, and token errors, `HYT00` timeouts), and finally falls
-    /// back to its vendor-code mapping for any error that carries a vendor
-    /// code, including login and token errors. No diagnostic is inferred from
+    /// back to its vendor-code mapping for any other error that carries a
+    /// vendor code, including login errors that are neither a credential
+    /// rejection nor re-authentication. No diagnostic is inferred from
     /// human-readable message text.
     #[must_use]
     pub fn diagnostics(&self) -> ErrorDiagnostics {

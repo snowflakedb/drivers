@@ -927,6 +927,44 @@ mod tests {
         assert_eq!(vendor_pair(&err), (Some(390195), Some("08001".to_owned())));
     }
 
+    // 100038 maps to "22003" in `sql_state_from_code`, so these pin that the
+    // failure-type SQLSTATE is chosen before the vendor-code lookup.
+    #[test]
+    fn login_reauth_sql_state_beats_vendor_code_mapping() {
+        let err = login_error(100038, true);
+        assert_eq!(vendor_pair(&err), (Some(100038), Some("08001".to_owned())));
+    }
+
+    #[test]
+    fn token_and_session_refresh_sql_state_beats_vendor_code_mapping() {
+        let token = ApiError::TokenRequest {
+            location: loc(),
+            source: Box::new(RestError::TokenRequestFailed {
+                operation: "test".to_owned(),
+                message: "test".to_owned(),
+                code: 100038,
+                location: loc(),
+            }),
+        };
+        let refresh = ApiError::SessionRefresh {
+            location: loc(),
+            source: Box::new(RestError::SessionRefreshFailed {
+                message: "test".to_owned(),
+                code: 100038,
+                location: loc(),
+            }),
+        };
+        for err in [token, refresh] {
+            assert_eq!(vendor_pair(&err), (Some(100038), Some("08001".to_owned())));
+        }
+    }
+
+    #[test]
+    fn login_without_failure_type_sql_state_falls_back_to_vendor_code_mapping() {
+        let err = login_error(100038, false);
+        assert_eq!(vendor_pair(&err), (Some(100038), Some("22003".to_owned())));
+    }
+
     #[test]
     fn query_error_to_string_has_no_wrapper_prefixes() {
         // Server errors should surface verbatim: no "Query execution failed:"
