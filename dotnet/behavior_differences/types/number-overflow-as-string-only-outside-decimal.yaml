@@ -1,0 +1,25 @@
+name: "ALLOW_NUMBER_OVERFLOW_AS_STRING returns digits only for a FIXED value outside decimal in default mode"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  Default mode returns one value for both result shapes. A NUMBER that fits in `decimal` is
+  returned as a number because `GetDecimal` already returns it, and only a value that no
+  CLR number type holds becomes a string.
+old_driver_behavior: |
+  With ALLOW_NUMBER_OVERFLOW_AS_STRING=true, `GetValue` on a NUMBER(38,0) value outside the
+  `long` range returns its digits as a `string` for a JSON result, even when the value fits in
+  `decimal`. For an Arrow result it returns a `decimal` for such a value and a `string` only
+  outside the `decimal` range. A small value read in an Arrow batch that also holds a value
+  outside `decimal` is a `decimal`; in a JSON result it is a `long`.
+  For a JSON result the option also changes typed getters: `GetInt64`, `GetInt32`, `GetInt16`, and
+  `GetDecimal` throw `InvalidCastException` instead of `OverflowException` for a FIXED or TEXT value
+  outside their type.
+new_driver_behavior: |
+  Default mode returns a `string` from `GetValue` only for a value outside the `decimal` range,
+  for both result shapes. A scale 0 value inside `long` is a `long` and any other value inside
+  `decimal` is a `decimal`, whatever else the batch holds. Set SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1
+  to return the old driver's type for the result's shape. The option changes only `GetValue` and what
+  is built on it; a typed getter fails with error code 270003 whether it is on or off.

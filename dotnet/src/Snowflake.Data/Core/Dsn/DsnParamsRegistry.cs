@@ -474,6 +474,18 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
         Default = TimeSpan.FromSeconds(300),
     };
 
+    /// <summary>
+    /// Whether <c>GetValue</c> returns the digits of a FIXED value the previous driver could not turn into a number.
+    /// </summary>
+    internal static readonly DsnParam<bool> AllowNumberOverflowAsString = new(
+        Name: "ALLOW_NUMBER_OVERFLOW_AS_STRING",
+        Forwarding: DsnParamForwarding.WrapperOnly,
+        WriteHandlers: [],
+        ReadHandlers: [],
+        Validators: [],
+        Default: false,
+        Aliases: []);
+
     /// <summary>How long opening a session may take.</summary>
     /// <remarks>
     /// The value read is at most <see cref="RetryTimeout"/>. sf_core has no parameter of this name today, so it is read
@@ -792,6 +804,7 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
         ExpirationTimeout,
         PoolingEnabled,
         LoginTimeout,
+        AllowNumberOverflowAsString,
         ConnectionTimeout,
         RetryTimeout,
         MaxHttpRetries,

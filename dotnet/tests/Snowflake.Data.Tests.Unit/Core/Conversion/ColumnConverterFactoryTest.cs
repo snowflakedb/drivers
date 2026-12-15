@@ -183,4 +183,19 @@ public sealed class ColumnConverterFactoryTest
         Assert.Equal(options, converter.Options);
         Assert.Equal(ConversionMode.OldJson, converter.Options.Mode);
     }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CreatePassesTheNumberOverflowOptionToTheFixedConverter(bool numberOverflowAsString)
+    {
+        var options = new ConversionOptions(false, ResultShape.Arrow, NumberOverflowAsString: numberOverflowAsString);
+
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.FixedColumn(), options);
+
+        Assert.IsType<FixedColumnConverter>(converter);
+        Assert.Equal(options, converter.Options);
+        Assert.Equal(numberOverflowAsString, converter.Options.NumberOverflowAsString);
+        Assert.Equal(ConversionMode.Default, converter.Options.Mode);
+    }
 }

@@ -45,7 +45,8 @@ one named by `SNOWFLAKE_DEFAULT_CONNECTION_NAME` (see [Environment variables](#e
 The profile is also read when the connection string sets only the settings the .NET driver reads
 itself (`MAXPOOLSIZE`, `MINPOOLSIZE`, `CHANGEDSESSION`, `WAITINGFORIDLESESSIONTIMEOUT`,
 `EXPIRATIONTIMEOUT`, `POOLINGENABLED`, `CONNECTION_TIMEOUT`, `RETRY_TIMEOUT`, `MAXHTTPRETRIES`,
-`DISABLERETRY`, `BROWSER_RESPONSE_TIMEOUT`, `DISABLE_CONSOLE_LOGIN`, `USEPROXY`, `NONPROXYHOSTS`);
+`DISABLERETRY`, `BROWSER_RESPONSE_TIMEOUT`, `DISABLE_CONSOLE_LOGIN`, `USEPROXY`, `NONPROXYHOSTS`,
+`ALLOW_NUMBER_OVERFLOW_AS_STRING`);
 those settings still apply. A connection string that sets any other key, including `PROXYHOST`,
 `PROXYPORT`, `PROXYUSER` and `PROXYPASSWORD`, ignores the file, and keys missing from it are not
 filled from the profile.
@@ -69,7 +70,8 @@ A profile is not read like a connection string:
 - A key the driver does not recognize is ignored. It is not sent to Snowflake.
 - The settings the .NET driver reads itself cannot be set from a profile; they keep their
   defaults unless the connection string sets them: `MAXPOOLSIZE`, `MINPOOLSIZE`, `CHANGEDSESSION`, `WAITINGFORIDLESESSIONTIMEOUT`,
-  `EXPIRATIONTIMEOUT`, `POOLINGENABLED`, `CONNECTION_TIMEOUT` and `RETRY_TIMEOUT`.
+  `EXPIRATIONTIMEOUT`, `POOLINGENABLED`, `CONNECTION_TIMEOUT`, `RETRY_TIMEOUT` and
+  `ALLOW_NUMBER_OVERFLOW_AS_STRING`.
 - Values are used as written. The defaults, quoting and checks described in
   [How parameters are read](#how-parameters-are-read) do not apply.
 - After `Open`, `ConnectionString` does not show the profile's values.
@@ -155,6 +157,7 @@ driver links its behavior difference.
 | CLIENT_SESSION_KEEP_ALIVE | `CLIENT_SESSION_KEEP_ALIVE` | 🟢 Optional | Sent to Snowflake as a session parameter. | |
 | TIMEZONE, CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY, CLIENT_PREFETCH_THREADS, DOTNET_QUERY_RESULT_FORMAT | same as the property | 🟢 Optional | Sent to Snowflake as session parameters. | [session-parameters-in-connection-string](../behavior_differences/connection/session-parameters-in-connection-string.yaml) |
 | LOG_QUERY_TEXT, LOG_QUERY_PARAMETERS, LOG_MAX_QUERY_LENGTH | same as the property | 🟢 Optional | Whether query text and parameters are logged, and the longest query text logged. | |
+| ALLOW_NUMBER_OVERFLOW_AS_STRING | `ALLOW_NUMBER_OVERFLOW_AS_STRING` | 🟢 Optional | Boolean, default `false`. Read by the driver and not sent to Snowflake; see [Numbers outside the `decimal` range](Conversions.md#numbers-outside-the-decimal-range). | [number-overflow-as-string-only-outside-decimal](../behavior_differences/types/number-overflow-as-string-only-outside-decimal.yaml) |
 
 ## Environment variables
 

@@ -30,11 +30,12 @@ public sealed partial class SnowflakeDbConnectionTest
     private readonly ManualResetEventSlim _beginGate = new(initialState: true);
     private Exception? _beginFailure;
     private IsolationLevel? _requestedIsolationLevel;
+    private readonly List<ConnectionSetOptionsRequest> _setOptionsRequests = [];
 
     public SnowflakeDbConnectionTest()
     {
-        _transport.HandleMessage(default!, default!, default!).ReturnsForAnyArgs(call => Respond(call.ArgAt<string>(1)));
-        _transport.HandleMessageAsync(default!, default!, default!, default).ReturnsForAnyArgs(call => Task.FromResult(Respond(call.ArgAt<string>(1))));
+        _transport.HandleMessage(default!, default!, default!).ReturnsForAnyArgs(call => Respond(call.ArgAt<string>(1), call.ArgAt<byte[]>(2)));
+        _transport.HandleMessageAsync(default!, default!, default!, default).ReturnsForAnyArgs(call => Task.FromResult(Respond(call.ArgAt<string>(1), call.ArgAt<byte[]>(2))));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -105,6 +106,56 @@ public sealed partial class SnowflakeDbConnectionTest
 
         Assert.Null(exception.InnerException);
         Assert.DoesNotContain(Core.UniversalCoreErrorDetails.Marker, exception.ToString());
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    public async Task NumberOverflowAsStringIsReadOnOpenAndNotSentToTheCoreAsync(string value, bool expected)
+    {
+        using var connection = Connection($"{ConnectionString};allow_number_overflow_as_string={value};poolingEnabled=false");
+
+        connection.Open();
+        var afterSyncOpen = ((IConnectionHandleWrapper)connection).NumberOverflowAsString;
+        connection.Close();
+        await connection.OpenAsync(CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal(expected, afterSyncOpen);
+        Assert.Equal(expected, ((IConnectionHandleWrapper)connection).NumberOverflowAsString);
+        Assert.Equal(2, _setOptionsRequests.Count);
+        Assert.All(_setOptionsRequests, request => Assert.DoesNotContain(request.Options.Keys, key => key.Equals("allow_number_overflow_as_string", StringComparison.OrdinalIgnoreCase)));
+        Assert.All(_setOptionsRequests, request => Assert.Equal("testaccount", request.Options["account"].StringValue));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void NumberOverflowAsStringIsOffUnlessTheConnectionStringSetsIt()
+    {
+        using var connection = NewConnection();
+
+        Assert.False(((IConnectionHandleWrapper)connection).NumberOverflowAsString);
+        connection.Open();
+        Assert.False(((IConnectionHandleWrapper)connection).NumberOverflowAsString);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task InvalidNumberOverflowAsStringIsAConfigurationExceptionBeforeAnyCoreCallAsync()
+    {
+        using var connection = Connection($"{ConnectionString};ALLOW_NUMBER_OVERFLOW_AS_STRING=yes");
+
+        var sync = Assert.Throws<SnowflakeConfigurationException>(connection.Open);
+        var async = await Assert.ThrowsAsync<SnowflakeConfigurationException>(() => connection.OpenAsync(CancellationToken.None)).ConfigureAwait(false);
+
+        Assert.All([sync, async], exception =>
+        {
+            Assert.Equal(SFError.INVALID_CONNECTION_STRING.GetErrorCode(), exception.ErrorCode);
+            Assert.Null(exception.SqlState);
+            Assert.Null(exception.InnerException);
+            Assert.Equal(
+                "Error: Connection string is invalid: Invalid value of parameter ALLOW_NUMBER_OVERFLOW_AS_STRING. SqlState: , VendorCode: 270008, QueryId: ",
+                exception.Message);
+        });
+        Assert.Empty(_calls);
+        Assert.Equal(ConnectionState.Closed, connection.State);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -565,9 +616,12 @@ public sealed partial class SnowflakeDbConnectionTest
 
     private void FailWith(string method, DriverException error) => _failures[method] = ApplicationError(error);
 
-    private TransportResponse Respond(string method)
+    private TransportResponse Respond(string method, byte[]? request = null)
     {
         _calls.Add(method);
+        if (method == "connection_set_options" && request is not null)
+            _setOptionsRequests.Add(ConnectionSetOptionsRequest.Parser.ParseFrom(request));
+
         if (_thrown.TryGetValue(method, out var exception))
             throw exception;
 

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Numerics;
 using Apache.Arrow;
@@ -16,11 +17,16 @@ namespace Snowflake.Data.Core.DataConversion.ResultSetConversion;
 /// the value the previous driver built: an integer batch divided by 10^scale, which drops trailing zeros,
 /// or <see cref="Decimal128Array.GetValue"/> for a decimal batch.
 /// Default mode returns a <see cref="long"/> when the coefficient fits, and a <see cref="decimal"/> otherwise.
-/// A scale above 28 rounds that decimal half to even onto 28 places. Old JSON parses the full text for a scale
-/// above 28 whose parts do not fit in <see cref="long"/>. Integer getters in default mode return the quotient only
+/// That decimal is the nearest one: a scale above 28, or a coefficient wider than 96 bits, drops the fewest
+/// fractional digits that make it fit, rounding half to even, as <see cref="decimal.Parse(string)"/> does with the
+/// text. Old JSON parses the full text for a scale above 28 whose parts do not fit in <see cref="long"/>. Integer getters in default mode return the quotient only
 /// when it is exact; old Arrow truncates toward zero. A coefficient outside <see cref="decimal"/> is still text.
 /// <see cref="double"/> and <see cref="float"/> read that text, except old Arrow, which casts the value it built.
 /// Where the previous driver could not build a value, the old modes return the default result.
+/// When <see cref="ConversionOptions.NumberOverflowAsString"/> is set, <see cref="GetValue"/> returns the digits
+/// of a value the previous driver could not turn into its number type: outside <see cref="decimal"/> in default
+/// mode and old Arrow, and outside <see cref="long"/> for a scale 0 value or outside <see cref="decimal"/> for a
+/// positive scale in old JSON. The other getters are unchanged.
 /// </remarks>
 internal sealed class FixedColumnConverter :
     ColumnConverter,
@@ -40,6 +46,8 @@ internal sealed class FixedColumnConverter :
 
     private static readonly decimal[] DecimalPowers = CreateDecimalPowers();
     private static readonly long[] LongPowers = CreateLongPowers();
+
+    private static readonly BigInteger DecimalMaxCoefficient = (BigInteger)decimal.MaxValue;
 
     private readonly long _scale;
     private readonly BigInteger _scaleDivisor;
@@ -84,6 +92,8 @@ internal sealed class FixedColumnConverter :
 
     private bool IsIntegerBatch => _physicalType != PhysicalType.Decimal128;
 
+    private bool DigitsOnOverflow => Options.NumberOverflowAsString && _physicalType == PhysicalType.Decimal128;
+
     long IValueReader<long>.Read(int row) => ReadInteger(row, typeof(long));
 
     int IValueReader<int>.Read(int row) =>
@@ -100,7 +110,7 @@ internal sealed class FixedColumnConverter :
         ThrowIfNull(row, typeof(decimal));
         return Mode switch
         {
-            ConversionMode.OldJson => OldJsonDecimal(row),
+            ConversionMode.OldJson => OldJsonDecimal(row, typeof(decimal)),
             ConversionMode.OldArrow when TryOldArrowDecimal(row, out var built) => built,
             _ => DefaultDecimal(row, typeof(decimal)),
         };
@@ -196,23 +206,50 @@ internal sealed class FixedColumnConverter :
         }
     }
 
-    // TODO(SNOW-4636723) future milestone: return a value outside the decimal range as a string when ALLOW_NUMBER_OVERFLOW_AS_STRING is set.
     protected override object GetNonNullValue(int row)
     {
+        if (TryReadNumber(row, out var number))
+            return number;
+
+        if (DigitsOnOverflow)
+            return Format(ReadUnscaled(row));
+
+        throw ConversionFailed(typeof(object), new OverflowException());
+    }
+
+    private bool TryReadNumber(int row, [NotNullWhen(true)] out object? number)
+    {
+        number = null;
         switch (Mode)
         {
             case ConversionMode.OldJson when _scale > 0:
-                return OldJsonDecimal(row);
+                if (TryOldJsonDecimal(row, out var oldJson))
+                    number = oldJson;
+
+                break;
+            case ConversionMode.OldJson when DigitsOnOverflow && _scale == 0:
+                if (TryReadIntegral(row, out var oldJsonIntegral))
+                    number = oldJsonIntegral;
+
+                break;
             case ConversionMode.OldArrow when _scale == 0 && IsIntegerBatch && TryReadIntegral(row, out var coefficient):
-                return coefficient;
+                number = coefficient;
+                break;
             case ConversionMode.OldArrow when TryOldArrowDecimal(row, out var built):
-                return built;
+                number = built;
+                break;
+            case ConversionMode.OldArrow when DigitsOnOverflow:
+                break;
             default:
                 if (_scale == 0 && TryReadIntegral(row, out var integral))
-                    return integral;
+                    number = integral;
+                else if (TryDefaultDecimal(row, out var defaultDecimal))
+                    number = defaultDecimal;
 
-                return DefaultDecimal(row, typeof(object));
+                break;
         }
+
+        return number is not null;
     }
 
     private long ReadInteger(int row, Type target)
@@ -247,27 +284,39 @@ internal sealed class FixedColumnConverter :
             : throw ConversionFailed(target);
 
     private decimal DefaultDecimal(int row, Type target) =>
-        _scale <= DecimalScaleLimit && TryReadIntegral(row, out var coefficient)
-            ? DecimalWithScale(coefficient, (int)_scale)
-            : Scaled(ReadUnscaled(row), (int)_scale, target);
+        TryDefaultDecimal(row, out var value) ? value : throw ConversionFailed(target, new OverflowException());
 
-    private decimal OldJsonDecimal(int row)
+    private bool TryDefaultDecimal(int row, out decimal value)
     {
+        if (_scale <= DecimalScaleLimit && TryReadIntegral(row, out var coefficient))
+        {
+            value = DecimalWithScale(coefficient, (int)_scale);
+            return true;
+        }
+
+        return TryDecimalWithScale(ReadUnscaled(row), (int)_scale, out value);
+    }
+
+    private decimal OldJsonDecimal(int row, Type target) =>
+        TryOldJsonDecimal(row, out var value) ? value : DefaultDecimal(row, target);
+
+    private bool TryOldJsonDecimal(int row, out decimal value)
+    {
+        var unscaled = ReadUnscaled(row);
         if (_scale > DecimalScaleLimit)
         {
-            var unscaled = ReadUnscaled(row);
             var magnitude = BigInteger.Abs(unscaled);
             var integerPart = magnitude / _scaleDivisor;
             var fraction = magnitude % _scaleDivisor;
             var partsFitLong = integerPart <= long.MaxValue && fraction <= long.MaxValue;
             if (!partsFitLong
-                && decimal.TryParse(Format(unscaled), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed))
+                && decimal.TryParse(Format(unscaled), NumberStyles.Number, CultureInfo.InvariantCulture, out value))
             {
-                return parsed;
+                return true;
             }
         }
 
-        return DefaultDecimal(row, typeof(decimal));
+        return TryDecimalWithScale(unscaled, (int)_scale, out value);
     }
 
     /// <summary>
@@ -297,18 +346,6 @@ internal sealed class FixedColumnConverter :
         catch (OverflowException)
         {
             return false;
-        }
-    }
-
-    private decimal Scaled(BigInteger unscaled, int scale, Type target)
-    {
-        try
-        {
-            return DecimalWithScale(unscaled, scale);
-        }
-        catch (OverflowException ex)
-        {
-            throw ConversionFailed(target, ex);
         }
     }
 
@@ -381,21 +418,28 @@ internal sealed class FixedColumnConverter :
         return new decimal(unchecked((int)magnitude), unchecked((int)(magnitude >> 32)), 0, negative, (byte)scale);
     }
 
-    private static decimal DecimalWithScale(BigInteger unscaled, int scale)
+    /// <summary>
+    /// The decimal nearest to <paramref name="unscaled"/> / 10^<paramref name="scale"/>: the fewest fractional digits
+    /// are dropped, rounding half to even once from the full value, so that the coefficient fits in 96 bits and the
+    /// scale is at most 28. False when even scale 0 does not fit.
+    /// </summary>
+    private static bool TryDecimalWithScale(BigInteger unscaled, int scale, out decimal value)
     {
-        if (scale > DecimalScaleLimit)
-            return DecimalWithScale(RoundHalfToEven(unscaled, scale - DecimalScaleLimit), DecimalScaleLimit);
-
-        if ((uint)scale > DecimalScaleLimit)
-            throw new OverflowException();
-
-        var negative = unscaled.Sign < 0;
         var magnitude = BigInteger.Abs(unscaled);
-        if (magnitude > (BigInteger)decimal.MaxValue)
-            throw new OverflowException();
+        for (var dropped = Math.Max(0, scale - DecimalScaleLimit); dropped <= scale; dropped++)
+        {
+            var rounded = dropped == 0 ? magnitude : RoundHalfToEven(magnitude, dropped);
+            if (rounded > DecimalMaxCoefficient)
+                continue;
 
-        var bytes = magnitude.ToByteArray();
-        return new decimal(Word(bytes, 0), Word(bytes, 4), Word(bytes, 8), negative, (byte)scale);
+            var bytes = rounded.ToByteArray();
+            var negative = unscaled.Sign < 0 && !rounded.IsZero;
+            value = new decimal(Word(bytes, 0), Word(bytes, 4), Word(bytes, 8), negative, (byte)(scale - dropped));
+            return true;
+        }
+
+        value = 0m;
+        return false;
     }
 
     private static BigInteger RoundHalfToEven(BigInteger unscaled, int droppedDigits)

@@ -1,3 +1,4 @@
+using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Proto;
 
 namespace Snowflake.Data.Core.DataConversion.ResultSetConversion;
@@ -28,8 +29,9 @@ internal enum ResultShape
 /// How one result converts its values. <see cref="OldConversions"/> is the process environment when the result
 /// set is built, and <see cref="Shape"/> is that result's format. <see cref="Mode"/> hides <see cref="Shape"/>
 /// while <see cref="OldConversions"/> is false, so the default conversions cannot depend on the format.
+/// <see cref="NumberOverflowAsString"/> is the connection's <see cref="DsnParamsRegistry.AllowNumberOverflowAsString"/>.
 /// </summary>
-internal readonly record struct ConversionOptions(bool OldConversions, ResultShape Shape)
+internal readonly record struct ConversionOptions(bool OldConversions, ResultShape Shape, bool NumberOverflowAsString = false)
 {
     private readonly TimeZoneInfo? _sessionTimeZone;
 
@@ -50,8 +52,8 @@ internal readonly record struct ConversionOptions(bool OldConversions, ResultSha
     /// The options for <paramref name="descriptor"/>. Reads <see cref="OldConversionEnvironment.VariableName"/>
     /// once.
     /// </summary>
-    internal static ConversionOptions Resolve(ResultSetDescriptor descriptor) =>
-        new(OldConversionEnvironment.IsEnabled(), ShapeOf(descriptor));
+    internal static ConversionOptions Resolve(ResultSetDescriptor descriptor, bool numberOverflowAsString) =>
+        new(OldConversionEnvironment.IsEnabled(), ShapeOf(descriptor), numberOverflowAsString);
 
     /// <summary>
     /// Arrow when the descriptor's format is <c>arrow</c> in any case. Every other value, including absent and
