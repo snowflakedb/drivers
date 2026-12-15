@@ -2406,11 +2406,26 @@ mod tests {
         BASE64_ENGINE.encode(Md5::digest(body))
     }
 
+    fn unique_key_prefix() -> String {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        format!(
+            "p{}/",
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+
+    /// Prefix-anchored blob path for this stage. Parallel tests can share a
+    /// loopback port; unscoped wiremock matchers then count a neighbour's
+    /// requests against `.expect(N)`.
+    fn isolate_path(stage: &StageInfo) -> String {
+        format!("^/{}/{}", stage.bucket, stage.key_prefix)
+    }
+
     fn make_stage_info(overrides: StageInfoOverrides) -> StageInfo {
         StageInfo {
             location_type: super::super::types::LocationType::Azure,
             bucket: overrides.bucket.unwrap_or("my-container".to_string()),
-            key_prefix: overrides.key_prefix.unwrap_or("prefix/".to_string()),
+            key_prefix: overrides.key_prefix.unwrap_or_else(unique_key_prefix),
             region: overrides.region.unwrap_or("eastus2".to_string()),
             creds: overrides.creds.unwrap_or(CloudCredentials::Azure {
                 sas_token: SensitiveString::from("fake-sas-token"),
@@ -2725,7 +2740,7 @@ mod tests {
     // equality. Six tests cover every row of the truth table.
     // ---------------------------------------------------------------
 
-    use wiremock::matchers::{header, method};
+    use wiremock::matchers::{header, method, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// Builds a `StageInfo` whose `endpoint` is the mock server URI, so
@@ -2734,7 +2749,7 @@ mod tests {
         StageInfo {
             location_type: super::super::types::LocationType::Azure,
             bucket: "test-container".to_string(),
-            key_prefix: "prefix/".to_string(),
+            key_prefix: unique_key_prefix(),
             region: "eastus2".to_string(),
             creds: CloudCredentials::Azure {
                 sas_token: SensitiveString::from("sv=2021-08-06&sig=test-secret-sig&se=2099-01-01"),
@@ -2859,8 +2874,16 @@ mod tests {
         let refreshed_sas = format!("sv=2021-08-06&{REFRESHED_SIG}&se=2099-01-01");
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            creds: Some(CloudCredentials::Azure {
+                sas_token: SensitiveString::from(original_sas.clone()),
+            }),
+            ..Default::default()
+        });
         // HEAD: 403 with the expired SAS; 404 (blob absent) once refreshed.
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(move |req: &Request| {
                 if req.url.as_str().contains(REFRESHED_SIG) {
                     ResponseTemplate::new(404)
@@ -2873,6 +2896,7 @@ mod tests {
             .await;
         // PUT succeeds only with the refreshed SAS.
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(move |req: &Request| {
                 if req.url.as_str().contains(REFRESHED_SIG) {
                     ResponseTemplate::new(201)
@@ -2882,14 +2906,6 @@ mod tests {
             })
             .mount(&server)
             .await;
-
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            creds: Some(CloudCredentials::Azure {
-                sas_token: SensitiveString::from(original_sas.clone()),
-            }),
-            ..Default::default()
-        });
 
         let fake = FakeStageInfoRefresher::new(stage.creds.clone());
         fake.arm_rotation(CloudCredentials::Azure {
@@ -2931,15 +2947,16 @@ mod tests {
     #[tracing_test::traced_test]
     async fn put_refresh_mechanism_failure_logs_at_error_naming_reason() {
         let server = MockServer::start().await;
-        // Every PUT 403s → triggers a refresh; the refresh itself is armed to fail.
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(403).set_body_string("expired"))
-            .mount(&server)
-            .await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
         });
+        // Every PUT 403s → triggers a refresh; the refresh itself is armed to fail.
+        Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
+            .respond_with(ResponseTemplate::new(403).set_body_string("expired"))
+            .mount(&server)
+            .await;
         let fake = FakeStageInfoRefresher::new(stage.creds.clone());
         fake.arm_failure("GS re-issue rejected in test");
 
@@ -2978,17 +2995,18 @@ mod tests {
         const REFRESHED_SIG: &str = "sig=REFRESHED-STILL-BAD";
         let refreshed_sas = format!("sv=2021&{REFRESHED_SIG}&se=2099");
         let server = MockServer::start().await;
-        // Every PUT 403s, even with the refreshed SAS: refresh rotates once, the
-        // retry still 403s, and the terminal 403 surfaces after the refresh.
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(403).set_body_string("still denied"))
-            .mount(&server)
-            .await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             creds: Some(azure_creds("ORIGINAL-EXPIRED")),
             ..Default::default()
         });
+        // Every PUT 403s, even with the refreshed SAS: refresh rotates once, the
+        // retry still 403s, and the terminal 403 surfaces after the refresh.
+        Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
+            .respond_with(ResponseTemplate::new(403).set_body_string("still denied"))
+            .mount(&server)
+            .await;
         let fake = FakeStageInfoRefresher::new(stage.creds.clone());
         fake.arm_rotation(CloudCredentials::Azure {
             sas_token: SensitiveString::from(refreshed_sas.clone()),
@@ -3042,8 +3060,16 @@ mod tests {
         let refreshed_sas = format!("sv=2021-08-06&{REFRESHED_SIG}&se=2099-01-01");
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            creds: Some(CloudCredentials::Azure {
+                sas_token: SensitiveString::from(original_sas.clone()),
+            }),
+            ..Default::default()
+        });
         // Routing HEAD: 403 with the expired SAS; 200 once refreshed.
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(move |req: &Request| {
                 if req.url.as_str().contains(REFRESHED_SIG) {
                     ResponseTemplate::new(200).insert_header(AZURE_META_SFC_DIGEST, "test-digest")
@@ -3056,6 +3082,7 @@ mod tests {
             .await;
         // Single GET (content-length below threshold): 200 body once refreshed.
         Mock::given(method("GET"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(move |req: &Request| {
                 if req.url.as_str().contains(REFRESHED_SIG) {
                     ResponseTemplate::new(200).set_body_bytes(BLOB_BODY.to_vec())
@@ -3066,13 +3093,6 @@ mod tests {
             .mount(&server)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            creds: Some(CloudCredentials::Azure {
-                sas_token: SensitiveString::from(original_sas.clone()),
-            }),
-            ..Default::default()
-        });
         let fake = FakeStageInfoRefresher::new(stage.creds.clone());
         fake.arm_rotation(CloudCredentials::Azure {
             sas_token: SensitiveString::from(refreshed_sas.clone()),
@@ -3130,7 +3150,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn streaming_get_403_no_refresher_terminates() {
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            ..Default::default()
+        });
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(
                 ResponseTemplate::new(403)
                     .set_body_string("Server failed to authenticate the request."),
@@ -3138,10 +3163,6 @@ mod tests {
             .mount(&server)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            ..Default::default()
-        });
         let result = download_from_azure_streaming(
             &stage,
             "file.csv",
@@ -3176,18 +3197,20 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn skip_when_overwrite_false_and_blob_exists() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(200))
             .expect(1)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(0)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3210,19 +3233,21 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn conditional_single_put_maps_toctou_412_to_skipped() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(404))
             .expect(1)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(header("If-None-Match", "*"))
             .respond_with(ResponseTemplate::new(412))
             .expect(1)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3243,12 +3268,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn conditional_single_put_maps_blob_already_exists_409_to_skipped() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(404))
             .expect(1)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(header("If-None-Match", "*"))
             .respond_with(
                 ResponseTemplate::new(409)
@@ -3258,7 +3286,6 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3279,23 +3306,25 @@ mod tests {
     /// Scenario 2: HEAD elision — `overwrite=true && skip_match=false`
     /// proves UD doesn't waste a round-trip on the path Python wastes on.
     /// `Mock::given(method("HEAD")).expect(0)` is the load-bearing
-    /// assertion: any HEAD against the mock fails the test.
+    /// assertion: a HEAD against this stage's objects fails the test.
     #[tokio::test(flavor = "multi_thread")]
     async fn no_head_issued_when_overwrite_true_and_skip_match_false() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(200))
             .expect(0)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(header("x-ms-blob-type", "BlockBlob"))
             .respond_with(ResponseTemplate::new(201))
             .expect(1)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3338,7 +3367,9 @@ mod tests {
         let real_digest = compute_sha256_digest(&source).expect("digest computation");
 
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header(AZURE_META_SFC_DIGEST, real_digest.as_str()),
@@ -3347,12 +3378,12 @@ mod tests {
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(0)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             PreparedUpload {
                 source: source.into(),
@@ -3380,7 +3411,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_when_overwrite_true_and_skip_match_true_and_digests_differ() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(
                 ResponseTemplate::new(200).insert_header(AZURE_META_SFC_DIGEST, "remote-digest"),
             )
@@ -3388,12 +3421,12 @@ mod tests {
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(1)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3415,18 +3448,20 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_when_skip_match_true_and_head_404() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(404))
             .expect(1)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(1)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3450,18 +3485,20 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_when_skip_match_true_and_head_200_without_sfcdigest_header() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(200))
             .expect(1)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(1)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3499,11 +3536,14 @@ mod tests {
     async fn assert_failopen_uploads(head_response: ResponseTemplate) {
         use super::super::encryption::compute_sha256_digest;
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(head_response)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(1)
             .mount(&mock)
@@ -3511,7 +3551,6 @@ mod tests {
 
         let source = ByteSource::Bytes(b"hello-azure".to_vec().into());
         let real_digest = compute_sha256_digest(&source).expect("digest");
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             PreparedUpload {
                 source: source.into(),
@@ -3607,16 +3646,16 @@ mod tests {
     #[tokio::test]
     async fn azure_put_omits_content_encoding_headers() {
         let mock = MockServer::start().await;
-
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(201))
-            .mount(&mock)
-            .await;
-
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(mock.uri()),
             ..Default::default()
         });
+
+        Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
+            .respond_with(ResponseTemplate::new(201))
+            .mount(&mock)
+            .await;
 
         let body = b"hello world";
         let prepared = PreparedUpload {
@@ -3708,8 +3747,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn head_retries_on_transient_5xx_then_succeeds() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         // First HEAD: 503 (matches once, then exhausts via up_to_n_times).
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(503))
             .up_to_n_times(1)
             .with_priority(1)
@@ -3717,18 +3758,19 @@ mod tests {
             .await;
         // Subsequent HEADs (after the priority-1 mock exhausts): 200.
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(200))
             .with_priority(2)
             .expect(1)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(0)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3752,18 +3794,20 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn head_403_without_refresher_fails_closed_when_not_overwrite() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(403))
             .expect(1)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(0)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let result = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3795,7 +3839,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn head_403_fails_open_to_put_when_skip_match() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(403))
             .expect(1)
             .mount(&mock)
@@ -3803,12 +3849,12 @@ mod tests {
         // The skip_match path falls through to PUT on a HEAD failure (fail-OPEN),
         // rather than surfacing the HEAD error (fail-CLOSED).
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(1)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3831,18 +3877,20 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn head_fails_closed_on_persistent_5xx_when_not_overwrite() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(503))
             .expect(DEFAULT_PUT_GET_MAX_ATTEMPTS as u64)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(0)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let result = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3870,18 +3918,20 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn head_fails_closed_immediately_on_non_retryable_4xx_when_not_overwrite() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(401))
             .expect(1)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .expect(0)
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let result = upload_to_azure_or_skip(
             prepared_upload_with_digest("local-digest").into(),
             &stage,
@@ -3926,23 +3976,25 @@ mod tests {
     async fn multipart_parts_each_get_a_full_retry_budget() {
         const PART_COUNT: u64 = 4;
         let mock = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(mock.uri()),
+            ..Default::default()
+        });
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "block"))
             .respond_with(ResponseTemplate::new(201).set_delay(Duration::from_millis(350)))
             .expect(PART_COUNT)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "blocklist"))
             .respond_with(ResponseTemplate::new(201))
             .expect(1)
             .mount(&mock)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(mock.uri()),
-            ..Default::default()
-        });
         let prepared = AzurePreparedUpload::from(PreparedUpload {
             source: crate::file_manager::types::PreparedSource::Bytes(Bytes::from(vec![
                 4u8;
@@ -3992,9 +4044,14 @@ mod tests {
         let expected_blocks = (BODY_LEN as u64).div_ceil(chunk);
 
         let mock = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(mock.uri()),
+            ..Default::default()
+        });
 
         // Put Block: PUT ?comp=block&blockid=...
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "block"))
             .respond_with(ResponseTemplate::new(201))
             .expect(expected_blocks)
@@ -4003,16 +4060,12 @@ mod tests {
 
         // Put Block List: PUT ?comp=blocklist — must carry the digest metadata.
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "blocklist"))
             .respond_with(ResponseTemplate::new(201))
             .expect(1)
             .mount(&mock)
             .await;
-
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(mock.uri()),
-            ..Default::default()
-        });
 
         let body = vec![3u8; BODY_LEN];
         let prepared = PreparedUpload {
@@ -4069,19 +4122,23 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn azure_block_blob_commit_maps_toctou_412_to_skipped() {
         let mock = MockServer::start().await;
+        let stage = mock_stage(&mock.uri());
 
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(404))
             .expect(1)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "block"))
             .respond_with(ResponseTemplate::new(201))
             .expect(1)
             .mount(&mock)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "blocklist"))
             .and(header("If-None-Match", "*"))
             .respond_with(ResponseTemplate::new(412))
@@ -4089,7 +4146,6 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let stage = mock_stage(&mock.uri());
         let status = upload_to_azure_or_skip(
             PreparedUpload {
                 source: ByteSource::Bytes(Bytes::from_static(b"x")).into(),
@@ -4122,11 +4178,16 @@ mod tests {
         use tokio::sync::Notify;
 
         let mock = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(mock.uri()),
+            ..Default::default()
+        });
         // Lets the cancel land while a block is genuinely in flight.
         let block_started = Arc::new(Notify::new());
 
         let started = block_started.clone();
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "block"))
             .respond_with(move |_: &Request| {
                 started.notify_one();
@@ -4135,10 +4196,6 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(mock.uri()),
-            ..Default::default()
-        });
         let policy = test_policy(DEFAULT_PUT_GET_MAX_ATTEMPTS);
         let trigger = {
             let block_started = block_started.clone();
@@ -4216,8 +4273,13 @@ mod tests {
         const FRESH_SIG: &str = "sig=fresh-rotated";
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            ..Default::default()
+        });
         // Put Block: 403 while the SAS is stale, 201 once refreshed.
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "block"))
             .respond_with(move |req: &Request| {
                 if req.url.as_str().contains(FRESH_SIG) {
@@ -4231,15 +4293,11 @@ mod tests {
             .await;
         // Put Block List commit (carries the fresh SAS after the refresh).
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "blocklist"))
             .respond_with(ResponseTemplate::new(201))
             .mount(&server)
             .await;
-
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            ..Default::default()
-        });
 
         // Real coordinator seeded with the stale SAS; the single stubbed GS
         // fetch rotates the cache to the fresh SAS and bumps the counter.
@@ -4305,7 +4363,13 @@ mod tests {
         let refreshed_sas = format!("sv=2021-08-06&{REFRESHED_SIG}&se=2099-01-01");
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            creds: Some(azure_creds("ORIGINAL-EXPIRED")),
+            ..Default::default()
+        });
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "block"))
             .respond_with(move |req: &Request| {
                 if req.url.as_str().contains(REFRESHED_SIG) {
@@ -4318,16 +4382,12 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "blocklist"))
             .respond_with(ResponseTemplate::new(201))
             .mount(&server)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            creds: Some(azure_creds("ORIGINAL-EXPIRED")),
-            ..Default::default()
-        });
         let fake = FakeStageInfoRefresher::new(stage.creds.clone());
         fake.arm_rotation(CloudCredentials::Azure {
             sas_token: SensitiveString::from(refreshed_sas.clone()),
@@ -4376,13 +4436,20 @@ mod tests {
         let refreshed_sas = format!("sv=2021-08-06&{REFRESHED_SIG}&se=2099-01-01");
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            creds: Some(azure_creds("ORIGINAL-EXPIRED")),
+            ..Default::default()
+        });
         // Blocks always succeed; only the commit is made to 403 while stale.
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "block"))
             .respond_with(ResponseTemplate::new(201))
             .mount(&server)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "blocklist"))
             .respond_with(move |req: &Request| {
                 if req.url.as_str().contains(REFRESHED_SIG) {
@@ -4395,11 +4462,6 @@ mod tests {
             .mount(&server)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            creds: Some(azure_creds("ORIGINAL-EXPIRED")),
-            ..Default::default()
-        });
         let fake = FakeStageInfoRefresher::new(stage.creds.clone());
         fake.arm_rotation(CloudCredentials::Azure {
             sas_token: SensitiveString::from(refreshed_sas.clone()),
@@ -4447,16 +4509,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn multipart_block_403_without_refresher_is_terminal() {
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            ..Default::default()
+        });
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "block"))
             .respond_with(ResponseTemplate::new(403).set_body_string("expired"))
             .mount(&server)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            ..Default::default()
-        });
         let prepared = PreparedUpload {
             source: crate::file_manager::types::PreparedSource::Bytes(Bytes::from(vec![
                 9u8;
@@ -4509,8 +4572,13 @@ mod tests {
         const FRESH_SIG: &str = "sig=fresh-rotated";
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            ..Default::default()
+        });
         // Blocks: 403 while stale, 201 once the SAS is refreshed.
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "block"))
             .respond_with(move |req: &Request| {
                 if req.url.as_str().contains(FRESH_SIG) {
@@ -4524,15 +4592,12 @@ mod tests {
             .await;
         // Commit: 403 even with the refreshed SAS — still rejected at commit time.
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "blocklist"))
             .respond_with(ResponseTemplate::new(403).set_body_string("still denied"))
             .mount(&server)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            ..Default::default()
-        });
         // Real coordinator: the one stubbed GS fetch rotates stale → fresh and
         // arms the coalesce window.
         let (coordinator, fetch_calls) = test_counting_coordinator(
@@ -4600,16 +4665,17 @@ mod tests {
     #[tracing_test::traced_test]
     async fn multipart_block_refresh_mechanism_failure_is_terminal_and_logs_error() {
         let server = MockServer::start().await;
-        // Every block PUT 403s → triggers a refresh; the refresh is armed to fail.
-        Mock::given(method("PUT"))
-            .and(query_param("comp", "block"))
-            .respond_with(ResponseTemplate::new(403).set_body_string("expired"))
-            .mount(&server)
-            .await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
         });
+        // Every block PUT 403s → triggers a refresh; the refresh is armed to fail.
+        Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
+            .and(query_param("comp", "block"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("expired"))
+            .mount(&server)
+            .await;
         let fake = FakeStageInfoRefresher::new(stage.creds.clone());
         fake.arm_failure("GS re-issue rejected during block upload");
 
@@ -4657,17 +4723,18 @@ mod tests {
     async fn multipart_block_403_surviving_refresh_is_terminal() {
         const REFRESHED_SIG: &str = "sig=REFRESHED-STILL-BAD";
         let server = MockServer::start().await;
-        // Every block PUT 403s, even after the SAS is rotated.
-        Mock::given(method("PUT"))
-            .and(query_param("comp", "block"))
-            .respond_with(ResponseTemplate::new(403).set_body_string("still denied"))
-            .mount(&server)
-            .await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             creds: Some(azure_creds("ORIGINAL-EXPIRED")),
             ..Default::default()
         });
+        // Every block PUT 403s, even after the SAS is rotated.
+        Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
+            .and(query_param("comp", "block"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("still denied"))
+            .mount(&server)
+            .await;
         let fake = FakeStageInfoRefresher::new(stage.creds.clone());
         fake.arm_rotation(azure_creds("REFRESHED-STILL-BAD"));
 
@@ -4728,11 +4795,17 @@ mod tests {
         let expected_chunks = (BODY_LEN as u64).div_ceil(chunk);
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            creds: Some(azure_creds("ORIGINAL")),
+            ..Default::default()
+        });
         // 403 the FIRST block PUT exactly once (whichever block wins the race);
         // 201 all others, incl. that block's retry. Counter-gated (not sig-gated)
         // so exactly ONE block 403s — isolating the single-block resume path.
         let fired = std::sync::Arc::new(AtomicBool::new(false));
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "block"))
             .respond_with(move |_req: &Request| {
                 if fired.swap(true, Ordering::SeqCst) {
@@ -4744,16 +4817,12 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .and(query_param("comp", "blocklist"))
             .respond_with(ResponseTemplate::new(201))
             .mount(&server)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            creds: Some(azure_creds("ORIGINAL")),
-            ..Default::default()
-        });
         let fake = FakeStageInfoRefresher::new(stage.creds.clone());
         fake.arm_rotation(azure_creds("REFRESHED"));
 
@@ -4812,11 +4881,16 @@ mod tests {
 
         let payload = b"hello ranged azure blob world".to_vec();
         let mock = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(mock.uri()),
+            ..Default::default()
+        });
 
         // HEAD (Get Blob Properties) reports the size via Content-Length; the
         // body bytes drive that header (production reads the header, not the
         // body, on HEAD).
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; payload.len()]))
             .mount(&mock)
             .await;
@@ -4824,16 +4898,12 @@ mod tests {
         // The single range returns the whole payload.
         let body = payload.clone();
         Mock::given(method("GET"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(move |_: &Request| {
                 ResponseTemplate::new(206).set_body_bytes(body.clone())
             })
             .mount(&mock)
             .await;
-
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(mock.uri()),
-            ..Default::default()
-        });
 
         let spill = tempfile::tempdir().unwrap();
         let dl = download_from_azure_streaming(
@@ -4876,14 +4946,21 @@ mod tests {
         let payload = b"hello ranged azure blob world".to_vec();
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            creds: Some(azure_creds("ORIGINAL-EXPIRED")),
+            ..Default::default()
+        });
         // HEAD (routing/size probe) always succeeds; only the ranged GET 403s.
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; payload.len()]))
             .mount(&server)
             .await;
         // Ranged GET: 403 while stale, 206 (whole range) once refreshed.
         let body = payload.clone();
         Mock::given(method("GET"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(move |req: &Request| {
                 if req.url.as_str().contains(REFRESHED_SIG) {
                     ResponseTemplate::new(206).set_body_bytes(body.clone())
@@ -4895,11 +4972,6 @@ mod tests {
             .mount(&server)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            creds: Some(azure_creds("ORIGINAL-EXPIRED")),
-            ..Default::default()
-        });
         let fake = FakeStageInfoRefresher::new(stage.creds.clone());
         fake.arm_rotation(CloudCredentials::Azure {
             sas_token: SensitiveString::from(refreshed_sas.clone()),
@@ -4942,23 +5014,25 @@ mod tests {
     async fn azure_ranged_download_assembles_into_part_file() {
         let payload = b"azure ranged straight into dot part".to_vec();
         let mock = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(mock.uri()),
+            ..Default::default()
+        });
 
         Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; payload.len()]))
             .mount(&mock)
             .await;
         let body = payload.clone();
         Mock::given(method("GET"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(move |_: &Request| {
                 ResponseTemplate::new(206).set_body_bytes(body.clone())
             })
             .mount(&mock)
             .await;
 
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(mock.uri()),
-            ..Default::default()
-        });
         let dir = tempfile::tempdir().unwrap();
         let part_path = dir.path().join("out.dat.part");
         let dl = download_from_azure_streaming(
@@ -4998,22 +5072,24 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn azure_ranged_download_failure_removes_part_file() {
         let mock = MockServer::start().await;
-
-        // HEAD advertises 32 bytes, but every ranged GET returns a 4-byte body,
-        // tripping the range-length guard and failing the download.
-        Mock::given(method("HEAD"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; 32]))
-            .mount(&mock)
-            .await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(206).set_body_bytes(vec![0u8; 4]))
-            .mount(&mock)
-            .await;
-
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(mock.uri()),
             ..Default::default()
         });
+
+        // HEAD advertises 32 bytes, but every ranged GET returns a 4-byte body,
+        // tripping the range-length guard and failing the download.
+        Mock::given(method("HEAD"))
+            .and(path_regex(isolate_path(&stage)))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; 32]))
+            .mount(&mock)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(isolate_path(&stage)))
+            .respond_with(ResponseTemplate::new(206).set_body_bytes(vec![0u8; 4]))
+            .mount(&mock)
+            .await;
+
         let dir = tempfile::tempdir().unwrap();
         let part_path = dir.path().join("out.dat.part");
         let result = download_from_azure_streaming(
@@ -5242,9 +5318,14 @@ mod tests {
         use tokio::sync::Notify;
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            ..Default::default()
+        });
         let first_entered = Arc::new(Notify::new());
         let first_seen = Arc::new(AtomicBool::new(false));
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with({
                 let first_entered = first_entered.clone();
                 let first_seen = first_seen.clone();
@@ -5264,10 +5345,6 @@ mod tests {
         let governor = Governor::try_with_capacity(1).expect("test capacity");
         let op_a = governor.register_command(32);
         let op_b = governor.register_command(32);
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            ..Default::default()
-        });
         let policy = test_policy(DEFAULT_PUT_GET_MAX_ATTEMPTS);
 
         let upload_a = tokio::spawn({
@@ -5327,9 +5404,14 @@ mod tests {
         use tokio::sync::Notify;
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            ..Default::default()
+        });
         let first_entered = Arc::new(Notify::new());
         let first_seen = Arc::new(AtomicBool::new(false));
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with({
                 let first_entered = first_entered.clone();
                 let first_seen = first_seen.clone();
@@ -5348,10 +5430,6 @@ mod tests {
         let governor = Governor::try_with_capacity(1).expect("test capacity");
         let op_a = governor.register_command(32);
         let op_b = governor.register_command(32);
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            ..Default::default()
-        });
         let policy = test_policy(DEFAULT_PUT_GET_MAX_ATTEMPTS);
 
         let upload_a = tokio::spawn({
@@ -5407,12 +5485,18 @@ mod tests {
         use crate::governor::{Governor, RequestKind};
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            ..Default::default()
+        });
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(503).set_body_string("retry"))
             .up_to_n_times(1)
             .mount(&server)
             .await;
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .mount(&server)
             .await;
@@ -5420,10 +5504,6 @@ mod tests {
         let governor = Governor::try_with_capacity(1).expect("test capacity");
         let op_a = governor.register_command(32);
         let op_b = governor.register_command(32);
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            ..Default::default()
-        });
         let policy = policy_with_backoff(3, Duration::from_millis(400));
 
         let upload = upload_to_azure_or_skip(
@@ -5489,17 +5569,18 @@ mod tests {
         use crate::governor::Governor;
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            ..Default::default()
+        });
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(400).set_body_string("bad request"))
             .mount(&server)
             .await;
 
         let governor = Governor::try_with_capacity(1).expect("test capacity");
         let op = governor.register_command(32);
-        let stage = make_stage_info(StageInfoOverrides {
-            endpoint: Some(server.uri()),
-            ..Default::default()
-        });
 
         let result = upload_to_azure_or_skip(
             prepared_upload_with_digest("terminal").into(),
@@ -5555,7 +5636,12 @@ mod tests {
         use crate::governor::{Governor, RequestKind};
 
         let server = MockServer::start().await;
+        let stage = make_stage_info(StageInfoOverrides {
+            endpoint: Some(server.uri()),
+            ..Default::default()
+        });
         Mock::given(method("PUT"))
+            .and(path_regex(isolate_path(&stage)))
             .respond_with(ResponseTemplate::new(201))
             .mount(&server)
             .await;
@@ -5569,10 +5655,7 @@ mod tests {
         policy.max_elapsed = Some(Duration::from_millis(40));
         let result = upload_to_azure_or_skip(
             prepared_upload_with_digest("deadline").into(),
-            &make_stage_info(StageInfoOverrides {
-                endpoint: Some(server.uri()),
-                ..Default::default()
-            }),
+            &stage,
             "deadline.dat",
             true,
             false,
