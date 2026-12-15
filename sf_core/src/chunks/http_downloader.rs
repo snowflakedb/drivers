@@ -6,6 +6,7 @@ use reqwest::Client;
 use super::prefetch::DownloadChunk;
 use super::{ChunkDownloadData, get_chunk_data_from_attempt};
 use crate::config::retry::RetryPolicy;
+use crate::http::retry::next_delay_ms;
 
 #[derive(Clone)]
 pub struct HttpChunkDownloader {
@@ -42,5 +43,11 @@ impl DownloadChunk for HttpChunkDownloader {
             downloaded.map_err(|e| ArrowError::ExternalError(Box::new(e))),
             (requests < self.retry_policy.max_attempts).then_some(requests),
         )
+    }
+
+    fn damaged_body_retry_delay(&self) -> Duration {
+        let backoff = &self.retry_policy.backoff;
+        let mut state_ms = backoff.base.as_millis() as f64;
+        Duration::from_millis(next_delay_ms(&mut state_ms, backoff) as u64)
     }
 }

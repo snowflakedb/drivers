@@ -1412,7 +1412,7 @@ mod tests {
                     read_timeout: None,
                     retry_policy: RetryPolicy {
                         max_attempts,
-                        ..RetryPolicy::chunk_download(&ParamStore::new())
+                        ..fixed_backoff_policy(Duration::from_millis(1))
                     },
                 };
                 let chunk = ChunkDownloadData {

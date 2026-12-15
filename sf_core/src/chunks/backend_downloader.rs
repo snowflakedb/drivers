@@ -93,6 +93,13 @@ impl DownloadChunk for ChunkTransport {
             Self::Backend(downloader) => downloader.download_chunk_attempt(chunk, spent).await,
         }
     }
+
+    fn damaged_body_retry_delay(&self) -> Duration {
+        match self {
+            Self::Http(downloader) => downloader.damaged_body_retry_delay(),
+            Self::Backend(downloader) => downloader.damaged_body_retry_delay(),
+        }
+    }
 }
 
 #[cfg(test)]

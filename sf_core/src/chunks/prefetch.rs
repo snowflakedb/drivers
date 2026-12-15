@@ -7,6 +7,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use arrow::array::{RecordBatch, RecordBatchReader};
 use arrow::datatypes::{Fields, Schema, SchemaRef};
@@ -40,6 +41,11 @@ pub trait DownloadChunk: Send + Sync + Clone + 'static {
         spent: u32,
     ) -> impl Future<Output = (Result<Vec<u8>, ArrowError>, Option<u32>)> + Send {
         async move { (self.download_chunk(chunk.clone()).await, Some(spent + 1)) }
+    }
+
+    /// How long to wait before downloading again after a damaged body.
+    fn damaged_body_retry_delay(&self) -> Duration {
+        Duration::ZERO
     }
 }
 
@@ -126,6 +132,9 @@ pub(super) async fn download_and_parse<P: ParseChunk>(
                     "Result chunk failed to decode; downloading it again"
                 );
                 first_failure = Some(e);
+                // The download permit is already released, so the wait does
+                // not hold up other chunks.
+                tokio::time::sleep(downloader.damaged_body_retry_delay()).await;
             }
             (parsed, _) => return parsed,
         }
@@ -482,7 +491,6 @@ fn take_channel_chunk(msg: Option<Result<Chunk, ArrowError>>) -> Result<Option<C
 mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
-    use std::time::Duration;
 
     use super::*;
 
@@ -535,6 +543,7 @@ mod tests {
     struct ScriptedDownloader {
         results: Arc<Mutex<Vec<Download>>>,
         calls: Arc<Mutex<usize>>,
+        retry_delay: Duration,
     }
 
     impl ScriptedDownloader {
@@ -542,6 +551,7 @@ mod tests {
             Self {
                 results: Arc::new(Mutex::new(results)),
                 calls: Arc::default(),
+                retry_delay: Duration::ZERO,
             }
         }
     }
@@ -555,6 +565,26 @@ mod tests {
                 .remove(0)
                 .map_err(|message| ArrowError::ExternalError(message.into()))
         }
+
+        fn damaged_body_retry_delay(&self) -> Duration {
+            self.retry_delay
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_download_waits_for_the_downloader_backoff() {
+        let parser = crate::chunks::JsonChunkParser {
+            row_types: vec![crate::query_types::RowType::text("t", true, 64, 256)],
+        };
+        let downloader = ScriptedDownloader {
+            retry_delay: Duration::from_secs(2),
+            ..ScriptedDownloader::new(vec![Ok(br#"["1"#.to_vec()), Ok(br#"["1"]"#.to_vec())])
+        };
+        let started = tokio::time::Instant::now();
+        download_and_parse(&downloader, parser, chunk(0), None)
+            .await
+            .unwrap();
+        assert_eq!(started.elapsed(), Duration::from_secs(2));
     }
 
     #[tokio::test]
