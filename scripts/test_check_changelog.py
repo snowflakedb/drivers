@@ -591,6 +591,86 @@ class ValidateNewVersionTests(unittest.TestCase):
         self.assertEqual(len(errors), 3)
 
 
+class DeferredFragmentsTests(_GitRepoTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        for component in ("odbc", "python"):
+            self._write(f"{component}/CHANGELOG.md", UPCOMING)
+            self._write(f"{component}/changelog/unreleased/shipped.md", _bugfix(f"- Fixed shipped. ({INTERNAL_REPO}#1)"))
+            self._write(f"{component}/changelog/unreleased/later.md", _bugfix(f"- Fixed later. ({INTERNAL_REPO}#2)"))
+        self._commit_base()
+
+    def _cut(self, component: str, version: str, release_text: str | None = None) -> None:
+        changelog = f"{component}/changelog"
+        (self.root / changelog / version).mkdir()
+        self._git("mv", f"{changelog}/unreleased/shipped.md", f"{changelog}/{version}/shipped.md")
+        if release_text is not None:
+            self._write(f"{changelog}/{version}/.release", release_text)
+        self.mod.render_changelogs(self.root)
+
+    def test_new_odbc_release_fails_when_it_leaves_a_fragment_without_a_deferred_line(self) -> None:
+        self._cut("odbc", "v4.6.0")
+
+        self.assertEqual(
+            self.mod.validate(self.root, base="main"),
+            [
+                "odbc/changelog/unreleased/later.md: the new v4.6.0 release leaves this fragment "
+                "unreleased without a 'deferred: later.md' line in odbc/changelog/v4.6.0/.release; "
+                "move it into the release folder or add the line"
+            ],
+        )
+
+    def test_deferred_line_keeps_a_fragment_unreleased_next_to_the_date(self) -> None:
+        self._cut("odbc", "v4.6.0", "date: December 15, 2026\ndeferred: later.md\n")
+
+        self.assertEqual(self.mod.validate(self.root, base="main"), [])
+        self.assertIn(
+            "## v4.6.0 (December 15, 2026)\n",
+            (self.root / "odbc/CHANGELOG.md").read_text(encoding="utf-8"),
+        )
+
+    def test_new_release_of_another_component_needs_no_deferred_lines(self) -> None:
+        self._cut("python", "5.3.0")
+
+        self.assertEqual(self.mod.validate(self.root, base="main"), [])
+
+    def test_fragment_added_after_the_release_is_on_the_base_needs_no_deferred_line(self) -> None:
+        self._cut("odbc", "v4.6.0", "deferred: later.md\n")
+        self._commit_base()
+        self._write("odbc/changelog/unreleased/newer.md", _bugfix(f"- Fixed newer. ({INTERNAL_REPO}#3)"))
+
+        self.assertEqual(self.mod.validate(self.root, base="main"), [])
+
+    def test_fragment_the_change_adds_next_to_a_new_release_needs_no_deferred_line(self) -> None:
+        self._cut("odbc", "v4.6.0", "deferred: later.md\n")
+        self._write("odbc/changelog/unreleased/newer.md", _bugfix(f"- Fixed newer. ({INTERNAL_REPO}#3)"))
+
+        self.assertEqual(self.mod.validate(self.root, base="main"), [])
+
+    def test_freeze_ignored_release_accepts_a_late_note_without_deferred_lines(self) -> None:
+        self._cut("odbc", "v4.6.0", "deferred: later.md\n")
+        self._write("odbc/changelog/unreleased/newer.md", _bugfix(f"- Fixed newer. ({INTERNAL_REPO}#3)"))
+        self._commit_base()
+        self._write("scripts/changelog_freeze_ignore.txt", "odbc/v4.6.0\n")
+        self._write("odbc/changelog/v4.6.0/late.md", _bugfix(f"- Fixed late. ({INTERNAL_REPO}#4)"))
+        self.mod.render_changelogs(self.root)
+
+        self.assertEqual(self.mod.validate(self.root, base="main"), [])
+
+    def test_release_file_rejects_malformed_deferred_lines(self) -> None:
+        self._cut("odbc", "v4.6.0", "deferred: later.md\ndeferred: later.md\ndeferred: Notes.txt\nowner: me\n")
+        release_file = self.root / "odbc/changelog/v4.6.0/.release"
+
+        self.assertEqual(
+            self.mod.validate_tree(self.root),
+            [
+                f"{release_file}:2: later.md is deferred more than once",
+                f"{release_file}:3: deferred must name a <slug>.md fragment",
+                f"{release_file}:4: only date and deferred fields are allowed in .release",
+            ],
+        )
+
+
 class FreezeIgnoreTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -664,6 +744,85 @@ class FreezeIgnoreTests(unittest.TestCase):
         errors = self.mod.validate(self.root, base="main")
 
         self.assertTrue(any("python/changelog/5.3.0 is already released" in error for error in errors))
+
+
+class VersionSortKeyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = _load()
+
+    def newest_first(self, names: list[str]) -> list[str]:
+        return sorted(names, key=self.mod.version_sort_key, reverse=True)
+
+    def test_orders_core_versions_numerically(self) -> None:
+        self.assertEqual(
+            self.newest_first(["v4.3.9", "v4.10.0", "v4.4.0", "5.0.0"]),
+            ["5.0.0", "v4.10.0", "v4.4.0", "v4.3.9"],
+        )
+
+    def test_final_release_is_newer_than_its_prereleases(self) -> None:
+        self.assertEqual(
+            self.newest_first(["v4.4.0-rc1", "v4.4.0", "v4.4.0-rc2", "v4.3.9"]),
+            ["v4.4.0", "v4.4.0-rc2", "v4.4.0-rc1", "v4.3.9"],
+        )
+
+    def test_counters_after_a_label_compare_as_numbers(self) -> None:
+        for template in ("v4.4.0-rc{}", "v4.4.0-rc.{}", "5.0.0-RC{}"):
+            names = [template.format(n) for n in (10, 2, 1, 11, 9)]
+            with self.subTest(template):
+                self.assertEqual(
+                    self.newest_first(names),
+                    [template.format(n) for n in (11, 10, 9, 2, 1)],
+                )
+
+    def test_labels_compare_without_regard_to_case(self) -> None:
+        self.assertEqual(
+            self.newest_first(["v4.4.0-alpha.1", "v4.4.0-RC1", "v4.4.0-beta2"]),
+            ["v4.4.0-RC1", "v4.4.0-beta2", "v4.4.0-alpha.1"],
+        )
+
+    def test_a_prerelease_of_a_later_core_version_is_newer_than_an_earlier_final(self) -> None:
+        self.assertEqual(
+            self.newest_first(["v4.4.0", "v4.5.0-rc1", "v4.3.0"]),
+            ["v4.5.0-rc1", "v4.4.0", "v4.3.0"],
+        )
+
+    def test_build_metadata_does_not_change_the_order(self) -> None:
+        self.assertEqual(
+            self.mod.version_sort_key("v4.4.0+build5"),
+            self.mod.version_sort_key("v4.4.0"),
+        )
+        self.assertEqual(
+            self.mod.version_sort_key("v4.4.0-rc1+build5"),
+            self.mod.version_sort_key("v4.4.0-rc1"),
+        )
+        self.assertEqual(
+            self.newest_first(["v4.4.0-rc1+build5", "v4.4.0+build5", "v4.4.0-rc2", "v4.3.0"]),
+            ["v4.4.0+build5", "v4.4.0-rc2", "v4.4.0-rc1+build5", "v4.3.0"],
+        )
+
+    def test_orders_mixed_prerelease_separator_styles_and_numeric_identifiers(self) -> None:
+        self.assertEqual(
+            self.mod.version_sort_key("v4.4.0-rc1"),
+            self.mod.version_sort_key("v4.4.0-rc.1"),
+        )
+        self.assertEqual(
+            self.newest_first(["v4.4.0-1", "v4.4.0-rc1", "v4.4.0-rc.2", "v4.4.0-rc10"]),
+            ["v4.4.0-rc10", "v4.4.0-rc.2", "v4.4.0-rc1", "v4.4.0-1"],
+        )
+        self.assertEqual(
+            self.newest_first(["v4.4.0-rc.1", "v4.4.0-rc2"]),
+            ["v4.4.0-rc2", "v4.4.0-rc.1"],
+        )
+
+    def test_non_matching_strings_sort_below_valid_versions(self) -> None:
+        for bad in ("not-a-version", "v4.4.0\n", "4.4.1\u0660", "4.4"):
+            with self.subTest(bad):
+                self.assertEqual(self.mod.version_sort_key(bad), (0, 0, 0, (0,)))
+                self.assertLess(
+                    self.mod.version_sort_key(bad),
+                    self.mod.version_sort_key("0.0.0-alpha1"),
+                )
 
 
 if __name__ == "__main__":
