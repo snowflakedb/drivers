@@ -544,9 +544,9 @@ pub struct InitialChunkData {
 /// policy's `max_attempts`. With a `read_timeout`, each attempt may also wait
 /// only that long for the response headers and for each body frame, and a
 /// stall is retried the same way; without one there is no inactivity timer.
-/// Each of those attempts also runs `execute_with_retry` with the same policy,
-/// so a mix of status or header failures and body failures can issue up to
-/// `max_attempts` squared GETs. [`get_chunk_data`] uses [`RetryPolicy::chunk_download`];
+/// Status, header and body failures draw on the same attempts, so a chunk is
+/// never requested more than `max_attempts` times.
+/// [`get_chunk_data`] uses [`RetryPolicy::chunk_download`];
 /// the prefetch pipeline calls [`get_chunk_data_with_policy`] with
 /// [`RetryPolicy::chunk_download`].
 pub async fn get_chunk_data(
@@ -590,11 +590,7 @@ pub(super) async fn get_chunk_data_from_attempt(
         };
         &remaining
     };
-    // A first download keeps the separate status and body retry counts it
-    // always had; a repeated one draws every GET from what is left.
-    let one_budget = spent > 0;
-    let downloaded =
-        count_chunk_requests(client, chunk, read_timeout, policy, &requests, one_budget).await;
+    let downloaded = count_chunk_requests(client, chunk, read_timeout, policy, &requests).await;
     (downloaded, spent + requests.load(Ordering::Relaxed))
 }
 
@@ -604,7 +600,6 @@ async fn count_chunk_requests(
     read_timeout: Option<Duration>,
     policy: &RetryPolicy,
     requests: &AtomicU32,
-    one_budget: bool,
 ) -> Result<Vec<u8>, ChunkError> {
     let mut headers = HeaderMap::new();
     for (key, value) in chunk.headers.iter() {
@@ -624,35 +619,24 @@ async fn count_chunk_requests(
     };
 
     let mut sleep_ms = policy.backoff.base.as_millis() as f64;
-    let mut attempt = 1;
+    // Status retries inside one body attempt and the body attempts themselves
+    // draw on the same GETs: each attempt gets what the earlier ones left.
+    let mut remaining = policy.clone();
     let bytes = loop {
         let issued = requests.load(Ordering::Relaxed);
-        let remaining;
-        let attempt_policy = if one_budget {
-            remaining = RetryPolicy {
-                max_attempts: policy.max_attempts.saturating_sub(issued).max(1),
-                ..policy.clone()
-            };
-            &remaining
-        } else {
-            policy
-        };
+        remaining.max_attempts = policy.max_attempts.saturating_sub(issued).max(1);
         let downloaded = download_chunk_body(
             &build_request,
             &http_ctx,
-            attempt_policy,
+            &remaining,
             uncompressed_size,
             read_timeout,
         )
         .await;
-        let attempts_left = if one_budget {
-            requests.load(Ordering::Relaxed) < policy.max_attempts
-        } else {
-            attempt < policy.max_attempts
-        };
+        let attempt = requests.load(Ordering::Relaxed);
         match downloaded {
             Ok(bytes) => break bytes,
-            Err(ChunkAttemptError::Retryable(error)) if attempts_left => {
+            Err(ChunkAttemptError::Retryable(error)) if attempt < policy.max_attempts => {
                 let reason = if matches!(error, ChunkError::ChunkReadTimeout { .. }) {
                     "no data before the read timeout"
                 } else {
@@ -667,7 +651,6 @@ async fn count_chunk_requests(
                 );
                 let delay_ms = next_delay_ms(&mut sleep_ms, &policy.backoff);
                 tokio::time::sleep(Duration::from_millis(delay_ms as u64)).await;
-                attempt += 1;
             }
             Err(ChunkAttemptError::Retryable(error) | ChunkAttemptError::Fatal(error)) => {
                 return Err(error);
@@ -1902,6 +1885,37 @@ mod tests {
 
         assert_eq!(bytes, body);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    /// A 503 and a broken body on one download draw on the same attempts.
+    #[tokio::test]
+    async fn status_and_body_retries_share_the_attempt_budget() {
+        let body = served_body();
+        let (url, accepted) = chunk_server(
+            vec![Serve::Unavailable, Serve::CloseMidBody, Serve::Full],
+            body.clone(),
+        )
+        .await;
+        for (max_attempts, served) in [(2, false), (3, true)] {
+            accepted.store(0, Ordering::SeqCst);
+            let policy = RetryPolicy {
+                max_attempts,
+                ..fixed_backoff_policy(Duration::from_millis(1))
+            };
+            let result = get_chunk_data_with_policy(
+                Client::new(),
+                served_chunk(url.clone(), &body),
+                None,
+                &policy,
+            )
+            .await;
+            assert_eq!(result.is_ok(), served, "max_attempts {max_attempts}");
+            assert_eq!(
+                accepted.load(Ordering::SeqCst),
+                max_attempts as usize,
+                "max_attempts {max_attempts}"
+            );
+        }
     }
 
     /// Status and broken-body retries on the repeated download share what is
