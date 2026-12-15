@@ -31,4 +31,8 @@ impl DownloadChunk for HttpChunkDownloader {
         .await
         .map_err(|e| ArrowError::ExternalError(Box::new(e)))
     }
+
+    fn retries_damaged_body(&self) -> bool {
+        self.retry_policy.max_attempts > 1
+    }
 }

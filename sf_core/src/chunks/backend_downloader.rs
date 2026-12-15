@@ -82,6 +82,13 @@ impl DownloadChunk for ChunkTransport {
             Self::Backend(downloader) => downloader.download_chunk(chunk).await,
         }
     }
+
+    fn retries_damaged_body(&self) -> bool {
+        match self {
+            Self::Http(downloader) => downloader.retries_damaged_body(),
+            Self::Backend(downloader) => downloader.retries_damaged_body(),
+        }
+    }
 }
 
 #[cfg(test)]

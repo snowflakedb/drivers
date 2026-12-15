@@ -73,7 +73,10 @@ impl ParseChunk for JsonChunkParser {
         // A DatabaseFetchChunk request that omits `columns` reaches here with rows
         // and no builders to decode them into.
         if expected_cols == 0 && !data.iter().copied().all(is_row_padding) {
-            return Err(malformed("chunk has data but no column metadata"));
+            // Not a damaged body: another download cannot supply the columns.
+            return Err(ArrowError::InvalidArgumentError(
+                "JSON chunk has data but no column metadata".to_string(),
+            ));
         }
 
         let capacity_hint = data.len() / (expected_cols.max(1) * 8);
@@ -1290,6 +1293,7 @@ fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
     } else {
         let scale_usize = scale as usize;
         if frac_part.len() >= scale_usize {
+            reject_replaced_bytes(&frac_part[scale_usize..], bytes)?;
             parse_uint_bytes(&frac_part[..scale_usize])?
         } else {
             let base: i128 = parse_uint_bytes(frac_part)?;
@@ -1359,6 +1363,18 @@ fn split_tz(cell: &[u8]) -> Result<(&[u8], i32), ArrowError> {
     }
 }
 
+/// Fraction digits past the column's scale are dropped unread, so U+FFFD
+/// standing in for a damaged byte there would vanish from the value.
+fn reject_replaced_bytes(dropped: &[u8], cell: &[u8]) -> Result<(), ArrowError> {
+    if dropped.is_ascii() {
+        return Ok(());
+    }
+    Err(ArrowError::InvalidArgumentError(format!(
+        "invalid digit in numeric value: {:?}",
+        String::from_utf8_lossy(cell),
+    )))
+}
+
 fn parse_epoch_fraction(bytes: &[u8], scale: u64) -> Result<(i64, i32), ArrowError> {
     let negative = bytes.first() == Some(&b'-');
     let (epoch_part, frac_part) = match memchr::memchr(b'.', bytes) {
@@ -1371,6 +1387,7 @@ fn parse_epoch_fraction(bytes: &[u8], scale: u64) -> Result<(i64, i32), ArrowErr
     } else {
         let scale_usize = scale as usize;
         if frac_part.len() >= scale_usize {
+            reject_replaced_bytes(&frac_part[scale_usize..], bytes)?;
             parse_uint_bytes(&frac_part[..scale_usize])?
         } else {
             let base: i32 = parse_uint_bytes(frac_part)?;
@@ -1433,7 +1450,7 @@ mod tests {
             let err = parser.parse_chunk(data.to_vec(), None).unwrap_err();
             assert_eq!(
                 err.to_string(),
-                "Json error: Malformed JSON chunk: chunk has data but no column metadata",
+                "Invalid argument error: JSON chunk has data but no column metadata",
             );
         }
         for data in [&b""[..], b" \t\r\n"] {
@@ -1788,11 +1805,22 @@ mod tests {
             RowType::timestamp_ltz("ts", true, 9),
             RowType::timestamp_tz("ts", true, 9),
             RowType::binary("x", true, 8, 8),
+            // Scales short enough that the damaged byte lies past them.
+            RowType::fixed("n", true, 38, 2),
+            RowType::time("t", true, 0),
+            RowType::timestamp_ntz("ts", true, 0),
+            RowType::timestamp_ltz("ts", true, 3),
+            RowType::timestamp_tz("ts", true, 3),
         ] {
             let parser = JsonChunkParser {
                 row_types: vec![row_type.clone()],
             };
-            for data in [b"[\"1\xff\"]".as_slice(), b"[\"1.\xff\"]", b"[\"\xff1\"]"] {
+            for data in [
+                b"[\"1\xff\"]".as_slice(),
+                b"[\"1.\xff\"]",
+                b"[\"\xff1\"]",
+                b"[\"1.234567891\xff\"]",
+            ] {
                 assert!(
                     parser.parse_chunk(data.to_vec(), None).is_err(),
                     "{row_type:?} {data:?}",

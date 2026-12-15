@@ -291,7 +291,7 @@ async fn get_initial_chunk_reader(
                 let parser = JsonChunkParser {
                     row_types: row_types.to_vec(),
                 };
-                let batches = prefetch::download_and_parse(&transport, &parser, first, None)
+                let batches = prefetch::download_and_parse(&transport, parser, first, None)
                     .await
                     .context(ChunkReadSnafu)?;
                 let schema = batches
@@ -1317,6 +1317,81 @@ mod tests {
                     "{name} with size {uncompressed_size} retained capacity {}",
                     bytes.capacity()
                 );
+            }
+        }
+    }
+
+    /// A body that arrives whole but does not inflate or parse is fetched once
+    /// more, unless the retry policy allows one attempt per chunk.
+    #[tokio::test]
+    async fn damaged_gzip_and_ipc_bodies_are_downloaded_again_within_the_attempt_limit() {
+        use arrow::array::Int64Array;
+
+        let batch = RecordBatch::try_from_iter([(
+            "n",
+            Arc::new(Int64Array::from(vec![1, 2])) as arrow::array::ArrayRef,
+        )])
+        .unwrap();
+        let mut ipc = Vec::new();
+        {
+            let mut writer =
+                arrow_ipc::writer::StreamWriter::try_new(&mut ipc, &batch.schema()).unwrap();
+            writer.write(&batch).unwrap();
+            writer.finish().unwrap();
+        }
+        let gzip = gzip_compress(&ipc);
+        let damaged_gzip = gzip[..gzip.len() / 2].to_vec();
+        // Valid framing whose message is not a flatbuffer.
+        let mut damaged_ipc = ipc.clone();
+        damaged_ipc[8..24].fill(0xff);
+
+        for (name, damaged, good) in [
+            ("gzip", damaged_gzip, gzip),
+            ("ipc", damaged_ipc, ipc.clone()),
+        ] {
+            // (attempt limit, second body is good, expected GETs)
+            for (max_attempts, recovers, requests) in [(6, true, 2), (6, false, 2), (1, true, 1)] {
+                let server = MockServer::start().await;
+                Mock::given(method("GET"))
+                    .respond_with(ResponseTemplate::new(200).set_body_bytes(damaged.clone()))
+                    .up_to_n_times(if recovers { 1 } else { u64::MAX })
+                    .with_priority(1)
+                    .mount(&server)
+                    .await;
+                Mock::given(method("GET"))
+                    .respond_with(ResponseTemplate::new(200).set_body_bytes(good.clone()))
+                    .mount(&server)
+                    .await;
+                let downloader = http_downloader::HttpChunkDownloader {
+                    client: Client::new(),
+                    read_timeout: None,
+                    retry_policy: RetryPolicy {
+                        max_attempts,
+                        ..RetryPolicy::chunk_download(&ParamStore::new())
+                    },
+                };
+                let chunk = ChunkDownloadData {
+                    url: server.uri(),
+                    row_count: Some(2),
+                    uncompressed_size: ipc.len() as i64,
+                    compressed_size: damaged.len() as i64,
+                    headers: HashMap::new(),
+                };
+                let result =
+                    prefetch::download_and_parse(&downloader, ArrowChunkParser, chunk, None).await;
+                let case = format!("{name} max_attempts={max_attempts} recovers={recovers}");
+                assert_eq!(
+                    server.received_requests().await.unwrap().len(),
+                    requests,
+                    "{case}"
+                );
+                match result {
+                    Ok(batches) if recovers && max_attempts > 1 => {
+                        assert_eq!(batches, std::slice::from_ref(&batch), "{case}")
+                    }
+                    Err(_) if !recovers || max_attempts == 1 => {}
+                    other => panic!("{case}: {other:?}"),
+                }
             }
         }
     }

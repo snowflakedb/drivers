@@ -30,6 +30,12 @@ pub trait DownloadChunk: Send + Sync + Clone + 'static {
         &self,
         chunk: ChunkDownloadData,
     ) -> impl Future<Output = Result<Vec<u8>, ArrowError>> + Send;
+
+    /// Whether a body that arrived whole but does not decode may be downloaded
+    /// once more. False when the caller allowed a single attempt per chunk.
+    fn retries_damaged_body(&self) -> bool {
+        true
+    }
 }
 
 pub trait ParseChunk: Send + Sync + Clone + 'static {
@@ -50,14 +56,20 @@ pub trait ParseChunk: Send + Sync + Clone + 'static {
 /// more, as gosnowflake does for decode errors: the downloader's own retries
 /// cover transport failures only. An error the same bytes would raise again,
 /// such as a value its column cannot hold, is not worth a second download.
-pub(super) async fn download_and_parse(
+pub(super) async fn download_and_parse<P: ParseChunk>(
     downloader: &impl DownloadChunk,
-    parser: &impl ParseChunk,
+    mut parser: P,
     mut data: ChunkDownloadData,
     downloads: Option<&Semaphore>,
 ) -> Result<Vec<RecordBatch>, ArrowError> {
     let expected_rows = data.row_count;
-    let mut retry = Some(data.clone());
+    // No body can hold a negative number of rows, so neither download would pass.
+    if expected_rows.is_some_and(|rows| rows < 0) {
+        return Err(ArrowError::InvalidArgumentError(
+            "result chunk has a negative row count".to_string(),
+        ));
+    }
+    let mut retry = downloader.retries_damaged_body().then(|| data.clone());
     let mut first_failure = None;
     // `spawn_blocking` leaves a scoped subscriber behind, and the driver's log
     // sink is one.
@@ -78,15 +90,19 @@ pub(super) async fn download_and_parse(
             Ok(bytes) => {
                 // Arrow IPC / JSON→Arrow decode is CPU-bound; run it on the blocking pool so
                 // it doesn't occupy this runtime worker (result chunks are routinely multi-MB).
-                let parser = parser.clone();
                 let dispatch = dispatch.clone();
-                tokio::task::spawn_blocking(move || {
-                    tracing::dispatcher::with_default(&dispatch, || {
+                // The parser comes back with the result: a retry needs it
+                // again, and cloning it copies every column's metadata.
+                let parsed;
+                (parser, parsed) = tokio::task::spawn_blocking(move || {
+                    let parsed = tracing::dispatcher::with_default(&dispatch, || {
                         parser.parse_chunk(bytes, expected_rows)
-                    })
+                    });
+                    (parser, parsed)
                 })
                 .await
-                .map_err(|e| ArrowError::ExternalError(Box::new(e)))?
+                .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+                parsed
             }
             Err(e) if damaged_body_kind(&e).is_some() => Err(e),
             // A second download that fails outright says nothing about the
@@ -378,7 +394,7 @@ async fn get_chunk(
     ticket: MemoryTicket,
     downloads: Arc<Semaphore>,
 ) -> Result<Chunk, ArrowError> {
-    let batches = download_and_parse(&downloader, &parser, data, Some(&downloads)).await?;
+    let batches = download_and_parse(&downloader, parser, data, Some(&downloads)).await?;
     Ok(Chunk {
         batches: batches.into(),
         ticket,
@@ -559,13 +575,42 @@ mod tests {
             ),
         ] {
             let downloader = ScriptedDownloader::new(script);
-            let result = download_and_parse(&downloader, &parser, chunk(0), None).await;
+            let result = download_and_parse(&downloader, parser.clone(), chunk(0), None).await;
             assert_eq!(*downloader.calls.lock().unwrap(), downloads);
             assert_eq!(
                 result.as_ref().err().map(ToString::to_string).as_deref(),
                 error
             );
         }
+    }
+
+    #[tokio::test]
+    async fn chunk_metadata_no_body_can_satisfy_is_not_downloaded_twice() {
+        let row = br#"["1"]"#.to_vec();
+        let downloader = ScriptedDownloader::new(vec![Ok(row.clone()), Ok(row.clone())]);
+        let no_columns = crate::chunks::JsonChunkParser { row_types: vec![] };
+        let error = download_and_parse(&downloader, no_columns, chunk(0), None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid argument error: JSON chunk has data but no column metadata"
+        );
+        assert_eq!(*downloader.calls.lock().unwrap(), 1);
+
+        let downloader = ScriptedDownloader::new(vec![Ok(row)]);
+        let negative = ChunkDownloadData {
+            row_count: Some(-1),
+            ..chunk(0)
+        };
+        let error = download_and_parse(&downloader, EmptyParser, negative, None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid argument error: result chunk has a negative row count"
+        );
+        assert_eq!(*downloader.calls.lock().unwrap(), 0);
     }
 
     fn chunk(index: usize) -> ChunkDownloadData {
