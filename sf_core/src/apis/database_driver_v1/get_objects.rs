@@ -29,7 +29,7 @@ use futures::{StreamExt, TryStreamExt};
 use snafu::{OptionExt, ResultExt};
 use tokio::sync::Mutex;
 
-use super::connection::{Connection, with_valid_session};
+use super::connection::Connection;
 use super::error::*;
 use super::global_state::DatabaseDriverV1;
 use super::like_pattern;
@@ -37,6 +37,7 @@ use super::query_submit::{
     AbortReport, PollRefresh, RequestAbort, TimedOut, abort_after_timeout, poll_until_complete,
     run_reporting_abort, wait_until,
 };
+use super::session_refresh::with_valid_session;
 use crate::apis::operation_ctx::{CleanupScope, CleanupWait, OperationCtx};
 use crate::chunks::PrefetchConfig;
 use crate::config::retry::RetryPolicy;

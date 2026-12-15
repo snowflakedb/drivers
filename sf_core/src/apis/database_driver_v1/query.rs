@@ -1,7 +1,8 @@
 use super::ColumnMetadata;
-use super::connection::{Connection, RefreshContext};
+use super::connection::Connection;
 use super::error::{ApiError, QueryResponseProcessSnafu};
 use super::global_state::{PutGetResultsetFlavor, WrapperPresets};
+use super::session_refresh::RefreshContext;
 use super::xp_stage_listing::XpStageBackend;
 use crate::apis::operation_ctx::CleanupScope;
 use crate::arrow_utils::ArrowUtilsError;

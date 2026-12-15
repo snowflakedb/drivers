@@ -11,10 +11,9 @@ use crate::rest::snowflake::async_exec::{
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use super::connection::{
-    CloseState, Connection, FinalSessionNames, with_session_refresh, with_valid_session,
-};
+use super::connection::{CloseState, Connection, FinalSessionNames};
 use super::error::*;
+use super::session_refresh::{with_session_refresh, with_valid_session};
 use crate::apis::operation_ctx::{CleanupScope, OperationCtx, run_opt};
 use crate::config::rest_parameters::QueryParameters;
 use crate::config::retry::{CleanupWait, RetryPolicy};

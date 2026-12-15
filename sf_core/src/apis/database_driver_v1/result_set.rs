@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
-use super::connection::{Connection, FinalSessionNames, RefreshContext};
+use super::connection::{Connection, FinalSessionNames};
 use super::error::*;
 use super::global_state::{DatabaseDriverV1, PutGetResultsetFlavor, WrapperPresets};
 use super::query::{
     build_async_stream, build_reader_from_rowset_data, download_column_metadata,
     upload_column_metadata,
 };
+use super::session_refresh::RefreshContext;
 use crate::apis::operation_ctx::{OperationCtx, run_opt};
 use crate::chunks::{ChunkDownloadData, ChunkFormatKind, PrefetchConfig, override_reader_schema};
 use crate::config::retry::RetryPolicy;

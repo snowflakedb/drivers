@@ -13,8 +13,9 @@
 //!   when a host backend owns the session.
 
 use super::async_query_registry::AsyncQueryRegistry;
-use super::connection::{Connection, RefreshContext};
+use super::connection::Connection;
 use super::error::*;
+use super::session_refresh::RefreshContext;
 use crate::config::ParamStore;
 use crate::config::logout::LogoutConfig;
 use crate::config::rest_parameters::ClientInfo;
@@ -266,7 +267,7 @@ mod tests {
     use crate::config::param_registry::param_names;
     use std::time::Duration;
 
-    use super::super::connection::SessionRenewal;
+    use super::super::session_refresh::SessionRenewal;
 
     #[test]
     fn test_validate_config_accepts_none() {

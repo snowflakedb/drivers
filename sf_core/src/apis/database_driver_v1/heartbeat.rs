@@ -10,8 +10,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
 use url::Url;
 
-use super::connection::{RefreshContext, SessionRenewal};
 use super::error::ApiError;
+use super::session_refresh::{RefreshContext, SessionRenewal};
 use crate::config::rest_parameters::ClientInfo;
 use crate::config::retry::RetryPolicy;
 use crate::http::dpop::DPoPSessionKey;

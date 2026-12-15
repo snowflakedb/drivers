@@ -2,7 +2,7 @@ use snafu::{OptionExt, ResultExt, Snafu};
 use tokio::sync::Mutex;
 use tracing::Instrument;
 
-use super::connection::{Connection, RefreshContext, with_session_refresh, with_valid_session};
+use super::connection::Connection;
 use super::error::*;
 use super::global_state::DatabaseDriverV1;
 use super::multistatement;
@@ -15,6 +15,7 @@ use super::result_set::{
     ColumnMetadata, ExecuteQueryResult, fetch_query_response_data, resolve_reader_ctx,
     response_to_descriptor,
 };
+use super::session_refresh::{RefreshContext, with_session_refresh, with_valid_session};
 use super::validation::{
     ValidationIssue, ValidationSeverity, canonicalize_setting_key, is_unregistered_param,
     resolve_options, validate_statement_option_write,
