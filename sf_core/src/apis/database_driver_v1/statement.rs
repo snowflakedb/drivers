@@ -493,15 +493,12 @@ impl DatabaseDriverV1 {
             (qctx, query_timeout, transport)
         };
 
-        // Taken from the parameters actually sent, so a refresh repeats the tag
-        // however the option was stored (string, UTF-8 bytes, number).
+        // Taken from the parameters actually sent, so a refresh repeats the same
+        // value however the option was stored (string, UTF-8 bytes, number).
         let sent_query_tag = query_parameter_map
             .as_ref()
             .and_then(|parameters| parameters.get("QUERY_TAG"))
-            .map(|tag| match tag {
-                serde_json::Value::String(tag) => tag.clone(),
-                other => other.to_string(),
-            });
+            .cloned();
         let query_input = QueryInput {
             sql: query.clone(),
             bindings: query_bindings,

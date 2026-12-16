@@ -450,7 +450,7 @@ impl DatabaseDriverV1 {
                 sql,
                 query_parameters: query_transport.query_parameters.clone(),
                 conn: conn_ptr.clone(),
-                query_tag,
+                query_tag: query_tag.map(serde_json::Value::String),
             };
             let response = run_sql_against_gs(
                 cancellation,
@@ -1570,12 +1570,19 @@ mod tests {
             source_path.replace('\'', "''")
         );
 
-        // The bytes case stores the tag as UTF-8 bytes, which the initial
-        // request serializes as a string.
-        for (tag, as_bytes) in [
-            (None, false),
-            (Some("statement-tag"), false),
-            (Some("bytes-tag"), true),
+        // A refresh must repeat the JSON value the initial request sent: bytes
+        // go out as a string, an integer as a number.
+        for (setting, tag) in [
+            (None, None),
+            (
+                Some(Setting::String("statement-tag".into())),
+                Some(json!("statement-tag")),
+            ),
+            (
+                Some(Setting::Bytes(b"bytes-tag".to_vec())),
+                Some(json!("bytes-tag")),
+            ),
+            (Some(Setting::Int(42)), Some(json!(42))),
         ] {
             let fixture = mock_upload_refresh(source_path, false).await;
             let driver = &fixture.driver;
@@ -1589,17 +1596,12 @@ mod tests {
                 .await
                 .unwrap();
             let mut initial_parameters = json!({ "TIMEZONE": "UTC" });
-            if let Some(tag) = tag {
-                let setting = if as_bytes {
-                    Setting::Bytes(tag.as_bytes().to_vec())
-                } else {
-                    Setting::String(tag.into())
-                };
+            if let (Some(setting), Some(tag)) = (setting, &tag) {
                 driver
                     .statement_set_option(stmt, "QUERY_TAG".into(), setting)
                     .await
                     .unwrap();
-                initial_parameters["QUERY_TAG"] = json!(tag);
+                initial_parameters["QUERY_TAG"] = tag.clone();
             }
 
             let ExecuteQueryResult::Single { info, .. } = driver

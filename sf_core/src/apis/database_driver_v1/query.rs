@@ -61,9 +61,10 @@ pub struct StageInfoRefreshContext {
     pub sql: String,
     pub query_parameters: crate::config::rest_parameters::QueryParameters,
     pub conn: Arc<Mutex<Connection>>,
-    /// Per-upload `QUERY_TAG` sent with each refresh request; `None` sends no
-    /// tag, so the session's `QUERY_TAG` (if any) applies.
-    pub query_tag: Option<String>,
+    /// `QUERY_TAG` sent with each refresh request, as the JSON value the
+    /// initial request carried; `None` sends no tag, so the session's
+    /// `QUERY_TAG` (if any) applies.
+    pub query_tag: Option<serde_json::Value>,
 }
 
 impl StageInfoRefreshContext {
@@ -74,7 +75,7 @@ impl StageInfoRefreshContext {
         if let Some(tag) = &self.query_tag {
             input.query_parameters = Some(std::collections::HashMap::from([(
                 "QUERY_TAG".to_string(),
-                serde_json::Value::String(tag.clone()),
+                tag.clone(),
             )]));
         }
         input
@@ -1532,7 +1533,7 @@ mod tests {
         let mut ctx = stub_ctx();
         assert!(ctx.query_input(&ctx.sql).query_parameters.is_none());
         for tag in ["ingest-tag", ""] {
-            ctx.query_tag = Some(tag.to_string());
+            ctx.query_tag = Some(serde_json::Value::String(tag.to_string()));
             for sql in [ctx.sql.as_str(), "PUT file://single-file @stage"] {
                 let input = ctx.query_input(sql);
                 assert_eq!(input.sql, sql);
