@@ -73,7 +73,7 @@ on:
         type: string
         required: false
       expected_sha:
-        description: 'PR head commit Buildkite is testing (Buildkite dispatch)'
+        description: 'Commit Buildkite is testing (Buildkite dispatch)'
         type: string
         required: false
       bk_receipt_id:
@@ -97,7 +97,7 @@ on:
         type: string
         required: false
         default: ''
-      # A Buildkite nightly build sends the suites its native lanes run (catalog.py `nightly_covers`).
+      # Buildkite dispatches can omit work that native lanes cover at expected_sha.
       skip_suites:
         description: 'Plan suites not to run, comma list of plan output names (e.g. jdbc_linux)'
         type: string
@@ -229,6 +229,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           OWNER: ${{ github.repository_owner }}
+          SNOWFLAKE_CI_REPOSITORY: ${{ github.repository }}
           DISPATCH_DRIVER: ${{ inputs.driver }}
           SCHEDULE: ${{ github.event.schedule }}
           BUILDKITE_JOB_ID: ${{ github.event.inputs.buildkite_job_id }}
@@ -375,6 +376,22 @@ jobs:
             echo "Public mirror on '$EVENT': no driver suites selected."
             emit
             exit 0
+          fi
+
+          # The selectors describe coverage at the commit Buildkite tests.
+          # EVENT is still the caller's event here.
+          if [[ "$EVENT" != "workflow_dispatch" || "$SNOWFLAKE_CI_REPOSITORY" != "snowflakedb/drivers" \
+                || -z "$BUILDKITE_JOB_ID" ]]; then
+            SKIP_SUITES=""
+            SNOWFLAKE_SKIP_CELLS=""
+          elif [[ -n "$SKIP_SUITES" || -n "$SNOWFLAKE_SKIP_CELLS" ]]; then
+            if [[ -z "$EXPECTED_SHA" ]]; then
+              echo "::error::Buildkite dispatch with skip_suites or skip_cells requires expected_sha."
+              exit 1
+            elif [[ "$EXPECTED_SHA" != "$HEAD_SHA" ]]; then
+              echo "::error::Buildkite dispatch expected_sha differs from workflow SHA $HEAD_SHA."
+              exit 1
+            fi
           fi
 
           # A Buildkite nightly dispatch stands in for the schedule run of the
