@@ -330,6 +330,14 @@ pub(crate) fn unknown_parameter_warning(key: &str) -> ValidationIssue {
 /// Called from `connection_init` after all settings (explicit options, TOML
 /// config) have been accumulated, so it always sees the complete picture.
 pub(crate) fn normalize_host_underscores(settings: &mut dyn Settings) {
+    normalize_host_underscores_with(settings, |_, _| false);
+}
+
+/// Allows callers to recognize additional boundaries after a matching account prefix.
+pub(crate) fn normalize_host_underscores_with(
+    settings: &mut dyn Settings,
+    matches_alternate_boundary: impl Fn(&str, &str) -> bool,
+) {
     if is_allow_underscores(settings) {
         return;
     }
@@ -339,10 +347,11 @@ pub(crate) fn normalize_host_underscores(settings: &mut dyn Settings) {
         _ => return,
     };
 
-    let account_lower = account.to_ascii_lowercase();
+    let matches_account =
+        |host: &str| starts_with_account_label(host, &account, &matches_alternate_boundary);
 
     if let Some(host) = settings.get_string(param_names::HOST.as_str())
-        && starts_with_account_label(&host, &account_lower)
+        && matches_account(&host)
     {
         let prefix = &host[..account.len()];
         let new_host = format!("{}{}", prefix.replace('_', "-"), &host[account.len()..]);
@@ -354,7 +363,7 @@ pub(crate) fn normalize_host_underscores(settings: &mut dyn Settings) {
         && let Some(after_scheme) = url.find("://").map(|i| i + 3)
     {
         let host_part = &url[after_scheme..];
-        if starts_with_account_label(host_part, &account_lower) {
+        if matches_account(host_part) {
             let prefix = &host_part[..account.len()];
             let new_url = format!(
                 "{}{}{}",
@@ -368,19 +377,20 @@ pub(crate) fn normalize_host_underscores(settings: &mut dyn Settings) {
     }
 }
 
-/// Returns `true` when `value` starts with `account_lower` and the next
-/// character (if any) is a DNS label boundary (`.`, `:`, or end-of-string).
-/// This prevents a prefix-only match from rewriting unrelated hosts (e.g.
-/// account `abc_test` must not match host `abc_test2.example.com`).
-fn starts_with_account_label(value: &str, account_lower: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    if !lower.starts_with(account_lower) {
-        return false;
-    }
-    matches!(
-        lower.as_bytes().get(account_lower.len()),
-        None | Some(b'.') | Some(b':')
-    )
+/// An account prefix must end at a label boundary to avoid rewriting an
+/// unrelated hostname that starts with the same characters.
+fn starts_with_account_label(
+    value: &str,
+    account: &str,
+    matches_alternate_boundary: impl Fn(&str, &str) -> bool,
+) -> bool {
+    value
+        .get(..account.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(account))
+        && (matches!(
+            value.as_bytes().get(account.len()),
+            None | Some(b'.') | Some(b':')
+        ) || matches_alternate_boundary(value, account))
 }
 
 /// Read the `preserve_underscores_in_hostname` opt-out flag.

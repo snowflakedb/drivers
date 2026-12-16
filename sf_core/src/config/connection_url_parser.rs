@@ -25,7 +25,7 @@ use std::fmt;
 use std::net::Ipv6Addr;
 
 use chrono::Duration;
-use snafu::{Location, ResultExt, Snafu};
+use snafu::{Location, Snafu};
 use url::Host;
 
 use crate::config::connection_config::is_allowed_account_char;
@@ -86,7 +86,7 @@ pub enum DsnError {
         #[snafu(implicit)]
         location: Location,
     },
-    /// The `host:port` authority carried an empty, non-numeric, or
+    /// The `host:port` authority carried an empty, non-digit, or
     /// out-of-range port. The offending value is deliberately excluded so a
     /// mistyped credential (e.g. `user:secret` with no host) can never leak
     /// through the error.
@@ -94,7 +94,12 @@ pub enum DsnError {
         "invalid port in connection string; percent-encode any ':', '@', '/', '?' or '#' in the user name or password"
     ))]
     InvalidPort {
-        source: std::num::ParseIntError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+    /// The account-form authority contains characters outside the literal account syntax.
+    #[snafu(display("invalid account authority in connection string"))]
+    InvalidAccountAuthority {
         #[snafu(implicit)]
         location: Location,
     },
@@ -155,25 +160,24 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
     }
 
     let (host, raw_port) = split_authority(authority)?;
-    let port = raw_port.map(str::parse::<u16>).transpose();
+    let port = raw_port
+        .filter(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|port| port.parse::<u16>().ok());
+    let invalid_port = raw_port.is_some() && port.is_none();
     if !tail.is_empty() && path.is_none() && !host.starts_with('[') {
-        // A valid query value can contain '@'. Look for a userinfo terminator
-        // before any query value, or after a supposed port that cannot parse.
+        // A terminator in a would-be query key or fragment can also split a
+        // passwordless username. An '@' inside a query value is data.
         let candidate = query.map_or(&tail[1..], |q| {
             q.split(['=', '&']).next().unwrap_or_default()
         });
-        let has_password_separator =
-            raw_port.is_some() || userinfo.is_some_and(|ui| ui.contains(':'));
-        let cut_userinfo = candidate
-            .split_once('@')
-            .is_some_and(|(prefix, _)| has_password_separator || prefix.contains(':'))
-            || (userinfo.is_none() && port.is_err() && tail.contains('@'));
-        if cut_userinfo {
+        if candidate.contains('@') || (userinfo.is_none() && invalid_port && tail.contains('@')) {
             return UnencodedUserinfoDelimiterSnafu.fail();
         }
     }
+    if invalid_port {
+        return InvalidPortSnafu.fail();
+    }
 
-    let port = port.context(InvalidPortSnafu)?;
     let mut params = HashMap::new();
     if let Some(ui) = userinfo {
         let (user, password) = ui
@@ -199,6 +203,9 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
             }
             param_names::HOST
         } else {
+            if !host.chars().all(is_allowed_account_char) {
+                return InvalidAccountAuthoritySnafu.fail();
+            }
             param_names::ACCOUNT
         };
         params.insert(key.into(), Setting::String(host.to_owned()));
@@ -399,7 +406,7 @@ fn parse_query(
                     "query parameter `{key}` overrides the value from the connection-string path/authority"
                 )
             } else {
-                format!("query parameter `{key}` is repeated; the last valid value wins")
+                format!("query parameter `{key}` is repeated; the last accepted value wins")
             };
             warnings.push(warning);
             *previous = value;
@@ -728,6 +735,8 @@ mod tests {
             "u:p@S3C#R3T@acct",
             "S3C?R3T:pw@acct/db",
             "S3C#R3T:pw@acct/db",
+            "S3C?R3T@acct/db",
+            "S3C#R3T@acct/db",
             "u:S3C@R3T@acct",
         ] {
             let err = parse_dsn(dsn).unwrap_err();
@@ -792,6 +801,22 @@ mod tests {
         let p = parse("u:pw@acct.us-east-1/db");
         assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct.us-east-1"));
         assert_eq!(p.params.get(param_names::HOST.as_str()), None);
+    }
+
+    #[test]
+    fn rejects_malformed_literal_account_authorities() {
+        for (authority, query) in [
+            ("private account", ""),
+            ("private account", "?account=valid"),
+            ("private%2Daccount", "?account=valid"),
+        ] {
+            let err = parse_dsn(&format!("u:pw@{authority}/db{query}")).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "invalid account authority in connection string"
+            );
+            assert_no_leak(&format!("{err} {err:?}"), &[authority]);
+        }
     }
 
     #[test]
@@ -870,6 +895,8 @@ mod tests {
             "u:pw@host:notaport/db",
             "u:pw@host:70000/db",
             "u:pw@host:-1/db",
+            "u:pw@host.snowflake.com:+443/db?account=acct",
+            "u:pw@[::1]:+443/db?account=acct",
         ] {
             assert!(
                 matches!(parse_dsn(dsn), Err(DsnError::InvalidPort { .. })),
@@ -1075,7 +1102,7 @@ mod tests {
             assert_eq!(
                 warnings,
                 [format!(
-                    "query parameter `{alias}` is repeated; the last valid value wins"
+                    "query parameter `{alias}` is repeated; the last accepted value wins"
                 )]
             );
 
@@ -1310,8 +1337,8 @@ mod tests {
         assert_eq!(
             p.warnings,
             [
-                "query parameter `database` is repeated; the last valid value wins",
-                "query parameter `schema` is repeated; the last valid value wins",
+                "query parameter `database` is repeated; the last accepted value wins",
+                "query parameter `schema` is repeated; the last accepted value wins",
             ]
         );
 
@@ -1321,7 +1348,7 @@ mod tests {
             p.warnings,
             [
                 "query parameter `database` overrides the value from the connection-string path/authority",
-                "query parameter `database` is repeated; the last valid value wins",
+                "query parameter `database` is repeated; the last accepted value wins",
             ]
         );
 
@@ -1329,7 +1356,7 @@ mod tests {
         assert_eq!(get_str(&p, param_names::ACCOUNT), Some("b"));
         assert_eq!(
             p.warnings,
-            ["query parameter `account` is repeated; the last valid value wins"]
+            ["query parameter `account` is repeated; the last accepted value wins"]
         );
     }
 
@@ -1345,10 +1372,10 @@ mod tests {
         assert_eq!(
             p.warnings,
             [
-                "query parameter `warehouse` is repeated; the last valid value wins",
+                "query parameter `warehouse` is repeated; the last accepted value wins",
                 "ignored empty query parameter `warehouse`",
-                "query parameter `logQueryText` is repeated; the last valid value wins",
-                "query parameter `loginTimeout` is repeated; the last valid value wins",
+                "query parameter `logQueryText` is repeated; the last accepted value wins",
+                "query parameter `loginTimeout` is repeated; the last accepted value wins",
                 "dropped `loginTimeout`: value is not a valid integer in range",
             ]
         );

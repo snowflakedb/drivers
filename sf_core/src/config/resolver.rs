@@ -1,4 +1,4 @@
-use crate::apis::database_driver_v1::validation::normalize_host_underscores;
+use crate::apis::database_driver_v1::validation::normalize_host_underscores_with;
 use crate::config::ParamStore;
 use crate::config::config_manager;
 use crate::config::connection_url_parser::{DsnError, ParsedDsn, parse_dsn};
@@ -44,29 +44,82 @@ pub(crate) fn derive_account_from_host(store: &mut ParamStore, wrapper: Option<W
         return;
     };
 
-    let first_label = host.split('.').next().unwrap_or(&host);
-    if first_label.is_empty() {
-        return;
+    if let Some(account) = infer_account_from_host(&host) {
+        store.insert(param_names::ACCOUNT.into(), Setting::String(account));
     }
+}
 
+fn infer_account_from_host(host: &str) -> Option<String> {
+    let first_label = host.split('.').next().filter(|label| !label.is_empty())?;
+    let account = global_account_prefix(host).unwrap_or(first_label);
+    tracing::debug!(derived_account = %account, host = %host, "Derived account from host");
+    Some(account.to_owned())
+}
+
+fn global_account_prefix(host: &str) -> Option<&str> {
     const GLOBAL: &[u8] = b".global.";
-    let account = if host
-        .as_bytes()
+    let (first_label, _) = host.split_once('.')?;
+    let (account, _) = first_label.rsplit_once('-')?;
+    host.as_bytes()
         .windows(GLOBAL.len())
         .any(|label| label.eq_ignore_ascii_case(GLOBAL))
-    {
-        first_label
-            .rfind('-')
-            .map_or(first_label, |i| &first_label[..i])
-    } else {
-        first_label
+        .then_some(account)
+}
+
+fn matches_global_account_prefix(authority_and_path: &str, account: &str) -> bool {
+    let authority = authority_and_path
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(authority_and_path);
+    if authority.contains('@') {
+        return false;
+    }
+    let host = authority
+        .split_once(':')
+        .map_or(authority, |(host, _)| host);
+    global_account_prefix(host).is_some_and(|prefix| prefix.eq_ignore_ascii_case(account))
+}
+
+fn derive_account_from_url_endpoint(store: &mut ParamStore) -> Result<(), ConfigError> {
+    let account = store.get(param_names::ACCOUNT).and_then(Setting::as_string);
+    if account.is_some_and(|a| !a.is_empty()) {
+        return Ok(());
+    }
+
+    let server_url = store
+        .get(param_names::SERVER_URL)
+        .and_then(Setting::as_string)
+        .map(|url| Url::parse(url));
+    let (host, is_ip) = match &server_url {
+        Some(Ok(url)) => (
+            url.host_str(),
+            matches!(url.host(), Some(Host::Ipv4(_) | Host::Ipv6(_))),
+        ),
+        // A supplied server URL takes precedence even if it does not parse.
+        Some(Err(_)) => return Ok(()),
+        None => {
+            let host = store
+                .get(param_names::HOST)
+                .and_then(Setting::as_string)
+                .map(String::as_str);
+            let is_ip =
+                host.is_some_and(|h| matches!(Host::parse(h), Ok(Host::Ipv4(_) | Host::Ipv6(_))));
+            (host, is_ip)
+        }
     };
 
-    tracing::debug!(derived_account = %account, host = %host, "Derived account from host");
-    store.insert(
-        param_names::ACCOUNT.into(),
-        Setting::String(account.to_owned()),
-    );
+    if is_ip {
+        return MissingParameterSnafu {
+            parameter: String::from(param_names::ACCOUNT),
+        }
+        .fail();
+    }
+    if account.is_none()
+        && let Some(account) = host.and_then(infer_account_from_host)
+    {
+        store.insert(param_names::ACCOUNT.into(), Setting::String(account));
+    }
+    Ok(())
 }
 
 /// If neither `host` nor `server_url` is explicitly set but `account` is,
@@ -158,8 +211,8 @@ pub enum ResolveConnectionUrlError {
 /// profiles, SPCS environment values, and registry defaults. The URL provides
 /// the connection endpoint as a unit: an inherited host, port, or protocol
 /// must not redirect the URL's credentials. An explicit connection name still
-/// loads its profile, but a URL is never a bare connect. An IP endpoint needs an
-/// account from the URL query or the explicit options.
+/// loads its profile, but a URL is never a bare connect. An IP endpoint needs
+/// a caller-supplied account; it cannot be inferred from the IP address.
 ///
 /// Use [`crate::config::path_resolver::get_config_paths`] for the default file paths.
 pub fn resolve_connection_url(
@@ -183,7 +236,7 @@ pub fn resolve_connection_url(
     }
 
     let mut resolved = resolve_layers(explicit, paths, false, None, Some(params))?;
-    normalize_host_underscores(&mut resolved);
+    normalize_host_underscores_with(&mut resolved, matches_global_account_prefix);
     Ok((resolved, warnings))
 }
 
@@ -382,23 +435,11 @@ fn resolve_layers(
     // Layer 1: Explicit programmatic settings (highest priority)
     merged.extend_from(explicit);
 
-    if has_connection_url
-        && merged
-            .get(param_names::ACCOUNT)
-            .and_then(Setting::as_string)
-            .is_none_or(String::is_empty)
-        && merged
-            .get(param_names::HOST)
-            .and_then(Setting::as_string)
-            .is_some_and(|host| matches!(Host::parse(host), Ok(Host::Ipv4(_) | Host::Ipv6(_))))
-    {
-        return MissingParameterSnafu {
-            parameter: String::from(param_names::ACCOUNT),
-        }
-        .fail();
+    if has_connection_url {
+        derive_account_from_url_endpoint(&mut merged)?;
+    } else {
+        derive_account_from_host(&mut merged, wrapper);
     }
-
-    derive_account_from_host(&mut merged, wrapper);
     derive_host_from_account(&mut merged);
 
     apply_wrapper_layer_fixups(
@@ -884,21 +925,24 @@ login_timeout = 29
     }
 
     #[test]
-    fn connection_url_derives_account_from_mixed_case_global_host() {
+    fn connection_url_derives_and_normalizes_account_in_global_host() {
         let temp_dir = TempDir::new().unwrap();
-        let (resolved, _) = resolve_connection_url(
-            "url-user:url-pw@MyAccount-extid.GLOBAL.SNOWFLAKECOMPUTING.COM",
-            &ParamStore::new(),
-            &make_paths(&temp_dir),
-        )
-        .unwrap();
-
-        let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
-        assert_eq!(config.server.account, "MyAccount");
-        assert_eq!(
-            config.server.server_url,
-            "https://MyAccount-extid.GLOBAL.SNOWFLAKECOMPUTING.COM"
-        );
+        let paths = make_paths(&temp_dir);
+        let dsn = "url-user:url-pw@My_Account-ext_Id.GLOBAL.SNOWFLAKECOMPUTING.COM";
+        let mut explicit = ParamStore::new();
+        for (preserve, host) in [
+            (false, "My-Account-ext_Id.GLOBAL.SNOWFLAKECOMPUTING.COM"),
+            (true, "My_Account-ext_Id.GLOBAL.SNOWFLAKECOMPUTING.COM"),
+        ] {
+            explicit.insert(
+                param_names::PRESERVE_UNDERSCORES_IN_HOSTNAME.into(),
+                Setting::Bool(preserve),
+            );
+            let (resolved, _) = resolve_connection_url(dsn, &explicit, &paths).unwrap();
+            let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
+            assert_eq!(config.server.account, "My_Account");
+            assert_eq!(config.server.server_url, format!("https://{host}"));
+        }
     }
 
     #[test]
@@ -947,6 +991,26 @@ login_timeout = 29
                     .unwrap();
             let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
             assert_eq!(config.server.account, "org-my_account");
+            assert_eq!(config.server.server_url, format!("https://{host}"));
+        }
+    }
+
+    #[test]
+    fn connection_url_does_not_normalize_unrelated_host_prefixes() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::ACCOUNT.into(),
+            Setting::String("my_account".into()),
+        );
+        for host in [
+            "my_account-other-registry.global.snowflakecomputing.com",
+            "my_account-other.snowflakecomputing.com",
+        ] {
+            let dsn = format!("url-user:url-pw@{host}");
+            let (resolved, _) = resolve_connection_url(&dsn, &explicit, &paths).unwrap();
+            let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
             assert_eq!(config.server.server_url, format!("https://{host}"));
         }
     }
@@ -1011,6 +1075,54 @@ login_timeout = 29
                 assert_eq!(config.server.server_url, format!("https://{host}"));
             }
         }
+    }
+
+    #[test]
+    fn connection_url_server_url_ip_takes_precedence_for_required_account() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let mut explicit = ParamStore::new();
+        let server_url = "https://127.0.0.1:8443";
+        explicit.insert(
+            param_names::SERVER_URL.into(),
+            Setting::String(server_url.into()),
+        );
+
+        let dsn = "url-user:url-pw@dsn-acct.snowflakecomputing.com";
+        assert!(matches!(
+            resolve_connection_url(dsn, &explicit, &paths),
+            Err(ResolveConnectionUrlError::Configuration { source, .. })
+                if matches!(source.as_ref(), ConfigError::MissingParameter { parameter, .. }
+                    if parameter.as_str() == param_names::ACCOUNT.as_str())
+        ));
+
+        let (resolved, _) =
+            resolve_connection_url(&format!("{dsn}?account=query-account"), &explicit, &paths)
+                .unwrap();
+        let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
+        assert_eq!(config.server.account, "query-account");
+        assert_eq!(config.server.server_url, server_url);
+    }
+
+    #[test]
+    fn connection_url_derives_account_from_explicit_dns_endpoint_instead_of_url_ip() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::SERVER_URL.into(),
+            Setting::String(
+                "https://org_myaccount-extid.global.snowflakecomputing.com:8443".into(),
+            ),
+        );
+        let (resolved, _) =
+            resolve_connection_url("url-user:url-pw@[::1]/db", &explicit, &paths).unwrap();
+        let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
+        assert_eq!(config.server.account, "org_myaccount");
+        assert_eq!(
+            config.server.server_url,
+            "https://org-myaccount-extid.global.snowflakecomputing.com:8443"
+        );
     }
 
     #[test]
