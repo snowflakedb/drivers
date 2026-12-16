@@ -2,11 +2,8 @@
 //!
 //! This module builds the `bindings` JSON object Snowflake's query API expects
 //! for server-side parameter binding, directly from a typed [`ParamValue`]
-//! enum. The wire-text encodings are modelled on the ODBC converters in
-//! `odbc/src/conversion/*`, but the two are independent implementations: ODBC
-//! keeps its own encoders and nothing enforces that they agree. See
-//! [Differences from the ODBC converters](#differences-from-the-odbc-converters)
-//! for where this module deliberately diverges.
+//! enum. The wire-text encodings are modelled on ODBC's `WriteWire` converters
+//! but implemented independently.
 //!
 //! ## Why every value is a JSON string
 //!
@@ -30,28 +27,32 @@
 //!
 //! ## Differences from the ODBC converters
 //!
-//! The ODBC converters reproduce the legacy ODBC driver, which binds some
-//! timestamps as session-dependent text. This module is a general-purpose
-//! typed API, so it uses the documented, session-independent bindings instead
-//! (the same forms the legacy Python and Go connectors send):
+//! - `TIMESTAMP_NTZ` treats the wall-clock fields as UTC and sends epoch
+//!   nanoseconds tagged `TIMESTAMP_NTZ`, as [documented][bindings] and used by
+//!   the Python and Go connectors. ODBC instead sends a `TEXT` wall-clock
+//!   literal for legacy compatibility.
+//! - `TIMESTAMP_LTZ` sends the instant as epoch nanoseconds tagged
+//!   `TIMESTAMP_LTZ`, also as [documented][bindings] and used by Python and Go.
+//!   ODBC sends a `TEXT` wall-clock literal whose interpretation depends on the
+//!   session `TIMEZONE` and `TIMESTAMP_INPUT_FORMAT`. Callers who want that
+//!   interpretation can pass a wall-clock literal as [`ParamValue::Text`].
+//! - `TIMESTAMP_TZ` uses ODBC's two-token format but is not limited to ODBC's
+//!   `i64` nanosecond window (1677–2262). All three timestamp variants support
+//!   Snowflake's recommended years, 1582–9999.
+//! - `TIME` and the timestamp variants explicitly reject chrono leap seconds;
+//!   the ODBC wire writers do not perform this check.
+//! - `FIXED` integers and decimals are limited to 38 digits and decimal scales
+//!   to 37. ODBC's wire writers don't enforce these limits and its decimal
+//!   converter can pass through caller-supplied text.
 //!
-//! - `TIMESTAMP_NTZ`: tagged `TIMESTAMP_NTZ` with an epoch-nanoseconds value.
-//!   ODBC tags it `TEXT` and sends a wall-clock literal.
-//! - `TIMESTAMP_LTZ`: takes an instant and is tagged `TIMESTAMP_LTZ` with an
-//!   epoch-nanoseconds value, so the bind depends on neither the session
-//!   `TIMEZONE` nor `TIMESTAMP_INPUT_FORMAT`. ODBC tags it `TEXT` and sends a
-//!   wall-clock literal the server localizes in the session timezone; a caller
-//!   that wants that behaviour can bind the literal as [`ParamValue::Text`].
-//!
-//! Epoch nanoseconds are formatted from `i128`, so timestamps are not limited
-//! to the `i64` nanosecond window (1677..2262).
+//! [bindings]: https://docs.snowflake.com/en/developer-guide/sql-api/submitting-requests#label-sql-api-bind-variables
 //!
 //! ## Interval values
 //!
-//! `INTERVAL_YEAR_MONTH` and `INTERVAL_DAY_TIME` are supplied as pre-formatted
-//! literal strings and passed to the server verbatim — the builder does not
-//! assemble them from components. See [`ParamValue::IntervalYearMonth`] and
-//! [`ParamValue::IntervalDayTime`] for the accepted grammar and examples.
+//! Unlike the ODBC converters, which can format interval components, the
+//! builder takes pre-formatted literals and sends them verbatim. See
+//! [`ParamValue::IntervalYearMonth`] and [`ParamValue::IntervalDayTime`] for
+//! ODBC-compatible forms and examples.
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use serde_json::Value;
@@ -70,6 +71,8 @@ const UNIX_EPOCH: NaiveDate = match NaiveDate::from_ymd_opt(1970, 1, 1) {
     Some(date) => date,
     None => unreachable!(),
 };
+
+const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
 /// Bias added to a `TIMESTAMP_TZ` offset before it is written to the wire.
 ///
@@ -96,6 +99,9 @@ const MAX_FIXED_SCALE: u8 = 37;
 
 /// A typed parameter value to bind. Each variant maps to a Snowflake logical
 /// type and a canonical wire-text encoding.
+///
+/// `TIME` and timestamp variants return [`BindingError::LeapSecond`] for
+/// chrono leap seconds instead of sending a different time.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParamValue {
     /// SQL `NULL`: `{"type": "ANY", "value": null}` (or a `null` array element).
@@ -123,14 +129,12 @@ pub enum ParamValue {
     Binary(Vec<u8>),
     /// Calendar date (`DATE`); encoded as milliseconds since 1970-01-01.
     Date(NaiveDate),
-    /// Wall-clock time (`TIME`); encoded as nanoseconds since midnight. A
-    /// chrono leap second (`nanosecond() >= 1_000_000_000`) is rejected:
-    /// `TIME` cannot represent it.
+    /// Wall-clock time (`TIME`); encoded as nanoseconds since midnight.
     Time(NaiveTime),
     /// Wall-clock timestamp (`TIMESTAMP_NTZ`); encoded as nanoseconds since
     /// the Unix epoch, reading the wall-clock fields as UTC. This is the
-    /// documented `TIMESTAMP_NTZ` binding and intentionally differs from the
-    /// ODBC converter, which sends a `TEXT` wall-clock literal.
+    /// documented binding used by the Python and Go connectors, intentionally
+    /// distinct from ODBC's `TEXT` wall-clock literal.
     TimestampNtz(NaiveDateTime),
     /// An instant (`TIMESTAMP_LTZ`); encoded as nanoseconds since the Unix
     /// epoch. Independent of the session `TIMEZONE` and
@@ -139,10 +143,6 @@ pub enum ParamValue {
     TimestampLtz(DateTime<Utc>),
     /// Timestamp with timezone (`TIMESTAMP_TZ`); encoded as two space-separated
     /// tokens `"<epoch_nanos> <offset_minutes + 1440>"`.
-    ///
-    /// For all three timestamp variants a chrono leap second is encoded as the
-    /// same instant one second later (`23:59:60.5` is `00:00:00.5` of the next
-    /// day).
     TimestampTz {
         /// The instant, in UTC.
         utc: NaiveDateTime,
@@ -153,8 +153,8 @@ pub enum ParamValue {
     /// **pre-formatted literal string** and sent to the server verbatim — the
     /// builder does not assemble it from components.
     ///
-    /// Accepted forms (mirroring the ODBC converter output; `<sign>` is empty
-    /// or `-`, `(2)` marks a field zero-padded to two digits):
+    /// ODBC-compatible forms (`<sign>` is empty or `-`, and `(2)` marks a
+    /// field zero-padded to two digits):
     ///
     /// ```text
     /// <sign><years>                // YEAR          e.g. "5",   "-3"
@@ -166,10 +166,9 @@ pub enum ParamValue {
     /// literal string** and sent to the server verbatim — the builder does not
     /// assemble it from components.
     ///
-    /// Accepted forms (mirroring the ODBC converter output; `<sign>` is empty
-    /// or `-`, `(2)` marks a field zero-padded to two digits, and the
-    /// sub-second fraction is always six digits). The leading field is not
-    /// zero-padded; interior `HH`/`MM`/`SS` fields are:
+    /// In these ODBC-compatible forms, `<sign>` is empty or `-`, interior time
+    /// fields are zero-padded to two digits, and seconds carry a six-digit
+    /// microsecond fraction. The builder does not enforce the field widths.
     ///
     /// ```text
     /// <sign><days>                                        // DAY              "5"
@@ -189,21 +188,18 @@ pub enum ParamValue {
 /// Errors produced while building the bindings JSON object.
 #[derive(Debug, Snafu, error_trace::ErrorTrace)]
 pub enum BindingError {
-    #[snafu(display("FIXED value {value} has more than 38 digits"))]
+    #[snafu(display("FIXED value has more than 38 digits"))]
     FixedPrecisionExceeded {
-        value: i128,
         #[snafu(implicit)]
         location: Location,
     },
-    #[snafu(display("FIXED scale {scale} exceeds the maximum of 37"))]
+    #[snafu(display("FIXED scale exceeds the maximum of 37"))]
     FixedScaleOutOfRange {
-        scale: u8,
         #[snafu(implicit)]
         location: Location,
     },
-    #[snafu(display("TIME value {value} is a leap second, which TIME cannot represent"))]
-    LeapSecondTime {
-        value: NaiveTime,
+    #[snafu(display("Snowflake temporal bindings do not support leap seconds"))]
+    LeapSecond {
         #[snafu(implicit)]
         location: Location,
     },
@@ -223,11 +219,8 @@ pub enum BindingError {
         #[snafu(implicit)]
         location: Location,
     },
-    #[snafu(display(
-        "timezone offset {offset_minutes} minutes is outside the legal range +/-1439 minutes"
-    ))]
+    #[snafu(display("TIMESTAMP_TZ offset is outside the legal range of +/-1439 minutes"))]
     TimestampTzOffsetOutOfRange {
-        offset_minutes: i32,
         #[snafu(implicit)]
         location: Location,
     },
@@ -350,15 +343,16 @@ fn encode(value: &ParamValue) -> Result<(&'static str, Option<String>), BindingE
         ParamValue::Text(v) => ("TEXT", Some(v.clone())),
         ParamValue::Binary(v) => ("BINARY", Some(encode_binary(v))),
         ParamValue::Date(v) => ("DATE", Some(encode_date(*v))),
-        ParamValue::Time(v) => ("TIME", Some(encode_time(*v)?)),
-        ParamValue::TimestampNtz(v) => {
-            ("TIMESTAMP_NTZ", Some(epoch_nanos(v.and_utc()).to_string()))
-        }
-        ParamValue::TimestampLtz(v) => ("TIMESTAMP_LTZ", Some(epoch_nanos(*v).to_string())),
+        ParamValue::Time(v) => ("TIME", Some(encode_time(v)?)),
+        ParamValue::TimestampNtz(v) => (
+            "TIMESTAMP_NTZ",
+            Some(epoch_nanos(&v.and_utc())?.to_string()),
+        ),
+        ParamValue::TimestampLtz(v) => ("TIMESTAMP_LTZ", Some(epoch_nanos(v)?.to_string())),
         ParamValue::TimestampTz {
             utc,
             offset_minutes,
-        } => ("TIMESTAMP_TZ", Some(encode_tz(*utc, *offset_minutes)?)),
+        } => ("TIMESTAMP_TZ", Some(encode_tz(utc, *offset_minutes)?)),
         ParamValue::IntervalYearMonth(v) => ("INTERVAL_YEAR_MONTH", Some(v.clone())),
         ParamValue::IntervalDayTime(v) => ("INTERVAL_DAY_TIME", Some(v.clone())),
     })
@@ -374,22 +368,19 @@ fn encode_fixed(unscaled: i128, scale: u8) -> Result<String, BindingError> {
     let magnitude = unscaled.unsigned_abs();
     ensure!(
         magnitude <= MAX_FIXED_MAGNITUDE,
-        FixedPrecisionExceededSnafu { value: unscaled }
+        FixedPrecisionExceededSnafu
     );
-    ensure!(
-        scale <= MAX_FIXED_SCALE,
-        FixedScaleOutOfRangeSnafu { scale }
-    );
+    ensure!(scale <= MAX_FIXED_SCALE, FixedScaleOutOfRangeSnafu);
     if scale == 0 {
         return Ok(unscaled.to_string());
     }
 
-    let scale = usize::from(scale);
-    // Pad to `scale + 1` digits so there is always an integer digit ("0.05").
-    let digits = format!("{magnitude:0width$}", width = scale + 1);
-    let (integer, fraction) = digits.split_at(digits.len() - scale);
+    let divisor = 10u128.pow(u32::from(scale));
+    let integer = magnitude / divisor;
+    let fraction = magnitude % divisor;
+    let width = usize::from(scale);
     let sign = if unscaled < 0 { "-" } else { "" };
-    Ok(format!("{sign}{integer}.{fraction}"))
+    Ok(format!("{sign}{integer}.{fraction:0width$}"))
 }
 
 /// Encode an `f64` for the `REAL` wire type.
@@ -422,27 +413,25 @@ fn encode_date(date: NaiveDate) -> String {
     millis.to_string()
 }
 
-/// Encode a `NaiveTime` as nanoseconds since midnight (matching the ODBC
-/// `TIME` converter).
-///
-/// chrono represents a leap second as `nanosecond() >= 1_000_000_000`, which
-/// at `23:59:59` would exceed the nanoseconds in a day; `TIME` has no leap
-/// seconds, so such a value returns [`BindingError::LeapSecondTime`].
-fn encode_time(time: NaiveTime) -> Result<String, BindingError> {
-    let nanos = time.nanosecond();
-    ensure!(nanos < 1_000_000_000, LeapSecondTimeSnafu { value: time });
-    let total_nanos =
-        u64::from(time.num_seconds_from_midnight()) * 1_000_000_000 + u64::from(nanos);
+/// Encode a `NaiveTime` as nanoseconds since midnight.
+fn encode_time(time: &NaiveTime) -> Result<String, BindingError> {
+    let nanos = checked_subsec_nanos(time.nanosecond())?;
+    let total_nanos = u64::from(time.num_seconds_from_midnight()) * u64::from(NANOS_PER_SECOND)
+        + u64::from(nanos);
     Ok(total_nanos.to_string())
 }
 
-/// Nanoseconds since the Unix epoch.
-///
-/// Computed in `i128` because `i64` nanoseconds only span 1677..2262, while
-/// Snowflake timestamps reach year 9999. A chrono leap second (sub-second
-/// nanos `>= 1_000_000_000`) carries into the following second.
-fn epoch_nanos(dt: DateTime<Utc>) -> i128 {
-    i128::from(dt.timestamp()) * 1_000_000_000 + i128::from(dt.timestamp_subsec_nanos())
+/// Nanoseconds since the Unix epoch. `i64` only spans 1677..2262, while
+/// Snowflake timestamps reach year 9999.
+fn epoch_nanos(dt: &DateTime<Utc>) -> Result<i128, BindingError> {
+    let nanos = checked_subsec_nanos(dt.timestamp_subsec_nanos())?;
+    Ok(i128::from(dt.timestamp()) * i128::from(NANOS_PER_SECOND) + i128::from(nanos))
+}
+
+fn checked_subsec_nanos(nanos: u32) -> Result<u32, BindingError> {
+    // Chrono represents a leap second as overflow in the sub-second field.
+    ensure!(nanos < NANOS_PER_SECOND, LeapSecondSnafu);
+    Ok(nanos)
 }
 
 /// Encode a `TIMESTAMP_TZ` as `"<epoch_nanos> <offset_minutes + 1440>"`.
@@ -453,14 +442,14 @@ fn epoch_nanos(dt: DateTime<Utc>) -> i128 {
 /// nonsensical offsets and guarantees the biased sum cannot overflow `i32`.
 /// Returns [`BindingError::TimestampTzOffsetOutOfRange`] for an out-of-range
 /// offset.
-fn encode_tz(utc: NaiveDateTime, offset_minutes: i32) -> Result<String, BindingError> {
+fn encode_tz(utc: &NaiveDateTime, offset_minutes: i32) -> Result<String, BindingError> {
     ensure!(
         (-MAX_TZ_OFFSET_MINUTES..=MAX_TZ_OFFSET_MINUTES).contains(&offset_minutes),
-        TimestampTzOffsetOutOfRangeSnafu { offset_minutes }
+        TimestampTzOffsetOutOfRangeSnafu
     );
     Ok(format!(
         "{} {}",
-        epoch_nanos(utc.and_utc()),
+        epoch_nanos(&utc.and_utc())?,
         offset_minutes + TZ_OFFSET_BIAS_MINUTES
     ))
 }
@@ -491,6 +480,7 @@ mod tests {
             (12345, 2, "123.45"),
             (12340, 2, "123.40"),
             (-5, 2, "-0.05"),
+            (123, 5, "0.00123"),
             (0, 3, "0.000"),
             (7, 0, "7"),
             (1, 37, "0.0000000000000000000000000000000000001"),
@@ -534,14 +524,17 @@ mod tests {
 
     #[test]
     fn decimal_scale_above_37_is_rejected() {
-        let err = to_json_single(&[ParamValue::Decimal {
-            unscaled: 1,
-            scale: 38,
-        }])
-        .unwrap_err();
-        assert!(
-            matches!(err, BindingError::FixedScaleOutOfRange { scale: 38, .. }),
-            "got {err:?}"
+        let [near_limit, far_from_limit] = [38, u8::MAX].map(|scale| {
+            let err = to_json_single(&[ParamValue::Decimal { unscaled: 1, scale }]).unwrap_err();
+            assert!(
+                matches!(err, BindingError::FixedScaleOutOfRange { .. }),
+                "got {err:?}"
+            );
+            format!("{err} {err:?}")
+        });
+        assert_eq!(
+            near_limit, far_from_limit,
+            "diagnostics must not expose the supplied scale"
         );
     }
 
@@ -587,36 +580,50 @@ mod tests {
     }
 
     #[test]
-    fn time_leap_second_is_rejected() {
-        // 23:59:60.5 would encode as more than 86400e9 ns.
-        let t = NaiveTime::from_hms_nano_opt(23, 59, 59, 1_500_000_000).unwrap();
-        let err = to_json_single(&[ParamValue::Time(t)]).unwrap_err();
-        assert!(
-            matches!(err, BindingError::LeapSecondTime { .. }),
-            "got {err:?}"
-        );
-    }
-
-    #[test]
-    fn timestamp_leap_second_carries_into_next_second() {
+    fn temporal_binds_reject_leap_seconds() {
         let dt = NaiveDate::from_ymd_opt(2016, 12, 31)
             .unwrap()
-            .and_hms_nano_opt(23, 59, 59, 1_500_000_000)
+            .and_hms_nano_opt(23, 59, 59, 1_000_000_000)
             .unwrap();
-        // 2017-01-01 00:00:00.5 UTC.
-        let v = single(ParamValue::TimestampNtz(dt));
-        assert_eq!(v["1"]["value"], "1483228800500000000");
+
+        for (name, param) in [
+            ("TIME", ParamValue::Time(dt.time())),
+            ("TIMESTAMP_NTZ", ParamValue::TimestampNtz(dt)),
+            ("TIMESTAMP_LTZ", ParamValue::TimestampLtz(dt.and_utc())),
+            (
+                "TIMESTAMP_TZ",
+                ParamValue::TimestampTz {
+                    utc: dt,
+                    offset_minutes: 0,
+                },
+            ),
+        ] {
+            let err = to_json_single(&[param]).expect_err(name);
+            assert!(
+                matches!(err, BindingError::LeapSecond { .. }),
+                "got {err:?}"
+            );
+        }
     }
 
     #[test]
-    fn timestamp_ntz_epoch_is_zero() {
-        let dt = NaiveDate::from_ymd_opt(1970, 1, 1)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap();
-        let v = single(ParamValue::TimestampNtz(dt));
-        assert_eq!(v["1"]["type"], "TIMESTAMP_NTZ");
-        assert_eq!(v["1"]["value"], "0");
+    fn binding_errors_omit_invalid_values() {
+        let leap_second = NaiveTime::from_hms_nano_opt(23, 59, 59, 1_500_000_000).unwrap();
+        let utc = UNIX_EPOCH.and_hms_opt(0, 0, 0).unwrap();
+        for (param, raw) in [
+            (ParamValue::Fixed(i128::MIN), i128::MIN.to_string()),
+            (ParamValue::Time(leap_second), leap_second.to_string()),
+            (
+                ParamValue::TimestampTz {
+                    utc,
+                    offset_minutes: i32::MAX,
+                },
+                i32::MAX.to_string(),
+            ),
+        ] {
+            let err = to_json_single(&[param]).unwrap_err();
+            assert!(!format!("{err} {err:?}").contains(&raw));
+        }
     }
 
     #[test]
@@ -648,10 +655,7 @@ mod tests {
         .expect_err("out-of-range offset must be rejected");
         assert!(matches!(
             err,
-            BindingError::TimestampTzOffsetOutOfRange {
-                offset_minutes: i32::MAX,
-                ..
-            }
+            BindingError::TimestampTzOffsetOutOfRange { .. }
         ));
     }
 
@@ -732,43 +736,49 @@ mod tests {
     }
 
     #[test]
-    fn timestamps_outside_i64_nanosecond_window() {
+    fn timestamps_cover_snowflakes_recommended_year_range() {
         let max = NaiveDate::from_ymd_opt(9999, 12, 31)
             .unwrap()
             .and_hms_nano_opt(23, 59, 59, 999_999_999)
             .unwrap();
-        // One nanosecond before 1600-01-01: exercises a negative epoch with a
-        // non-zero sub-second part.
-        let early = NaiveDate::from_ymd_opt(1599, 12, 31)
+        // The sub-second part is positive even before the Unix epoch.
+        let early = NaiveDate::from_ymd_opt(1582, 1, 1)
             .unwrap()
-            .and_hms_nano_opt(23, 59, 59, 999_999_999)
+            .and_hms_nano_opt(0, 0, 0, 1)
             .unwrap();
+        let epoch = UNIX_EPOCH.and_hms_opt(0, 0, 0).unwrap();
 
-        assert_eq!(
-            single(ParamValue::TimestampNtz(max))["1"]["value"],
-            "253402300799999999999"
-        );
-        assert_eq!(
-            single(ParamValue::TimestampLtz(max.and_utc()))["1"]["value"],
-            "253402300799999999999"
-        );
-        assert_eq!(
-            single(ParamValue::TimestampTz {
-                utc: max,
-                offset_minutes: -60
-            })["1"]["value"],
-            "253402300799999999999 1380"
-        );
-        assert_eq!(
-            single(ParamValue::TimestampNtz(early))["1"]["value"],
-            "-11676096000000000001"
-        );
+        for (dt, nanos) in [
+            (early, "-12244089599999999999"),
+            (epoch, "0"),
+            (max, "253402300799999999999"),
+        ] {
+            let ntz = single(ParamValue::TimestampNtz(dt));
+            assert_eq!(ntz["1"]["type"], "TIMESTAMP_NTZ");
+            assert_eq!(ntz["1"]["value"], nanos);
+
+            let ltz = single(ParamValue::TimestampLtz(dt.and_utc()));
+            assert_eq!(ltz["1"]["value"], nanos);
+
+            let tz = single(ParamValue::TimestampTz {
+                utc: dt,
+                offset_minutes: -60,
+            });
+            assert_eq!(tz["1"]["value"], format!("{nanos} 1380"));
+        }
     }
 
     #[test]
     fn arrays_two_columns_three_rows_with_null() {
         let columns = vec![
-            vec![ParamValue::Fixed(1), ParamValue::Null, ParamValue::Fixed(3)],
+            vec![
+                ParamValue::Fixed(1),
+                ParamValue::Null,
+                ParamValue::Decimal {
+                    unscaled: 345,
+                    scale: 2,
+                },
+            ],
             vec![
                 ParamValue::Text("a".to_string()),
                 ParamValue::Text("b".to_string()),
@@ -778,7 +788,7 @@ mod tests {
         let v = parse(&to_json_arrays(&columns).expect("encode arrays"));
 
         assert_eq!(v["1"]["type"], "FIXED");
-        assert_eq!(v["1"]["value"], serde_json::json!(["1", null, "3"]));
+        assert_eq!(v["1"]["value"], serde_json::json!(["1", null, "3.45"]));
 
         assert_eq!(v["2"]["type"], "TEXT");
         assert_eq!(v["2"]["value"], serde_json::json!(["a", "b", null]));
