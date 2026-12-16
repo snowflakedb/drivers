@@ -6,12 +6,9 @@ use tokio::sync::{Mutex, RwLock as AsyncRwLock, RwLockWriteGuard};
 
 use super::connection::{CloseState, Connection};
 use super::error::*;
-use crate::config::rest_parameters::ClientInfo;
-use crate::config::retry::RetryPolicy;
-use crate::http::dpop::DPoPSessionKey;
+use super::session::Session;
 use crate::rest::snowflake::{self, RestError, SessionTokens};
 use crate::sensitive::SensitiveString;
-use crate::xp_backend::XpHost;
 
 #[derive(Default)]
 pub struct SessionRenewal {
@@ -116,16 +113,10 @@ enum RefreshState {
 
 pub struct RefreshContext {
     tokens_lock: Arc<AsyncRwLock<Option<SessionTokens>>>,
-    pub(super) http_client: reqwest::Client,
-    pub(super) server_url: String,
-    pub(super) client_info: ClientInfo,
+    session: Arc<dyn Session>,
     state: RefreshState,
     renewal: Arc<SessionRenewal>,
-    xp_backend: Option<Arc<dyn XpHost>>,
     skip_session_refresh: bool,
-    pub(super) external_session_id: Option<SensitiveString>,
-    dpop_key: Option<DPoPSessionKey>,
-    retry_policy: RetryPolicy,
 }
 
 fn renewal_failure(err: RestError) -> ApiError {
@@ -161,38 +152,18 @@ impl RefreshContext {
     /// `renewal` is the owning connection's shared state, so a master-token expiry
     /// detected here (for example on the background heartbeat path) is observable
     /// via `Connection::is_expired`.
-    pub fn from_parts(
+    pub(crate) fn from_parts(
         tokens_lock: Arc<AsyncRwLock<Option<SessionTokens>>>,
-        http_client: reqwest::Client,
-        server_url: String,
-        client_info: ClientInfo,
+        session: Arc<dyn Session>,
         renewal: Arc<SessionRenewal>,
-        xp_backend: Option<Arc<dyn XpHost>>,
     ) -> Self {
         Self {
             tokens_lock,
-            http_client,
-            server_url,
-            client_info,
+            session,
             state: RefreshState::Initial,
             renewal,
-            xp_backend,
             skip_session_refresh: false,
-            external_session_id: None,
-            dpop_key: None,
-            retry_policy: RetryPolicy::default(),
         }
-    }
-
-    /// Sign the session's requests with the DPoP key it is bound to.
-    pub(crate) fn with_dpop_key(mut self, dpop_key: Option<DPoPSessionKey>) -> Self {
-        self.dpop_key = dpop_key;
-        self
-    }
-
-    pub(crate) fn with_retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
-        self.retry_policy = retry_policy;
-        self
     }
 
     /// Create a new `RefreshContext` by extracting connection info.
@@ -201,27 +172,13 @@ impl RefreshContext {
     /// must reject creation on a closed connection). The logout path calls
     /// `new` directly because logout itself runs while the state is `Closing`.
     pub fn new(conn: &Connection) -> Result<Self, ApiError> {
+        let host_owns_session = conn.host_owns_session().context(QuerySnafu)?;
         Ok(Self {
             tokens_lock: conn.tokens.clone(),
-            http_client: conn
-                .http_client
-                .clone()
-                .context(ConnectionNotInitializedSnafu)?,
-            server_url: conn
-                .server_url
-                .clone()
-                .context(ConnectionNotInitializedSnafu)?,
-            client_info: conn
-                .client_info
-                .clone()
-                .context(ConnectionNotInitializedSnafu)?,
+            session: conn.session_for(host_owns_session)?,
             state: RefreshState::Initial,
             renewal: conn.renewal.clone(),
-            xp_backend: conn.xp_backend_arc().context(QuerySnafu)?,
             skip_session_refresh: conn.external_session_id.is_some(),
-            external_session_id: conn.external_session_id.clone(),
-            dpop_key: conn.dpop_key.clone(),
-            retry_policy: conn.retry_policy.clone(),
         })
     }
 
@@ -229,22 +186,7 @@ impl RefreshContext {
         &self,
         tokens: &SessionTokens,
     ) -> Result<snowflake::RenewedSession, RestError> {
-        if self.xp_backend.is_some() {
-            tracing::info!("Skipping session refresh HTTP; host owns the session");
-            return Ok(snowflake::RenewedSession {
-                tokens: tokens.clone(),
-                session_validity: None,
-            });
-        }
-        snowflake::renew_session(
-            &self.http_client,
-            &self.server_url,
-            &self.client_info,
-            tokens,
-            self.dpop_key.as_ref(),
-            &self.retry_policy,
-        )
-        .await
+        self.session.renew(tokens).await
     }
 
     /// Renews the session held under `tokens_guard` and stores the renewed
@@ -320,13 +262,9 @@ impl RefreshContext {
         self.renew_locked(&mut tokens_guard).await
     }
 
-    pub(crate) fn host_backend_active(&self) -> bool {
-        self.xp_backend.is_some()
-    }
-
-    /// Key the session is bound to.
-    pub(crate) fn dpop_key(&self) -> Option<&DPoPSessionKey> {
-        self.dpop_key.as_ref()
+    /// The session this context refreshes.
+    pub(super) fn session(&self) -> &Arc<dyn Session> {
+        &self.session
     }
 
     /// Records a server answer that takes the session away, and reports whether it did.
@@ -692,6 +630,7 @@ impl crate::refresh::Refresher<SensitiveString, ApiError> for RefreshContext {
 
 #[cfg(test)]
 mod tests {
+    use super::super::session::{HostSession, HttpSession};
     use super::*;
     use crate::rest::snowflake::TokenExpiry;
 
@@ -705,14 +644,10 @@ mod tests {
             master_expires_at: None,
             master_validity: None,
         };
-        let backend: Arc<dyn XpHost> = Arc::new(crate::xp_backend::TestBackend);
         let ctx = RefreshContext::from_parts(
             Arc::new(AsyncRwLock::new(Some(tokens.clone()))),
-            reqwest::Client::new(),
-            "http://127.0.0.1:1".into(),
-            crate::config::rest_parameters::test_fixtures::test_client_info(),
+            Arc::new(HostSession),
             Arc::new(SessionRenewal::new()),
-            Some(backend),
         );
         let renewed = ctx
             .renew_session_tokens(&tokens)
@@ -722,6 +657,17 @@ mod tests {
         assert_eq!(renewed.tokens.master_token.reveal(), "keep-master");
         assert_eq!(renewed.tokens.session_id, Some(7));
         assert!(renewed.session_validity.is_none());
+    }
+
+    fn http_session(server_url: &str) -> Arc<dyn Session> {
+        Arc::new(HttpSession::new(
+            reqwest::Client::new(),
+            server_url.to_string(),
+            crate::config::rest_parameters::test_fixtures::test_client_info(),
+            None,
+            None,
+            crate::config::retry::RetryPolicy::default(),
+        ))
     }
 
     fn session_gone_context(server_url: &str) -> RefreshContext {
@@ -734,11 +680,8 @@ mod tests {
                 master_expires_at: None,
                 master_validity: None,
             }))),
-            reqwest::Client::new(),
-            server_url.to_string(),
-            crate::config::rest_parameters::test_fixtures::test_client_info(),
+            http_session(server_url),
             Arc::new(SessionRenewal::new()),
-            None,
         )
     }
 
@@ -1046,16 +989,8 @@ mod tests {
             master_validity: None,
         })));
         let renewal = Arc::new(SessionRenewal::new());
-        let context = |tokens, renewal| {
-            RefreshContext::from_parts(
-                tokens,
-                reqwest::Client::new(),
-                server_url.to_string(),
-                crate::config::rest_parameters::test_fixtures::test_client_info(),
-                renewal,
-                None,
-            )
-        };
+        let context =
+            |tokens, renewal| RefreshContext::from_parts(tokens, http_session(server_url), renewal);
         (
             context(tokens.clone(), renewal.clone()),
             context(tokens, renewal),

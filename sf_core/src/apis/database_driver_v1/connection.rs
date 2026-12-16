@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use super::async_query_registry::AsyncQueryRegistry;
 use super::error::*;
 use super::global_state::{DatabaseDriverV1, login_token_cache};
-use super::heartbeat::{HeartbeatHandle, compute_heartbeat_interval, spawn_heartbeat_task};
+use super::heartbeat::{HeartbeatHandle, compute_heartbeat_interval};
 use super::query_submit::{
     AbortReport, SubmitDeadline, query_context, run_reporting_abort, submit_query, update_caches,
 };
@@ -40,9 +40,7 @@ use crate::diagnostic::DiagnosticRunner;
 use crate::handle_manager::Handle;
 use crate::http::dpop::{self, DPoPBinding, DPoPSessionKey};
 use crate::rest::snowflake::query_context_cache::QueryContextCacheAdapter;
-use crate::rest::snowflake::{
-    self, QueryExecutionMode, QueryInput, RestError, SessionTokens, heartbeat,
-};
+use crate::rest::snowflake::{self, QueryExecutionMode, QueryInput, RestError, SessionTokens};
 use crate::sensitive::SensitiveString;
 use crate::stage_binding::{AtomicStageState, StageState};
 use crate::tls::config::ProxyConfig;
@@ -1934,12 +1932,11 @@ impl Connection {
     }
 
     async fn start_heartbeat(&mut self, frequency_secs: Option<u64>) -> Result<(), ApiError> {
-        if self.heartbeat_handle.is_some()
-            || self.external_session_id.is_some()
-            || self.xp_backend_arc().context(LoginSnafu)?.is_some()
-        {
+        if self.heartbeat_handle.is_some() || self.external_session_id.is_some() {
             return Ok(());
         }
+        let host_owns_session = self.host_owns_session().context(LoginSnafu)?;
+        let session = self.session_for(host_owns_session)?;
         let interval = compute_heartbeat_interval(
             self.tokens
                 .read()
@@ -1948,23 +1945,8 @@ impl Connection {
                 .and_then(|t| t.master_validity),
             frequency_secs,
         );
-        let handle = spawn_heartbeat_task(
-            self.tokens.clone(),
-            self.http_client
-                .clone()
-                .context(ConnectionNotInitializedSnafu)?,
-            self.server_url
-                .clone()
-                .context(ConnectionNotInitializedSnafu)?,
-            self.client_info
-                .clone()
-                .context(ConnectionNotInitializedSnafu)?,
-            interval,
-            self.renewal.clone(),
-            self.dpop_key.clone(),
-            self.retry_policy.clone(),
-        );
-        self.heartbeat_handle = Some(handle);
+        self.heartbeat_handle =
+            session.start_keep_alive(self.tokens.clone(), self.renewal.clone(), interval);
         Ok(())
     }
 }
@@ -2684,16 +2666,8 @@ impl DatabaseDriverV1 {
                 Err(_) => return Ok(false),
             };
 
-            let server_url = match url::Url::parse(&refresh_ctx.server_url) {
-                Ok(u) => u,
-                Err(_) => return Ok(false),
-            };
-
+            let session = refresh_ctx.session().clone();
             let mut last_error: Option<RestError> = None;
-
-            if refresh_ctx.host_backend_active() {
-                return Ok(true);
-            }
 
             loop {
                 let token = match refresh_ctx.refresh_token(last_error.take()).await {
@@ -2701,20 +2675,7 @@ impl DatabaseDriverV1 {
                     Err(_) => return Ok(false),
                 };
 
-                match heartbeat::send_heartbeat_with_timeout(
-                    &refresh_ctx.http_client,
-                    &server_url,
-                    &refresh_ctx.client_info,
-                    token.reveal(),
-                    timeout,
-                    refresh_ctx
-                        .external_session_id
-                        .as_ref()
-                        .map(|id| id.reveal().as_str()),
-                    refresh_ctx.dpop_key(),
-                )
-                .await
-                {
+                match session.heartbeat(&token, timeout).await {
                     Ok(()) => return Ok(true),
                     Err(e @ RestError::SessionExpired { .. }) => {
                         last_error = Some(e);
@@ -2780,60 +2741,25 @@ impl DatabaseDriverV1 {
             }
 
             // Extract needed fields under the lock, then release before network I/O
-            let (http_client, server_url, client_info, tokens, xp_backend, dpop_key, retry_policy) = {
+            let (session, tokens) = {
                 let conn = conn_ptr.lock().await;
 
-                let http_client = conn
-                    .http_client
-                    .clone()
-                    .context(ConnectionNotInitializedSnafu)?;
-
-                let server_url = conn
-                    .server_url
-                    .clone()
-                    .context(ConnectionNotInitializedSnafu)?;
-
-                let client_info = conn
-                    .client_info
-                    .clone()
-                    .context(ConnectionNotInitializedSnafu)?;
+                let host_owns_session = conn.host_owns_session().context(TokenRequestSnafu)?;
+                let session = conn.session_for(host_owns_session)?;
 
                 let tokens_guard = conn.tokens.read().await;
                 let tokens = tokens_guard
                     .as_ref()
                     .context(ConnectionNotInitializedSnafu)?
                     .clone();
-                let xp_backend = conn.xp_backend_arc().context(TokenRequestSnafu)?;
 
-                (
-                    http_client,
-                    server_url,
-                    client_info,
-                    tokens,
-                    xp_backend,
-                    conn.dpop_key.clone(),
-                    conn.retry_policy.clone(),
-                )
+                (session, tokens)
             };
 
-            if xp_backend.is_some() {
-                tracing::info!("Skipping token request HTTP; host owns the session");
-                return Ok(snowflake::TokenRequestResult {
-                    session_token: tokens.session_token,
-                    validity_in_seconds: None,
-                });
-            }
-
-            snowflake::issue_token(
-                &http_client,
-                &server_url,
-                &client_info,
-                &tokens,
-                dpop_key.as_ref(),
-                &retry_policy,
-            )
-            .await
-            .context(TokenRequestSnafu)
+            session
+                .request_token(&tokens)
+                .await
+                .context(TokenRequestSnafu)
         };
         run_opt(operation_ctx, "connection_request_token", token).await
     }
@@ -3270,6 +3196,7 @@ async fn cleanup_connection(conn_ptr: &Arc<Mutex<Connection>>) -> Result<(), Api
 mod tests {
     use super::*;
     use crate::apis::database_driver_v1::global_state::DriverProviders;
+    use crate::apis::database_driver_v1::session::HttpSession;
     use crate::apis::database_driver_v1::validation::collect_unknown_settings;
     use crate::config::ParamStore;
     use crate::config::param_registry::param_names;
@@ -5117,7 +5044,12 @@ mod tests {
                 .is_none()
         );
 
-        assert!(RefreshContext::new(&conn).unwrap().dpop_key().is_none());
+        assert!(
+            HttpSession::from_connection(&conn)
+                .unwrap()
+                .dpop_key()
+                .is_none()
+        );
 
         let key = dpop::test_fixtures::session_key();
         let jkt = jwk_thumbprint(key.key()).unwrap();
@@ -5128,9 +5060,9 @@ mod tests {
             jwk_thumbprint(params.dpop_key.as_ref().expect("query key").key()).unwrap(),
             jkt
         );
-        let refresh = RefreshContext::new(&conn).unwrap();
+        let session = HttpSession::from_connection(&conn).unwrap();
         assert_eq!(
-            jwk_thumbprint(refresh.dpop_key().expect("refresh key").key()).unwrap(),
+            jwk_thumbprint(session.dpop_key().expect("session key").key()).unwrap(),
             jkt
         );
     }
