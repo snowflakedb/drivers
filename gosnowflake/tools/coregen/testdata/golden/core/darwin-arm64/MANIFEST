@@ -1,0 +1,5 @@
+LICENSE
+core_darwin_arm64.go
+go.mod
+libsf_core.dylib.gz
+lock.go

@@ -1,0 +1,5 @@
+LICENSE
+core_windows_arm64.go
+go.mod
+libsf_core.dll.gz
+lock.go
