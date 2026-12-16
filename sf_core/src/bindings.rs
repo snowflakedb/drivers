@@ -54,8 +54,11 @@
 //! [`ParamValue::IntervalDayTime`] for the accepted grammar and examples.
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use snafu::{Location, ResultExt, Snafu, ensure};
+use std::collections::BTreeMap;
+
+use crate::rest::snowflake::query_request::BindParameter;
 
 /// The Unix epoch (1970-01-01), used as the origin for `DATE` encoding.
 ///
@@ -242,20 +245,26 @@ pub enum BindingError {
 /// `{"type": <logical type>, "value": <string-or-null>}`; a [`ParamValue::Null`]
 /// emits `{"type": "ANY", "value": null}`.
 pub fn to_json_single(params: &[ParamValue]) -> Result<String, BindingError> {
-    let mut bindings = Map::new();
+    let mut bindings = BTreeMap::new();
 
     for (index, param) in params.iter().enumerate() {
         let (logical_type, wire) = encode(param)?;
         let value = wire.map_or(Value::Null, Value::String);
 
-        let mut binding = Map::new();
-        binding.insert("type".to_string(), Value::String(logical_type.to_string()));
-        binding.insert("value".to_string(), value);
-
-        bindings.insert((index + 1).to_string(), Value::Object(binding));
+        bindings.insert((index + 1).to_string(), bind_parameter(logical_type, value));
     }
 
-    serde_json::to_string(&Value::Object(bindings)).context(SerializationSnafu)
+    serde_json::to_string(&bindings).context(SerializationSnafu)
+}
+
+/// The wire envelope for one bind variable: `{"type": ..., "value": ...}`.
+fn bind_parameter(logical_type: &str, value: Value) -> BindParameter {
+    BindParameter {
+        type_: logical_type.to_string(),
+        value,
+        format: None,
+        schema: None,
+    }
 }
 
 /// Build the bindings JSON for an array binding (multiple rows).
@@ -269,7 +278,7 @@ pub fn to_json_single(params: &[ParamValue]) -> Result<String, BindingError> {
 /// participate in type derivation, so an `ANY` (NULL) value does not count as a
 /// distinct logical type when detecting mixed columns.
 pub fn to_json_arrays(columns: &[Vec<ParamValue>]) -> Result<String, BindingError> {
-    let mut bindings = Map::new();
+    let mut bindings = BTreeMap::new();
 
     // The first column establishes the row count; every other column must
     // match it so the emitted value arrays stay aligned per bind variable.
@@ -314,14 +323,13 @@ pub fn to_json_arrays(columns: &[Vec<ParamValue>]) -> Result<String, BindingErro
             }
         }
 
-        let mut binding = Map::new();
-        binding.insert("type".to_string(), Value::String(logical_type.to_string()));
-        binding.insert("value".to_string(), Value::Array(values));
-
-        bindings.insert((index + 1).to_string(), Value::Object(binding));
+        bindings.insert(
+            (index + 1).to_string(),
+            bind_parameter(logical_type, Value::Array(values)),
+        );
     }
 
-    serde_json::to_string(&Value::Object(bindings)).context(SerializationSnafu)
+    serde_json::to_string(&bindings).context(SerializationSnafu)
 }
 
 /// Encode a single value into its `(logical type, wire text)` pair.
@@ -404,7 +412,7 @@ fn encode_real(value: f64) -> String {
 /// Encode bytes as lowercase hex, two chars per byte (matching the ODBC
 /// `BINARY` converter's `hex_encode_lowercase`).
 fn encode_binary(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+    hex::encode(bytes)
 }
 
 /// Encode a `NaiveDate` as milliseconds since the Unix epoch. Whole days are
@@ -852,6 +860,22 @@ mod tests {
         assert_eq!(v["1"]["value"], serde_json::json!([]));
         assert_eq!(v["2"]["type"], "ANY");
         assert_eq!(v["2"]["value"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn serialized_envelope_is_exact() {
+        assert_eq!(
+            to_json_single(&[ParamValue::Fixed(1), ParamValue::Null]).unwrap(),
+            r#"{"1":{"type":"FIXED","value":"1"},"2":{"type":"ANY","value":null}}"#
+        );
+        assert_eq!(
+            to_json_arrays(&[
+                vec![ParamValue::Text("a".to_string()), ParamValue::Null],
+                vec![ParamValue::Null, ParamValue::Null],
+            ])
+            .unwrap(),
+            r#"{"1":{"type":"TEXT","value":["a",null]},"2":{"type":"ANY","value":[null,null]}}"#
+        );
     }
 
     #[test]
