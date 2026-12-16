@@ -10,6 +10,7 @@
 //! space even inside quoted identifiers; encode a literal plus as `%2B`. Encode
 //! `@`, `/`, `?`, and `#` in credentials and `:` in usernames. The first colon
 //! in userinfo separates the password; subsequent colons are part of it.
+//! Hostnames are literal and cannot contain percent escapes.
 //!
 //! For registered query keys, nonempty values are decoded and parsed as the
 //! registry's value type. The last accepted value wins; semantic validation
@@ -20,6 +21,11 @@
 //! The `requestTimeout` query key sets `query_timeout`, the query execution
 //! budget in seconds. Zero disables this budget. It leaves the separate
 //! `request_timeout` for other operations unchanged.
+//!
+//! `logQueryText` and `logQueryParameters` both default to `false`.
+//! `logQueryText` can write SQL text to INFO query logs. Bound parameter
+//! values can appear there only when both options are enabled. Protect these
+//! logs as confidential data.
 //!
 //! [dsn]: https://pkg.go.dev/github.com/snowflakedb/gosnowflake/v2#hdr-Connection_String
 
@@ -317,6 +323,10 @@ fn is_valid_account_authority(account: &str) -> bool {
 }
 
 pub(super) fn is_valid_host(host: &str) -> bool {
+    // Host::parse decodes escapes, but account inference uses the literal host.
+    if host.contains('%') {
+        return false;
+    }
     match Host::parse(host) {
         Ok(Host::Ipv4(_) | Host::Ipv6(_)) => true,
         Ok(Host::Domain(domain)) => {
@@ -867,6 +877,7 @@ mod tests {
         for host in [
             "myacct.snowflakecomputing.com",
             "MyAcct.us-east-1.SNOWFLAKECOMPUTING.COM",
+            "My_Account.snowflakecomputing.com",
             "myacct.snowflakecomputing.cn",
         ] {
             let bare = parse(host);
@@ -959,6 +970,22 @@ mod tests {
             let err = parse_dsn(&format!("u:pw@{host}:443/db?account=acct")).unwrap_err();
             assert!(matches!(err, DsnError::InvalidHost { .. }));
             assert_no_leak(&format!("{err} {err:?}"), &[host]);
+        }
+    }
+
+    #[test]
+    fn rejects_percent_encoded_host_authorities_without_leaking() {
+        for authority in [
+            "PrivateHost%2Daccount.snowflakecomputing.com",
+            "PrivateHost%5faccount.snowflake.com:443",
+        ] {
+            let dsn = format!("u:PrivatePassword@{authority}/db?account=acct");
+            let err = parse_dsn(&dsn).unwrap_err();
+            assert!(matches!(err, DsnError::InvalidHost { .. }));
+            assert_no_leak(
+                &format!("{err} {err:?}"),
+                &["PrivateHost", "PrivatePassword"],
+            );
         }
     }
 
