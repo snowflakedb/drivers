@@ -200,7 +200,8 @@ jobs:
       || contains(github.event.pull_request.labels.*.name, 'run_long_running_tests')
       || contains(format(',{0},', inputs.ci_labels), ',run_long_running_tests,')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # About 20 minutes of setup before the tests, which get up to 40 minutes each (--timeout below).
+    timeout-minutes: 75
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -298,12 +299,14 @@ jobs:
       # run_tests_unix.sh forwards trailing args to ctest; `-L long_running`
       # selects exactly the tests carrying the Catch2 `[long_running]` tag
       # (mapped to a ctest label via ADD_TAGS_AS_LABELS in odbc_tests/CMakeLists.txt).
+      # `--timeout 2400` replaces CTest's 1500 s default, which the slowest replay test nears;
+      # ci/NOMIRROR/odbc_special_lane.sh passes the same limit.
       - name: Build and run long-running ODBC tests
         run: |
           export DRIVER_PATH=$(pwd)/target/debug/libsfodbc.so
           export PARAMETER_PATH=$(pwd)/parameters.json
           export DRIVER_TYPE=NEW
-          ./scripts/odbc/run_tests_unix.sh -L long_running \
+          ./scripts/odbc/run_tests_unix.sh -L long_running --timeout 2400 \
             --output-junit "${{ github.workspace }}/odbc-long-running-junit.xml"
 
       - name: Upload test results
