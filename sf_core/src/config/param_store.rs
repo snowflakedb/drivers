@@ -1,12 +1,47 @@
-use super::param_registry::ParamKey;
+use super::param_registry::{LogicalType, ParamKey, registry};
 use super::settings::{Setting, Settings};
+use crate::logging::sanitize_config_url_for_log;
 use crate::sensitive::SensitiveString;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::fmt;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ParamStore {
     inner: HashMap<String, Setting>,
+}
+
+impl fmt::Debug for ParamStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let registry = registry();
+        let mut map = f.debug_map();
+        for (key, value) in &self.inner {
+            let def = registry.resolve(key).or_else(|| {
+                // A store has no wrapper context, but can contain scoped spellings.
+                registry.all_params().iter().find(|def| {
+                    def.canonical_name.eq_ignore_ascii_case(key)
+                        || def
+                            .aliases
+                            .iter()
+                            .any(|alias| alias.name.eq_ignore_ascii_case(key))
+                })
+            });
+            let visible_type = def.filter(|def| !def.sensitive).map(|def| def.logical_type);
+            match (visible_type, value) {
+                (Some(LogicalType::Url), Setting::String(url)) => {
+                    map.entry(key, &sanitize_config_url_for_log(url));
+                }
+                (Some(LogicalType::Unspecified), _) => {
+                    map.entry(key, value);
+                }
+                // Unknown settings may also hold credentials.
+                _ => {
+                    map.entry(key, &"****");
+                }
+            }
+        }
+        map.finish()
+    }
 }
 
 impl ParamStore {
@@ -188,6 +223,45 @@ mod tests {
     use crate::config::param_registry::param_names;
 
     const KEY: ParamKey = param_names::RETRY_BACKOFF_FACTOR;
+
+    #[test]
+    fn settings_debug_redacts_sensitive_and_unknown_values() {
+        let hidden = [
+            ("PaSsWoRd", "password-canary"),
+            ("token", "token-canary"),
+            ("private_key", "key-canary"),
+            ("proxy_password", "proxy-canary"),
+            ("pWd", "alias-canary"),
+            ("custom_option", "unknown-canary"),
+        ];
+        let mut store = ParamStore::new();
+        for (key, value) in hidden {
+            store.insert(key.into(), Setting::String(value.into()));
+        }
+        store.insert(
+            "WaReHoUsE".into(),
+            Setting::String("visible-warehouse".into()),
+        );
+        store.insert("uId".into(), Setting::String("visible-user".into()));
+        store.insert(
+            "server_url".into(),
+            Setting::String(
+                "https://diag:url-password@host.example/?token=url-query#url-fragment".into(),
+            ),
+        );
+
+        let debug = format!("{store:?}");
+        for (key, value) in hidden {
+            assert!(!debug.contains(value), "{key} value leaked");
+            assert!(debug.contains(&format!("{key:?}: \"****\"")));
+        }
+        assert!(debug.contains("\"WaReHoUsE\": String(\"visible-warehouse\")"));
+        assert!(debug.contains("\"uId\": String(\"visible-user\")"));
+        assert!(debug.contains("\"server_url\": \"https://diag:****@host.example/\""));
+        for secret in ["url-password", "url-query", "url-fragment"] {
+            assert!(!debug.contains(secret));
+        }
+    }
 
     fn store_with(value: Setting) -> ParamStore {
         let mut s = ParamStore::new();
