@@ -51,7 +51,7 @@ public class StringLobTest : IClassFixture<ITFixture>
     }
 
     // Scenario: should handle LOB string at maximum 128 MB limit with increased LOB size
-    [SnowflakeFact(SkipCondition.SkipOn32Bit, "a 128 MB result does not fit in the 32-bit address space and sf_core aborts on the failed allocation (SNOW-4741881)")]
+    [SnowflakeFact(SkipCondition.SkipOn32Bit, "a 128 MB result does not fit in the 32-bit address space; the skip stays until the 32-bit CI job shows the result chunk allocations no longer abort (SNOW-4741881)")]
     public async Task ShouldHandleLobStringAtMaximum128MbLimitWithIncreasedLobSizeAsync()
     {
         var ct = TestContext.Current.CancellationToken;

@@ -2,6 +2,7 @@ mod arrow_parser;
 mod async_arrow_batch_fetcher;
 mod backend_downloader;
 mod error;
+mod fallible_alloc;
 mod http_downloader;
 mod json_parser;
 mod memory_budget;
@@ -28,12 +29,12 @@ use arrow::array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
 use arrow::datatypes::{Field, Fields, Schema, SchemaRef};
 use arrow_ipc::reader::StreamReader;
 pub(crate) use async_arrow_batch_fetcher::AsyncArrowBatchFetcher;
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 #[cfg(feature = "protobuf")]
 pub(crate) use error::ArrowIpcEncodeSnafu;
 pub use error::ChunkError;
 pub(crate) use error::ChunkReadSnafu;
 use error::*;
+use fallible_alloc::{buffer_with_capacity, decode_base64, reserve_for_append};
 pub use json_parser::convert_string_rowset_to_arrow_reader;
 pub(crate) use prefetch::PrefetchChunkReader;
 use prefetch::{ArrowChunkParser, DownloadChunk, JsonChunkParser, ParseChunk};
@@ -196,7 +197,7 @@ pub(crate) fn drain_reader_to_batches(
 const INLINE_DECODE_MAX_BASE64_BYTES: usize = 64 * 1024;
 
 fn decode_inline_arrow(b64: &str) -> Result<(SchemaRef, Vec<RecordBatch>), ChunkError> {
-    let bytes = BASE64.decode(b64).context(Base64DecodeSnafu)?;
+    let bytes = decode_base64(b64)?;
     arrow_parser::decode_ipc_in_place(bytes).context(ChunkReadSnafu)
 }
 
@@ -261,7 +262,7 @@ async fn get_initial_chunk_reader(
     xp_backend: Option<Arc<dyn XpHost>>,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ChunkError> {
     if let Some(initial_base64) = initial_base64_opt {
-        let bytes = BASE64.decode(initial_base64).context(Base64DecodeSnafu)?;
+        let bytes = decode_base64(initial_base64)?;
         let cursor = io::Cursor::new(bytes);
         Ok(Box::new(
             StreamReader::try_new(cursor, None).context(ChunkReadSnafu)?,
@@ -692,7 +693,7 @@ where
             .and_then(|len| usize::try_from(len).ok())
             .unwrap_or(uncompressed_size),
     );
-    let mut bytes = Vec::with_capacity(capacity);
+    let mut bytes = buffer_with_capacity(capacity).map_err(Fatal)?;
     loop {
         let next = match read_timeout {
             Some(timeout) => tokio::time::timeout(timeout, response.chunk())
@@ -770,6 +771,7 @@ fn append_limited(buf: &mut Vec<u8>, frame: &[u8], max_bytes: usize) -> Result<(
         }
         .fail();
     }
+    reserve_for_append(buf, frame.len())?;
     buf.extend_from_slice(frame);
     Ok(())
 }
@@ -800,7 +802,7 @@ fn inflate_gzip(data: &[u8], reservation: usize, max_bytes: usize) -> Result<Vec
     use std::io::Read as _;
 
     let mut decoder = GzDecoder::new(data);
-    let mut decompressed = Vec::with_capacity(reservation.min(max_bytes));
+    let mut decompressed = buffer_with_capacity(reservation.min(max_bytes))?;
     let mut tmp = [0u8; 64 * 1024];
     loop {
         let n = decoder.read(&mut tmp).context(ChunkDecompressionSnafu)?;
@@ -825,6 +827,7 @@ mod tests {
     use arrow::array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray};
     use arrow::datatypes::DataType;
     use arrow::ipc::writer::StreamWriter;
+    use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
     use wiremock::matchers::method;
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1034,6 +1037,13 @@ mod tests {
         let compressed = gzip_compress(&plain);
         let err = inflate_gzip(&compressed, plain.len(), 64).unwrap_err();
         assert!(matches!(err, ChunkError::ChunkTooLarge { .. }));
+    }
+
+    #[test]
+    fn inflate_gzip_reports_an_allocation_failure_for_an_impossible_reservation() {
+        let compressed = gzip_compress(b"payload");
+        let err = inflate_gzip(&compressed, usize::MAX, usize::MAX).unwrap_err();
+        assert!(matches!(err, ChunkError::ChunkAllocation { .. }), "{err}");
     }
 
     #[test]

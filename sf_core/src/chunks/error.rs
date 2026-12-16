@@ -73,6 +73,13 @@ pub enum ChunkError {
         #[snafu(implicit)]
         location: Location,
     },
+    #[snafu(display("Out of memory while allocating {size} bytes for a result chunk"))]
+    ChunkAllocation {
+        size: u64,
+        source: std::collections::TryReserveError,
+        #[snafu(implicit)]
+        location: Location,
+    },
     #[snafu(display("Background chunk-decompression task failed to join"))]
     SpawnBlocking {
         source: tokio::task::JoinError,
