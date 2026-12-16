@@ -203,7 +203,12 @@ pub enum BindingError {
         #[snafu(implicit)]
         location: Location,
     },
-    #[snafu(display("binding column {index} mixes multiple logical types ({first} and {second})"))]
+    // `index` stays zero-based for callers indexing their own columns; the
+    // message names the bind variable as it is numbered in SQL and on the wire.
+    #[snafu(display(
+        "bind variable {} mixes multiple logical types ({first} and {second})",
+        index + 1
+    ))]
     MixedColumnTypes {
         index: usize,
         first: &'static str,
@@ -211,7 +216,10 @@ pub enum BindingError {
         #[snafu(implicit)]
         location: Location,
     },
-    #[snafu(display("binding column {index} has length {actual}, expected {expected}"))]
+    #[snafu(display(
+        "bind variable {} has {actual} values, expected {expected}",
+        index + 1
+    ))]
     MismatchedColumnLengths {
         index: usize,
         expected: usize,
@@ -279,16 +287,22 @@ pub fn to_json_arrays(columns: &[Vec<ParamValue>]) -> Result<String, BindingErro
     // only valid when every column is length 0.
     let expected = columns.first().map_or(0, |column| column.len());
 
-    for (index, column) in columns.iter().enumerate() {
-        if column.len() != expected {
-            return MismatchedColumnLengthsSnafu {
-                index,
-                expected,
-                actual: column.len(),
-            }
-            .fail();
+    // Checked for every column before any cell is encoded, so a ragged batch
+    // fails without first formatting the columns ahead of the short one.
+    if let Some((index, column)) = columns
+        .iter()
+        .enumerate()
+        .find(|(_, column)| column.len() != expected)
+    {
+        return MismatchedColumnLengthsSnafu {
+            index,
+            expected,
+            actual: column.len(),
         }
+        .fail();
+    }
 
+    for (index, column) in columns.iter().enumerate() {
         // The wire format carries one `type` per bind variable, not per cell.
         // "ANY" doubles as the "not yet determined" sentinel: no non-NULL
         // value ever encodes to "ANY", so the first non-NULL value always
@@ -842,6 +856,18 @@ mod tests {
             ),
             "got {err:?}"
         );
+    }
+
+    #[test]
+    fn arrays_report_a_ragged_batch_before_encoding_any_cell() {
+        // The first column holds a cell that cannot be encoded; the length
+        // check must win, and name the bind variable as numbered on the wire.
+        let columns = vec![
+            vec![ParamValue::Fixed(i128::MAX), ParamValue::Fixed(2)],
+            vec![ParamValue::Fixed(3)],
+        ];
+        let err = to_json_arrays(&columns).unwrap_err();
+        assert_eq!(err.to_string(), "bind variable 2 has 1 values, expected 2");
     }
 
     #[test]
