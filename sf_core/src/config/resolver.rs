@@ -1,5 +1,6 @@
 use crate::config::ParamStore;
 use crate::config::config_manager;
+use crate::config::connection_url_parser::{DsnError, ParsedDsn, parse_dsn};
 use crate::config::param_names;
 use crate::config::param_registry;
 use crate::config::param_registry::{ODBC_DEFAULT_AUTHENTICATION_TIMEOUT_SECS, Wrapper};
@@ -8,6 +9,8 @@ use crate::config::settings::Setting;
 use crate::config::toml_loader::FilePermissionCheck;
 use crate::config::{ConfigError, connection_config};
 use crate::env_vars;
+use snafu::{Location, Snafu};
+use std::collections::HashMap;
 use std::path::Path;
 use url::Url;
 
@@ -94,7 +97,7 @@ pub(crate) fn derive_host_from_account(store: &mut ParamStore) {
 /// Priority: above registry defaults but below TOML profiles and explicit
 /// programmatic settings — a connection profile or explicit param overrides
 /// the container-injected values.
-fn apply_spcs_env_vars(store: &mut ParamStore) {
+fn apply_spcs_env_vars(store: &mut ParamStore, with_endpoint: bool) {
     if std::env::var_os(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS).is_none() {
         return;
     }
@@ -104,12 +107,62 @@ fn apply_spcs_env_vars(store: &mut ParamStore) {
         (env_vars::SNOWFLAKE_DATABASE, param_names::DATABASE),
         (env_vars::SNOWFLAKE_SCHEMA, param_names::SCHEMA),
     ] {
-        if let Ok(value) = std::env::var(env_var)
+        if (with_endpoint || !is_endpoint_key(param.as_str()))
+            && let Ok(value) = std::env::var(env_var)
             && !value.is_empty()
         {
             store.insert(param.into(), Setting::String(value));
         }
     }
+}
+
+fn is_endpoint_key(key: &str) -> bool {
+    [
+        param_names::ACCOUNT,
+        param_names::HOST,
+        param_names::PORT,
+        param_names::SERVER_URL,
+        param_names::PROTOCOL,
+        param_names::SSL,
+    ]
+    .iter()
+    .any(|param| param.as_str() == key)
+}
+
+#[derive(Debug, Snafu, error_trace::ErrorTrace)]
+pub enum ResolveConnectionUrlError {
+    #[snafu(display("{source}"), context(false))]
+    InvalidConnectionUrl {
+        source: DsnError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+    #[snafu(display("{source}"), context(false))]
+    Configuration {
+        #[snafu(source(from(ConfigError, Box::new)))]
+        source: Box<ConfigError>,
+        #[snafu(implicit)]
+        location: Location,
+    },
+}
+
+/// Resolve a Snowflake connection URL and return its warnings with the settings.
+///
+/// Explicit programmatic options override URL settings, which override named
+/// profiles, SPCS environment values, and registry defaults. The URL provides
+/// the connection endpoint as a unit: an inherited host, port, or protocol
+/// must not redirect the URL's credentials. An explicit connection name still
+/// loads its profile, but a URL is never a bare connect.
+///
+/// Use [`crate::config::path_resolver::get_config_paths`] for the default file paths.
+pub fn resolve_connection_url(
+    connection_url: &str,
+    explicit: &ParamStore,
+    paths: &ConfigPaths,
+) -> Result<(ParamStore, Vec<String>), ResolveConnectionUrlError> {
+    let ParsedDsn { params, warnings } = parse_dsn(connection_url)?;
+    let resolved = resolve_layers(explicit, paths, false, None, Some(params))?;
+    Ok((resolved, warnings))
 }
 
 /// Resolve final settings by merging explicit settings with file-based
@@ -210,6 +263,16 @@ pub fn resolve_with_paths_for_wrapper(
     no_connection_details: bool,
     wrapper: Option<Wrapper>,
 ) -> Result<ParamStore, ConfigError> {
+    resolve_layers(explicit, paths, no_connection_details, wrapper, None)
+}
+
+fn resolve_layers(
+    explicit: &ParamStore,
+    paths: &ConfigPaths,
+    no_connection_details: bool,
+    wrapper: Option<Wrapper>,
+    connection_url: Option<HashMap<String, Setting>>,
+) -> Result<ParamStore, ConfigError> {
     let mut merged = ParamStore::new();
 
     // Layer 4: Registry defaults (lowest priority)
@@ -222,7 +285,7 @@ pub fn resolve_with_paths_for_wrapper(
     // Layer 3.5: SPCS environment variables — fills in connection details when
     // running inside a Snowpark Container Services container.  Overrides
     // registry defaults; overridden by TOML profiles and explicit params.
-    apply_spcs_env_vars(&mut merged);
+    apply_spcs_env_vars(&mut merged, connection_url.is_none());
 
     // Layer 3+2: TOML files.
     //
@@ -281,7 +344,15 @@ pub fn resolve_with_paths_for_wrapper(
         for (k, v) in file_settings {
             auth_timeout_from_user |= k == param_names::AUTHENTICATION_TIMEOUT.as_str();
             login_timeout_from_user |= k == param_names::LOGIN_TIMEOUT.as_str();
-            merged.insert(k, v);
+            if connection_url.is_none() || !is_endpoint_key(&k) {
+                merged.insert(k, v);
+            }
+        }
+    }
+
+    if let Some(params) = connection_url {
+        for (key, value) in params {
+            merged.insert(key, value);
         }
     }
 
@@ -691,6 +762,86 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         }
+    }
+
+    #[test]
+    fn connection_url_values_reach_connection_config() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        write_config(
+            &temp_dir,
+            "connections.toml",
+            r#"
+[profile]
+account = "profile-account"
+host = "profile.snowflake.com"
+server_url = "https://profile.snowflake.com"
+port = 8080
+protocol = "http"
+ssl = false
+database = "profile_db"
+schema = "profile_schema"
+warehouse = "profile_wh"
+role = "profile_role"
+login_timeout = 29
+"#,
+        );
+
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::CONNECTION_NAME.into(),
+            Setting::String("profile".into()),
+        );
+        explicit.insert(
+            param_names::SCHEMA.into(),
+            Setting::String("explicit_schema".into()),
+        );
+        let (resolved, warnings) = resolve_connection_url(
+            concat!(
+                "snowflake://url-user:url-pw@url-account/path_db/url_schema?",
+                "database=query_db&warehouse=&role=&loginTimeout=-1&",
+                "proxyHost=proxy.snowflake.com&proxyPort=8443&singleAuthenticationPrompt=false"
+            ),
+            &explicit,
+            &paths,
+        )
+        .unwrap();
+
+        let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
+        assert_eq!(config.server.account, "url-account");
+        assert_eq!(
+            config.server.server_url,
+            "https://url-account.snowflakecomputing.com"
+        );
+        let connection_config::AuthConfig::Password { user, password, .. } = config.auth else {
+            panic!("expected password authentication");
+        };
+        assert_eq!(user, "url-user");
+        assert_eq!(password.reveal(), "url-pw");
+        assert_eq!(config.session.database.as_deref(), Some("query_db"));
+        assert_eq!(config.session.schema.as_deref(), Some("explicit_schema"));
+        assert_eq!(config.session.warehouse.as_deref(), Some("profile_wh"));
+        assert_eq!(config.session.role.as_deref(), Some("profile_role"));
+        assert_eq!(config.proxy.host.as_deref(), Some("proxy.snowflake.com"));
+        assert_eq!(config.proxy.port, Some(8443));
+        assert_eq!(
+            resolved.get(param_names::PROXY_PORT),
+            Some(&Setting::Int(8443))
+        );
+        assert!(!config.disable_parallel_user_prompt);
+        assert_eq!(
+            crate::config::TimeoutConfig::from_params(&resolved, None).login_timeout,
+            Some(std::time::Duration::from_secs(29))
+        );
+        assert_eq!(
+            warnings,
+            [
+                "query parameter `database` overrides the value from the connection-string path/authority",
+                "ignored empty query parameter `warehouse`",
+                "ignored empty query parameter `role`",
+                "dropped `loginTimeout`: value is not a valid integer in range",
+            ]
+        );
     }
 
     #[test]
@@ -1196,7 +1347,7 @@ password = "profile_pwd"
             std::env::remove_var(env_vars::SNOWFLAKE_HOST);
         }
         let mut store = ParamStore::new();
-        apply_spcs_env_vars(&mut store);
+        apply_spcs_env_vars(&mut store, true);
         assert_eq!(store.get(param_names::ACCOUNT), None);
         assert_eq!(store.get(param_names::HOST), None);
     }
@@ -1213,7 +1364,7 @@ password = "profile_pwd"
             std::env::remove_var(env_vars::SNOWFLAKE_SCHEMA);
         }
         let mut store = ParamStore::new();
-        apply_spcs_env_vars(&mut store);
+        apply_spcs_env_vars(&mut store, true);
         // SAFETY: cleanup.
         unsafe {
             std::env::remove_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS);
@@ -1244,7 +1395,7 @@ password = "profile_pwd"
             std::env::set_var(env_vars::SNOWFLAKE_SCHEMA, "myschema");
         }
         let mut store = ParamStore::new();
-        apply_spcs_env_vars(&mut store);
+        apply_spcs_env_vars(&mut store, true);
         // SAFETY: cleanup.
         unsafe {
             std::env::remove_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS);
