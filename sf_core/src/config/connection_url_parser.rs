@@ -11,7 +11,9 @@
 //! `@`, `/`, `?`, and `#` in credentials and `:` in usernames. The first colon
 //! in userinfo separates the password; subsequent colons are part of it.
 //!
-//! Only registered URL query keys are applied. Use
+//! For registered query keys, nonempty values are decoded and parsed as the
+//! registry's value type. The last accepted value wins; semantic validation
+//! belongs to the core config builders. Use
 //! [`crate::config::resolver::resolve_connection_url`] to layer these settings
 //! with the other config sources.
 //!
@@ -24,13 +26,10 @@ use std::net::Ipv6Addr;
 
 use chrono::Duration;
 use snafu::{Location, ResultExt, Snafu};
-use url::{Host, Url};
+use url::Host;
 
-use crate::config::connection_config::{
-    is_allowed_account_char, is_native_okta_authenticator, is_valid_protocol,
-};
+use crate::config::connection_config::is_allowed_account_char;
 use crate::config::param_registry::{ParamDef, ParamKey, ValueType, param_names, registry};
-use crate::config::rest_parameters::WifProvider;
 use crate::config::settings::Setting;
 
 /// Outcome of [`parse_dsn`]: recognized params plus notes for anything dropped.
@@ -417,54 +416,24 @@ fn query_setting(def: &ParamDef, value: Cow<'_, str>) -> Result<Setting, &'stati
     const INVALID_INT: &str = "value is not a valid integer in range";
 
     let key = ParamKey::new(def.canonical_name);
-    match (def.value_type, key) {
-        (ValueType::String, p::ACCOUNT) if !value.chars().all(is_allowed_account_char) => {
-            Err("value is not a valid account identifier")
+    match def.value_type {
+        ValueType::String => {
+            let mut value = value.into_owned();
+            if key == p::CRL_CHECK_MODE {
+                // URL mode spellings are case-insensitive; core uses uppercase tokens.
+                value.make_ascii_uppercase();
+            }
+            Ok(Setting::String(value))
         }
-        (ValueType::String, p::PROTOCOL) if !is_valid_protocol(&value) => {
-            Err("value is not a supported protocol")
+        ValueType::Int => {
+            let n = value.parse::<i64>().map_err(|_| INVALID_INT)?;
+            // CrlConfig uses Duration::seconds, which panics on unrepresentable seconds.
+            if n < 0 || (key == p::CRL_HTTP_TIMEOUT && Duration::try_seconds(n).is_none()) {
+                return Err(INVALID_INT);
+            }
+            Ok(Setting::Int(n))
         }
-        (ValueType::String, p::AUTHENTICATOR) if value.eq_ignore_ascii_case("tokenaccessor") => {
-            Err("authentication method is not supported")
-        }
-        (ValueType::String, p::AUTHENTICATOR)
-            if is_native_okta_authenticator(&value) && Url::parse(&value).is_err() =>
-        {
-            Err("value is not a valid authentication URL")
-        }
-        (ValueType::String, p::WORKLOAD_IDENTITY_PROVIDER)
-            if WifProvider::parse_str(&value).is_none() =>
-        {
-            Err("value is not a supported workload identity provider")
-        }
-        (
-            ValueType::String,
-            p::OAUTH_AUTHORIZATION_URL | p::OAUTH_TOKEN_REQUEST_URL | p::OAUTH_REDIRECT_URI,
-        ) if Url::parse(&value).is_err() => Err("value is not a valid URL"),
-        (ValueType::String, p::CRL_CHECK_MODE) => ["DISABLED", "ADVISORY", "ENABLED"]
-            .into_iter()
-            .find(|mode| value.eq_ignore_ascii_case(mode))
-            .map(|mode| Setting::String(mode.to_owned()))
-            .ok_or("value is not disabled/advisory/enabled"),
-        (ValueType::String, _) => Ok(Setting::String(value.into_owned())),
-        (ValueType::Int, p::PROXY_PORT) => value
-            .parse::<u16>()
-            .map(|port| Setting::Int(i64::from(port)))
-            .map_err(|_| INVALID_INT),
-        (ValueType::Int, _) => value
-            .parse::<i64>()
-            .ok()
-            .filter(|&n| {
-                n >= 0
-                    && match key {
-                        p::CRL_HTTP_TIMEOUT => Duration::try_seconds(n).is_some(),
-                        p::CRL_MAX_DOWNLOAD_SIZE => n > 0,
-                        _ => true,
-                    }
-            })
-            .map(Setting::Int)
-            .ok_or(INVALID_INT),
-        (ValueType::Bool, _) => {
+        ValueType::Bool => {
             let invert = matches!(
                 key,
                 p::CRL_ENABLE_MEMORY_CACHING | p::CRL_ENABLE_DISK_CACHING
@@ -473,7 +442,7 @@ fn query_setting(def: &ParamDef, value: Cow<'_, str>) -> Result<Setting, &'stati
                 .map(|b| Setting::Bool(b ^ invert))
                 .ok_or("value is not a valid boolean")
         }
-        (ValueType::Bytes | ValueType::Double, _) => {
+        ValueType::Bytes | ValueType::Double => {
             unreachable!("connection URL query key has no decoder for its registry type")
         }
     }
@@ -998,16 +967,7 @@ mod tests {
     #[test]
     fn every_string_mapping() {
         for (i, (dsn_key, key)) in STRING_KEYS.iter().enumerate() {
-            use param_names as p;
-            let value = match *key {
-                p::PROTOCOL => "https".to_owned(),
-                p::AUTHENTICATOR => "externalbrowser".to_owned(),
-                p::WORKLOAD_IDENTITY_PROVIDER => "gcp".to_owned(),
-                p::OAUTH_AUTHORIZATION_URL | p::OAUTH_TOKEN_REQUEST_URL | p::OAUTH_REDIRECT_URI => {
-                    format!("https://id.snowflake.com/value-{i}")
-                }
-                _ => format!("value-{i}"),
-            };
+            let value = format!("value-{i}");
             let p = parse(&format!("acct?{dsn_key}={value}"));
             assert_eq!(
                 p.params,
@@ -1019,37 +979,138 @@ mod tests {
     }
 
     #[test]
-    fn invalid_constrained_strings_do_not_replace_valid_values() {
-        let p = parse(concat!(
-            "u:p@org-acct?protocol=https&protocol=private-protocol&account=private%2Faccount&",
-            "workloadIdentityProvider=gcp&workloadIdentityProvider=private-provider&",
-            "authenticator=workload_identity&authenticator=https://private-authenticator@&",
-            "oauthRedirectUri=https://id.snowflake.com/cb&oauthRedirectUri=private-redirect"
-        ));
-        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("org-acct"));
-        assert_eq!(get_str(&p, param_names::PROTOCOL), Some("https"));
-        assert_eq!(
-            get_str(&p, param_names::WORKLOAD_IDENTITY_PROVIDER),
-            Some("gcp")
-        );
-        assert_eq!(
-            get_str(&p, param_names::AUTHENTICATOR),
-            Some("workload_identity")
-        );
-        assert_eq!(
-            get_str(&p, param_names::OAUTH_REDIRECT_URI),
-            Some("https://id.snowflake.com/cb")
-        );
-        assert_eq!(
-            p.warnings,
-            [
-                "dropped `protocol`: value is not a supported protocol",
-                "dropped `account`: value is not a valid account identifier",
-                "dropped `workloadIdentityProvider`: value is not a supported workload identity provider",
-                "dropped `authenticator`: value is not a valid authentication URL",
-                "dropped `oauthRedirectUri`: value is not a valid URL",
-            ]
-        );
+    fn last_type_correct_value_wins_before_core_validation() {
+        use crate::config::connection_config::{ConnectionConfig, ValidationCode};
+        use crate::config::path_resolver::ConfigPaths;
+        use crate::config::resolver::resolve_connection_url;
+        use crate::config::{ConfigError, ParamStore};
+        use crate::crl::config::DEFAULT_CRL_DOWNLOAD_MAX_SIZE_BYTES;
+        use crate::tls::client_spec::ProxySpec;
+        use crate::tls::error::TlsError;
+        use param_names as p;
+
+        let paths = ConfigPaths {
+            connections_file: None,
+            config_file: None,
+        };
+        let explicit = ParamStore::new();
+        for (alias, key, first, last, context) in [
+            ("account", p::ACCOUNT, "org-acct", "bad/name", ""),
+            ("protocol", p::PROTOCOL, "https", "ftp", ""),
+            (
+                "workloadIdentityProvider",
+                p::WORKLOAD_IDENTITY_PROVIDER,
+                "gcp",
+                "not-a-provider",
+                "&authenticator=workload_identity",
+            ),
+            (
+                "authenticator",
+                p::AUTHENTICATOR,
+                "externalbrowser",
+                "https://id.snowflake.com:99999",
+                "",
+            ),
+            (
+                "authenticator",
+                p::AUTHENTICATOR,
+                "externalbrowser",
+                "tokenaccessor",
+                "",
+            ),
+            (
+                "oauthAuthorizationUrl",
+                p::OAUTH_AUTHORIZATION_URL,
+                "https://id.snowflake.com/authorize",
+                "relative",
+                "&authenticator=oauth_authorization_code",
+            ),
+            (
+                "oauthTokenRequestUrl",
+                p::OAUTH_TOKEN_REQUEST_URL,
+                "https://id.snowflake.com/token",
+                "relative",
+                "&authenticator=oauth_authorization_code",
+            ),
+            (
+                "oauthRedirectUri",
+                p::OAUTH_REDIRECT_URI,
+                "https://id.snowflake.com/callback",
+                "relative",
+                "&authenticator=oauth_authorization_code",
+            ),
+            (
+                "certRevocationCheckMode",
+                p::CRL_CHECK_MODE,
+                "disabled",
+                "STRICT",
+                "",
+            ),
+            (
+                "crlDownloadMaxSize",
+                p::CRL_MAX_DOWNLOAD_SIZE,
+                "1048576",
+                "0",
+                "",
+            ),
+            (
+                "proxyPort",
+                p::PROXY_PORT,
+                "8080",
+                "70000",
+                "&proxyHost=proxy.snowflake.com",
+            ),
+        ] {
+            let dsn = format!(
+                "u:p@host.snowflake.com:443?{alias}={first}&{alias}={}{context}",
+                urlencoding::encode(last)
+            );
+            let (resolved, warnings) = resolve_connection_url(&dsn, &explicit, &paths).unwrap();
+            let expected = match key {
+                p::CRL_MAX_DOWNLOAD_SIZE => Setting::Int(0),
+                p::PROXY_PORT => Setting::Int(70_000),
+                _ => Setting::String(last.to_owned()),
+            };
+            assert_eq!(resolved.get(key), Some(&expected), "{alias}");
+            assert_eq!(
+                warnings,
+                [format!(
+                    "query parameter `{alias}` is repeated; the last valid value wins"
+                )]
+            );
+
+            match key {
+                p::CRL_MAX_DOWNLOAD_SIZE => {
+                    let config = ConnectionConfig::build(&resolved).unwrap();
+                    assert_eq!(
+                        config.tls.crl_config.max_download_size,
+                        DEFAULT_CRL_DOWNLOAD_MAX_SIZE_BYTES
+                    );
+                }
+                p::PROXY_PORT => {
+                    let config = ConnectionConfig::build(&resolved).unwrap();
+                    let proxy = ProxySpec::resolve(Some(&config.proxy), &|_| None);
+                    assert!(matches!(
+                        proxy.apply(reqwest::Client::builder()),
+                        Err(TlsError::ProxyBuild { .. })
+                    ));
+                }
+                _ => {
+                    let Err(ConfigError::Validation { issues, .. }) =
+                        ConnectionConfig::build(&resolved)
+                    else {
+                        panic!("expected core validation to reject {alias}");
+                    };
+                    assert!(
+                        issues.iter().any(|issue| {
+                            issue.parameter == key.as_str()
+                                && issue.code == ValidationCode::InvalidValue
+                        }),
+                        "expected an invalid value issue for {alias}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1070,7 +1131,7 @@ mod tests {
     fn invalid_integers_are_dropped_without_leaking() {
         for (dsn_key, value) in [
             ("proxyPort", "S3CRET"),
-            ("proxyPort", "70000"),
+            ("proxyPort", "9223372036854775808"),
             ("proxyPort", "-1"),
             ("loginTimeout", "S3CRET"),
             ("loginTimeout", "1.5"),
@@ -1107,21 +1168,6 @@ mod tests {
         );
         let crl = crate::crl::config::CrlConfig::from_settings(&p.params).unwrap();
         assert_eq!(crl.http_timeout, Duration::seconds(max_seconds));
-    }
-
-    #[test]
-    fn zero_crl_download_limit_does_not_replace_valid_size() {
-        let p = parse("acct?crlDownloadMaxSize=1048576&crlDownloadMaxSize=0");
-        assert_eq!(
-            get_int(&p, param_names::CRL_MAX_DOWNLOAD_SIZE),
-            Some(1048576)
-        );
-        assert_eq!(
-            p.warnings,
-            ["dropped `crlDownloadMaxSize`: value is not a valid integer in range"]
-        );
-        let crl = crate::crl::config::CrlConfig::from_settings(&p.params).unwrap();
-        assert_eq!(crl.max_download_size, 1048576);
     }
 
     #[test]
@@ -1202,9 +1248,6 @@ mod tests {
             let p = parse(&format!("acct?certRevocationCheckMode={input}"));
             assert_eq!(get_str(&p, param_names::CRL_CHECK_MODE), Some(expected));
         }
-        let p = parse("acct?certRevocationCheckMode=strict");
-        assert_eq!(p.params.get(param_names::CRL_CHECK_MODE.as_str()), None);
-        assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
     }
 
     #[test]
@@ -1218,13 +1261,6 @@ mod tests {
                 ["dropped an unsupported connection-string parameter (name omitted)"]
             );
         }
-    }
-
-    #[test]
-    fn authenticator_tokenaccessor_dropped() {
-        let p = parse("u:pw@acct?authenticator=TokenAccessor");
-        assert_eq!(p.params.get(param_names::AUTHENTICATOR.as_str()), None);
-        assert_eq!(p.warnings.len(), 1);
     }
 
     #[test]

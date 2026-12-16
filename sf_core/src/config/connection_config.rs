@@ -240,10 +240,6 @@ fn resolve_protocol(settings: &ParamStore) -> String {
         .unwrap_or_else(|| "https".to_string())
 }
 
-pub(super) fn is_valid_protocol(protocol: &str) -> bool {
-    matches!(protocol, "http" | "https")
-}
-
 fn derive_server_url(settings: &ParamStore) -> Result<String, ConfigError> {
     if let Some(url) = settings.get_string(SERVER_URL) {
         return Ok(url);
@@ -253,7 +249,7 @@ fn derive_server_url(settings: &ParamStore) -> Result<String, ConfigError> {
     let host = settings.get_string(HOST).context(MissingParameterSnafu {
         parameter: String::from(HOST),
     })?;
-    if !is_valid_protocol(&protocol) {
+    if protocol != "https" && protocol != "http" {
         tracing::warn!("Unexpected protocol specified during server url construction: {protocol}");
     }
 
@@ -293,13 +289,6 @@ fn parse_authentication_timeout(settings: &ParamStore) -> u64 {
         .get_int(AUTHENTICATION_TIMEOUT)
         .and_then(|v| u64::try_from(v).ok())
         .unwrap_or(DEFAULT_AUTHENTICATION_TIMEOUT_SECS)
-}
-
-pub(super) fn is_native_okta_authenticator(authenticator: &str) -> bool {
-    const SCHEME: &str = "https://";
-    authenticator
-        .get(..SCHEME.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SCHEME))
 }
 
 fn build_auth_config(settings: &ParamStore) -> Result<AuthConfig, ConfigError> {
@@ -404,7 +393,7 @@ fn build_auth_config(settings: &ParamStore) -> Result<AuthConfig, ConfigError> {
         "OAUTH_CLIENT_CREDENTIALS" => Ok(AuthConfig::OAuthClientCredentials(
             OAuthClientCredentialsConfig::from_settings(settings)?,
         )),
-        _ if is_native_okta_authenticator(&authenticator) => {
+        _ if auth_upper.starts_with("HTTPS://") => {
             let okta_url = Url::parse(&authenticator).map_err(|_| {
                 InvalidParameterValueSnafu {
                     parameter: String::from(AUTHENTICATOR),
@@ -1081,7 +1070,7 @@ pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
                 });
             }
         }
-        _ if is_native_okta_authenticator(&authenticator) => {
+        _ if auth_upper.starts_with("HTTPS://") => {
             if Url::parse(&authenticator).is_err() {
                 issues.push(ValidationIssue {
                     severity: ValidationSeverity::Error,
@@ -1160,7 +1149,8 @@ pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
 
     // --- InvalidValue: protocol ---
     if let Some(protocol) = settings.get_string(PROTOCOL)
-        && !is_valid_protocol(&protocol)
+        && protocol != "http"
+        && protocol != "https"
     {
         issues.push(ValidationIssue {
             severity: ValidationSeverity::Error,
