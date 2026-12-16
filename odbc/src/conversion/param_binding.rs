@@ -14,7 +14,7 @@ use crate::api::TimestampSubtype;
 use crate::api::encoding::{OdbcEncoding, Wide, WideChar, wchar_byte_size, wide_strlen_bounded};
 use crate::api::types::{SQL_SF_TIMESTAMP_LTZ, SQL_SF_TIMESTAMP_NTZ, SQL_SF_TIMESTAMP_TZ};
 use crate::api::{
-    ApdDescriptor, IpdDescriptor, ParamDirection, ParameterBinding, SQL_PARAM_IGNORE,
+    ApdDescriptor, ApdRecord, IpdDescriptor, ParamDirection, ParameterBinding, SQL_PARAM_IGNORE,
 };
 use odbc_sys as sql;
 
@@ -508,11 +508,7 @@ pub(crate) fn odbc_bindings_to_json_into(
 ) -> Result<String, BindingError> {
     let array_size = apd.array_size.max(1);
     let bind_type = apd.bind_type;
-    let bind_offset = if apd.bind_offset_ptr.is_null() {
-        0
-    } else {
-        unsafe { std::ptr::read_unaligned(apd.bind_offset_ptr) }
-    };
+    let bind_offset = bind_offset(apd);
     let mut json_bindings = Map::new();
 
     for param_num in 1..=max_params {
@@ -604,11 +600,7 @@ pub(crate) fn odbc_bindings_to_csv_into(
 ) -> Result<String, BindingError> {
     let array_size = apd.array_size;
     let bind_type = apd.bind_type;
-    let bind_offset = if apd.bind_offset_ptr.is_null() {
-        0
-    } else {
-        unsafe { std::ptr::read_unaligned(apd.bind_offset_ptr) }
-    };
+    let bind_offset = bind_offset(apd);
     let mut output = String::new();
 
     for row_idx in 0..array_size {
@@ -672,6 +664,30 @@ fn param_set_ignored(apd: &ApdDescriptor, row_idx: usize) -> bool {
     // `SQLUSMALLINT`s when it sets SQL_ATTR_PARAM_OPERATION_PTR; `row_idx` is
     // always < array_size at every call site.
     unsafe { std::ptr::read_unaligned(apd.array_status_ptr.add(row_idx)) == SQL_PARAM_IGNORE }
+}
+
+/// `*SQL_ATTR_PARAM_BIND_OFFSET_PTR`, or 0 when the application did not set it.
+fn bind_offset(apd: &ApdDescriptor) -> sql::Len {
+    if apd.bind_offset_ptr.is_null() {
+        0
+    } else {
+        unsafe { std::ptr::read_unaligned(apd.bind_offset_ptr) }
+    }
+}
+
+/// The octet-length pointer of the first parameter set, shifted by the bind
+/// offset. Applications such as pyodbc bind relative addresses and pass the
+/// buffer base through `SQL_ATTR_PARAM_BIND_OFFSET_PTR`, so the raw record
+/// pointer carries no provenance and must not be dereferenced.
+pub(crate) fn first_set_octet_length_ptr(
+    apd: &ApdDescriptor,
+    apd_rec: &ApdRecord,
+) -> *mut sql::Len {
+    let ptr = apd_rec.octet_length_ptr;
+    if ptr.is_null() {
+        return ptr;
+    }
+    std::ptr::with_exposed_provenance_mut(ptr.addr().wrapping_add_signed(bind_offset(apd)))
 }
 
 ///

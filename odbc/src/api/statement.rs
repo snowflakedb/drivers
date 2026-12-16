@@ -31,7 +31,8 @@ use crate::api::{
 };
 use crate::conversion::Binding;
 use crate::conversion::param_binding::{
-    odbc_bindings_to_csv_into, odbc_bindings_to_json_into, validate_c_to_sql_at_bind,
+    first_set_octet_length_ptr, odbc_bindings_to_csv_into, odbc_bindings_to_json_into,
+    validate_c_to_sql_at_bind,
 };
 use crate::conversion::resolve_default_c_type;
 use crate::conversion::warning::Warnings;
@@ -59,11 +60,12 @@ fn find_dae_params(apd: &crate::api::ApdDescriptor, param_limit: Option<u16>) ->
         {
             continue;
         }
-        if !record.octet_length_ptr.is_null() {
+        let octet_length_ptr = first_set_octet_length_ptr(apd, record);
+        if !octet_length_ptr.is_null() {
             // SAFETY: the guard above ensures the pointer is non-null; a row-wise
             // `SQL_ATTR_ROW_BIND_TYPE` stride can leave the address unaligned, which
             // `read_unaligned` tolerates where a plain dereference would be UB.
-            let ind = unsafe { std::ptr::read_unaligned(record.octet_length_ptr) };
+            let ind = unsafe { std::ptr::read_unaligned(octet_length_ptr) };
             // SQL_DATA_AT_EXEC (-2): simple DAE flag.
             // SQL_LEN_DATA_AT_EXEC(len) = (-len - 100): DAE with size hint, always <= -100.
             if ind == sql::DATA_AT_EXEC || ind <= -100 {
@@ -3400,6 +3402,46 @@ mod tests {
             slot.lock().is_none(),
             "guard must clear the operation slot even when the runtime is unavailable",
         );
+    }
+
+    #[test]
+    fn find_dae_params_applies_bind_offset_to_relative_row_wise_pointers() {
+        // pyodbc's fast_executemany layout: relative addresses starting at 16
+        // and the buffer base minus 16 behind SQL_ATTR_PARAM_BIND_OFFSET_PTR.
+        const BASE: usize = 16;
+        #[repr(C)]
+        struct Row {
+            value: i64,
+            length: sql::Len,
+        }
+        let mut rows = [
+            Row {
+                value: 0,
+                length: sql::DATA_AT_EXEC,
+            },
+            Row {
+                value: 0,
+                length: 8,
+            },
+        ];
+        let mut bind_offset = rows.as_mut_ptr().expose_provenance() as sql::Len - BASE as sql::Len;
+        let mut apd = ApdDescriptor::new();
+        apd.array_size = rows.len();
+        apd.bind_type = std::mem::size_of::<Row>();
+        apd.bind_offset_ptr = &mut bind_offset;
+        let length_ptr = (BASE + std::mem::offset_of!(Row, length)) as *mut sql::Len;
+        apd.records.insert(
+            1,
+            ApdRecord {
+                value_type: CDataType::SBigInt,
+                data_ptr: (BASE + std::mem::offset_of!(Row, value)) as sql::Pointer,
+                buffer_length: std::mem::size_of::<i64>() as sql::Len,
+                indicator_ptr: length_ptr,
+                octet_length_ptr: length_ptr,
+            },
+        );
+
+        assert_eq!(find_dae_params(&apd, None), vec![1]);
     }
 
     #[test]
