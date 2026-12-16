@@ -27,22 +27,6 @@ pub enum DoubleVal {
     NonFinite(String),
 }
 
-impl DoubleVal {
-    pub fn from_f64(v: f64) -> Self {
-        if v.is_nan() {
-            Self::NonFinite("NaN".to_string())
-        } else if v.is_infinite() {
-            if v.is_sign_negative() {
-                Self::NonFinite("-Infinity".to_string())
-            } else {
-                Self::NonFinite("Infinity".to_string())
-            }
-        } else {
-            Self::Finite(v)
-        }
-    }
-}
-
 impl Serialize for DoubleVal {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -79,22 +63,6 @@ impl<'de> Deserialize<'de> for DoubleVal {
 pub enum FloatVal {
     Finite(f32),
     NonFinite(String),
-}
-
-impl FloatVal {
-    pub fn from_f32(v: f32) -> Self {
-        if v.is_nan() {
-            Self::NonFinite("NaN".to_string())
-        } else if v.is_infinite() {
-            if v.is_sign_negative() {
-                Self::NonFinite("-Infinity".to_string())
-            } else {
-                Self::NonFinite("Infinity".to_string())
-            }
-        } else {
-            Self::Finite(v)
-        }
-    }
 }
 
 impl Serialize for FloatVal {
