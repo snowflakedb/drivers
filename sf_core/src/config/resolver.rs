@@ -12,6 +12,7 @@ use crate::config::{ConfigError, MissingParameterSnafu, connection_config};
 use crate::env_vars;
 use snafu::{Location, Snafu};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::Path;
 use url::{Host, Url};
 
@@ -152,8 +153,12 @@ pub(crate) fn derive_host_from_account(store: &mut ParamStore) {
 /// Priority: above registry defaults but below TOML profiles and explicit
 /// programmatic settings — a connection profile or explicit param overrides
 /// the container-injected values.
-fn apply_spcs_env_vars(store: &mut ParamStore, with_endpoint: bool) {
-    if std::env::var_os(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS).is_none() {
+fn apply_spcs_env_vars(
+    store: &mut ParamStore,
+    with_endpoint: bool,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) {
+    if env(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS).is_none() {
         return;
     }
     for (env_var, param) in [
@@ -163,7 +168,7 @@ fn apply_spcs_env_vars(store: &mut ParamStore, with_endpoint: bool) {
         (env_vars::SNOWFLAKE_SCHEMA, param_names::SCHEMA),
     ] {
         if (with_endpoint || !is_endpoint_key(param.as_str()))
-            && let Ok(value) = std::env::var(env_var)
+            && let Some(value) = env(env_var).and_then(|v| v.into_string().ok())
             && !value.is_empty()
         {
             store.insert(param.into(), Setting::String(value));
@@ -209,12 +214,25 @@ pub enum ResolveConnectionUrlError {
 /// must not redirect the URL's credentials. An explicit connection name still
 /// loads its profile, but a URL is never a bare connect. An IP endpoint needs
 /// a caller-supplied account; it cannot be inferred from the IP address.
+/// A URL hostname uses the same account inference and underscore normalization
+/// rules as the same hostname supplied through an explicit `host` option.
 ///
 /// Use [`crate::config::path_resolver::get_config_paths`] for the default file paths.
 pub fn resolve_connection_url(
     connection_url: &str,
     explicit: &ParamStore,
     paths: &ConfigPaths,
+) -> Result<(ParamStore, Vec<String>), ResolveConnectionUrlError> {
+    resolve_connection_url_with_spcs_env(connection_url, explicit, paths, &|key| {
+        std::env::var_os(key)
+    })
+}
+
+fn resolve_connection_url_with_spcs_env(
+    connection_url: &str,
+    explicit: &ParamStore,
+    paths: &ConfigPaths,
+    spcs_env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<(ParamStore, Vec<String>), ResolveConnectionUrlError> {
     let ParsedDsn {
         mut params,
@@ -231,7 +249,7 @@ pub fn resolve_connection_url(
         params.remove(param_names::PROTOCOL.as_str());
     }
 
-    let mut resolved = resolve_layers(explicit, paths, false, None, Some(params))?;
+    let mut resolved = resolve_layers(explicit, paths, false, None, Some(params), spcs_env)?;
     normalize_host_underscores(&mut resolved);
     Ok((resolved, warnings))
 }
@@ -334,7 +352,14 @@ pub fn resolve_with_paths_for_wrapper(
     no_connection_details: bool,
     wrapper: Option<Wrapper>,
 ) -> Result<ParamStore, ConfigError> {
-    resolve_layers(explicit, paths, no_connection_details, wrapper, None)
+    resolve_layers(
+        explicit,
+        paths,
+        no_connection_details,
+        wrapper,
+        None,
+        &|key| std::env::var_os(key),
+    )
 }
 
 fn resolve_layers(
@@ -343,6 +368,7 @@ fn resolve_layers(
     no_connection_details: bool,
     wrapper: Option<Wrapper>,
     connection_url: Option<HashMap<String, Setting>>,
+    spcs_env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<ParamStore, ConfigError> {
     let mut merged = ParamStore::new();
     let has_connection_url = connection_url.is_some();
@@ -357,7 +383,7 @@ fn resolve_layers(
     // Layer 3.5: SPCS environment variables — fills in connection details when
     // running inside a Snowpark Container Services container.  Overrides
     // registry defaults; overridden by TOML profiles and explicit params.
-    apply_spcs_env_vars(&mut merged, !has_connection_url);
+    apply_spcs_env_vars(&mut merged, !has_connection_url, spcs_env);
 
     // Layer 3+2: TOML files.
     //
@@ -1593,42 +1619,34 @@ password = "profile_pwd"
 
     // --- apply_spcs_env_vars tests ---
 
-    static SPCS_ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn spcs_env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |key| {
+            vars.iter()
+                .find_map(|&(name, value)| (key == name).then(|| value.into()))
+        }
+    }
 
     #[test]
     fn spcs_env_vars_noop_when_gate_not_set() {
-        let _lock = SPCS_ENV_MUTEX.lock().unwrap();
-        // SAFETY: test-only; serialised by SPCS_ENV_MUTEX.
-        unsafe {
-            std::env::remove_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS);
-            std::env::remove_var(env_vars::SNOWFLAKE_ACCOUNT);
-            std::env::remove_var(env_vars::SNOWFLAKE_HOST);
-        }
+        let env = spcs_env(&[
+            (env_vars::SNOWFLAKE_ACCOUNT, "myaccount"),
+            (env_vars::SNOWFLAKE_HOST, "myaccount.snowflakecomputing.com"),
+        ]);
         let mut store = ParamStore::new();
-        apply_spcs_env_vars(&mut store, true);
+        apply_spcs_env_vars(&mut store, true, &env);
         assert_eq!(store.get(param_names::ACCOUNT), None);
         assert_eq!(store.get(param_names::HOST), None);
     }
 
     #[test]
     fn spcs_env_vars_populate_account_and_host_when_gate_set() {
-        let _lock = SPCS_ENV_MUTEX.lock().unwrap();
-        // SAFETY: test-only; serialised by SPCS_ENV_MUTEX.
-        unsafe {
-            std::env::set_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS, "true");
-            std::env::set_var(env_vars::SNOWFLAKE_ACCOUNT, "myaccount");
-            std::env::set_var(env_vars::SNOWFLAKE_HOST, "myaccount.snowflakecomputing.com");
-            std::env::remove_var(env_vars::SNOWFLAKE_DATABASE);
-            std::env::remove_var(env_vars::SNOWFLAKE_SCHEMA);
-        }
+        let env = spcs_env(&[
+            (env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS, "true"),
+            (env_vars::SNOWFLAKE_ACCOUNT, "myaccount"),
+            (env_vars::SNOWFLAKE_HOST, "myaccount.snowflakecomputing.com"),
+        ]);
         let mut store = ParamStore::new();
-        apply_spcs_env_vars(&mut store, true);
-        // SAFETY: cleanup.
-        unsafe {
-            std::env::remove_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS);
-            std::env::remove_var(env_vars::SNOWFLAKE_ACCOUNT);
-            std::env::remove_var(env_vars::SNOWFLAKE_HOST);
-        }
+        apply_spcs_env_vars(&mut store, true, &env);
         assert_eq!(
             store.get(param_names::ACCOUNT),
             Some(&Setting::String("myaccount".into()))
@@ -1643,25 +1661,15 @@ password = "profile_pwd"
 
     #[test]
     fn spcs_env_vars_database_and_schema_are_optional() {
-        let _lock = SPCS_ENV_MUTEX.lock().unwrap();
-        // SAFETY: test-only; serialised by SPCS_ENV_MUTEX.
-        unsafe {
-            std::env::set_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS, "true");
-            std::env::set_var(env_vars::SNOWFLAKE_ACCOUNT, "acct");
-            std::env::set_var(env_vars::SNOWFLAKE_HOST, "acct.snowflakecomputing.com");
-            std::env::set_var(env_vars::SNOWFLAKE_DATABASE, "mydb");
-            std::env::set_var(env_vars::SNOWFLAKE_SCHEMA, "myschema");
-        }
+        let env = spcs_env(&[
+            (env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS, "true"),
+            (env_vars::SNOWFLAKE_ACCOUNT, "acct"),
+            (env_vars::SNOWFLAKE_HOST, "acct.snowflakecomputing.com"),
+            (env_vars::SNOWFLAKE_DATABASE, "mydb"),
+            (env_vars::SNOWFLAKE_SCHEMA, "myschema"),
+        ]);
         let mut store = ParamStore::new();
-        apply_spcs_env_vars(&mut store, true);
-        // SAFETY: cleanup.
-        unsafe {
-            std::env::remove_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS);
-            std::env::remove_var(env_vars::SNOWFLAKE_ACCOUNT);
-            std::env::remove_var(env_vars::SNOWFLAKE_HOST);
-            std::env::remove_var(env_vars::SNOWFLAKE_DATABASE);
-            std::env::remove_var(env_vars::SNOWFLAKE_SCHEMA);
-        }
+        apply_spcs_env_vars(&mut store, true, &env);
         assert_eq!(
             store.get(param_names::DATABASE),
             Some(&Setting::String("mydb".into()))
@@ -1676,22 +1684,18 @@ password = "profile_pwd"
     fn connection_url_takes_its_endpoint_but_inherits_session_settings_from_spcs() {
         let temp_dir = TempDir::new().unwrap();
         let paths = make_paths(&temp_dir);
-        let _lock = SPCS_ENV_MUTEX.lock().unwrap();
-        let (resolved, _) = temp_env::with_vars(
-            [
-                (env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS, Some("true")),
-                (env_vars::SNOWFLAKE_ACCOUNT, Some("spcs-account")),
-                (env_vars::SNOWFLAKE_HOST, Some("spcs.snowflake.com")),
-                (env_vars::SNOWFLAKE_DATABASE, Some("spcs-db")),
-                (env_vars::SNOWFLAKE_SCHEMA, Some("spcs-schema")),
-            ],
-            || {
-                resolve_connection_url(
-                    "url-user:url-pw@url.snowflakecomputing.com",
-                    &ParamStore::new(),
-                    &paths,
-                )
-            },
+        let env = spcs_env(&[
+            (env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS, "true"),
+            (env_vars::SNOWFLAKE_ACCOUNT, "spcs-account"),
+            (env_vars::SNOWFLAKE_HOST, "spcs.snowflake.com"),
+            (env_vars::SNOWFLAKE_DATABASE, "spcs-db"),
+            (env_vars::SNOWFLAKE_SCHEMA, "spcs-schema"),
+        ]);
+        let (resolved, _) = resolve_connection_url_with_spcs_env(
+            "url-user:url-pw@url.snowflakecomputing.com",
+            &ParamStore::new(),
+            &paths,
+            &env,
         )
         .unwrap();
 
@@ -1710,32 +1714,21 @@ password = "profile_pwd"
         let temp_dir = TempDir::new().unwrap();
         let paths = make_paths(&temp_dir);
 
-        let _lock = SPCS_ENV_MUTEX.lock().unwrap();
-        // SAFETY: test-only; serialised by SPCS_ENV_MUTEX.
-        unsafe {
-            std::env::set_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS, "true");
-            std::env::set_var(env_vars::SNOWFLAKE_ACCOUNT, "spcs-account");
-            std::env::set_var(
+        let env = spcs_env(&[
+            (env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS, "true"),
+            (env_vars::SNOWFLAKE_ACCOUNT, "spcs-account"),
+            (
                 env_vars::SNOWFLAKE_HOST,
                 "spcs-account.snowflakecomputing.com",
-            );
-            std::env::set_var(env_vars::SNOWFLAKE_DATABASE, "spcs-db");
-            std::env::remove_var(env_vars::SNOWFLAKE_SCHEMA);
-        }
+            ),
+            (env_vars::SNOWFLAKE_DATABASE, "spcs-db"),
+        ]);
         let mut explicit = ParamStore::new();
         explicit.insert(
             "account".to_owned(),
             Setting::String("explicit-account".to_owned()),
         );
-        let resolved = resolve_with_paths(&explicit, &paths, false);
-        // SAFETY: cleanup.
-        unsafe {
-            std::env::remove_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS);
-            std::env::remove_var(env_vars::SNOWFLAKE_ACCOUNT);
-            std::env::remove_var(env_vars::SNOWFLAKE_HOST);
-            std::env::remove_var(env_vars::SNOWFLAKE_DATABASE);
-        }
-        let resolved = resolved.unwrap();
+        let resolved = resolve_layers(&explicit, &paths, false, None, None, &env).unwrap();
         // Explicit wins over SPCS env var.
         assert_eq!(
             get_str(&resolved, param_names::ACCOUNT),
@@ -1768,32 +1761,21 @@ database = "toml-db"
 "#,
         );
 
-        let _lock = SPCS_ENV_MUTEX.lock().unwrap();
-        // SAFETY: test-only; serialised by SPCS_ENV_MUTEX.
-        unsafe {
-            std::env::set_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS, "true");
-            std::env::set_var(env_vars::SNOWFLAKE_ACCOUNT, "spcs-account");
-            std::env::set_var(
+        let env = spcs_env(&[
+            (env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS, "true"),
+            (env_vars::SNOWFLAKE_ACCOUNT, "spcs-account"),
+            (
                 env_vars::SNOWFLAKE_HOST,
                 "spcs-account.snowflakecomputing.com",
-            );
-            std::env::set_var(env_vars::SNOWFLAKE_DATABASE, "spcs-db");
-            std::env::remove_var(env_vars::SNOWFLAKE_SCHEMA);
-        }
+            ),
+            (env_vars::SNOWFLAKE_DATABASE, "spcs-db"),
+        ]);
         let mut explicit = ParamStore::new();
         explicit.insert(
             "connection_name".to_owned(),
             Setting::String("myconn".to_owned()),
         );
-        let resolved = resolve_with_paths(&explicit, &paths, false);
-        // SAFETY: cleanup.
-        unsafe {
-            std::env::remove_var(env_vars::SNOWFLAKE_RUNNING_INSIDE_SPCS);
-            std::env::remove_var(env_vars::SNOWFLAKE_ACCOUNT);
-            std::env::remove_var(env_vars::SNOWFLAKE_HOST);
-            std::env::remove_var(env_vars::SNOWFLAKE_DATABASE);
-        }
-        let resolved = resolved.unwrap();
+        let resolved = resolve_layers(&explicit, &paths, false, None, None, &env).unwrap();
         // TOML wins over SPCS env vars.
         assert_eq!(
             get_str(&resolved, param_names::ACCOUNT),

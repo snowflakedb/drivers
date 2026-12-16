@@ -17,6 +17,10 @@
 //! [`crate::config::resolver::resolve_connection_url`] to layer these settings
 //! with the other config sources.
 //!
+//! The `requestTimeout` query key sets `query_timeout`, the query execution
+//! budget in seconds. Zero disables this budget. It leaves the separate
+//! `request_timeout` for other operations unchanged.
+//!
 //! [dsn]: https://pkg.go.dev/github.com/snowflakedb/gosnowflake/v2#hdr-Connection_String
 
 use std::borrow::Cow;
@@ -143,9 +147,10 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
 
     let delimiter = stripped.find(['?', '#']).unwrap_or(stripped.len());
     let (hierarchy, tail) = stripped.split_at(delimiter);
-    let query = tail
-        .strip_prefix('?')
-        .map(|s| s.split_once('#').map_or(s, |(q, _)| q));
+    let (before_fragment, fragment) = tail
+        .split_once('#')
+        .map_or((tail, None), |(before, fragment)| (before, Some(fragment)));
+    let query = before_fragment.strip_prefix('?');
 
     let (authority, path) = hierarchy
         .split_once('/')
@@ -167,16 +172,14 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
     if !tail.is_empty() && path.is_none() && !host.starts_with('[') {
         // A terminator in a would-be query key or fragment can also split a
         // passwordless username. An '@' inside a query value is data.
-        let terminator_in_key_or_fragment = query.map_or_else(
-            || tail[1..].contains('@'),
-            |q| {
+        let terminator_in_key_or_fragment = fragment.is_some_and(|f| f.contains('@'))
+            || query.is_some_and(|q| {
                 q.split('&').any(|pair| {
                     pair.split_once('=')
                         .map_or(pair, |(key, _)| key)
                         .contains('@')
                 })
-            },
-        );
+            });
         if terminator_in_key_or_fragment
             || (userinfo.is_none() && invalid_port && tail.contains('@'))
         {
@@ -212,10 +215,7 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
             }
             param_names::HOST
         } else {
-            if !host
-                .split('.')
-                .all(|label| !label.is_empty() && label.chars().all(is_allowed_account_char))
-            {
+            if !is_valid_account_authority(host) {
                 return InvalidAccountAuthoritySnafu.fail();
             }
             param_names::ACCOUNT
@@ -308,21 +308,32 @@ fn split_authority(authority: &str) -> Result<(&str, Option<&str>), DsnError> {
     }
 }
 
+const MAX_DNS_NAME_LEN: usize = 253;
+
+fn is_valid_account_authority(account: &str) -> bool {
+    // Leave room for the suffix the resolver adds when deriving the hostname.
+    account.len() <= MAX_DNS_NAME_LEN - ".snowflakecomputing.com".len()
+        && has_valid_dns_labels(account)
+}
+
 fn is_valid_unbracketed_host(host: &str) -> bool {
     match Host::parse(host) {
         Ok(Host::Ipv4(_)) => true,
         Ok(Host::Domain(domain)) => {
             let domain = domain.strip_suffix('.').unwrap_or(&domain);
-            domain.len() <= 253
-                && domain.split('.').all(|label| {
-                    (1..=63).contains(&label.len())
-                        && !label.starts_with('-')
-                        && !label.ends_with('-')
-                        && label.chars().all(is_allowed_account_char)
-                })
+            domain.len() <= MAX_DNS_NAME_LEN && has_valid_dns_labels(domain)
         }
         _ => false,
     }
+}
+
+fn has_valid_dns_labels(name: &str) -> bool {
+    name.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(is_allowed_account_char)
+    })
 }
 
 /// Matches the reference driver's rule: a port-less authority containing
@@ -749,7 +760,9 @@ mod tests {
             "S3C#R3T:pw@acct/db",
             "S3C?R3T@acct/db",
             "S3C?part&R3T@acct/db",
+            "S3C?part#R3T@acct/db",
             "u:443?warehouse=wh&R3T@acct/db",
+            "u:443?warehouse=wh#R3T@acct/db",
             "S3C#R3T@acct/db",
             "u:S3C@R3T@acct",
         ] {
@@ -819,6 +832,14 @@ mod tests {
 
     #[test]
     fn rejects_malformed_literal_account_authorities() {
+        let oversized_label = "a".repeat(64);
+        let oversized_hostname = [
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(39),
+        ]
+        .join(".");
         for (authority, query) in [
             ("private account", ""),
             ("private account", "?account=valid"),
@@ -827,6 +848,10 @@ mod tests {
             ("private..us-east-1", "?account=valid"),
             ("private.", ""),
             ("private.", "?account=valid"),
+            ("-private", ""),
+            ("private-.us-east-1", "?account=valid"),
+            (oversized_label.as_str(), "?account=valid"),
+            (oversized_hostname.as_str(), "?account=valid"),
         ] {
             let err = parse_dsn(&format!("u:pw@{authority}/db{query}")).unwrap_err();
             assert_eq!(
