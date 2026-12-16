@@ -106,6 +106,15 @@ impl FetchConverterCache {
         self.entries.reserve(self.bindings.len());
 
         for (&column_number, binding) in &self.bindings {
+            // A record with no data, length or indicator pointer is only
+            // described (for SQLGetData with SQL_ARD_TYPE): fetch has nowhere
+            // to write, so a NULL must not ask for an indicator.
+            if binding.target_value_ptr.is_null()
+                && binding.octet_length_ptr.is_null()
+                && binding.indicator_ptr.is_null()
+            {
+                continue;
+            }
             // ODBC reserves column 0 for bookmarks; `checked_sub` also guards
             // debug-mode panics if `SQLBindCol` accepted a 0.
             let arrow_col = (column_number as usize)
@@ -1984,6 +1993,10 @@ mod tests {
         let stmt = Statement::new(HandleId::default(), StatementHandle::default(), false);
         let mut inner = stmt.inner.lock();
         inner.state = fetching(schema.clone());
+        // Never written: the test only rebuilds the cache. A record with no
+        // pointer at all gets no cache entry.
+        let mut indicator: sql::Len = 0;
+        let indicator_ptr = &raw mut indicator;
         let bind = |inner: &mut StatementInner, buffer_length| {
             inner.with_active_ard_mut(|ard| {
                 ard.bindings.insert(
@@ -1991,6 +2004,7 @@ mod tests {
                     Binding {
                         target_type: CDataType::Default,
                         buffer_length,
+                        indicator_ptr,
                         ..Default::default()
                     },
                 )
@@ -2043,5 +2057,66 @@ mod tests {
         cache.refresh_if_needed(&inner, &decimal_settings).unwrap();
         assert!(Arc::ptr_eq(cache.schema.as_ref().unwrap(), &text_schema));
         assert_eq!(cache.entries[0].binding.target_type, CDataType::Char);
+    }
+
+    #[test]
+    fn fetch_skips_ard_record_with_no_bound_pointers() {
+        use crate::api::handle_registry::HandleId;
+        use crate::api::{ExecutionOrigin, Statement};
+        use arrow::record_batch::{RecordBatch, RecordBatchIterator};
+        use sf_core::protobuf::generated::database_driver_v1::StatementHandle;
+
+        let field = field_with_fixed_meta(DataType::Int64, 0, 18).with_nullable(true);
+        let schema = Arc::new(arrow::datatypes::Schema::new(vec![field]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(Int64Array::from(vec![None, Some(7)]))],
+        )
+        .unwrap();
+        let stmt = Statement::new(HandleId::default(), StatementHandle::default(), false);
+        let mut inner = stmt.inner.lock();
+        inner.state = StatementState::Fetching {
+            reader: Box::new(RecordBatchIterator::new(vec![], schema)),
+            record_batch: batch,
+            batch_idx: 0,
+            rows_affected: None,
+            origin: ExecutionOrigin::Direct,
+        }
+        .into();
+        let bind = |inner: &mut StatementInner, binding: Binding| {
+            inner.with_active_ard_mut(|ard| ard.bindings.insert(1, binding));
+        };
+        let fetch_rows = |inner: &StatementInner, cache: &mut FetchConverterCache| {
+            cache
+                .refresh_if_needed(inner, &NumericSettings::default())
+                .unwrap();
+            execute_bindings_for_segment(inner, cache, 0, 2, 0, 0, 0)
+        };
+        let mut cache = FetchConverterCache::default();
+
+        // SQLSetDescField(SQL_DESC_TYPE) alone describes the record for
+        // SQLGetData(SQL_ARD_TYPE) and leaves every pointer null.
+        let described = Binding {
+            target_type: CDataType::SLong,
+            ..Default::default()
+        };
+        bind(&mut inner, described);
+        let outputs = fetch_rows(&inner, &mut cache);
+        assert!(outputs.iter().all(Result::is_ok), "{outputs:?}");
+        assert!(cache.entries.is_empty());
+
+        let mut indicators: [sql::Len; 2] = [0; 2];
+        let indicators_ptr = indicators.as_mut_ptr();
+        bind(
+            &mut inner,
+            Binding {
+                indicator_ptr: indicators_ptr,
+                octet_length_ptr: indicators_ptr,
+                ..described
+            },
+        );
+        let outputs = fetch_rows(&inner, &mut cache);
+        assert!(outputs.iter().all(Result::is_ok), "{outputs:?}");
+        assert_eq!(indicators, [crate::api::SQL_NULL_DATA, 4]);
     }
 }
