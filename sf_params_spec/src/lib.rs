@@ -3641,6 +3641,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn connection_url_keys_are_unique_and_isolated() {
+        let r = registry();
+        let mut url_keys = HashSet::new();
+        for def in r.all_params() {
+            if let Some(key) = def.connection_url_key {
+                assert!(url_keys.insert(key), "duplicate connection URL key {key}");
+                assert!(
+                    r.resolve_connection_url_option(key)
+                        .is_some_and(|resolved| std::ptr::eq(resolved, def)),
+                    "connection URL key {key} must resolve to {}",
+                    def.canonical_name
+                );
+            }
+        }
+
+        let url_only = "singleAuthenticationPrompt";
+        assert_eq!(
+            r.resolve_connection_url_option(url_only)
+                .map(|d| d.canonical_name),
+            Some(param_names::DISABLE_PARALLEL_USER_PROMPT.as_str())
+        );
+        assert!(r.resolve(url_only).is_none());
+        for wrapper in [
+            Wrapper::Odbc,
+            Wrapper::Jdbc,
+            Wrapper::Python,
+            Wrapper::NodeJs,
+            Wrapper::DotNet,
+        ] {
+            assert!(r.resolve_connection_option_for(wrapper, url_only).is_none());
+            assert!(r.resolve_toml_option_for(wrapper, url_only).is_none());
+        }
+    }
+
+    #[test]
     fn canonical_names_resolve_for_every_wrapper() {
         // SCREAMING_SNAKE spellings that match a VisibleTo::All canonical name
         // case-insensitively must resolve for every wrapper (and globally),

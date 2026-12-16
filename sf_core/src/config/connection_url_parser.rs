@@ -6,10 +6,10 @@
 //! an account unless it is bracketed IPv6 or contains `.snowflakecomputing.`.
 //!
 //! As in the Go driver's DSN, use percent escapes in usernames, passwords,
-//! identifiers, and query values. In particular, `+` decodes to a space even
-//! inside quoted identifiers; encode a literal plus as `%2B`. Encode `@`,
-//! `/`, `?`, and `#` in credentials and `:` in usernames. The first colon in
-//! userinfo separates the password; subsequent colons are part of it.
+//! database and schema names, and query values. In particular, `+` decodes to a
+//! space even inside quoted identifiers; encode a literal plus as `%2B`. Encode
+//! `@`, `/`, `?`, and `#` in credentials and `:` in usernames. The first colon
+//! in userinfo separates the password; subsequent colons are part of it.
 //!
 //! Only registered URL query keys are applied. Use
 //! [`crate::config::resolver::resolve_connection_url`] to layer these settings
@@ -22,9 +22,15 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::Ipv6Addr;
 
+use chrono::Duration;
 use snafu::{Location, ResultExt, Snafu};
+use url::{Host, Url};
 
+use crate::config::connection_config::{
+    is_allowed_account_char, is_native_okta_authenticator, is_valid_protocol,
+};
 use crate::config::param_registry::{ParamDef, ParamKey, ValueType, param_names, registry};
+use crate::config::rest_parameters::WifProvider;
 use crate::config::settings::Setting;
 
 /// Outcome of [`parse_dsn`]: recognized params plus notes for anything dropped.
@@ -93,9 +99,15 @@ pub enum DsnError {
         #[snafu(implicit)]
         location: Location,
     },
-    /// The bracketed host is not a valid IPv6 literal with an optional port.
-    #[snafu(display("invalid bracketed IPv6 host in connection string"))]
+    /// The authority does not contain a valid hostname or bracketed IPv6 literal.
+    #[snafu(display("invalid host in connection string"))]
     InvalidHost {
+        #[snafu(implicit)]
+        location: Location,
+    },
+    /// The path has a nonempty segment after the database and schema.
+    #[snafu(display("invalid connection-string path; expected only a database and schema"))]
+    InvalidPath {
         #[snafu(implicit)]
         location: Location,
     },
@@ -146,19 +158,17 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
     let (host, raw_port) = split_authority(authority)?;
     let port = raw_port.map(str::parse::<u16>).transpose();
     if !tail.is_empty() && path.is_none() && !host.starts_with('[') {
-        // A bare host with a valid port can have '@' in a query value. If
-        // there's no valid port or query pair, an '@' after a delimiter can
-        // instead be the end of accidentally truncated credentials.
-        let malformed_query_key_has_at = query
-            .and_then(|q| q.split(['=', '&']).next())
-            .is_some_and(|key| key.contains('@'));
-        let cut_userinfo = if let Some(ui) = userinfo {
-            ui.contains(':') && malformed_query_key_has_at
-        } else {
-            raw_port.is_some()
-                && (malformed_query_key_has_at
-                    || ((port.is_err() || tail.starts_with('#')) && tail.contains('@')))
-        };
+        // A valid query value can contain '@'. Look for a userinfo terminator
+        // before any query value, or after a supposed port that cannot parse.
+        let candidate = query.map_or(&tail[1..], |q| {
+            q.split(['=', '&']).next().unwrap_or_default()
+        });
+        let has_password_separator =
+            raw_port.is_some() || userinfo.is_some_and(|ui| ui.contains(':'));
+        let cut_userinfo = candidate
+            .split_once('@')
+            .is_some_and(|(prefix, _)| has_password_separator || prefix.contains(':'))
+            || (userinfo.is_none() && port.is_err() && tail.contains('@'));
         if cut_userinfo {
             return UnencodedUserinfoDelimiterSnafu.fail();
         }
@@ -185,6 +195,9 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
     }
     if !host.is_empty() {
         let key = if port.is_some() || host.starts_with('[') || is_snowflake_host(host) {
+            if !host.starts_with('[') && !is_valid_unbracketed_host(host) {
+                return InvalidHostSnafu.fail();
+            }
             param_names::HOST
         } else {
             param_names::ACCOUNT
@@ -193,17 +206,18 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
     }
 
     if let Some(path) = path {
-        for ((key, component), segment) in [
+        let mut segments = path.split('/');
+        for (key, component) in [
             (param_names::DATABASE, "database"),
             (param_names::SCHEMA, "schema"),
-        ]
-        .into_iter()
-        .zip(path.split('/'))
-        {
-            if !segment.is_empty() {
+        ] {
+            if let Some(segment) = segments.next().filter(|s| !s.is_empty()) {
                 let value = query_unescape(component, segment)?.into_owned();
                 params.insert(key.into(), Setting::String(value));
             }
+        }
+        if segments.any(|segment| !segment.is_empty()) {
+            return InvalidPathSnafu.fail();
         }
     }
 
@@ -252,10 +266,13 @@ fn strip_optional_scheme(s: &str) -> Result<&str, DsnError> {
 /// keeps its brackets so it can be dropped straight into a URL.
 fn split_authority(authority: &str) -> Result<(&str, Option<&str>), DsnError> {
     if !authority.starts_with('[') {
-        return Ok(match authority.split_once(':') {
-            Some((h, p)) => (h, Some(p)),
-            None => (authority, None),
-        });
+        let (host, port) = authority
+            .split_once(':')
+            .map_or((authority, None), |(host, port)| (host, Some(port)));
+        if host.contains(['[', ']']) {
+            return InvalidHostSnafu.fail();
+        }
+        return Ok((host, port));
     }
     let end = authority
         .find(']')
@@ -273,6 +290,23 @@ fn split_authority(authority: &str) -> Result<(&str, Option<&str>), DsnError> {
     }
 }
 
+fn is_valid_unbracketed_host(host: &str) -> bool {
+    match Host::parse(host) {
+        Ok(Host::Ipv4(_)) => true,
+        Ok(Host::Domain(domain)) => {
+            let domain = domain.strip_suffix('.').unwrap_or(&domain);
+            domain.len() <= 253
+                && domain.split('.').all(|label| {
+                    (1..=63).contains(&label.len())
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label.chars().all(is_allowed_account_char)
+                })
+        }
+        _ => false,
+    }
+}
+
 /// Matches the reference driver's rule: a port-less authority containing
 /// `.snowflakecomputing.` is a host, not an account.
 fn is_snowflake_host(host: &str) -> bool {
@@ -285,6 +319,13 @@ fn is_snowflake_host(host: &str) -> bool {
 /// URL-unescape one component with `QueryUnescape` semantics: `+` → space, then
 /// percent-decode.
 fn query_unescape<'a>(component: &'static str, s: &'a str) -> Result<Cow<'a, str>, DsnError> {
+    // Unlike Go's QueryUnescape, urlencoding leaves broken escapes unchanged.
+    if s.as_bytes().split(|&b| b == b'%').skip(1).any(|escape| {
+        !matches!(escape, [hi, lo, ..] if hi.is_ascii_hexdigit() && lo.is_ascii_hexdigit())
+    }) {
+        return PercentDecodeSnafu { component }.fail();
+    }
+
     // FromUtf8Error retains the input bytes, so it must not enter the error chain.
     let redacted = |_| PercentDecodeSnafu { component }.build();
     if s.contains('+') {
@@ -377,9 +418,29 @@ fn query_setting(def: &ParamDef, value: Cow<'_, str>) -> Result<Setting, &'stati
 
     let key = ParamKey::new(def.canonical_name);
     match (def.value_type, key) {
-        (ValueType::String, p::AUTHENTICATOR) if value.eq_ignore_ascii_case("tokenaccessor") => {
-            Err("tokenaccessor has no sf_core equivalent")
+        (ValueType::String, p::ACCOUNT) if !value.chars().all(is_allowed_account_char) => {
+            Err("value is not a valid account identifier")
         }
+        (ValueType::String, p::PROTOCOL) if !is_valid_protocol(&value) => {
+            Err("value is not a supported protocol")
+        }
+        (ValueType::String, p::AUTHENTICATOR) if value.eq_ignore_ascii_case("tokenaccessor") => {
+            Err("authentication method is not supported")
+        }
+        (ValueType::String, p::AUTHENTICATOR)
+            if is_native_okta_authenticator(&value) && Url::parse(&value).is_err() =>
+        {
+            Err("value is not a valid authentication URL")
+        }
+        (ValueType::String, p::WORKLOAD_IDENTITY_PROVIDER)
+            if WifProvider::parse_str(&value).is_none() =>
+        {
+            Err("value is not a supported workload identity provider")
+        }
+        (
+            ValueType::String,
+            p::OAUTH_AUTHORIZATION_URL | p::OAUTH_TOKEN_REQUEST_URL | p::OAUTH_REDIRECT_URI,
+        ) if Url::parse(&value).is_err() => Err("value is not a valid URL"),
         (ValueType::String, p::CRL_CHECK_MODE) => ["DISABLED", "ADVISORY", "ENABLED"]
             .into_iter()
             .find(|mode| value.eq_ignore_ascii_case(mode))
@@ -393,7 +454,14 @@ fn query_setting(def: &ParamDef, value: Cow<'_, str>) -> Result<Setting, &'stati
         (ValueType::Int, _) => value
             .parse::<i64>()
             .ok()
-            .filter(|&n| n >= 0)
+            .filter(|&n| {
+                n >= 0
+                    && match key {
+                        p::CRL_HTTP_TIMEOUT => Duration::try_seconds(n).is_some(),
+                        p::CRL_MAX_DOWNLOAD_SIZE => n > 0,
+                        _ => true,
+                    }
+            })
             .map(Setting::Int)
             .ok_or(INVALID_INT),
         (ValueType::Bool, _) => {
@@ -688,6 +756,9 @@ mod tests {
             "u:S3C#k=R3T@acct",
             "u:443?R3T@acct",
             "u:p@S3C?R3T@acct",
+            "u:p@S3C#R3T@acct",
+            "S3C?R3T:pw@acct/db",
+            "S3C#R3T:pw@acct/db",
             "u:S3C@R3T@acct",
         ] {
             let err = parse_dsn(dsn).unwrap_err();
@@ -712,6 +783,22 @@ mod tests {
         assert_eq!(get_str(&p, param_names::USER), None);
         assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct"));
         assert_eq!(get_str(&p, param_names::DATABASE), Some("my@db"));
+    }
+
+    #[test]
+    fn path_rejects_an_extra_nonempty_segment_without_echoing_it() {
+        for dsn in [
+            "u:pw@acct/db/schema/PrivateSegment",
+            "u:pw@acct/db/schema//PrivateSegment",
+        ] {
+            let err = parse_dsn(dsn).unwrap_err();
+            assert!(matches!(err, DsnError::InvalidPath { .. }));
+            assert_no_leak(&format!("{err} {err:?}"), &["PrivateSegment"]);
+        }
+
+        let p = parse("u:pw@acct/db%2Fname/schema%2Fname/");
+        assert_eq!(get_str(&p, param_names::DATABASE), Some("db/name"));
+        assert_eq!(get_str(&p, param_names::SCHEMA), Some("schema/name"));
     }
 
     #[test]
@@ -823,6 +910,20 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_unbracketed_hosts_even_with_a_query_account() {
+        for host in [
+            "PrivateHost]",
+            "Private Host.snowflake.com",
+            "PrivateHost\\other",
+            "PrivateHost..snowflake.com",
+        ] {
+            let err = parse_dsn(&format!("u:pw@{host}:443/db?account=acct")).unwrap_err();
+            assert!(matches!(err, DsnError::InvalidHost { .. }));
+            assert_no_leak(&format!("{err} {err:?}"), &[host]);
+        }
+    }
+
+    #[test]
     fn malformed_credential_like_port_is_redacted() {
         let err = parse_dsn("user:secret").unwrap_err();
         assert!(matches!(err, DsnError::InvalidPort { .. }));
@@ -839,6 +940,24 @@ mod tests {
             assert!(matches!(err, DsnError::PercentDecode { .. }));
             assert!(std::error::Error::source(&err).is_none());
             assert_no_leak(&format!("{err} {err:?}"), &["FirstSecret", "SecondSecret"]);
+        }
+    }
+
+    #[test]
+    fn malformed_percent_escapes_are_rejected_without_echoing_input() {
+        for (dsn, expected_component) in [
+            ("u:FirstSecret%@acct", "password"),
+            ("u:FirstSecret%2@acct", "password"),
+            ("u:FirstSecret%ZZ@acct", "password"),
+            ("acct/FirstSecret+%ZZ/schema", "database"),
+            ("acct?role=first&role=FirstSecret%Z2", "parameter value"),
+        ] {
+            let err = parse_dsn(dsn).unwrap_err();
+            assert!(
+                matches!(err, DsnError::PercentDecode { component, .. } if component == expected_component)
+            );
+            assert!(std::error::Error::source(&err).is_none());
+            assert_no_leak(&format!("{err} {err:?}"), &["FirstSecret"]);
         }
     }
 
@@ -879,7 +998,16 @@ mod tests {
     #[test]
     fn every_string_mapping() {
         for (i, (dsn_key, key)) in STRING_KEYS.iter().enumerate() {
-            let value = format!("value-{i}");
+            use param_names as p;
+            let value = match *key {
+                p::PROTOCOL => "https".to_owned(),
+                p::AUTHENTICATOR => "externalbrowser".to_owned(),
+                p::WORKLOAD_IDENTITY_PROVIDER => "gcp".to_owned(),
+                p::OAUTH_AUTHORIZATION_URL | p::OAUTH_TOKEN_REQUEST_URL | p::OAUTH_REDIRECT_URI => {
+                    format!("https://id.snowflake.com/value-{i}")
+                }
+                _ => format!("value-{i}"),
+            };
             let p = parse(&format!("acct?{dsn_key}={value}"));
             assert_eq!(
                 p.params,
@@ -888,6 +1016,40 @@ mod tests {
             );
             assert!(p.warnings.is_empty(), "{dsn_key}: {:?}", p.warnings);
         }
+    }
+
+    #[test]
+    fn invalid_constrained_strings_do_not_replace_valid_values() {
+        let p = parse(concat!(
+            "u:p@org-acct?protocol=https&protocol=private-protocol&account=private%2Faccount&",
+            "workloadIdentityProvider=gcp&workloadIdentityProvider=private-provider&",
+            "authenticator=workload_identity&authenticator=https://private-authenticator@&",
+            "oauthRedirectUri=https://id.snowflake.com/cb&oauthRedirectUri=private-redirect"
+        ));
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("org-acct"));
+        assert_eq!(get_str(&p, param_names::PROTOCOL), Some("https"));
+        assert_eq!(
+            get_str(&p, param_names::WORKLOAD_IDENTITY_PROVIDER),
+            Some("gcp")
+        );
+        assert_eq!(
+            get_str(&p, param_names::AUTHENTICATOR),
+            Some("workload_identity")
+        );
+        assert_eq!(
+            get_str(&p, param_names::OAUTH_REDIRECT_URI),
+            Some("https://id.snowflake.com/cb")
+        );
+        assert_eq!(
+            p.warnings,
+            [
+                "dropped `protocol`: value is not a supported protocol",
+                "dropped `account`: value is not a valid account identifier",
+                "dropped `workloadIdentityProvider`: value is not a supported workload identity provider",
+                "dropped `authenticator`: value is not a valid authentication URL",
+                "dropped `oauthRedirectUri`: value is not a valid URL",
+            ]
+        );
     }
 
     #[test]
@@ -926,6 +1088,40 @@ mod tests {
                 )]
             );
         }
+    }
+
+    #[test]
+    fn out_of_range_crl_http_timeout_does_not_replace_valid_timeout() {
+        let max_seconds = Duration::MAX.num_seconds();
+        let p = parse(&format!(
+            "acct?crlHttpClientTimeout={max_seconds}&crlHttpClientTimeout={}",
+            max_seconds + 1
+        ));
+        assert_eq!(
+            get_int(&p, param_names::CRL_HTTP_TIMEOUT),
+            Some(max_seconds)
+        );
+        assert_eq!(
+            p.warnings,
+            ["dropped `crlHttpClientTimeout`: value is not a valid integer in range"]
+        );
+        let crl = crate::crl::config::CrlConfig::from_settings(&p.params).unwrap();
+        assert_eq!(crl.http_timeout, Duration::seconds(max_seconds));
+    }
+
+    #[test]
+    fn zero_crl_download_limit_does_not_replace_valid_size() {
+        let p = parse("acct?crlDownloadMaxSize=1048576&crlDownloadMaxSize=0");
+        assert_eq!(
+            get_int(&p, param_names::CRL_MAX_DOWNLOAD_SIZE),
+            Some(1048576)
+        );
+        assert_eq!(
+            p.warnings,
+            ["dropped `crlDownloadMaxSize`: value is not a valid integer in range"]
+        );
+        let crl = crate::crl::config::CrlConfig::from_settings(&p.params).unwrap();
+        assert_eq!(crl.max_download_size, 1048576);
     }
 
     #[test]
