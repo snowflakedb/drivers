@@ -237,26 +237,14 @@ impl DatabaseDriverV1 {
     /// Begins a chunked upload: validates `sql` is a PUT statement and opens
     /// a session that `connection_upload_stream_chunk` appends to. Does not
     /// round-trip to GS — that happens in `connection_upload_stream_finish`,
-    /// after all bytes are in. See `connection_upload_stream_begin_with_query_tag`
-    /// for the semantics of `query_tag`.
-    pub async fn connection_upload_stream_begin(
-        &self,
-        conn_handle: Handle,
-        sql: String,
-        query_tag: Option<String>,
-    ) -> Result<Handle, ApiError> {
-        self.connection_upload_stream_begin_with_query_tag(conn_handle, sql, query_tag)
-            .await
-    }
-
-    /// Begins a chunked upload with a per-upload query tag. The tag applies to
-    /// the PUT and any stage-info refresh it triggers (expired credentials or
-    /// a per-file presigned URL) without changing session state.
+    /// after all bytes are in. The tag applies to the PUT and any stage-info
+    /// refresh it triggers (expired credentials or a per-file presigned URL)
+    /// without changing session state.
     ///
     /// `None` sends no `QUERY_TAG` request parameter, so a session `QUERY_TAG`
     /// (if any) stays in effect. `Some(tag)` overrides the session value for
     /// these requests only; `Some(String::new())` sends an explicitly empty tag.
-    pub async fn connection_upload_stream_begin_with_query_tag(
+    pub async fn connection_upload_stream_begin(
         &self,
         conn_handle: Handle,
         sql: String,
@@ -310,8 +298,7 @@ impl DatabaseDriverV1 {
     }
 
     /// Appends one chunk to a pending upload started by
-    /// `connection_upload_stream_begin` or
-    /// `connection_upload_stream_begin_with_query_tag`.
+    /// `connection_upload_stream_begin`.
     pub async fn connection_upload_stream_chunk(
         &self,
         upload_handle: Handle,
@@ -395,7 +382,7 @@ impl DatabaseDriverV1 {
                     cancellation,
                     session.conn_handle,
                     sql.clone(),
-                    query_tag.as_deref(),
+                    query_tag.clone(),
                     source,
                 )
                 .await
@@ -436,7 +423,7 @@ impl DatabaseDriverV1 {
         cancellation: Option<(&OperationCtx, &AbortReport)>,
         conn_handle: Handle,
         sql: String,
-        query_tag: Option<&str>,
+        query_tag: Option<String>,
         source: ByteSource,
     ) -> Result<ResultSetInfo, ApiError> {
         let telemetry_id = self.telemetry_id_for_conn(conn_handle).await;
@@ -463,7 +450,7 @@ impl DatabaseDriverV1 {
                 sql,
                 query_parameters: query_transport.query_parameters.clone(),
                 conn: conn_ptr.clone(),
-                query_tag: query_tag.map(str::to_owned),
+                query_tag,
             };
             let response = run_sql_against_gs(
                 cancellation,
@@ -1359,7 +1346,43 @@ mod tests {
         }
     }
 
-    async fn assert_upload_stream_query_tag_on_refresh(query_tag: Option<&str>, refresh_url: bool) {
+    struct UploadRefreshFixture {
+        gs: wiremock::MockServer,
+        storage: wiremock::MockServer,
+        driver: DatabaseDriverV1,
+        conn_handle: Handle,
+    }
+
+    impl UploadRefreshFixture {
+        async fn assert_requests(
+            &self,
+            payload: &[u8],
+            initial: (&str, Option<&serde_json::Value>),
+            refresh: (&str, Option<&serde_json::Value>),
+        ) {
+            let requests = self.gs.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 2, "initial PUT and one forced refresh");
+            for ((phase, (sql, parameters)), request) in
+                [("initial PUT", initial), ("refresh", refresh)]
+                    .into_iter()
+                    .zip(requests)
+            {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                assert_eq!(body["sqlText"], sql, "{phase} must target the correct file");
+                assert_eq!(body.get("parameters"), parameters, "{phase} parameters");
+            }
+            let uploads = self.storage.received_requests().await.unwrap();
+            assert_eq!(uploads.len(), 2, "expired upload and successful retry");
+            for upload in uploads {
+                assert_eq!(
+                    upload.body, payload,
+                    "both attempts must send the file bytes"
+                );
+            }
+        }
+    }
+
+    async fn mock_upload_refresh(source_path: &str, refresh_url: bool) -> UploadRefreshFixture {
         use crate::rest::snowflake::SessionTokens;
         use serde_json::json;
         use wiremock::matchers::{header, method, path};
@@ -1367,9 +1390,6 @@ mod tests {
 
         let gs = MockServer::start().await;
         let storage = MockServer::start().await;
-        let sql = "PUT file:///source/data.csv @stage AUTO_COMPRESS=FALSE OVERWRITE=TRUE";
-        let rewritten_sql = "PUT file://data.csv @stage AUTO_COMPRESS=FALSE OVERWRITE=TRUE";
-        let payload = b"streamed,upload\n1,2\n";
 
         let stage_info = |fresh: bool| {
             if refresh_url {
@@ -1401,7 +1421,7 @@ mod tests {
                 "success": true,
                 "data": {
                     "command": "UPLOAD",
-                    "src_locations": ["/source/data.csv"],
+                    "src_locations": [source_path],
                     "stageInfo": stage_info(fresh),
                     "autoCompress": false,
                     "sourceCompression": "NONE",
@@ -1460,6 +1480,7 @@ mod tests {
             let mut conn = conn_ptr.lock().await;
             conn.http_client = Some(reqwest::Client::new());
             conn.server_url = Some(gs.uri());
+            conn.storage_http_client_cache = Some(file_manager::StorageHttpClientCache::new());
             conn.client_info =
                 Some(crate::config::rest_parameters::test_fixtures::test_client_info());
             *conn.tokens.write().await = Some(SessionTokens {
@@ -1471,24 +1492,33 @@ mod tests {
                 master_validity: None,
             });
         }
-        let upload_handle = match query_tag {
-            Some(tag) => {
-                driver
-                    .connection_upload_stream_begin_with_query_tag(
-                        conn_handle,
-                        sql.into(),
-                        Some(tag.into()),
-                    )
-                    .await
-            }
-            // Exercise the original API's untagged behavior end to end too.
-            None => {
-                driver
-                    .connection_upload_stream_begin(conn_handle, sql.into(), None)
-                    .await
-            }
+        UploadRefreshFixture {
+            gs,
+            storage,
+            driver,
+            conn_handle,
         }
-        .unwrap();
+    }
+
+    async fn assert_upload_stream_query_tag_on_refresh(query_tag: Option<&str>, refresh_url: bool) {
+        let source_path = "/source/data.csv";
+        let fixture = mock_upload_refresh(source_path, refresh_url).await;
+        let sql = format!("PUT file://{source_path} @stage AUTO_COMPRESS=FALSE OVERWRITE=TRUE");
+        let refresh_sql = if refresh_url {
+            "PUT file://data.csv @stage AUTO_COMPRESS=FALSE OVERWRITE=TRUE"
+        } else {
+            &sql
+        };
+        let payload = b"streamed,upload\n1,2\n";
+        let driver = &fixture.driver;
+        let upload_handle = driver
+            .connection_upload_stream_begin(
+                fixture.conn_handle,
+                sql.clone(),
+                query_tag.map(str::to_owned),
+            )
+            .await
+            .unwrap();
         driver
             .connection_upload_stream_chunk(upload_handle, payload.to_vec())
             .await
@@ -1498,33 +1528,16 @@ mod tests {
             .await
             .expect("stream upload must finish after refreshing stage info");
 
-        let requests = gs.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 2, "initial PUT and one forced refresh");
-        for (index, request) in requests.iter().enumerate() {
-            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-            assert_eq!(
-                body["sqlText"],
-                if index == 1 && refresh_url {
-                    rewritten_sql
-                } else {
-                    sql
-                },
-                "refresh must target the correct file"
-            );
-            assert_eq!(
-                body["parameters"].get("QUERY_TAG"),
-                query_tag.map(|tag| json!(tag)).as_ref(),
-                "QUERY_TAG on {} request (tag={query_tag:?}, refresh_url={refresh_url})",
-                if index == 0 { "initial PUT" } else { "refresh" }
-            );
-        }
-        let uploads = storage.received_requests().await.unwrap();
-        assert_eq!(uploads.len(), 2, "expired upload and successful retry");
-        for upload in uploads {
-            assert_eq!(upload.body, payload, "retry must upload the stream bytes");
-        }
+        let parameters = query_tag.map(|tag| serde_json::json!({ "QUERY_TAG": tag }));
+        fixture
+            .assert_requests(
+                payload,
+                (&sql, parameters.as_ref()),
+                (refresh_sql, parameters.as_ref()),
+            )
+            .await;
         driver.result_set_release(result.handle).unwrap();
-        driver.connection_release(conn_handle).unwrap();
+        driver.connection_release(fixture.conn_handle).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1538,6 +1551,64 @@ mod tests {
     async fn upload_stream_query_tag_reaches_rewritten_per_file_url_refresh() {
         for tag in [Some("ingest-tag"), Some(""), None] {
             assert_upload_stream_query_tag_on_refresh(tag, true).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn statement_put_refresh_preserves_only_query_tag() {
+        use super::super::result_set::ExecuteQueryResult;
+        use crate::config::settings::Setting;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.csv");
+        let payload = b"statement,upload\n1,2\n";
+        std::fs::write(&path, payload).unwrap();
+        let source_path = path.to_str().unwrap();
+        let sql = format!(
+            "PUT 'file://{}' @stage AUTO_COMPRESS=FALSE OVERWRITE=TRUE",
+            source_path.replace('\'', "''")
+        );
+
+        for tag in [None, Some("statement-tag")] {
+            let fixture = mock_upload_refresh(source_path, false).await;
+            let driver = &fixture.driver;
+            let stmt = driver.statement_new(fixture.conn_handle).unwrap();
+            driver
+                .statement_set_sql_query(stmt, sql.clone())
+                .await
+                .unwrap();
+            driver
+                .statement_set_option(stmt, "TIMEZONE".into(), Setting::String("UTC".into()))
+                .await
+                .unwrap();
+            let mut initial_parameters = json!({ "TIMEZONE": "UTC" });
+            if let Some(tag) = tag {
+                driver
+                    .statement_set_option(stmt, "QUERY_TAG".into(), Setting::String(tag.into()))
+                    .await
+                    .unwrap();
+                initial_parameters["QUERY_TAG"] = json!(tag);
+            }
+
+            let ExecuteQueryResult::Single { info, .. } = driver
+                .statement_execute_query(None, stmt, None, None, None, None)
+                .await
+                .expect("statement PUT must finish after refreshing stage credentials")
+            else {
+                panic!("PUT must return one result set");
+            };
+
+            fixture
+                .assert_requests(
+                    payload,
+                    (&sql, Some(&initial_parameters)),
+                    (&sql, tag.map(|tag| json!({ "QUERY_TAG": tag })).as_ref()),
+                )
+                .await;
+            driver.result_set_release(info.handle).unwrap();
+            driver.statement_release(stmt).unwrap();
+            driver.connection_release(fixture.conn_handle).unwrap();
         }
     }
 

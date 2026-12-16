@@ -541,12 +541,25 @@ impl DatabaseDriverV1 {
             return Ok(multi);
         }
 
+        let refresh_context = data
+            .command
+            .as_deref()
+            .map(|command| StageInfoRefreshContext {
+                sql: query,
+                query_parameters: transport.query_parameters,
+                conn: conn_arc.clone(),
+                query_tag: if command == "UPLOAD" {
+                    stmt.settings.get_string(param_names::QUERY_TAG)
+                } else {
+                    None
+                },
+            });
         let rowset_data = self
             .extract_rowset_data(
                 operation_ctx,
                 &conn_arc,
                 data,
-                Some((query, transport.query_parameters)),
+                refresh_context,
                 skip_upload_on_content_match,
                 put_fastfail,
                 get_fastfail,
@@ -558,12 +571,9 @@ impl DatabaseDriverV1 {
     }
 
     /// Decodes the row data from a query response, dispatching PUT/GET when
-    /// `data.command` is set. `refresh_sql` (the original SQL + parameters)
-    /// lets the file manager re-issue the PUT/GET to refresh stage
-    /// credentials mid-transfer. Callers pass `Some` when they can supply the
-    /// originating SQL (the sync execute path always can; the async
-    /// result-fetch path only when the response carries `sqlText`) and `None`
-    /// otherwise, which disables stage-info refresh for that transfer.
+    /// `data.command` is set. The refresh context lets the file manager re-issue
+    /// the originating PUT/GET when stage credentials expire. The async
+    /// result-fetch path can do this only when the response carries `sqlText`.
     ///
     /// `operation_ctx` is forwarded to the PUT/GET transfer so a cancel aborts the in-flight
     /// cloud transfer rather than only dropping it locally.
@@ -575,7 +585,7 @@ impl DatabaseDriverV1 {
         operation_ctx: Option<&OperationCtx>,
         conn: &Arc<Mutex<Connection>>,
         data: query_response::Data,
-        refresh_sql: Option<(String, QueryParameters)>,
+        refresh_context: Option<StageInfoRefreshContext>,
         skip_upload_on_content_match: bool,
         put_fastfail_override: Option<bool>,
         get_fastfail_override: Option<bool>,
@@ -597,15 +607,6 @@ impl DatabaseDriverV1 {
                         .context(QuerySnafu);
                     }
                 }
-                // PUT/GET refresh context: lets the file manager re-issue
-                // this SQL when stage credentials expire mid-transfer.
-                let stage_info_refresh_context =
-                    refresh_sql.map(|(sql, query_parameters)| StageInfoRefreshContext {
-                        sql,
-                        query_parameters,
-                        conn: conn.clone(),
-                        query_tag: None,
-                    });
                 // Late-bind connection params so post-init `set_option`
                 // overrides take effect (mirrors `LogoutConfig`).
                 let (
@@ -655,7 +656,7 @@ impl DatabaseDriverV1 {
                     &data,
                     &self.wrapper_presets,
                     &retry_policy,
-                    stage_info_refresh_context,
+                    refresh_context,
                     use_s3_regional_url_session_param,
                     skip_upload_on_content_match,
                     put_fastfail,
@@ -874,11 +875,16 @@ impl DatabaseDriverV1 {
             // `monitoring/queries/{queryId}/result` which populates `sqlText`;
             // without it we cannot re-issue the command, so stage-info refresh
             // is disabled for this path.
-            let refresh_sql = match data.command.as_deref() {
+            let refresh_context = match data.command.as_deref() {
                 Some(_) => {
                     let transport = query_context(&conn_ptr).await?;
                     match data.sql_text.clone() {
-                        Some(sql) => Some((sql, transport.query_parameters)),
+                        Some(sql) => Some(StageInfoRefreshContext {
+                            sql,
+                            query_parameters: transport.query_parameters,
+                            conn: conn_ptr.clone(),
+                            query_tag: None,
+                        }),
                         None => {
                             tracing::debug!(
                                 "async PUT/GET response missing sqlText; stage-info refresh disabled"
@@ -891,13 +897,13 @@ impl DatabaseDriverV1 {
             };
             // This is the path a PUT/GET submitted earlier is retrieved on, so
             // `operation_ctx` is forwarded: a cancel here tears down the cloud transfer
-            // rather than only abandoning this request. The four `None`s that
-            // follow `refresh_sql` are unrelated to it — there is no `Statement` on this
-            // path to carry per-statement PUT/GET overrides, so
-            // `extract_rowset_data` falls back to connection/session and then the
-            // wrapper preset. `skip_upload_on_content_match` is defensively false.
+            // rather than only abandoning this request. There is no `Statement`
+            // here to supply per-statement overrides, so the refresh has no
+            // request-level tag and transfer options use connection/session defaults.
             let rowset_data = self
-                .extract_rowset_data(operation_ctx, &conn_ptr, data, refresh_sql, false, None, None, None)
+                .extract_rowset_data(
+                    operation_ctx, &conn_ptr, data, refresh_context, false, None, None, None,
+                )
                 .await?;
             let reader_ctx = resolve_reader_ctx(&conn_ptr).await?;
             Ok(self.build_execute_result(rowset_data, descriptor, reader_ctx, None))

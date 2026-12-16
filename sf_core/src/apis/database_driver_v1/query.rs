@@ -1405,8 +1405,8 @@ pub enum ReadBatchesError {
 
 /// Test-only building block for the coordinator tests (in this module) and for
 /// other modules' tests that drive the REAL single-flight coordinator. Only the
-/// injected `fetch_fn` runs, so the coordinator never sends `sql` or
-/// `query_parameters` — stub them with minimal valid values.
+/// injected `fetch_fn` runs, so `sql`/`query_parameters` are never consumed —
+/// stub them with minimal valid values.
 #[cfg(test)]
 fn stub_ctx() -> StageInfoRefreshContext {
     use crate::config::rest_parameters::{ClientInfo, QueryParameters, UNKNOWN_APPLICATION_PATH};
