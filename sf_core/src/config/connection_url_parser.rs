@@ -167,10 +167,19 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
     if !tail.is_empty() && path.is_none() && !host.starts_with('[') {
         // A terminator in a would-be query key or fragment can also split a
         // passwordless username. An '@' inside a query value is data.
-        let candidate = query.map_or(&tail[1..], |q| {
-            q.split(['=', '&']).next().unwrap_or_default()
-        });
-        if candidate.contains('@') || (userinfo.is_none() && invalid_port && tail.contains('@')) {
+        let terminator_in_key_or_fragment = query.map_or_else(
+            || tail[1..].contains('@'),
+            |q| {
+                q.split('&').any(|pair| {
+                    pair.split_once('=')
+                        .map_or(pair, |(key, _)| key)
+                        .contains('@')
+                })
+            },
+        );
+        if terminator_in_key_or_fragment
+            || (userinfo.is_none() && invalid_port && tail.contains('@'))
+        {
             return UnencodedUserinfoDelimiterSnafu.fail();
         }
     }
@@ -203,7 +212,10 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
             }
             param_names::HOST
         } else {
-            if !host.chars().all(is_allowed_account_char) {
+            if !host
+                .split('.')
+                .all(|label| !label.is_empty() && label.chars().all(is_allowed_account_char))
+            {
                 return InvalidAccountAuthoritySnafu.fail();
             }
             param_names::ACCOUNT
@@ -736,6 +748,8 @@ mod tests {
             "S3C?R3T:pw@acct/db",
             "S3C#R3T:pw@acct/db",
             "S3C?R3T@acct/db",
+            "S3C?part&R3T@acct/db",
+            "u:443?warehouse=wh&R3T@acct/db",
             "S3C#R3T@acct/db",
             "u:S3C@R3T@acct",
         ] {
@@ -798,8 +812,8 @@ mod tests {
 
     #[test]
     fn dotted_account_authority_is_verbatim_not_truncated() {
-        let p = parse("u:pw@acct.us-east-1/db");
-        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct.us-east-1"));
+        let p = parse("u:pw@my_acct.us-east-1/db");
+        assert_eq!(get_str(&p, param_names::ACCOUNT), Some("my_acct.us-east-1"));
         assert_eq!(p.params.get(param_names::HOST.as_str()), None);
     }
 
@@ -809,6 +823,10 @@ mod tests {
             ("private account", ""),
             ("private account", "?account=valid"),
             ("private%2Daccount", "?account=valid"),
+            ("private..us-east-1", ""),
+            ("private..us-east-1", "?account=valid"),
+            ("private.", ""),
+            ("private.", "?account=valid"),
         ] {
             let err = parse_dsn(&format!("u:pw@{authority}/db{query}")).unwrap_err();
             assert_eq!(
