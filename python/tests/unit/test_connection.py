@@ -31,7 +31,7 @@ from snowflake.connector._internal.protobuf_gen.database_driver_v1_pb2 import (
 from snowflake.connector.connection import Connection
 from snowflake.connector.constants import QueryStatus
 from snowflake.connector.cursor import SnowflakeCursor
-from snowflake.connector.errors import InterfaceError, ProgrammingError
+from snowflake.connector.errors import InterfaceError, OperationalError, ProgrammingError
 from snowflake.connector.query_status import QueryStatusInfo
 from tests.compatibility import IS_UNIVERSAL_DRIVER
 from tests.helpers.fixtures import make_all_parameters_response, make_parameter_response
@@ -893,6 +893,203 @@ class TestAsyncWifConflictErrnoRemap:
 
         assert excinfo.value.errno == ER_INVALID_VALUE
         assert excinfo.value.parameter == "private_key"
+
+
+class TestFailedConnectReleasesHandles:
+    """A login that fails must release the core handles allocated for it, connection before database."""
+
+    @staticmethod
+    def _login_error() -> ProgrammingError:
+        # A fresh instance per raise: a shared one accumulates tracebacks that keep
+        # every half-built Connection alive.
+        return ProgrammingError(msg="login failed", errno=ER_INVALID_VALUE)
+
+    @staticmethod
+    def _assert_released(mock_db_api, *, conn_released: bool) -> None:
+        releases = [c for c in mock_db_api.mock_calls if c[0] in ("connection_release", "database_release")]
+        expected = (["connection_release"] if conn_released else []) + ["database_release"]
+        assert [c[0] for c in releases] == expected, f"unexpected releases: {releases}"
+        if conn_released:
+            assert releases[0].args[0].conn_handle.id == 42, "released the wrong connection handle"
+        assert releases[-1].args[0].db_handle.id == 1, "released the wrong database handle"
+
+    @staticmethod
+    def _async_connection_class():
+        # reference-driver: local import avoids collection-time ImportError — the
+        # reference driver has no `snowflake.connector.aio`.
+        from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
+
+        return AsyncConnection
+
+    # ------------------------------------------------------------------
+    # Sync
+    # ------------------------------------------------------------------
+
+    @pytest.mark.parametrize(
+        "failing_call, conn_released",
+        [
+            ("database_init", False),
+            ("connection_new", False),
+            ("connection_set_options", True),
+            ("connection_set_session_parameters", True),
+            ("connection_init", True),
+        ],
+    )
+    def test_sync_setup_failure_releases_handles(self, mock_db_api, failing_call, conn_released):
+        getattr(mock_db_api, failing_call).side_effect = self._login_error()
+
+        with pytest.raises(ProgrammingError, match="login failed"):
+            Connection(user="test_user", account="test_account", session_parameters={"AUTOCOMMIT": "true"})
+
+        self._assert_released(mock_db_api, conn_released=conn_released)
+
+    def test_sync_browser_opener_failure_releases_handles(self, mock_db_api):
+        with (
+            patch(
+                "snowflake.connector.connection._connection.register_browser_opener",
+                side_effect=OperationalError("opener failed"),
+            ),
+            pytest.raises(OperationalError, match="opener failed"),
+        ):
+            Connection(user="test_user", account="test_account", open_external_browser_callback=lambda url: None)
+
+        self._assert_released(mock_db_api, conn_released=True)
+
+    def test_sync_keyboard_interrupt_releases_handles(self, mock_db_api):
+        mock_db_api.connection_init.side_effect = KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            Connection(user="test_user", account="test_account")
+
+        self._assert_released(mock_db_api, conn_released=True)
+
+    def test_sync_release_failure_keeps_original_error(self, mock_db_api):
+        mock_db_api.connection_init.side_effect = self._login_error()
+        mock_db_api.connection_release.side_effect = RuntimeError("boom")
+
+        with pytest.raises(ProgrammingError, match="login failed"):
+            Connection(user="test_user", account="test_account")
+
+        self._assert_released(mock_db_api, conn_released=True)
+
+    def test_sync_wif_remap_releases_handles(self, mock_db_api):
+        mock_db_api.connection_init.side_effect = ProgrammingError(
+            msg="workload_identity_provider was set but authenticator was not WORKLOAD_IDENTITY",
+            errno=ER_INVALID_VALUE,
+            parameter="workload_identity_provider",
+            validation_code=VALIDATION_CODE_CONFLICTING_WIF_PARAMETERS,
+        )
+
+        with pytest.raises(ProgrammingError) as excinfo:
+            Connection(user="test_user", account="test_account")
+
+        assert excinfo.value.errno == ER_INVALID_WIF_SETTINGS
+        self._assert_released(mock_db_api, conn_released=True)
+
+    def test_sync_del_after_failed_init_does_not_release_again(self, mock_db_api):
+        mock_db_api.connection_init.side_effect = self._login_error()
+        conn = Connection.__new__(Connection)
+        with pytest.raises(ProgrammingError):
+            conn.__init__(user="test_user", account="test_account")
+
+        assert conn.conn_handle is None, "failed __init__ must drop the connection handle"
+        assert conn.db_handle is None, "failed __init__ must drop the database handle"
+        mock_db_api.connection_is_closed.reset_mock()
+        conn.__del__()
+
+        self._assert_released(mock_db_api, conn_released=True)
+        mock_db_api.connection_is_closed.assert_not_called()
+        mock_db_api.connection_close.assert_not_called()
+
+    # ------------------------------------------------------------------
+    # aio
+    # ------------------------------------------------------------------
+
+    @pytest.mark.parametrize(
+        "failing_call, conn_released",
+        [
+            ("database_init", False),
+            ("connection_new", False),
+            ("connection_set_options", True),
+            ("connection_set_session_parameters", True),
+            ("connection_init", True),
+        ],
+    )
+    def test_async_setup_failure_releases_handles(self, mock_async_db_api, mock_db_api, failing_call, conn_released):
+        getattr(mock_async_db_api, failing_call).side_effect = self._login_error()
+
+        conn = self._async_connection_class()(
+            user="test_user", account="test_account", session_parameters={"AUTOCOMMIT": "true"}
+        )
+        with pytest.raises(ProgrammingError, match="login failed"):
+            asyncio.run(conn.connect())
+
+        assert conn.conn_handle is None
+        assert conn.db_handle is None
+        self._assert_released(mock_db_api, conn_released=conn_released)
+
+    def test_async_browser_opener_failure_releases_handles(self, mock_async_db_api, mock_db_api):
+        conn = self._async_connection_class()(
+            user="test_user", account="test_account", open_external_browser_callback=lambda url: None
+        )
+        with (
+            patch(
+                "snowflake.connector.aio.connection._connection.register_browser_opener",
+                side_effect=OperationalError("opener failed"),
+            ),
+            pytest.raises(OperationalError, match="opener failed"),
+        ):
+            asyncio.run(conn.connect())
+
+        self._assert_released(mock_db_api, conn_released=True)
+
+    def test_async_cancellation_releases_handles(self, mock_async_db_api, mock_db_api):
+        mock_async_db_api.connection_init.side_effect = asyncio.CancelledError
+
+        conn = self._async_connection_class()(user="test_user", account="test_account")
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(conn.connect())
+
+        self._assert_released(mock_db_api, conn_released=True)
+
+    def test_async_release_failure_keeps_original_error(self, mock_async_db_api, mock_db_api):
+        mock_async_db_api.connection_init.side_effect = self._login_error()
+        mock_db_api.connection_release.side_effect = RuntimeError("boom")
+
+        conn = self._async_connection_class()(user="test_user", account="test_account")
+        with pytest.raises(ProgrammingError, match="login failed"):
+            asyncio.run(conn.connect())
+
+        self._assert_released(mock_db_api, conn_released=True)
+
+    def test_async_wif_remap_releases_handles(self, mock_async_db_api, mock_db_api):
+        mock_async_db_api.connection_init.side_effect = ProgrammingError(
+            msg="workload_identity_provider was set but authenticator was not WORKLOAD_IDENTITY",
+            errno=ER_INVALID_VALUE,
+            parameter="workload_identity_provider",
+            validation_code=VALIDATION_CODE_CONFLICTING_WIF_PARAMETERS,
+        )
+
+        conn = self._async_connection_class()(user="test_user", account="test_account")
+        with pytest.raises(ProgrammingError) as excinfo:
+            asyncio.run(conn.connect())
+
+        assert excinfo.value.errno == ER_INVALID_WIF_SETTINGS
+        self._assert_released(mock_db_api, conn_released=True)
+
+    def test_async_connect_retry_after_failure_allocates_fresh_handles(self, mock_async_db_api, mock_db_api):
+        mock_async_db_api.connection_init.side_effect = self._login_error()
+        conn = self._async_connection_class()(user="test_user", account="test_account")
+        with pytest.raises(ProgrammingError):
+            asyncio.run(conn.connect())
+
+        mock_async_db_api.connection_init.side_effect = None
+        asyncio.run(conn.connect())
+
+        assert mock_async_db_api.database_new.await_count == 2
+        assert mock_async_db_api.connection_new.await_count == 2
+        assert conn.conn_handle is not None
+        assert conn.db_handle is not None
 
 
 class TestClose:

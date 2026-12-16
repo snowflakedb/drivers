@@ -169,6 +169,17 @@ class ConnectionMixin(ErrorHandlerMixin):
         except Exception:
             logger.warning("Failed to release database handle", exc_info=True)
 
+    def _release_handles(self, conn_handle: ConnectionHandle | None, db_handle: DatabaseHandle | None) -> None:
+        """Release whichever handles exist, the connection before the database it belongs to.
+
+        Synchronous and never raises, so it is safe in ``finally`` blocks and
+        ``except BaseException`` handlers, including under asyncio cancellation.
+        """
+        if conn_handle is not None:
+            self._release_connection_handle(conn_handle)
+        if db_handle is not None:
+            self._release_database_handle(db_handle)
+
     # ------------------------------------------------------------------
     # PEP 249 attributes
     # ------------------------------------------------------------------

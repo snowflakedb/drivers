@@ -128,12 +128,38 @@ class Connection(ConnectionMixin):
         # ``ConnectionConfig`` so it is never forwarded to the Rust core.
         self.auto_cleanup: bool = True if self.config.auto_cleanup is None else bool(self.config.auto_cleanup)
 
-        # Controls whether `query % params` is applied even when params is
-        # empty (e.g. {} or ()).  When True, doubled percents (`%%`) are
-        self.db_handle: DatabaseHandle | None = core_driver.database_new().db_handle
-        core_driver.database_init(db_handle=self.db_handle)
-        self.conn_handle: ConnectionHandle | None = core_driver.connection_new().conn_handle
+        self.db_handle: DatabaseHandle | None = None
+        self.conn_handle: ConnectionHandle | None = None
         self._owner_pid = os.getpid()
+
+        # Initialise close-lifecycle state first so that the ``__del__`` /
+        # atexit fail-safes always observe a sane object even if a later
+        # step raises.  ``_connect()`` deliberately does NOT touch these —
+        # re-initialising them there would also reset the close lock if
+        # ``_connect()`` were ever called more than once.
+        self._closed = False
+        self._close_lock = threading.Lock()
+
+        try:
+            self._open_core_connection()
+        except BaseException:
+            # ``__init__`` raising leaves no object for the caller to close, and
+            # ``close()`` cannot run before the session proxies exist.
+            atexit.unregister(self._close_at_process_exit)
+            self._release_handles_after_failed_init()
+            raise
+
+    def _release_handles_after_failed_init(self) -> None:
+        """Release the core handles of a connection whose ``__init__`` raised."""
+        conn_handle, self.conn_handle = self.conn_handle, None
+        db_handle, self.db_handle = self.db_handle, None
+        self._close_telemetry_client()
+        self._release_handles(conn_handle, db_handle)
+
+    def _open_core_connection(self) -> None:
+        self.db_handle = core_driver.database_new().db_handle
+        core_driver.database_init(db_handle=self.db_handle)
+        self.conn_handle = core_driver.connection_new().conn_handle
 
         # The LogoutConfig modifier re-applies the legacy Python wrapper
         # behaviour (default ``enable_server_session_keep_alive_auto_detection=True``
@@ -153,20 +179,13 @@ class Connection(ConnectionMixin):
                 connections_file_path=self.config.connections_file_path,
             )
             for warning in response.warnings:
-                warnings.warn(warning.message, stacklevel=2)
+                # stacklevel=3 attributes the warning to the caller of ``__init__``.
+                warnings.warn(warning.message, stacklevel=3)
 
         # Set session parameters if provided (before connection_init)
         session_params = self.config.session_parameters
         if session_params:
             core_driver.connection_set_session_parameters(conn_handle=self.conn_handle, parameters=session_params)
-
-        # Initialise close-lifecycle state before ``_connect()`` so that the
-        # ``__del__`` / atexit fail-safes always observe a sane object even
-        # if connection_init raises.  ``_connect()`` deliberately does NOT
-        # touch these — re-initialising them there would also reset the
-        # close lock if ``_connect()`` were ever called more than once.
-        self._closed = False
-        self._close_lock = threading.Lock()
 
         self._connect()
 
@@ -301,10 +320,7 @@ class Connection(ConnectionMixin):
 
                 core_driver.connection_close(conn_handle=conn_handle)
         finally:
-            if conn_handle:
-                self._release_connection_handle(conn_handle)
-            if db_handle:
-                self._release_database_handle(db_handle)
+            self._release_handles(conn_handle, db_handle)
 
     def _try_close(self) -> None:
         """Best-effort close for __del__ and atexit — never raises."""
@@ -325,7 +341,8 @@ class Connection(ConnectionMixin):
         return getattr(self, "auto_cleanup", False)
 
     def __del__(self) -> None:
-        if self._should_auto_cleanup():
+        # No handle means close() already ran or __init__ released it, so there is nothing to close.
+        if self._should_auto_cleanup() and getattr(self, "conn_handle", None) is not None:
             self._try_close()
 
     def _close_at_process_exit(self) -> None:
