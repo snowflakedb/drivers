@@ -2873,7 +2873,7 @@ mod tests {
         let original_sas = format!("sv=2021-08-06&{ORIGINAL_SIG}&se=2099-01-01");
         let refreshed_sas = format!("sv=2021-08-06&{REFRESHED_SIG}&se=2099-01-01");
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             creds: Some(CloudCredentials::Azure {
@@ -2946,7 +2946,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[tracing_test::traced_test]
     async fn put_refresh_mechanism_failure_logs_at_error_naming_reason() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
@@ -2994,7 +2994,7 @@ mod tests {
     async fn put_terminal_403_after_refresh_logs_at_warn_with_redacted_url() {
         const REFRESHED_SIG: &str = "sig=REFRESHED-STILL-BAD";
         let refreshed_sas = format!("sv=2021&{REFRESHED_SIG}&se=2099");
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             creds: Some(azure_creds("ORIGINAL-EXPIRED")),
@@ -3059,7 +3059,7 @@ mod tests {
         let original_sas = format!("sv=2021-08-06&{ORIGINAL_SIG}&se=2099-01-01");
         let refreshed_sas = format!("sv=2021-08-06&{REFRESHED_SIG}&se=2099-01-01");
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             creds: Some(CloudCredentials::Azure {
@@ -3149,7 +3149,7 @@ mod tests {
     /// no-refresher test.
     #[tokio::test(flavor = "multi_thread")]
     async fn streaming_get_403_no_refresher_terminates() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
@@ -3196,7 +3196,7 @@ mod tests {
     /// guards against regression in the `send_head_to_azure_blob` refactor.
     #[tokio::test(flavor = "multi_thread")]
     async fn skip_when_overwrite_false_and_blob_exists() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3232,7 +3232,7 @@ mod tests {
     /// atomically and the upload path preserves the public `Skipped` outcome.
     #[tokio::test(flavor = "multi_thread")]
     async fn conditional_single_put_maps_toctou_412_to_skipped() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3267,7 +3267,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn conditional_single_put_maps_blob_already_exists_409_to_skipped() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3309,7 +3309,7 @@ mod tests {
     /// assertion: a HEAD against this stage's objects fails the test.
     #[tokio::test(flavor = "multi_thread")]
     async fn no_head_issued_when_overwrite_true_and_skip_match_false() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3366,7 +3366,7 @@ mod tests {
         let source = ByteSource::Bytes(b"hello-azure".to_vec().into());
         let real_digest = compute_sha256_digest(&source).expect("digest computation");
 
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3410,7 +3410,7 @@ mod tests {
     /// cannot be skipped over; upload must proceed.
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_when_overwrite_true_and_skip_match_true_and_digests_differ() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3447,7 +3447,7 @@ mod tests {
     /// on, there is no remote header to compare, so the upload runs.
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_when_skip_match_true_and_head_404() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3484,7 +3484,7 @@ mod tests {
     /// so the content-match branch must NOT skip.
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_when_skip_match_true_and_head_200_without_sfcdigest_header() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3535,7 +3535,7 @@ mod tests {
     /// a matching digest.
     async fn assert_failopen_uploads(head_response: ResponseTemplate) {
         use super::super::encryption::compute_sha256_digest;
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3645,7 +3645,7 @@ mod tests {
 
     #[tokio::test]
     async fn azure_put_omits_content_encoding_headers() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(mock.uri()),
             ..Default::default()
@@ -3746,7 +3746,7 @@ mod tests {
     /// Transient 5xx on first HEAD, 200 on second. Existence skip fires.
     #[tokio::test(flavor = "multi_thread")]
     async fn head_retries_on_transient_5xx_then_succeeds() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         // First HEAD: 503 (matches once, then exhausts via up_to_n_times).
         Mock::given(method("HEAD"))
@@ -3793,7 +3793,7 @@ mod tests {
     /// terminally as `AzureHttp` 403 (fail-CLOSED). HEAD runs once; PUT never.
     #[tokio::test(flavor = "multi_thread")]
     async fn head_403_without_refresher_fails_closed_when_not_overwrite() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3838,7 +3838,7 @@ mod tests {
     /// its own 403 if the SAS is expired). HEAD runs once; PUT runs and succeeds.
     #[tokio::test(flavor = "multi_thread")]
     async fn head_403_fails_open_to_put_when_skip_match() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3876,7 +3876,7 @@ mod tests {
     /// dependency).
     #[tokio::test(flavor = "multi_thread")]
     async fn head_fails_closed_on_persistent_5xx_when_not_overwrite() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3917,7 +3917,7 @@ mod tests {
     /// PUT `expect(0)` pins fail-CLOSED.
     #[tokio::test(flavor = "multi_thread")]
     async fn head_fails_closed_immediately_on_non_retryable_4xx_when_not_overwrite() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
         Mock::given(method("HEAD"))
             .and(path_regex(isolate_path(&stage)))
@@ -3975,7 +3975,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn multipart_parts_each_get_a_full_retry_budget() {
         const PART_COUNT: u64 = 4;
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(mock.uri()),
             ..Default::default()
@@ -4043,7 +4043,7 @@ mod tests {
             .expect("compute Azure part size");
         let expected_blocks = (BODY_LEN as u64).div_ceil(chunk);
 
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(mock.uri()),
             ..Default::default()
@@ -4121,7 +4121,7 @@ mod tests {
     /// reject the commit and preserve the existing blob.
     #[tokio::test(flavor = "multi_thread")]
     async fn azure_block_blob_commit_maps_toctou_412_to_skipped() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = mock_stage(&mock.uri());
 
         Mock::given(method("HEAD"))
@@ -4177,7 +4177,7 @@ mod tests {
         use std::sync::Arc;
         use tokio::sync::Notify;
 
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(mock.uri()),
             ..Default::default()
@@ -4272,7 +4272,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         const FRESH_SIG: &str = "sig=fresh-rotated";
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
@@ -4362,7 +4362,7 @@ mod tests {
         const REFRESHED_SIG: &str = "sig=REFRESHED-FRESH";
         let refreshed_sas = format!("sv=2021-08-06&{REFRESHED_SIG}&se=2099-01-01");
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             creds: Some(azure_creds("ORIGINAL-EXPIRED")),
@@ -4435,7 +4435,7 @@ mod tests {
         const REFRESHED_SIG: &str = "sig=REFRESHED-FRESH";
         let refreshed_sas = format!("sv=2021-08-06&{REFRESHED_SIG}&se=2099-01-01");
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             creds: Some(azure_creds("ORIGINAL-EXPIRED")),
@@ -4508,7 +4508,7 @@ mod tests {
     /// restart — symmetric with the single-PUT no-refresher path.
     #[tokio::test(flavor = "multi_thread")]
     async fn multipart_block_403_without_refresher_is_terminal() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
@@ -4571,7 +4571,7 @@ mod tests {
         // `azure_creds("fresh-rotated")` signs the fresh SAS with this signature.
         const FRESH_SIG: &str = "sig=fresh-rotated";
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
@@ -4664,7 +4664,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[tracing_test::traced_test]
     async fn multipart_block_refresh_mechanism_failure_is_terminal_and_logs_error() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
@@ -4722,7 +4722,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn multipart_block_403_surviving_refresh_is_terminal() {
         const REFRESHED_SIG: &str = "sig=REFRESHED-STILL-BAD";
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             creds: Some(azure_creds("ORIGINAL-EXPIRED")),
@@ -4794,7 +4794,7 @@ mod tests {
             .expect("compute Azure part size");
         let expected_chunks = (BODY_LEN as u64).div_ceil(chunk);
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             creds: Some(azure_creds("ORIGINAL")),
@@ -4880,7 +4880,7 @@ mod tests {
         use std::io::Read as _;
 
         let payload = b"hello ranged azure blob world".to_vec();
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(mock.uri()),
             ..Default::default()
@@ -4945,7 +4945,7 @@ mod tests {
         let refreshed_sas = format!("sv=2021-08-06&{REFRESHED_SIG}&se=2099-01-01");
         let payload = b"hello ranged azure blob world".to_vec();
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             creds: Some(azure_creds("ORIGINAL-EXPIRED")),
@@ -5013,7 +5013,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn azure_ranged_download_assembles_into_part_file() {
         let payload = b"azure ranged straight into dot part".to_vec();
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(mock.uri()),
             ..Default::default()
@@ -5071,7 +5071,7 @@ mod tests {
     /// `.part`, so a failure never leaves a partial file behind.
     #[tokio::test(flavor = "multi_thread")]
     async fn azure_ranged_download_failure_removes_part_file() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(mock.uri()),
             ..Default::default()
@@ -5317,7 +5317,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         use tokio::sync::Notify;
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
@@ -5403,7 +5403,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         use tokio::sync::Notify;
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
@@ -5484,7 +5484,7 @@ mod tests {
     async fn azure_put_blob_retains_permit_during_backoff() {
         use crate::governor::{Governor, RequestKind};
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
@@ -5568,7 +5568,7 @@ mod tests {
     async fn azure_put_blob_terminal_error_releases_permit() {
         use crate::governor::Governor;
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()
@@ -5635,7 +5635,7 @@ mod tests {
     async fn azure_put_blob_deadline_is_dedicated_variant() {
         use crate::governor::{Governor, RequestKind};
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let stage = make_stage_info(StageInfoOverrides {
             endpoint: Some(server.uri()),
             ..Default::default()

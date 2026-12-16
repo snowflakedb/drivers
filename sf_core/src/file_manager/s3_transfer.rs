@@ -3586,7 +3586,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     async fn assert_put_sends_unsigned_payload(prepared: PreparedUpload) {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = TransferOp::isolated_for_tests();
 
         Mock::given(method("PUT"))
@@ -3628,7 +3628,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn put_object_omits_content_encoding() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(200))
             .expect(1)
@@ -3696,7 +3696,7 @@ mod tests {
         let crc32_c = seen_crc32_trailer.clone();
         let unsigned_c = seen_unsigned_payload.clone();
 
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .respond_with(move |req: &Request| {
                 crc32_c.store(
@@ -3773,7 +3773,7 @@ mod tests {
             super::super::encryption::build_encryptor(&material, plaintext.len() as i64).unwrap();
         let expected_len = encryptor.cipher_len() as u64;
 
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let seen_content_length = Arc::new(AtomicU64::new(u64::MAX));
         let seen_crc32_trailer = Arc::new(AtomicBool::new(false));
         let seen_unsigned_payload = Arc::new(AtomicBool::new(false));
@@ -3860,7 +3860,7 @@ mod tests {
         tmp.flush().unwrap();
         let file_path = tmp.path().to_path_buf();
 
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_for_response = calls.clone();
         Mock::given(method("PUT"))
@@ -3954,7 +3954,7 @@ mod tests {
     /// `Skipped` without issuing a PUT.
     #[tokio::test(flavor = "multi_thread")]
     async fn skip_when_overwrite_false_and_object_exists() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = TransferOp::isolated_for_tests();
         mount_head_and_put(&mock, ResponseTemplate::new(200), 0).await;
 
@@ -3979,7 +3979,7 @@ mod tests {
     /// `Skipped` outcome as the HEAD short-circuit.
     #[tokio::test(flavor = "multi_thread")]
     async fn conditional_put_object_maps_toctou_412_to_skipped() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/test-bucket/prefix/f.dat"))
             .respond_with(ResponseTemplate::new(404))
@@ -4016,7 +4016,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn conditional_put_object_retries_409_then_succeeds() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/test-bucket/prefix/f.dat"))
             .respond_with(ResponseTemplate::new(404))
@@ -4063,7 +4063,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn conditional_put_object_retries_409_then_maps_412_to_skipped() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/test-bucket/prefix/f.dat"))
             .respond_with(ResponseTemplate::new(404))
@@ -4111,7 +4111,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn conditional_conflict_retries_use_dedicated_attempt_cap() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/test-bucket/prefix/f.dat"))
             .respond_with(ResponseTemplate::new(404))
@@ -4165,7 +4165,7 @@ mod tests {
     /// load-bearing assertion: any HEAD against the mock fails the test.
     #[tokio::test(flavor = "multi_thread")]
     async fn no_head_issued_when_overwrite_true_and_skip_match_false() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = TransferOp::isolated_for_tests();
         Mock::given(method("HEAD"))
             .respond_with(ResponseTemplate::new(200))
@@ -4211,7 +4211,7 @@ mod tests {
     /// metadata equals the local digest, the upload is skipped.
     #[tokio::test(flavor = "multi_thread")]
     async fn skip_when_overwrite_true_and_skip_match_true_and_digests_match() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = TransferOp::isolated_for_tests();
         mount_head_and_put(
             &mock,
@@ -4241,7 +4241,7 @@ mod tests {
     /// cannot be skipped over; upload must proceed.
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_when_overwrite_true_and_skip_match_true_and_digests_differ() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = TransferOp::isolated_for_tests();
         mount_head_and_put(
             &mock,
@@ -4270,7 +4270,7 @@ mod tests {
     /// on, there is no remote metadata to compare, so the upload runs.
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_when_skip_match_true_and_head_404() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = TransferOp::isolated_for_tests();
         mount_head_and_put(&mock, ResponseTemplate::new(404), 1).await;
 
@@ -4296,7 +4296,7 @@ mod tests {
     /// digests, so the content-match branch must NOT skip.
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_when_skip_match_true_and_head_200_without_sfc_digest_header() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = TransferOp::isolated_for_tests();
         mount_head_and_put(&mock, ResponseTemplate::new(200), 1).await;
 
@@ -4324,7 +4324,7 @@ mod tests {
     /// is also covered by `classify_existence_wins_under_no_overwrite`.
     #[tokio::test(flavor = "multi_thread")]
     async fn skip_when_overwrite_false_and_object_exists_ignores_digest() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = TransferOp::isolated_for_tests();
         mount_head_and_put(
             &mock,
@@ -4365,7 +4365,7 @@ mod tests {
         const FILE: &str = "skip-mp-content-match.dat";
         const OBJECT_PATH: &str = "/test-bucket/prefix/skip-mp-content-match.dat";
 
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = TransferOp::isolated_for_tests();
         Mock::given(method("HEAD"))
             .and(path(OBJECT_PATH))
@@ -4466,7 +4466,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn probe_returns_true_when_status_enabled() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .and(query_param("accelerate", ""))
             .respond_with(
@@ -4481,7 +4481,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn probe_returns_false_when_status_suspended() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .and(query_param("accelerate", ""))
             .respond_with(
@@ -4499,7 +4499,7 @@ mod tests {
     async fn probe_returns_false_on_access_denied() {
         // Limited stage credentials may lack `s3:GetAccelerateConfiguration`.
         // Treat that as "not accelerated" rather than failing the upload.
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .and(query_param("accelerate", ""))
             .respond_with(ResponseTemplate::new(403))
@@ -4514,7 +4514,7 @@ mod tests {
     async fn probe_result_is_cached_per_bucket() {
         // The mock expects exactly one call; a second `cached_acceleration`
         // hit must short-circuit without issuing another probe.
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .and(query_param("accelerate", ""))
             .respond_with(
@@ -4637,7 +4637,7 @@ mod tests {
     /// (SNOW-4183561). Extra hits are HTTP-layer, not a fourth planned part.
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_multipart_upload_runs_create_parts_complete() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = crate::governor::Governor::new().register_command(1);
 
         Mock::given(method("POST"))
@@ -4729,7 +4729,7 @@ mod tests {
     /// existing object without surfacing an error.
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_multipart_complete_maps_toctou_412_to_skipped_and_aborts() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
 
         Mock::given(method("HEAD"))
             .respond_with(ResponseTemplate::new(404))
@@ -4790,7 +4790,7 @@ mod tests {
     /// CreateMultipartUpload. The failed upload is aborted before the retry.
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_multipart_complete_409_aborts_and_restarts_the_upload() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .respond_with(ResponseTemplate::new(404))
             .expect(1)
@@ -4861,7 +4861,7 @@ mod tests {
     /// libsnowflakeclient `// TODO abort` orphan-cost gap.
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_multipart_upload_aborts_on_part_failure() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let transfer = TransferOp::isolated_for_tests();
         let aborts = Arc::new(AtomicUsize::new(0));
 
@@ -4922,7 +4922,7 @@ mod tests {
     /// just that part against the same `upload_id`.
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_multipart_expired_token_on_one_part_resends_only_that_part() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let creates = Arc::new(AtomicUsize::new(0));
         let parts = Arc::new(AtomicUsize::new(0));
         let aborts = Arc::new(AtomicUsize::new(0));
@@ -5031,7 +5031,7 @@ mod tests {
     /// this `upload_id` — it must not recreate the multipart upload.
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_multipart_leftover_expired_token_does_not_recreate_upload() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let creates = Arc::new(AtomicUsize::new(0));
         let abort_auth = Arc::new(std::sync::Mutex::new(String::new()));
 
@@ -5106,7 +5106,7 @@ mod tests {
     /// per-file loop.
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_multipart_expired_token_on_create_restarts_upload() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         let creates = Arc::new(AtomicUsize::new(0));
 
         mount_create_counted(&mock, &creates, |n| {
@@ -5175,7 +5175,7 @@ mod tests {
     /// inline abort never runs.
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_multipart_upload_aborts_when_the_operation_is_cancelled() {
-        let mock = Arc::new(MockServer::start().await);
+        let mock = Arc::new(MockServer::builder().start().await);
         let aborts = Arc::new(AtomicUsize::new(0));
         let mock_for_trigger = Arc::clone(&mock);
 
@@ -5271,7 +5271,7 @@ mod tests {
         use std::io::Read as _;
 
         let payload = b"hello ranged multipart world".to_vec();
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
 
         Mock::given(method("HEAD"))
             .respond_with(
@@ -5327,7 +5327,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_ranged_download_with_command_parallel_one_does_not_stall() {
         let payload = b"ranged under spawn-gate size 1".to_vec();
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
 
         Mock::given(method("HEAD"))
             .respond_with(
@@ -5378,7 +5378,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_ranged_download_assembles_into_part_file() {
         let payload = b"hello ranged straight into dot part".to_vec();
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
 
         Mock::given(method("HEAD"))
             .respond_with(
@@ -5434,7 +5434,7 @@ mod tests {
     /// `.part`, so a failure never leaves a partial file behind.
     #[tokio::test(flavor = "multi_thread")]
     async fn s3_ranged_download_failure_removes_part_file() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
 
         // HEAD advertises 32 bytes, but every ranged GET returns a 4-byte body,
         // tripping the Range-honouring length guard and failing the download.
@@ -5532,7 +5532,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         use tokio::sync::Notify;
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let first_entered = Arc::new(Notify::new());
         let first_seen = Arc::new(AtomicBool::new(false));
         Mock::given(method("PUT"))
@@ -5612,7 +5612,7 @@ mod tests {
         use wiremock::matchers::method;
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)

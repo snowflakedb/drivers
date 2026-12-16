@@ -3478,7 +3478,7 @@ mod tests {
             std::fs::write(tmp.path().join(name), content).unwrap();
         }
 
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         wiremock::Mock::given(wiremock::matchers::method("PUT"))
             .and(wiremock::matchers::path_regex(r"good\.dat$"))
             .respond_with(wiremock::ResponseTemplate::new(200))
@@ -3520,7 +3520,7 @@ mod tests {
         }
 
         let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         wiremock::Mock::given(wiremock::matchers::method("PUT"))
             .respond_with(CountingFailedPut(Arc::clone(&attempts)))
             .mount(&mock)
@@ -3563,7 +3563,7 @@ mod tests {
         for name in names {
             std::fs::write(tmp.path().join(name), name).unwrap();
         }
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         for (i, name) in names.iter().enumerate() {
             let delay = std::time::Duration::from_millis(50 * (names.len() - i) as u64);
             wiremock::Mock::given(wiremock::matchers::method("PUT"))
@@ -3599,7 +3599,7 @@ mod tests {
         for name in names {
             std::fs::write(tmp.path().join(name), name).unwrap();
         }
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         wiremock::Mock::given(wiremock::matchers::method("PUT"))
             .and(wiremock::matchers::path(mock_object_path("a.dat")))
             .respond_with(
@@ -3660,7 +3660,7 @@ mod tests {
             std::fs::write(tmp.path().join(format!("f{i:02}.dat")), format!("body-{i}")).unwrap();
         }
         let arrivals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         wiremock::Mock::given(wiremock::matchers::method("PUT"))
             .respond_with(CountingSlowPut {
                 arrivals: Arc::clone(&arrivals),
@@ -3693,7 +3693,7 @@ mod tests {
             std::fs::write(tmp.path().join(format!("f{i:02}.dat")), format!("body-{i}")).unwrap();
         }
         let arrivals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         wiremock::Mock::given(wiremock::matchers::method("PUT"))
             .respond_with(CountingSlowPut {
                 arrivals: Arc::clone(&arrivals),
@@ -3728,7 +3728,7 @@ mod tests {
         let governor =
             Governor::try_with_capacity(process_cap).expect("test capacity must be nonzero");
         let arrivals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         wiremock::Mock::given(wiremock::matchers::method("PUT"))
             .respond_with(CountingSlowPut {
                 arrivals: Arc::clone(&arrivals),
@@ -3834,7 +3834,7 @@ mod tests {
     async fn queue_wait_alone_exhausts_file_deadline_without_sending() {
         let tmp = tempfile::TempDir::new().unwrap();
         std::fs::write(tmp.path().join("b.dat"), b"payload").unwrap();
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         wiremock::Mock::given(wiremock::matchers::method("PUT"))
             .respond_with(wiremock::ResponseTemplate::new(200))
             .mount(&mock)
@@ -4171,7 +4171,7 @@ mod tests {
     async fn download_returns_results_in_input_order_despite_out_of_order_completion() {
         let names = ["a.csv", "b.csv", "c.csv", "d.csv"];
         let tmp = tempfile::TempDir::new().unwrap();
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         for (i, name) in names.iter().enumerate() {
             mount_slow_get(&mock, name, name, 50 * (names.len() - i) as u64).await;
         }
@@ -4251,7 +4251,7 @@ mod tests {
         let governor =
             Governor::try_with_capacity(process_cap).expect("test capacity must be nonzero");
         let arrivals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         mount_counting_slow_get(&mock, &arrivals).await;
         let data = capped_batch_download_data_for(
             &name_refs,
@@ -4274,7 +4274,7 @@ mod tests {
         let governor =
             Governor::try_with_capacity(process_cap).expect("test capacity must be nonzero");
         let arrivals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         mount_counting_slow_get(&mock, &arrivals).await;
         TwoCommandSlowGetSetup {
             governor,
@@ -4311,7 +4311,7 @@ mod tests {
         let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
 
         let arrivals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         wiremock::Mock::given(|req: &wiremock::Request| {
             matches!(req.method.as_str(), "GET" | "HEAD")
         })
@@ -4563,7 +4563,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn download_collect_all_emits_error_rows_in_place() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let mock = wiremock::MockServer::start().await;
+        let mock = wiremock::MockServer::builder().start().await;
         mount_slow_get(&mock, "ok1.csv", "one", 0).await;
         mount_slow_get(&mock, "ok2.csv", "two", 0).await;
         // No HEAD/GET mounted for bad.csv — wiremock answers 404, so its
@@ -5760,7 +5760,7 @@ mod tests {
         let real_digest =
             compute_sha256_digest(&ByteSource::Bytes(payload.to_vec().into())).expect("digest");
 
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -5945,7 +5945,7 @@ mod tests {
             encryption::compute_sha256_digest(&ByteSource::Bytes(payload.to_vec().into()))
                 .expect("digest");
 
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -5985,7 +5985,7 @@ mod tests {
     /// clouds).
     #[tokio::test(flavor = "multi_thread")]
     async fn content_match_skip_does_not_fire_for_s3_without_opt_in() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .respond_with(ResponseTemplate::new(200))
             .expect(0)
@@ -6024,7 +6024,7 @@ mod tests {
             encryption::compute_sha256_digest(&ByteSource::Bytes(payload.to_vec().into()))
                 .expect("digest");
 
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -6063,7 +6063,7 @@ mod tests {
     /// Python; this pins the restored parity.
     #[tokio::test(flavor = "multi_thread")]
     async fn content_match_skip_does_not_fire_for_gcs_without_opt_in() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .respond_with(ResponseTemplate::new(200))
             .expect(0)

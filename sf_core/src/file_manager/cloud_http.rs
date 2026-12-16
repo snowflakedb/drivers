@@ -1428,7 +1428,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_retry_retains_permit_during_backoff() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(503).set_body_string("retry-body"))
             .up_to_n_times(1)
@@ -1507,7 +1507,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_upload_retry_during_backoff_releases_permit() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(503))
             .mount(&server)
@@ -1664,7 +1664,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn upload_retry_slow_builder_hits_deadline_without_send() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
@@ -1706,7 +1706,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn upload_retry_capacity_free_at_deadline_does_not_send() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
@@ -1774,7 +1774,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_retry_backoff_exceeding_remaining_budget_does_not_resend() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(503).set_body_string("retry"))
             .mount(&server)
@@ -1891,7 +1891,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn should_release_the_permit_after_the_producer_drains_to_eof() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"hello world".to_vec()))
             .mount(&mock)
@@ -1930,7 +1930,7 @@ mod tests {
 
     #[tokio::test]
     async fn should_release_the_permit_when_the_producer_is_aborted() {
-        let mock = MockServer::start().await;
+        let mock = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"unread".to_vec()))
             .mount(&mock)
