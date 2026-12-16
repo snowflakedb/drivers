@@ -99,7 +99,7 @@ on:
         default: ''
       # Buildkite dispatches can omit work that native lanes cover at expected_sha.
       skip_suites:
-        description: 'Plan suites not to run, comma list of plan output names (e.g. jdbc_linux)'
+        description: 'Comma-separated workloads to skip (e.g. jdbc_linux,test_sf_params_spec)'
         type: string
         required: false
         default: ''
@@ -222,6 +222,7 @@ jobs:
       ci_event: ${{ steps.resolve.outputs.ci_event }}
       ci_labels: ${{ steps.resolve.outputs.ci_labels }}
       skip_cells: ${{ steps.resolve.outputs.skip_cells }}
+      rust_core_skip_suites: ${{ steps.resolve.outputs.rust_core_skip_suites }}
     steps:
       - name: Resolve driver suites
         id: resolve
@@ -278,6 +279,7 @@ jobs:
           py_w=false; jdbc_w=false; odbc_w=false
           core_w=false; node_w=false; net_w=false; gs_w=false
           ci_event=""; ci_labels=""; skip_cells=""
+          rust_core_skips=()
 
           # Turn on every lane of a driver. Release-branch pushes, manual
           # dispatch, and the per-driver nightly cron slots use this.
@@ -365,6 +367,7 @@ jobs:
               echo "ci_event=$ci_event"
               echo "ci_labels=$ci_labels"
               echo "skip_cells=$skip_cells"
+              echo "rust_core_skip_suites=$(IFS=,; echo "${rust_core_skips[*]}")"
             } | tee -a "$GITHUB_OUTPUT"
           }
 
@@ -504,6 +507,10 @@ jobs:
           # driver left without a suite is not wanted, so its job is skipped
           # rather than run empty.
           if [[ -n "$SKIP_SUITES" ]]; then
+            if [[ ! "$SKIP_SUITES" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]]; then
+              echo "::error::skip_suites must be a comma-separated list of lowercase suite names."
+              exit 1
+            fi
             IFS=',' read -ra skipped <<< "$SKIP_SUITES"
             for suite in "${skipped[@]}"; do
               case "$suite" in
@@ -525,6 +532,7 @@ jobs:
                 odbc_reference)    odbc_ref=false ;;
                 odbc_long_running) odbc_long=false ;;
                 rust_core)         core=false ;;
+                test_sf_params_spec|test_rustls_webpki) rust_core_skips+=("$suite") ;;
                 nodejs)            node=false; node_main=false; node_fips=false ;;
                 nodejs_main)       node_main=false ;;
                 nodejs_fips)       node_fips=false ;;
@@ -630,6 +638,7 @@ jobs:
       ci_labels: ${{ needs.plan.outputs.ci_labels }}
       run_rust_core: ${{ needs.plan.outputs.rust_core == 'true' }}
       skip_cells: ${{ needs.plan.outputs.skip_cells }}
+      skip_suites: ${{ needs.plan.outputs.rust_core_skip_suites }}
 
   nodejs:
     needs: plan

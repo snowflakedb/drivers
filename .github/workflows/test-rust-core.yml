@@ -25,6 +25,11 @@ on:
         type: string
         required: false
         default: ''
+      skip_suites:
+        description: "Comma-separated Rust workloads to skip. Driver CI forwards test_sf_params_spec and test_rustls_webpki."
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   # Group by PR number for PRs; fall back to run ID for push-to-main and
@@ -171,7 +176,7 @@ jobs:
   # std-only crate: no Snowflake credentials, no llvm-cov. Kept off the sf_core
   # coverage lane so the lcov report stays scoped to `--package sf_core`.
   test_sf_params_spec:
-    if: inputs.run_rust_core
+    if: inputs.run_rust_core && !contains(format(',{0},', inputs.skip_suites), ',test_sf_params_spec,')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -188,7 +193,7 @@ jobs:
   # job runs its unit tests. aws-lc-rs is the backend the non-FIPS driver
   # links, and the distrusted-SPKI tests compile only with that feature.
   test_rustls_webpki:
-    if: inputs.run_rust_core
+    if: inputs.run_rust_core && !contains(format(',{0},', inputs.skip_suites), ',test_rustls_webpki,')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
