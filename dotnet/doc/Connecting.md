@@ -45,7 +45,8 @@ one named by `SNOWFLAKE_DEFAULT_CONNECTION_NAME` (see [Environment variables](#e
 The profile is also read when the connection string sets only the settings the .NET driver reads
 itself (`MAXPOOLSIZE`, `MINPOOLSIZE`, `CHANGEDSESSION`, `WAITINGFORIDLESESSIONTIMEOUT`,
 `EXPIRATIONTIMEOUT`, `POOLINGENABLED`, `CONNECTION_TIMEOUT`, `RETRY_TIMEOUT`, `MAXHTTPRETRIES`,
-`DISABLERETRY`, `BROWSER_RESPONSE_TIMEOUT`, `DISABLE_CONSOLE_LOGIN`, `USEPROXY`, `NONPROXYHOSTS`);
+`DISABLERETRY`, `BROWSER_RESPONSE_TIMEOUT`, `DISABLE_CONSOLE_LOGIN`, `USEPROXY`, `NONPROXYHOSTS`,
+`ALLOW_NUMBER_OVERFLOW_AS_STRING`);
 those settings still apply. A connection string that sets any other key, including `PROXYHOST`,
 `PROXYPORT`, `PROXYUSER` and `PROXYPASSWORD`, ignores the file, and keys missing from it are not
 filled from the profile.
@@ -69,7 +70,8 @@ A profile is not read like a connection string:
 - A key the driver does not recognize is ignored. It is not sent to Snowflake.
 - The settings the .NET driver reads itself cannot be set from a profile; they keep their
   defaults unless the connection string sets them: `MAXPOOLSIZE`, `MINPOOLSIZE`, `CHANGEDSESSION`, `WAITINGFORIDLESESSIONTIMEOUT`,
-  `EXPIRATIONTIMEOUT`, `POOLINGENABLED`, `CONNECTION_TIMEOUT` and `RETRY_TIMEOUT`.
+  `EXPIRATIONTIMEOUT`, `POOLINGENABLED`, `CONNECTION_TIMEOUT`, `RETRY_TIMEOUT` and
+  `ALLOW_NUMBER_OVERFLOW_AS_STRING`.
 - Values are used as written. The defaults, quoting and checks described in
   [How parameters are read](#how-parameters-are-read) do not apply.
 - After `Open`, `ConnectionString` does not show the profile's values.
@@ -148,13 +150,19 @@ driver links its behavior difference.
 | RETRY_MAX_ATTEMPTS | `RETRY_MAX_ATTEMPTS` | 🟢 Optional | Attempts per HTTP request, the first included. Default 8. | |
 | RETRY_EXTRA_STATUS_CODES | `RETRY_EXTRA_STATUS_CODES` | 🟢 Optional | Comma-separated HTTP status codes retried besides the ones always retried. | |
 | RETRY_BACKOFF_BASE_MS, RETRY_BACKOFF_FACTOR, RETRY_BACKOFF_CAP_MS, RETRY_BACKOFF_JITTER | same as the property | 🟢 Optional | First wait between attempts in milliseconds, its growth factor, the longest wait in milliseconds, and whether waits are randomized. | |
-| MIN_TLS_VERSION, MAX_TLS_VERSION | same as the property | 🟢 Optional | Lowest and highest TLS version the connection accepts. | |
-| CRL_CHECK_MODE | `CRL_CHECK_MODE` | 🟢 Optional | Whether and how certificates are checked against their revocation lists. | |
+| MINTLS, MAXTLS | `MINTLS`, `MAXTLS`; also `MIN_TLS_VERSION`, `MAX_TLS_VERSION` | 🟢 Optional | Lowest and highest TLS version the connection accepts: `tls12` or `tls13`. Default `tls12` and `tls13`. | [tls-min-above-max-message](../behavior_differences/connection/tls-min-above-max-message.yaml) |
+| CERTREVOCATIONCHECKMODE | `CERTREVOCATIONCHECKMODE`; also `CRL_CHECK_MODE` | 🟢 Optional | `ENABLED`, `ADVISORY` or `DISABLED`, in any casing; default `DISABLED`. `NATIVE` is read as `ENABLED` with a warning. | [cert-revocation-native-mode-uses-driver-crl](../behavior_differences/connection/cert-revocation-native-mode-uses-driver-crl.yaml) |
+| ENABLECRLDISKCACHING, ENABLECRLINMEMORYCACHING | same as the property | 🟢 Optional | Whether certificate revocation lists are cached on disk and in memory. Default `true`. | |
+| ALLOWCERTIFICATESWITHOUTCRLURL | `ALLOWCERTIFICATESWITHOUTCRLURL` | 🟢 Optional | Whether a certificate that names no revocation list passes the check. Default `false`. | |
+| CRLDOWNLOADTIMEOUT | `CRLDOWNLOADTIMEOUT` | 🟢 Optional | Seconds a download of a revocation list may take; greater than 0, default 10. | |
+| CRLDOWNLOADMAXSIZE | `CRLDOWNLOADMAXSIZE` | 🟢 Optional | Most bytes a revocation list may have; greater than 0, default 20971520 (20 MiB). | |
+| SERVICE_POINT_CONNECTION_LIMIT | `SERVICE_POINT_CONNECTION_LIMIT` | 🟢 Optional | Ignored with a warning. | [service-point-connection-limit-ignored](../behavior_differences/connection/service-point-connection-limit-ignored.yaml) |
 | CUSTOM_ROOT_STORE_PATH | `CUSTOM_ROOT_STORE_PATH` | 🟢 Optional | PEM file of the root certificates trusted instead of the system's. | [custom-root-store-path](../behavior_differences/connection/custom-root-store-path.yaml) |
 | UNSAFE_SKIP_CONFIG_FILE_PERMISSIONS_CHECK | `UNSAFE_SKIP_CONFIG_FILE_PERMISSIONS_CHECK` | 🟢 Optional | `true` reads `connections.toml` even when other users can access it. | |
 | CLIENT_SESSION_KEEP_ALIVE | `CLIENT_SESSION_KEEP_ALIVE` | 🟢 Optional | Sent to Snowflake as a session parameter. | |
 | TIMEZONE, CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY, CLIENT_PREFETCH_THREADS, DOTNET_QUERY_RESULT_FORMAT | same as the property | 🟢 Optional | Sent to Snowflake as session parameters. | [session-parameters-in-connection-string](../behavior_differences/connection/session-parameters-in-connection-string.yaml) |
 | LOG_QUERY_TEXT, LOG_QUERY_PARAMETERS, LOG_MAX_QUERY_LENGTH | same as the property | 🟢 Optional | Whether query text and parameters are logged, and the longest query text logged. | |
+| ALLOW_NUMBER_OVERFLOW_AS_STRING | `ALLOW_NUMBER_OVERFLOW_AS_STRING` | 🟢 Optional | Boolean, default `false`. Read by the driver and not sent to Snowflake; see [Numbers outside the `decimal` range](Conversions.md#numbers-outside-the-decimal-range). | [number-overflow-as-string-only-outside-decimal](../behavior_differences/types/number-overflow-as-string-only-outside-decimal.yaml) |
 
 ## Environment variables
 

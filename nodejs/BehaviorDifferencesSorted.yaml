@@ -4,28 +4,8 @@
 #   or when it doesn't belong in the changelog.
 #   A status in original BehaviorDifferences.yaml should be updated to match.
 # - The original BehaviorDifferences.yaml stays until tests run against both the new and the old driver.
-# - The last entry included in this snapshot is 181.
+# - The last entry included in this snapshot is 195.
 behavior_differences:
-  30:
-    name: 'PUT of a symlinked source reports the target basename'
-    status: unknown
-    type: bugfix
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      The PUT result `target` uses the symlink's own name (e.g. `link.csv`).
-    new_driver_behavior: |
-      The PUT result `target` uses the real name of the object the symlink points to
-      (e.g. `real.csv`), and the file is stored in the stage under that name.
-    description: |
-      Matches the Python (BD#81) and JDBC (BD#57) new-driver behavior for the same scenario.
-      To investigate: this looks like a bug to fix, not a difference to keep. The stage file gets
-      the target's name, so code that reads the file back by the name it uploaded no longer
-      works. For example, when `link.csv` points to `real.csv`, after
-      `PUT file:///data/link.csv @stage` the stage has `real.csv`, and
-      `GET @stage/link.csv file:///out/` fails because the file does not exist.
-
   59:
     name: 'browserActionTimeout still accepted (ms) but bounds core authentication_timeout'
     status: allowed
@@ -52,55 +32,16 @@ behavior_differences:
       gone. Negatives round down too: -1 ms is -1 seconds, -1500 ms is -2 seconds.
       A negative number of seconds is accepted. The budget used is the 120 second
       default.
-      A non-number or a non-finite value fails with "Expected type Int for parameter
+      A numeric string such as '5000' is accepted and read as that many milliseconds.
+      A non-numeric or non-finite value fails with "Expected type Int for parameter
       'browserActionTimeout'".
       The budget covers native Okta and the OAuth authorization-code flow from start
       to finish, not only the browser wait. For EXTERNALBROWSER the clock starts
       before the authenticator-request. A slow SSO round trip leaves less time for
       the browser callback. Timeout: "Failed to login: External browser SSO failed:
       Authentication timeout exceeded (budget <n>s)". No error.code.
-
-  71:
-    name: 'deserializeConnection either restores the session or throws InvalidParameterError'
-    status: allowed
-    type: bugfix
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      The error depends on where the payload is wrong:
-      - No payload throws InvalidParameterError 408001. A payload that is not a string throws
-        InvalidParameterError 408002.
-      - A string that is not JSON, or JSON that is not an object, throws
-        InvalidParameterError 408003.
-      - A JSON object without `services.sf`, or with a tokenInfo that is not an object, throws
-        InternalAssertError 400001. `'{}'` is one such payload.
-      The values inside a tokenInfo object are not checked:
-      - When any of `sessionToken`, `masterToken`, `sessionTokenExpirationTime` or
-        `masterTokenExpirationTime` is missing, the connection starts disconnected. This
-        includes the empty tokenInfo that serialize() writes for a connection that never
-        connected or was destroyed.
-      - When all four are present, the connection starts connected, even if the tokens are
-        empty strings or numbers. The first request then fails with a server error.
-    new_driver_behavior: |
-      Every payload that cannot restore a session throws InvalidParameterError with no `code`
-      and the message "Invalid serializedConnection. The value must be a string obtained by
-      calling another connection's serialize() method.".
-      The payload must have a tokenInfo object with `sessionToken` and `masterToken` as
-      non-empty strings. The expiration times are optional, but must be numbers when present.
-      A payload with both tokens and no expiration times is restored (BD#84 writes such
-      payloads). A value that `JSON.parse` converts to a valid payload string (for example a
-      Buffer with the payload) is accepted.
-    description: |
-      A disconnected connection is not a useful result of deserializeConnection. It has no
-      session, so it is the same as createConnection with the same options. Returning it hides
-      a payload that is broken, or one serialized after the session ended. The error appears
-      at once instead of on the first request.
-
-      The TypeScript signature only accepts a string. The driver does not check the type at
-      runtime and reports every payload it cannot read with one error.
-
-      The error has no code (BD#134).
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756280.
 
   72:
     name: 'First use of a logged-out serialized session returns GS 390111'
@@ -116,6 +57,8 @@ behavior_differences:
     new_driver_behavior: |
       The first request returns OperationFailedError with the server's GS 390111
       (Session no longer exists). The driver does not rewrite that into 407002.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756287.
 
   78:
     name: 'privateKey or privateKeyPath without authenticator infers SNOWFLAKE_JWT'
@@ -142,26 +85,8 @@ behavior_differences:
       - So code that sets `authenticator: 'SNOWFLAKE'`, a `password` and a key connects with
         the old driver and fails at connect with the new one. The only way to keep password
         login is to remove the key options.
-
-  85:
-    name: 'deserializeConnection without account and host throws InvalidParameterError with no code'
-    status: unknown
-    type: unknown
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      deserializeConnection with neither `account` nor `host` throws MissingParameterError
-      404007 ("An account must be specified.").
-    new_driver_behavior: |
-      The same call throws InvalidParameterError with no `code`. The message lists both missing
-      parameters: "Configuration error: Configuration validation failed (2 issue(s)): account:
-      Missing required parameter 'account'; host: Missing required parameter 'host' (or
-      'server_url')".
-    description: |
-      Both drivers throw before any request is sent. Both drivers accept `host` without
-      `account`, or `account` without `host`, and restore the session.
-      serialize() and deserializeConnection() may later be replaced by the child-session API.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756288.
 
   90:
     name: 'sfRetryMaxLoginRetries is not accepted; the new driver has no login-retry count option'
@@ -179,6 +104,7 @@ behavior_differences:
     status_rationale: |
       The option is deprecated and is not carried into the new driver. Callers that relied on
       a configurable login-retry count must use the new driver's timeout model instead.
+      The difference is valid. Further investigation is tracked in SNOW-4756280.
 
   91:
     name: 'retryTimeout limits login and later HTTP retries, with a different default and invalid-value error'
@@ -210,50 +136,45 @@ behavior_differences:
       makes that window longer, a smaller one does not shorten it. Result chunk
       downloads and file transfers don't use retryTimeout. timeout still limits each
       single attempt.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756280.
 
   106:
-    name: 'WIF validation and OIDC-impersonation error messages use snake_case core wording'
+    name: 'Option validation errors cite snake_case option names'
     status: todo
     type: bug
     reviewed: false
     is_breaking_change: true
     impact: low
     old_driver_behavior: |
-      Missing and invalid workloadIdentityProvider share one error:
-      `Invalid authenticator: WORKLOAD_IDENTITY parameters. workloadIdentityProvider must be one of: AWS, AZURE, GCP, OIDC`.
-      OIDC without a token reports `workloadIdentityProvider: OIDC requires token in connection options`.
-      OIDC with an impersonation path reports `workloadIdentityImpersonationPath for OIDC is not supported`.
+      The workload identity errors name options by their Node.js names:
+      - Missing and invalid workloadIdentityProvider share one error:
+        `Invalid authenticator: WORKLOAD_IDENTITY parameters. workloadIdentityProvider must be one of: AWS, AZURE, GCP, OIDC`.
+      - OIDC without a token reports `workloadIdentityProvider: OIDC requires token in connection options`.
+      - OIDC with an impersonation path reports `workloadIdentityImpersonationPath for OIDC is not supported`.
     new_driver_behavior: |
-      Missing provider reports `missing required parameter` citing `workload_identity_provider`.
-      An invalid provider reports `invalid workload_identity_provider` and `allowed values`.
-      OIDC without a token reports a missing required `token` parameter.
-      OIDC with an impersonation path reports `workload_identity_impersonation_path` is
-      `only supported for gcp, aws, and azure`.
+      Errors from the option checks cite the snake_case option name, not the camelCase name
+      that the Node.js caller set. This is not limited to workload identity and OIDC. Examples:
+      - A missing workloadIdentityProvider reports `missing required parameter` citing
+        `workload_identity_provider`. An invalid provider reports
+        `invalid workload_identity_provider` and `allowed values`.
+      - OIDC without a token reports a missing required `token` parameter. OIDC with an
+        impersonation path reports `workload_identity_impersonation_path` is
+        `only supported for gcp, aws, and azure`.
+      - OAuth client credentials without oauthClientId reports "Missing required parameter
+        'oauth_client_id' for OAuth client credentials authentication". oauthClientSecret and
+        oauthTokenRequestUrl are cited as `oauth_client_secret` and `oauth_token_request_url`.
+      - A privateKey that is not valid base64 reports "Invalid value '(redacted)' for
+        parameter 'private_key'".
+      - A connection without account and host reports "Missing required parameter 'host' (or
+        'server_url')".
+    description: |
+      The option checks are shared by every new driver. Core accepts the Node.js camelCase
+      names, then names the option by its snake_case key in the error.
     status_rationale: |
       TODO(SNOW-4232907): report these names in the invoking wrapper's dialect.
       Core accepts the Node camelCase aliases, then these messages cite the
       canonical snake_case keys.
-
-  112:
-    name: 'Uppercase proxy environment variables win over lowercase ones'
-    status: unknown
-    type: unknown
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      When both upper and lowercase environment variable are set, the lowercase one is used:
-      - `http_proxy` wins over `HTTP_PROXY`.
-      - `https_proxy` wins over `HTTPS_PROXY`.
-      - `no_proxy` wins over `NO_PROXY`.
-    new_driver_behavior: |
-      When both upper and lowercase environment variable are set, the uppercase one is used:
-      - `HTTP_PROXY` wins over `http_proxy`.
-      - `HTTPS_PROXY` wins over `https_proxy`.
-      - `NO_PROXY` wins over `no_proxy`.
-    status_rationale: |
-      Every new driver uses the same HTTP client, and that client prefers the
-      uppercase variable. Preferring the uppercase name is the more logical choice.
 
   113:
     name: 'NO_PROXY matching follows the HTTP client rules, not shell globs'
@@ -272,6 +193,8 @@ behavior_differences:
       - `*` is a wildcard only when the whole entry is `*`.
       - A bare domain matches that domain and its subdomains, so `snowflakecomputing.com` bypasses `account.snowflakecomputing.com`.
       - `*.snowflakecomputing.com`, `account.*.com`, and `acc*.*.com` do not match, so the login is still sent through the proxy.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756286.
 
   116:
     name: 'statement.cancel() does not report the abort result'
@@ -300,6 +223,7 @@ behavior_differences:
       This is a serious bug. The Go driver had the same bug and it had to be fixed there.
       Users must know when an abort fails. Otherwise a long-running query keeps running on
       the server without their knowledge, and they lose money on warehouse time.
+      The difference is valid. Further investigation is tracked in SNOW-4756285.
 
   122:
     name: 'timeout has seconds granularity, no default, and accepts 0 and negative values'
@@ -322,6 +246,8 @@ behavior_differences:
       3. 0 and negative values behave like an omitted timeout. A non-numeric value fails with
          "Expected type Int for parameter 'timeout'".
       It applies to each attempt of login, query, and other requests.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756280.
 
   131:
     name: 'An expired result chunk URL fails the query instead of being refreshed'
@@ -360,6 +286,8 @@ behavior_differences:
       The new driver uses the 60-second connect default of the old JDBC and Python
       drivers. A connect that takes longer than 60 seconds fails here; the old driver
       waits up to its request timeout.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756280.
 
   137:
     name: 'Query responses retry after 60 seconds of inactivity'
@@ -369,8 +297,10 @@ behavior_differences:
     is_breaking_change: true
     impact: low
     old_driver_behavior: |
-      Each HTTP request uses axios timeout (default 360000 ms, or the timeout option)
-      as an idle socket timer covering the whole request.
+      Each HTTP request uses axios timeout (default 360000 ms, or the timeout option,
+      which defaults to 90000 ms on ConnectionConfig) as an idle socket timer covering
+      the whole request, including result chunk downloads. Result chunk downloads retry up
+      to 10 times.
     new_driver_behavior: |
       Query submission and result polling retry interrupted response bodies and
       retry after 60 seconds without headers or body data. A positive `timeout`
@@ -380,6 +310,8 @@ behavior_differences:
       downloads retry for up to six total attempts and use a separate inactivity
       timer, which defaults to 30 seconds. An explicit `timeout` sets that timer,
       and `0` disables it and the per-attempt limit.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756280.
 
   139:
     name: 'AWS WIF defaults to us-east-1 when region discovery fails'
@@ -417,65 +349,8 @@ behavior_differences:
       Single-use refresh tokens are consumed by the IdP. The new driver drops the
       cached copy when the refresh response does not replace it. The old driver
       keeps that copy until a later refresh fails.
-
-  145:
-    name: 'The precision-loss warning names the query id and column index instead of the value'
-    status: unknown
-    type: enhancement
-    reviewed: false
-    is_breaking_change: false
-    impact: low
-    old_driver_behavior: |
-      The precision-loss warning names the value ("... when converting 9007199254740995 to a
-      JavaScript Number.") and does not name the query id.
-    new_driver_behavior: |
-      The warning starts with "Query <query ID>: " and names the zero-based column index instead
-      of the value ("... when converting a value in column at index 0 to a JavaScript Number.").
-    description: |
-      Cell values are customer data, which the driver does not log.
-
-  146:
-    name: 'A native Okta token URL on another origin fails with an origin error, and authenticator-request follows host'
-    status: allowed
-    type: bugfix
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      After Snowflake returns token and SSO URLs, a token URL whose scheme or host
-      differs from the Okta authenticator fails as Error with no own code property.
-      The message is "The prefix of the SSO/token URL and the specified authenticator
-      do not match." https://host and https://host:443 match. authenticator-request
-      ignores the host option and goes to https://{account}.snowflakecomputing.com
-      when region is unset, or https://{account}.{region}.snowflakecomputing.com
-      otherwise.
-    new_driver_behavior: |
-      The same token URL fails as Error with code undefined. The message is
-      "Failed to login: Native Okta SSO failed: IdP URL safety validation failed:
-      returned <url> does not match configured Okta URL <url>". https://host and
-      https://host:443 match. authenticator-request is
-      POST {protocol}://{host}:{port}/session/authenticator-request. A connection
-      with protocol http, host localhost, and port 443 calls
-      http://localhost:443/session/authenticator-request.
-    description: |
-      The old error text says "prefix". The old check is protocol and host.
-      URL.host includes an explicit port and omits the default port. The new
-      check is the URL origin. An explicit default port matches an omitted one.
-
-  147:
-    name: 'An unparseable native Okta token URL fails as a redacted parse error'
-    status: allowed
-    type: bugfix
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      A token URL that is not a URL, such as "abcd", fails as Error with no own code
-      property. The message is "Authenticator, SSO, or token URL is invalid."
-    new_driver_behavior: |
-      The same value fails as Error with code undefined. The message is "Failed to
-      login: Native Okta SSO failed: Failed to parse URL (<unknown>)". The raw
-      string is not included.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756289.
 
   148:
     name: 'Native Okta SAML HTML with no form fails as a missing postback'
@@ -498,6 +373,8 @@ behavior_differences:
       The old driver still produces a postback string from that HTML and runs the
       same destination check as BD#149. The new driver stops when the form action
       is missing.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756290.
 
   149:
     name: 'A native Okta SAML postback on another host fails with a destination error'
@@ -524,6 +401,8 @@ behavior_differences:
       then succeeds. The old decision uses a prefix of the two URL strings. The
       new decision uses scheme, host, and port. An explicit default port matches
       an omitted one.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756290.
 
   150:
     name: 'A retried native Okta login resends the first SAML response'
@@ -543,65 +422,8 @@ behavior_differences:
       The WireMock test checks that the retry happens and which RAW_SAML_RESPONSE
       each login body carries. A SAML assertion is single-use, so Snowflake may
       reject the resent one as a replay.
-
-  151:
-    name: 'A rejected native Okta password reports the Okta rejection and leaves sqlState unset'
-    status: allowed
-    type: bugfix
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      A wrong password, or a username and password Okta does not know, fails as
-      AxiosError with code ERR_BAD_REQUEST and message "Request failed with status
-      code 401". sqlState is unset.
-    new_driver_behavior: |
-      The same connects fail as Error with code undefined and message "Failed to
-      login: Native Okta SSO failed: Okta token endpoint rejected credentials
-      (HTTP 401 Unauthorized)". sqlState is unset.
-    description: |
-      A Snowflake password rejection uses GS code 390100, which Node maps to
-      SQLSTATE 28000. Okta's HTTP 401 is not that code, so Node does not set
-      sqlState. ODBC still reports 28000 for a wrong Okta password.
-
-  152:
-    name: 'An invalid native Okta URL fails with the Snowflake response instead of crashing'
-    status: allowed
-    type: bugfix
-    reviewed: false
-    is_breaking_change: false
-    impact: low
-    old_driver_behavior: |
-      authenticator https://testinvalidaccoount.com makes Snowflake return success
-      with no data. The driver then throws TypeError "Cannot read properties of
-      null (reading 'ssoUrl')" (SNOW-1844747). authenticator https://invalid.okta.com
-      fails as Error with a non-empty message. That sentence is not stable.
-    new_driver_behavior: |
-      https://testinvalidaccoount.com fails as Error with code undefined and message
-      "Failed to login: Native Okta SSO failed: Missing required field: data".
-      https://invalid.okta.com fails as Error with code undefined and message
-      "Failed to login: Native Okta SSO failed: The specified authenticator is not
-      accepted by your Snowflake account configuration.  Please contact your local
-      system administrator to get the correct URL to use." sqlState is unset.
-    description: |
-      The two URLs are different Snowflake responses. The typo host is a success
-      body with no data, which the old driver crashed on. invalid.okta.com is
-      Snowflake rejecting the authenticator. The crash stays fixed.
-
-  153:
-    name: 'A native Okta login request includes AUTHENTICATOR'
-    status: allowed
-    type: enhancement
-    reviewed: false
-    is_breaking_change: false
-    impact: low
-    old_driver_behavior: |
-      The login POST omits AUTHENTICATOR when the authenticator is an Okta URL.
-    new_driver_behavior: |
-      The login POST sets AUTHENTICATOR to that Okta URL.
-    description: |
-      The field names the IdP on the login request. The old omission is not
-      restored.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756290.
 
   154:
     name: 'jwtTimeout sets the key-pair JWT lifetime'
@@ -651,29 +473,10 @@ behavior_differences:
       (getResultSetSerializables()) and Go (arrow batches) let callers fetch whole chunks
       on their own instead.
 
-  168:
-    name: 'The OAuth identity provider error text differs'
-    status: allowed
-    type: api_incompatibility
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      On an OAUTH_AUTHORIZATION_CODE redirect that carries error:
-      - browserResponseRenderer is called with error set to the HTML-escaped "Error while
-        getting oauth authorization code. ErrorCode <error>. Message: <error_description>"
-      - connect rejects with an Error whose message is the same text, not escaped
-    new_driver_behavior: |
-      On the same redirect:
-      - browserResponseRenderer is called with error set to the HTML-escaped "Identity
-        Provider responded with error: <error>: <error_description>"
-      - connect rejects with an Error whose message is "Failed to login: OAuth flow failed:
-        Identity Provider responded with error: <error>: <error_description>", not escaped
-
   169:
     name: 'EXTERNALBROWSER does not render an error page for an error callback'
     status: unknown
-    type: api_incompatibility
+    type: bug
     reviewed: false
     is_breaking_change: true
     impact: low
@@ -684,6 +487,8 @@ behavior_differences:
     new_driver_behavior: |
       A callback without a token is ignored. browserResponseRenderer is not called, no
       page is written, and login waits until browserActionTimeout.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756291.
 
   170:
     name: 'An EXTERNALBROWSER POST with Origin skips browserResponseRenderer'
@@ -704,55 +509,7 @@ behavior_differences:
       behavior), not by a browser navigation, so the user never sees the reply. The script
       reads a JSON body behind CORS headers; a rendered HTML page in its place would be
       useless to it.
-
-  171:
-    name: 'The default browser callback page differs'
-    status: unknown
-    type: api_incompatibility
-    reviewed: false
-    is_breaking_change: false
-    impact: low
-    old_driver_behavior: |
-      Without browserResponseRenderer set:
-      - OAUTH_AUTHORIZATION_CODE redirect is answered:
-        - for success with the plain text "Your identity was confirmed and propagated to
-          Snowflake Node.js driver. You can close this window now and go back where you
-          started from."
-        - for error with the HTML-escaped error text, e.g. "Error while getting oauth
-          authorization code. ErrorCode invalid_scope. Message: bad scope"
-      - EXTERNALBROWSER redirect is answered:
-        - for success with the same plain text as OAUTH_AUTHORIZATION_CODE
-        - for error: see BD#169
-    new_driver_behavior: |
-      Without browserResponseRenderer set:
-      - OAUTH_AUTHORIZATION_CODE redirect is answered:
-        - for success with an HTML page reading "Authorization completed successfully."
-        - for error with an HTML page reading "Authorization failed.", without the identity
-          provider error
-      - EXTERNALBROWSER redirect is answered:
-        - for success with an HTML page reading "Your identity was confirmed" and "You can
-          close this browser tab."
-        - for error: see BD#169
-    status_rationale: |
-      The default page is informational text for the person in the browser; the driver's
-      result does not depend on it. The pages come from the shared core, so the new driver
-      shows this text. A caller that needs specific content sets
-      browserResponseRenderer.
-
-  172:
-    name: 'A thrown browserResponseRenderer is answered with an empty 500'
-    status: unknown
-    type: enhancement
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      When browserResponseRenderer throws, EXTERNALBROWSER and OAUTH_AUTHORIZATION_CODE
-      both close the browser connection with no HTTP response. Login fails with the
-      renderer error.
-    new_driver_behavior: |
-      EXTERNALBROWSER and OAUTH_AUTHORIZATION_CODE both answer the browser with an
-      empty HTTP 500. Login fails with the renderer error.
+      The difference is valid. Further investigation is tracked in SNOW-4756292.
 
   175:
     name: 'getQueryId is undefined while a long query runs'
@@ -805,3 +562,85 @@ behavior_differences:
       Setups that work with the old driver use S256, so they keep working. Still to decide:
       whether an identity provider used with the driver needs a method other than S256, and
       whether the option should stay as an accepted key that only allows S256.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756293.
+
+  184:
+    name: 'GCS endpoint comes from GS when it sends one'
+    status: unknown
+    type: enhancement
+    reviewed: false
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      The driver computes the GCS endpoint itself when the stage info has no `endPoint`: a
+      virtual-hosted `{bucket}.storage.googleapis.com` host when `useVirtualUrl` is set, the regional
+      `storage.{region}.rep.googleapis.com` host when `useRegionalUrl` is set or the region is
+      `me-central2`, and `storage.googleapis.com` otherwise.
+    new_driver_behavior: |
+      The driver declares the `GCS_ENDPOINT_IN_STAGE_LOCATIONINFO` login capability. When GS returns an
+      `endPoint` in the stage info, the driver builds the URL from `endPoint` and `useVirtualUrl`;
+      otherwise it computes the endpoint itself, the same way it did before.
+    description: |
+      There are several valid ways of constructing a URL to access a specific blob in a GCS bucket.
+      The appropriate one depends on the stage being accessed, including account policies and network
+      configuration. GS can select the endpoint by returning it in stage info; when it does not, the
+      driver falls back to its own computation.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756294.
+  187:
+    name: 'A 2xx response with a body the driver cannot read or parse rejects with a plain Error'
+    status: unknown
+    type: api_incompatibility
+    reviewed: false
+    is_breaking_change: true
+    impact: low
+    old_driver_behavior: |
+      A request to Snowflake that gets a 200 with a JSON content type and a body that is
+      not valid JSON rejects with NetworkError 401001
+      "Network error. Could not reach Snowflake.". The JSON.parse SyntaxError is wrapped
+      as if no response had arrived.
+    new_driver_behavior: |
+      A request to Snowflake that gets a 2xx status rejects with a plain Error, with no
+      `code`, when:
+      - the body cannot be read, for example because the connection drops while the body
+        is sent.
+      - the body is not valid JSON, or does not have the shape of a Snowflake response.
+      The message is `Invalid Snowflake response`, with the prefix "Failed to login: " on
+      login. `cause` is the message of the underlying read or JSON error, for example
+      "expected value at line 1 column 1".
+    description: |
+      These responses have a 2xx status, so they are not failed requests and are not
+      RequestFailedError (BD#46). A non-2xx response is RequestFailedError even when its
+      body cannot be parsed, because the driver checks the status before it reads the body.
+      To investigate:
+      - Whether these errors should have a name and code, for example NetworkError 401001
+        as in the old driver, or UnexpectedContentError 401003, which the old driver
+        declares for a response that is not JSON.
+      - What the old driver does with a body that is not JSON and has no JSON content
+        type. It does not parse such a body, so it takes a different path.
+      No test covers this case yet.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756295.
+
+  195:
+    name: 'Query status and result requests by query ID are retried until retryTimeout'
+    status: unknown
+    type: enhancement
+    reviewed: false
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      getQueryStatus, getQueryStatusThrowIfError and getResultsFromQueryId send each
+      request once. An HTTP 5xx or a network error fails the call at once. retryTimeout
+      applies only to login.
+    new_driver_behavior: |
+      HTTP 5xx, 408, 429 and network errors on these requests are retried with backoff
+      (1 second, doubling up to 60 seconds). The retries stop when retryTimeout runs out
+      (120 seconds by default, see BD#91), and the call then fails with RequestFailedError.
+    description: |
+      A short outage no longer fails a status check or a result fetch, but a call against a
+      server that keeps failing now takes up to retryTimeout to fail instead of failing at
+      once. Code that needs a fast failure sets a small retryTimeout.
+    status_rationale: |
+      The difference is valid. Further investigation is tracked in SNOW-4756280.

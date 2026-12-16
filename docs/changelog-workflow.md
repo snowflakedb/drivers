@@ -102,11 +102,20 @@ For a release such as ODBC `v4.2.0`:
 
    A new release folder may also hold fragments added directly, for example `sf_core` notes that the driver ships. The checker accepts added files there and rejects edited or renamed ones.
 
-3. Optionally add `odbc/changelog/v4.2.0/.release`:
+3. Add `odbc/changelog/v4.2.0/.release` when the release has a date or leaves
+   fragments under `unreleased/`. List each fragment left behind on its own
+   `deferred:` line:
 
    ```yaml
    date: October 20, 2026
+   deferred: retry-on-timeout.md
    ```
+
+   For ODBC, validation with `--base` rejects a new release folder that leaves
+   one of the base's `unreleased/` fragments in place without a `deferred:`
+   line. A note that lands on `main` after the cut then fails the checks on the
+   merged result instead of quietly missing the release. Fragments the same
+   change adds to `unreleased/` need no line.
 
 4. Render the new section:
 
@@ -178,6 +187,7 @@ is absent by default. Delete the line, and the file, when the release is tagged.
   `.cursor/rules/changelog-format.mdc` give coding agents the same format,
   classification, and release rules.
 - `.claude/rules/odbc-changelog.md` and `.cursor/rules/odbc-changelog.mdc`
-  state the ODBC heading and `internal` overrides.
+  state the ODBC heading and `internal` overrides and the `deferred:` line
+  rule for new ODBC release folders.
 - `.ai/review/universal-driver-changelog.yaml` applies those expectations
   during pull request review.

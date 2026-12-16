@@ -40,7 +40,7 @@ use sf_core::rest::snowflake::{
 #[cfg(target_os = "linux")]
 use sf_core::sensitive::SensitiveString;
 #[cfg(target_os = "linux")]
-use sf_core::xp_backend::SnowflakeBackend;
+use sf_core::xp_backend::XpHost;
 #[cfg(target_os = "linux")]
 use sf_core::xp_backend::error_codes;
 #[cfg(target_os = "linux")]
@@ -126,7 +126,7 @@ async fn xp_mode_registers_once_and_routes_query_and_login_to_the_host() {
         "backends cannot be replaced once installed"
     );
 
-    let backend: Arc<dyn SnowflakeBackend> = Arc::clone(
+    let backend: Arc<dyn XpHost> = Arc::clone(
         driver
             .xp_backend()
             .expect("xp mode with a registration")

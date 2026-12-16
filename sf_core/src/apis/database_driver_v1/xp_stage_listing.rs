@@ -17,22 +17,22 @@ use crate::xp_backend::stage_listing::{
     StageType, describable_stage_name, normalize_stage_path, original_file_name,
     stage_identifier_length, stage_name_length_and_type, url_from_describe_rows,
 };
-use crate::xp_backend::{BackendError, BackendResult, SnowflakeBackend, StageLister, error_codes};
+use crate::xp_backend::{StageLister, XpHost, XpHostError, XpHostResult, error_codes};
 
 /// The registered XP backend of a connection, with the stage listing XP-mode
 /// PUT and GET use.
 #[derive(Clone)]
 pub(super) struct XpStageBackend {
-    backend: Arc<dyn SnowflakeBackend>,
+    backend: Arc<dyn XpHost>,
     conn: Arc<Mutex<Connection>>,
 }
 
 impl XpStageBackend {
-    pub(super) fn new(backend: Arc<dyn SnowflakeBackend>, conn: Arc<Mutex<Connection>>) -> Self {
+    pub(super) fn new(backend: Arc<dyn XpHost>, conn: Arc<Mutex<Connection>>) -> Self {
         Self { backend, conn }
     }
 
-    pub(super) fn backend(&self) -> &dyn SnowflakeBackend {
+    pub(super) fn backend(&self) -> &dyn XpHost {
         self.backend.as_ref()
     }
 
@@ -41,7 +41,7 @@ impl XpStageBackend {
         stage_location: &str,
         is_exact_match: bool,
         pattern: Option<&str>,
-    ) -> BackendResult<String> {
+    ) -> XpHostResult<String> {
         let (name_length, stage_type) = stage_name_length_and_type(stage_location)?;
         let stage_name: String = stage_location.chars().take(name_length).collect();
         let identifier_length =
@@ -70,7 +70,7 @@ impl XpStageBackend {
             }
         }
         serde_json::to_string(&entries)
-            .map_err(|e| BackendError::protocol(format!("could not encode the stage listing: {e}")))
+            .map_err(|e| XpHostError::protocol(format!("could not encode the stage listing: {e}")))
     }
 
     /// The URL of an external stage, or `None` for an internal one. A stage
@@ -95,7 +95,7 @@ impl StageLister for XpStageBackend {
         &self,
         stage_location: &str,
         is_exact_match: bool,
-    ) -> BackendResult<String> {
+    ) -> XpHostResult<String> {
         if self.backend.has_stage_listing() {
             return self
                 .backend
@@ -110,7 +110,7 @@ impl StageLister for XpStageBackend {
         &self,
         stage_location: &str,
         pattern: &str,
-    ) -> BackendResult<String> {
+    ) -> XpHostResult<String> {
         self.list_with_ls(stage_location, false, Some(pattern))
             .await
     }
@@ -130,7 +130,7 @@ fn ls_statement(stage_location: &str, pattern: Option<&str>) -> String {
 /// Keeps the error code of a failed `ls`, whether the server reported it or
 /// the host's `execute_query` did, so a missing stage reaches the user as a
 /// Snowflake error.
-fn listing_error(err: ApiError) -> BackendError {
+fn listing_error(err: ApiError) -> XpHostError {
     let code = match &err {
         ApiError::Query { source, .. } => match source.as_ref() {
             RestError::QueryFailed {
@@ -141,7 +141,7 @@ fn listing_error(err: ApiError) -> BackendError {
         },
         _ => None,
     };
-    BackendError::new(
+    XpHostError::new(
         code.unwrap_or(error_codes::PROTOCOL),
         format!("listing the stage failed: {err}"),
     )
@@ -154,17 +154,17 @@ mod tests {
     use super::*;
     use crate::config::rest_parameters::{LoginParameters, QueryParameters};
     use crate::rest::snowflake::{LoginResult, QueryInput, query_response};
-    use crate::xp_backend::{BackendCancelOutcome, BackendCancelTarget, BackendQueryOptions};
+    use crate::xp_backend::{BackendCancelOutcome, BackendCancelTarget, XpHostQueryOptions};
 
     struct UnsupportedListing;
 
     #[async_trait]
-    impl SnowflakeBackend for UnsupportedListing {
+    impl XpHost for UnsupportedListing {
         async fn authenticate(
             &self,
             _params: &LoginParameters,
             _session_parameters: Option<&HashMap<String, String>>,
-        ) -> BackendResult<LoginResult> {
+        ) -> XpHostResult<LoginResult> {
             unimplemented!()
         }
 
@@ -172,30 +172,30 @@ mod tests {
             &self,
             _input: &QueryInput<'_>,
             _params: &QueryParameters,
-            _options: BackendQueryOptions,
-        ) -> BackendResult<query_response::Response> {
+            _options: XpHostQueryOptions,
+        ) -> XpHostResult<query_response::Response> {
             unimplemented!()
         }
 
-        async fn get_query_status(&self, _query_id: &str) -> BackendResult<String> {
+        async fn get_query_status(&self, _query_id: &str) -> XpHostResult<String> {
             unimplemented!()
         }
 
         async fn get_query_result(
             &self,
             _query_id: &str,
-        ) -> BackendResult<query_response::Response> {
+        ) -> XpHostResult<query_response::Response> {
             unimplemented!()
         }
 
         async fn cancel_query(
             &self,
             _target: BackendCancelTarget<'_>,
-        ) -> BackendResult<BackendCancelOutcome> {
+        ) -> XpHostResult<BackendCancelOutcome> {
             unimplemented!()
         }
 
-        async fn get_session_parameters(&self) -> BackendResult<HashMap<String, String>> {
+        async fn get_session_parameters(&self) -> XpHostResult<HashMap<String, String>> {
             unimplemented!()
         }
 
@@ -203,8 +203,8 @@ mod tests {
             &self,
             _stage_location: &str,
             _is_exact_match: bool,
-        ) -> BackendResult<String> {
-            Err(BackendError::unsupported("pattern listing"))
+        ) -> XpHostResult<String> {
+            Err(XpHostError::unsupported("pattern listing"))
         }
 
         fn has_stage_listing(&self) -> bool {
@@ -224,7 +224,7 @@ mod tests {
             .await
             .expect_err("the host's error must be returned");
 
-        assert_eq!(err, BackendError::unsupported("pattern listing"));
+        assert_eq!(err, XpHostError::unsupported("pattern listing"));
     }
 
     #[test]

@@ -3135,7 +3135,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_file_exists_gcs_returns_exists_with_digest_on_200_with_header() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(200).insert_header(GCS_META_SFC_DIGEST, "dGVzdA=="))
@@ -3160,7 +3160,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_file_exists_gcs_returns_exists_no_digest_on_200_without_header() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(200))
@@ -3186,7 +3186,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_file_exists_gcs_returns_default_on_404() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(404))
@@ -3206,7 +3206,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_file_exists_gcs_returns_default_on_403() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(403))
@@ -3229,7 +3229,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_file_exists_gcs_returns_default_on_unexpected_status() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(500))
@@ -3253,7 +3253,7 @@ mod tests {
         // surface `exists=true, digest=None` so the comparison misses
         // and the upload proceeds. Locks in the "never error out on a
         // malformed header" promise documented on `check_file_exists_gcs`.
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(200).insert_header(
@@ -3353,7 +3353,7 @@ mod tests {
     async fn gcs_upload_above_multipart_threshold_is_a_single_put() {
         const BODY_LEN: usize = 9 << 20;
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(200))
@@ -3422,7 +3422,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn gcs_put_omits_content_encoding() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(200))
@@ -3476,7 +3476,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn gcs_upload_rejects_object_over_max_size() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(200))
             .expect(0)
@@ -3534,7 +3534,7 @@ mod tests {
         use std::io::Read as _;
 
         let payload = b"hello ranged gcs object world".to_vec();
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         // HEAD reports the size via Content-Length (driven by the body length).
         Mock::given(method("HEAD"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; payload.len()]))
@@ -3587,7 +3587,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn gcs_ranged_download_assembles_into_part_file() {
         let payload = b"gcs ranged straight into dot part".to_vec();
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; payload.len()]))
             .mount(&server)
@@ -3644,7 +3644,7 @@ mod tests {
     /// `.part`, so a failure never leaves a partial file behind.
     #[tokio::test(flavor = "multi_thread")]
     async fn gcs_ranged_download_failure_removes_part_file() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         // HEAD advertises 32 bytes, but every ranged GET returns a 4-byte body,
         // tripping the range-length guard and failing the download.
         Mock::given(method("HEAD"))
@@ -3689,7 +3689,7 @@ mod tests {
         // `overwrite=true`: the remote digest equals the local one, so the
         // redundant upload is skipped (`storage_client.py:214-220` parity,
         // now gated by `skip_upload_on_content_match`).
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let digest = "ZGlnZXN0Lw==";
         mount_head_and_put(
             &server,
@@ -3723,7 +3723,7 @@ mod tests {
         // fire, the existence skip short-circuits first (cheaper, no
         // header parsing). Either way the outcome is `Skipped` and no
         // PUT is issued — `expect(0)` guards both.
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let digest = "ZGlnZXN0Lw==";
         mount_head_and_put(
             &server,
@@ -3753,7 +3753,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_to_gcs_or_skip_uploads_when_digest_mismatches_under_overwrite_true() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         mount_head_and_put(
             &server,
             ResponseTemplate::new(200).insert_header(GCS_META_SFC_DIGEST, "remote-digest-differs"),
@@ -3786,7 +3786,7 @@ mod tests {
         // header: `meta.sha256_digest == file_header.digest` evaluates
         // to `Some(_) == None == false`, so the skip does not fire and
         // the upload proceeds.
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         mount_head_and_put(
             &server,
             ResponseTemplate::new(200),
@@ -3819,7 +3819,7 @@ mod tests {
         // A remote object without a digest header must still trigger the
         // existence-skip when `overwrite=false`. Locks in that the digest
         // branch does not displace the existence branch.
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         mount_head_and_put(
             &server,
             ResponseTemplate::new(200),
@@ -3848,7 +3848,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_to_gcs_or_skip_uploads_on_404_under_overwrite_false() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         mount_head_and_put(
             &server,
             ResponseTemplate::new(404),
@@ -3879,7 +3879,7 @@ mod tests {
     /// The overwrite request remains unconditional and surfaces the response.
     #[tokio::test]
     async fn overwrite_single_put_does_not_retry_412() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(404))
@@ -3944,7 +3944,7 @@ mod tests {
     /// closes the race when another writer creates the object after the 404.
     #[tokio::test]
     async fn conditional_single_put_maps_toctou_412_to_skipped() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(404))
@@ -3983,7 +3983,7 @@ mod tests {
     /// The HEAD optimization still runs first so an existing object can skip.
     #[tokio::test]
     async fn presigned_put_without_signed_generation_header_fails_closed() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let object_url = format!("{}/signed-object", server.uri());
         Mock::given(method("HEAD"))
             .and(path("/signed-object"))
@@ -4028,7 +4028,7 @@ mod tests {
 
     #[tokio::test]
     async fn presigned_put_without_required_headers_still_skips_existing_object() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let object_url = format!("{}/signed-object", server.uri());
         Mock::given(method("HEAD"))
             .and(path("/signed-object"))
@@ -4116,7 +4116,7 @@ mod tests {
     /// token path. No URL GS mints today has that shape.
     #[tokio::test]
     async fn presigned_put_with_all_signed_sse_headers_is_conditional() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let object_url = format!(
             "{}/signed-object?X-Goog-SignedHeaders=host%3B\
              x-goog-if-generation-match%3Bx-goog-meta-sfc-digest",
@@ -4164,7 +4164,7 @@ mod tests {
         // is stable across uploads and cross-driver interoperable. When the
         // remote `sfc-digest` matches the local plaintext digest, the skip
         // fires even for a CSE object under `OVERWRITE=TRUE` — no PUT.
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let digest = "plaintext-sha256";
         mount_head_and_put(
             &server,
@@ -4196,7 +4196,7 @@ mod tests {
     async fn upload_to_gcs_or_skip_uploads_for_cse_when_digests_differ() {
         // Different remote content => the plaintext digests differ, so the
         // skip does not fire and the CSE object is re-uploaded.
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         mount_head_and_put(
             &server,
             ResponseTemplate::new(200)
@@ -4232,7 +4232,7 @@ mod tests {
         // the skip fires.
         const EMPTY_SHA256_B64: &str = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         mount_head_and_put(
             &server,
             ResponseTemplate::new(200).insert_header(GCS_META_SFC_DIGEST, EMPTY_SHA256_B64),
@@ -4277,7 +4277,7 @@ mod tests {
         // were the code to regress to the old *unconditional* content-match
         // skip, that matching digest would make it skip and this `Uploaded`
         // assertion would fail.
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let digest = "ZGlnZXN0Lw==";
         mount_head_and_put(
             &server,
@@ -4310,7 +4310,7 @@ mod tests {
         // `overwrite=true` + flag OFF => neither skip branch can fire, so the
         // HEAD probe is elided entirely (mirrors Azure/S3). Assert zero HEAD
         // requests and exactly one PUT.
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("HEAD"))
             .and(path("/my-bucket/prefix/file.csv"))
             .respond_with(ResponseTemplate::new(200))
@@ -4370,7 +4370,7 @@ mod tests {
         use std::time::Duration;
         use tokio::sync::Notify;
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let first_entered = Arc::new(Notify::new());
         let first_seen = Arc::new(AtomicBool::new(false));
         Mock::given(method("PUT"))
@@ -4559,7 +4559,7 @@ mod tests {
     async fn gcs_whole_object_put_deadline_is_dedicated_variant() {
         use crate::governor::{Governor, RequestKind};
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)

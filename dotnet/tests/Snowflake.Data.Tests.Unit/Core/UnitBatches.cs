@@ -190,7 +190,13 @@ internal static class UnitBatches
     }
 
     /// <summary>A NUMBER(38,0) array holding <paramref name="values"/>, which may lie outside the <see cref="decimal"/> range.</summary>
-    internal static Decimal128Array Int128(params BigInteger[] values)
+    internal static Decimal128Array Int128(params BigInteger[] values) => Int128AtScale(0, values);
+
+    /// <summary>
+    /// A NUMBER(38,<paramref name="scale"/>) array whose coefficients are <paramref name="values"/>, which may lie
+    /// outside the <see cref="decimal"/> range.
+    /// </summary>
+    internal static Decimal128Array Int128AtScale(int scale, params BigInteger[] values)
     {
         var bytes = new byte[16 * values.Length];
         for (var i = 0; i < values.Length; i++)
@@ -201,7 +207,7 @@ internal static class UnitBatches
                 bytes[(16 * i) + b] = b < value.Length ? value[b] : signExtension;
         }
 
-        var data = new ArrayData(new Decimal128Type(38, 0), values.Length, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(bytes)]);
+        var data = new ArrayData(new Decimal128Type(38, scale), values.Length, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(bytes)]);
         return new Decimal128Array(data);
     }
 

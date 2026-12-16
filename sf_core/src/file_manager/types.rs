@@ -335,7 +335,7 @@ pub enum LocationType {
     S3,
     Gcs,
     Azure,
-    /// Stage I/O served by the registered [`crate::xp_backend::SnowflakeBackend`]
+    /// Stage I/O served by the registered [`crate::xp_backend::XpHost`]
     /// instead of a cloud provider. Built by [`StageInfo::for_xp_backend`];
     /// GS responses have no location type that maps to it.
     XpBackend,
@@ -922,7 +922,7 @@ pub struct TransferCtx<'a> {
     pub(crate) http_client_cache: Option<&'a super::cloud_http::StorageHttpClientCache>,
     /// The registered XP backend. Set for [`LocationType::XpBackend`] stages and
     /// `None` for every cloud transfer.
-    pub(crate) backend: Option<&'a dyn crate::xp_backend::SnowflakeBackend>,
+    pub(crate) backend: Option<&'a dyn crate::xp_backend::XpHost>,
     /// Lists stage files for [`LocationType::XpBackend`] transfers. `None` for
     /// an XP transfer that never lists, such as an upload with overwrite.
     pub(crate) lister: Option<&'a dyn crate::xp_backend::StageLister>,
@@ -960,7 +960,7 @@ impl<'a> TransferCtx<'a> {
     /// [`LocationType::XpBackend`] transfers.
     pub(crate) fn with_xp_backend(
         self,
-        backend: &'a dyn crate::xp_backend::SnowflakeBackend,
+        backend: &'a dyn crate::xp_backend::XpHost,
         lister: &'a dyn crate::xp_backend::StageLister,
     ) -> Self {
         Self {
@@ -972,7 +972,7 @@ impl<'a> TransferCtx<'a> {
 
     /// Joins the registered XP backend, without a stage lister, for an XP
     /// transfer that never lists.
-    pub(crate) fn with_backend(self, backend: &'a dyn crate::xp_backend::SnowflakeBackend) -> Self {
+    pub(crate) fn with_backend(self, backend: &'a dyn crate::xp_backend::XpHost) -> Self {
         Self {
             backend: Some(backend),
             ..self

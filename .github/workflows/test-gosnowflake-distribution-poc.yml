@@ -1,0 +1,246 @@
+name: gosnowflake distribution PoC
+
+# Builds sf_core as a shared library for the six dynamic platforms (and as a
+# static library for Linux and macOS; static Windows cores need a MinGW build
+# of sf_core and are not covered yet), turns them into gosnowflake
+# core modules with gosnowflake/tools/coregen, serves the modules from a
+# file:// GOPROXY, and runs gosnowflake/tools/poc/run.sh against it on every
+# platform. Each platform also runs the core/all binary that another runner
+# cross-built for it. Nothing is published.
+#
+# Only changes to the loader, the distribution tooling and the driver's module
+# files trigger it. sf_core changes do not: a release build takes about ten
+# minutes per platform.
+
+on:
+  pull_request:
+    paths: &paths
+      - 'gosnowflake/core.go'
+      - 'gosnowflake/go.mod'
+      - 'gosnowflake/go.sum'
+      - 'gosnowflake/internal/coreabi/**'
+      - 'gosnowflake/tools/**'
+      - '.github/workflows/test-gosnowflake-distribution-poc.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  # github.ref is refs/heads/main for every push to main, so the run ID keeps
+  # consecutive main runs out of one group.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  # Cancel only in-flight PR runs. Push-to-main must never cancel a sibling run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-core:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: darwin-amd64,  os: macos-15-intel,   target: x86_64-apple-darwin,       static: true }
+          - { name: darwin-arm64,  os: macos-latest,     target: aarch64-apple-darwin,      static: true }
+          - { name: linux-amd64,   os: ubuntu-latest,    target: x86_64-unknown-linux-gnu,  static: true }
+          - { name: linux-arm64,   os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, static: true }
+          - { name: windows-amd64, os: windows-latest,   target: x86_64-pc-windows-msvc,    static: false }
+          - { name: windows-arm64, os: windows-11-arm,   target: aarch64-pc-windows-msvc,   static: false }
+    runs-on: ${{ matrix.os }}
+    name: build-core (${{ matrix.name }})
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
+
+      - name: Add Rust target
+        shell: bash
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Restore Rust cache
+        id: rust-cache
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: restore
+          shared-key: gosnowflake-poc-release-${{ matrix.name }}
+
+      - name: Build sf_core
+        shell: bash
+        run: >-
+          gosnowflake/tools/poc/build-core.sh --target ${{ matrix.target }}
+          ${{ matrix.static && '--static' || '' }} core-out
+
+      - name: Upload core libraries
+        uses: actions/upload-artifact@v7
+        with:
+          name: gosnowflake-poc-core-${{ matrix.name }}
+          path: core-out/
+          retention-days: 3
+
+      - name: Save Rust cache
+        if: always()
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: save
+          slim-mode: aggressive
+          shared-key: gosnowflake-poc-release-${{ matrix.name }}
+          registry-cache-hit: ${{ steps.rust-cache.outputs.registry-cache-hit }}
+          target-cache-hit: ${{ steps.rust-cache.outputs.target-cache-hit }}
+
+  # Runs even when some build-core legs fail, so the other platforms are still
+  # tested. A platform without a core then fails its own scenarios and cross-run.
+  assemble:
+    needs: build-core
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: gosnowflake/tools/coregen/go.sum
+
+      - name: Download core libraries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: gosnowflake-poc-core-*
+          merge-multiple: true
+          path: cores
+
+      - name: Generate core modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          gosnowflake/tools/poc/generate-modules.sh cores poc
+          find poc/proxy -name '*.zip' -exec ls -l {} +
+          tar -cf poc.tar poc
+
+      - name: Upload module proxy
+        uses: actions/upload-artifact@v7
+        with:
+          name: gosnowflake-poc-proxy
+          path: poc.tar
+          retention-days: 3
+
+  scenarios:
+    needs: assemble
+    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: darwin-amd64,  os: macos-15-intel }
+          - { platform: darwin-arm64,  os: macos-latest }
+          - { platform: linux-amd64,   os: ubuntu-latest }
+          - { platform: linux-arm64,   os: ubuntu-24.04-arm }
+          - { platform: windows-amd64, os: windows-latest }
+          - { platform: windows-arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    name: scenarios (${{ matrix.platform }})
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # run.sh measures downloads with an empty module cache per scenario, so a
+      # restored Go cache would not be used.
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Test the core loader
+        shell: bash
+        run: go -C gosnowflake test ./internal/coreabi/...
+
+      - name: Download module proxy
+        uses: actions/download-artifact@v8
+        with:
+          name: gosnowflake-poc-proxy
+
+      # RUNNER_TEMP is D:\a\_temp on Windows; the go command and Git Bash both
+      # accept the forward-slash form on every runner.
+      - name: Run scenarios
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xf poc.tar
+          WORK_DIR="${RUNNER_TEMP//\\//}/gosnowflake-poc" gosnowflake/tools/poc/run.sh poc/proxy poc/devel
+
+      # tar keeps the executable bit, which an artifact zip drops. cross-run
+      # uses the binaries built on linux-amd64, and on darwin-arm64 for
+      # linux-amd64 itself. A later scenario failing does not stop the upload.
+      - name: Package cross-built binaries
+        if: ${{ !cancelled() && (matrix.platform == 'linux-amd64' || matrix.platform == 'darwin-arm64') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/gosnowflake-poc/s3/app"
+          names=$(cd "$dir" && ls app-*)
+          # shellcheck disable=SC2086
+          tar -C "$dir" -cf poc-bin.tar $names
+
+      - name: Upload cross-built binaries
+        if: ${{ !cancelled() && (matrix.platform == 'linux-amd64' || matrix.platform == 'darwin-arm64') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: gosnowflake-poc-bin-built-on-${{ matrix.platform }}
+          path: poc-bin.tar
+          retention-days: 3
+
+  # Runs even when some scenarios legs fail; a missing artifact or binary fails
+  # only the affected platform.
+  cross-run:
+    needs: scenarios
+    if: ${{ !cancelled() && needs.scenarios.result != 'skipped' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: darwin-amd64,  os: macos-15-intel,   built-on: linux-amd64,  bin: app-darwin-amd64 }
+          - { platform: darwin-arm64,  os: macos-latest,     built-on: linux-amd64,  bin: app-darwin-arm64 }
+          - { platform: linux-amd64,   os: ubuntu-latest,    built-on: darwin-arm64, bin: app-linux-amd64 }
+          - { platform: linux-arm64,   os: ubuntu-24.04-arm, built-on: linux-amd64,  bin: app-linux-arm64 }
+          - { platform: windows-amd64, os: windows-latest,   built-on: linux-amd64,  bin: app-windows-amd64.exe }
+          - { platform: windows-arm64, os: windows-11-arm,   built-on: linux-amd64,  bin: app-windows-arm64.exe }
+    runs-on: ${{ matrix.os }}
+    name: cross-run (${{ matrix.platform }}, built on ${{ matrix.built-on }})
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: gosnowflake/tools/poc
+
+      - name: Download cross-built binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: gosnowflake-poc-bin-built-on-${{ matrix.built-on }}
+
+      - name: Run the binary built on ${{ matrix.built-on }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xf poc-bin.tar
+          gosnowflake/tools/poc/run.sh --check-binary "./${{ matrix.bin }}" "${{ matrix.platform }}"

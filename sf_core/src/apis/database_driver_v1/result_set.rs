@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
-use super::connection::{Connection, FinalSessionNames, RefreshContext};
+use super::connection::{Connection, FinalSessionNames};
 use super::error::*;
 use super::global_state::{DatabaseDriverV1, PutGetResultsetFlavor, WrapperPresets};
 use super::query::{
     build_async_stream, build_reader_from_rowset_data, download_column_metadata,
     upload_column_metadata,
 };
+use super::session_refresh::RefreshContext;
 use crate::apis::operation_ctx::{OperationCtx, run_opt};
 use crate::chunks::{ChunkDownloadData, ChunkFormatKind, PrefetchConfig, override_reader_schema};
 use crate::config::retry::RetryPolicy;
@@ -195,7 +196,7 @@ pub struct ChunkDataWithDescriptor {
 pub(super) struct ReaderContext {
     pub http_client: reqwest::Client,
     pub prefetch_config: PrefetchConfig,
-    pub xp_backend: Option<Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    pub xp_backend: Option<Arc<dyn crate::xp_backend::XpHost>>,
 }
 
 /// A handle-managed result set. The Arrow stream is built lazily from the stored
@@ -522,7 +523,7 @@ struct ReaderInputs {
     prefetch_config: PrefetchConfig,
     nullable_flags: Option<Vec<bool>>,
     columns: Vec<ColumnMetadata>,
-    xp_backend: Option<Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn crate::xp_backend::XpHost>>,
 }
 
 fn external_type_name(column: &ColumnMetadata) -> Option<&'static str> {

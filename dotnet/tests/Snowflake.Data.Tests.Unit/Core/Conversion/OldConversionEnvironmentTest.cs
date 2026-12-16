@@ -20,7 +20,7 @@ public sealed class OldConversionEnvironmentTest : IDisposable
         using (ProcessEnvironment.Override(OldConversionEnvironment.VariableName, value))
         {
             Assert.Equal(enabled, OldConversionEnvironment.IsEnabled());
-            var options = ConversionOptions.Resolve(new ResultSetDescriptor { QueryResultFormat = "arrow" });
+            var options = ConversionOptions.Resolve(new ResultSetDescriptor { QueryResultFormat = "arrow" }, numberOverflowAsString: false);
             Assert.Equal(enabled, options.OldConversions);
             Assert.Equal(ResultShape.Arrow, options.Shape);
             Assert.Equal(enabled ? ConversionMode.OldArrow : ConversionMode.Default, options.Mode);
@@ -32,7 +32,7 @@ public sealed class OldConversionEnvironmentTest : IDisposable
     {
         using (ProcessEnvironment.Override(OldConversionEnvironment.VariableName, "1"))
         {
-            var options = ConversionOptions.Resolve(new ResultSetDescriptor());
+            var options = ConversionOptions.Resolve(new ResultSetDescriptor(), numberOverflowAsString: false);
 
             Assert.True(options.OldConversions);
             Assert.Equal(ResultShape.Json, options.Shape);

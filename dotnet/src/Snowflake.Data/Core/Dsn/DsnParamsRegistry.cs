@@ -300,6 +300,62 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
         ReadHandlers = [ProxyOnlyWithUseProxy.Instance],
     };
 
+    /// <summary>How the connection checks certificate revocation: <c>ENABLED</c>, <c>ADVISORY</c> or <c>DISABLED</c>.</summary>
+    /// <remarks>Not setting it disables the check, as in the old driver. <c>NATIVE</c> reads as <c>ENABLED</c>; see <see cref="NormalizeCertRevocationMode"/>.</remarks>
+    internal static readonly DsnParam<string> CertRevocationCheckMode = DsnParam.Forward<string>(CoreParams.CrlCheckMode) with
+    {
+        WriteHandlers = [NormalizeCertRevocationMode.Instance],
+        Validators = [CertRevocationMode.Instance],
+    };
+
+    /// <summary>Whether certificate revocation lists are cached on disk.</summary>
+    /// <remarks>Sent as written; sf_core caches on disk unless it is <c>false</c>.</remarks>
+    internal static readonly DsnParam<bool> EnableCrlDiskCaching = DsnParam.Forward<bool>(CoreParams.CrlEnableDiskCaching) with
+    {
+        Default = true,
+    };
+
+    /// <summary>Whether certificate revocation lists are cached in memory.</summary>
+    /// <remarks>Sent as written; sf_core caches in memory unless it is <c>false</c>.</remarks>
+    internal static readonly DsnParam<bool> EnableCrlInMemoryCaching = DsnParam.Forward<bool>(CoreParams.CrlEnableMemoryCaching) with
+    {
+        Default = true,
+    };
+
+    /// <summary>Whether a certificate that names no revocation list passes the revocation check.</summary>
+    /// <remarks>Sent as written; sf_core rejects such a certificate unless it is <c>true</c>.</remarks>
+    internal static readonly DsnParam<bool> AllowCertificatesWithoutCrlUrl = DsnParam.Forward<bool>(CoreParams.CrlAllowCertificatesWithoutCrlUrl) with
+    {
+        Default = false,
+    };
+
+    /// <summary>The seconds a download of a certificate revocation list may take.</summary>
+    /// <remarks>Sent as written. It must be greater than zero, which sf_core does not check.</remarks>
+    internal static readonly DsnParam<int> CrlDownloadTimeout = DsnParam.Forward<int>(CoreParams.CrlHttpTimeout) with
+    {
+        Validators = [Range<int>.AtLeast(1)],
+        Default = 10,
+    };
+
+    /// <summary>The most bytes a certificate revocation list may have.</summary>
+    /// <remarks>Sent as written. It must be greater than zero; sf_core reads a value that is not as its default.</remarks>
+    internal static readonly DsnParam<long> CrlDownloadMaxSize = DsnParam.Forward<long>(CoreParams.CrlMaxDownloadSize) with
+    {
+        Validators = [Range<long>.AtLeast(1)],
+        Default = 20 * 1024 * 1024,
+    };
+
+    /// <summary>The number of connections the Windows .NET Framework opens to one server.</summary>
+    /// <remarks>It has no effect in this driver, which logs that it is ignored.</remarks>
+    internal static readonly DsnParam<string> ServicePointConnectionLimit = new(
+        Name: "SERVICE_POINT_CONNECTION_LIMIT",
+        Forwarding: DsnParamForwarding.Unsupported,
+        WriteHandlers: [],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null,
+        Aliases: []);
+
     /// <summary>How the session authenticates.</summary>
     /// <remarks>
     /// Left unset, sf_core selects key-pair authentication when a private key is set and password authentication
@@ -474,6 +530,18 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
         Default = TimeSpan.FromSeconds(300),
     };
 
+    /// <summary>
+    /// Whether <c>GetValue</c> returns the digits of a FIXED value the previous driver could not turn into a number.
+    /// </summary>
+    internal static readonly DsnParam<bool> AllowNumberOverflowAsString = new(
+        Name: "ALLOW_NUMBER_OVERFLOW_AS_STRING",
+        Forwarding: DsnParamForwarding.WrapperOnly,
+        WriteHandlers: [],
+        ReadHandlers: [],
+        Validators: [],
+        Default: false,
+        Aliases: []);
+
     /// <summary>How long opening a session may take.</summary>
     /// <remarks>
     /// The value read is at most <see cref="RetryTimeout"/>. sf_core has no parameter of this name today, so it is read
@@ -613,9 +681,6 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>The highest TLS version the connection accepts.</summary>
     internal static readonly DsnParam<string> MaxTlsVersion = DsnParam.Forward<string>(CoreParams.MaxTlsVersion);
-
-    /// <summary>Whether and how certificates are checked against their revocation lists.</summary>
-    internal static readonly DsnParam<string> CrlCheckMode = DsnParam.Forward<string>(CoreParams.CrlCheckMode);
 
     /// <summary>The first wait between attempts of an HTTP request, in milliseconds.</summary>
     internal static readonly DsnParam<string> RetryBackoffBaseMs = DsnParam.Forward<string>(CoreParams.RetryBackoffBaseMs);
@@ -784,6 +849,13 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
         ProxyPassword,
         NonProxyHosts,
         NoProxy,
+        CertRevocationCheckMode,
+        EnableCrlDiskCaching,
+        EnableCrlInMemoryCaching,
+        AllowCertificatesWithoutCrlUrl,
+        CrlDownloadTimeout,
+        CrlDownloadMaxSize,
+        ServicePointConnectionLimit,
         UseProxyEnv,
         MaxPoolSize,
         MinPoolSize,
@@ -792,6 +864,7 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
         ExpirationTimeout,
         PoolingEnabled,
         LoginTimeout,
+        AllowNumberOverflowAsString,
         ConnectionTimeout,
         RetryTimeout,
         MaxHttpRetries,
@@ -811,7 +884,6 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
         CustomRootStorePath,
         MinTlsVersion,
         MaxTlsVersion,
-        CrlCheckMode,
         RetryBackoffBaseMs,
         RetryBackoffFactor,
         RetryBackoffCapMs,

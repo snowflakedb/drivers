@@ -1,11 +1,8 @@
 using System.Data.Common;
 using System.Globalization;
-using System.Numerics;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Text;
-using Apache.Arrow;
-using Apache.Arrow.Types;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core;
 using Snowflake.Data.Tests.Compatibility;
@@ -471,13 +468,13 @@ public abstract class FixedGetterMatrixTestBase : IClassFixture<ITFixture>
             {
                 // Then the text keeps the column scale, the decimal is rounded half to even to 28 places, and old Arrow returns the Apache Arrow decimal
                 var half = "0.5" + new string('0', 29);
-                var halfArrow = ArrowDecimal(half, 30);
+                var halfArrow = GetterMatrix.ArrowDecimal(half, 30);
                 AssertScaledText(reader, 0, half, halfArrow.ToString(CultureInfo.InvariantCulture));
                 AssertRoundedDecimal(reader, 0, 0.5m, halfArrow, jsonThrows: false);
                 AssertDouble("0.5", reader.GetDouble(0));
 
                 var one = "1." + new string('0', 37);
-                var oneArrow = ArrowDecimal(one, 37);
+                var oneArrow = GetterMatrix.ArrowDecimal(one, 37);
                 AssertScaledText(reader, 1, one, oneArrow.ToString(CultureInfo.InvariantCulture));
                 AssertRoundedDecimal(reader, 1, 1m, oneArrow, jsonThrows: true);
                 AssertDouble("1", reader.GetDouble(1));
@@ -514,7 +511,7 @@ public abstract class FixedGetterMatrixTestBase : IClassFixture<ITFixture>
         var full = "0.5" + new string('0', 27) + "6";
         var tiny = "0." + new string('0', 27) + "25";
         var roundedUp = decimal.Parse("0.5" + new string('0', 26) + "1", CultureInfo.InvariantCulture);
-        var arrowValue = ArrowDecimal(full, 29);
+        var arrowValue = GetterMatrix.ArrowDecimal(full, 29);
         var tinyRounded = decimal.Parse("0." + new string('0', 27) + "2", CultureInfo.InvariantCulture);
 
         // Given 0.5+6e-29 at scale 29, and 2.5e-28 at scale 29
@@ -881,19 +878,6 @@ public abstract class FixedGetterMatrixTestBase : IClassFixture<ITFixture>
 
     private static void AssertFloat(string expected, float actual) =>
         Assert.Equal(float.Parse(expected, CultureInfo.InvariantCulture), actual);
-
-    private static decimal ArrowDecimal(string digits, int scale)
-    {
-        var coefficient = BigInteger.Parse(digits.Replace(".", string.Empty), CultureInfo.InvariantCulture);
-        var raw = coefficient.ToByteArray();
-        var sign = coefficient.Sign < 0 ? (byte)0xFF : (byte)0x00;
-        var bytes = new byte[16];
-        for (var b = 0; b < bytes.Length; b++)
-            bytes[b] = b < raw.Length ? raw[b] : sign;
-
-        var data = new ArrayData(new Decimal128Type(38, scale), 1, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(bytes)]);
-        return new Decimal128Array(data).GetValue(0) ?? throw new InvalidOperationException("Apache Arrow returned no decimal.");
-    }
 
     private static int DecimalScale(decimal value) => (decimal.GetBits(value)[3] >> 16) & 0xFF;
 

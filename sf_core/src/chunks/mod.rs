@@ -23,7 +23,7 @@ use crate::config::settings::Settings;
 use crate::http::retry::{HttpContext, HttpError, execute_with_retry, next_delay_ms};
 use crate::query_types::RowType;
 use crate::rest::snowflake::query_response::Chunk;
-use crate::xp_backend::SnowflakeBackend;
+use crate::xp_backend::XpHost;
 use arrow::array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
 use arrow::datatypes::{Field, Fields, Schema, SchemaRef};
 use arrow_ipc::reader::StreamReader;
@@ -100,7 +100,7 @@ pub async fn json_prefetch_reader(
     chunk_download_data: Vec<ChunkDownloadData>,
     client: Client,
     config: &PrefetchConfig,
-    xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn XpHost>>,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ChunkError> {
     let (reader, _abort) = json_prefetch(
         initial_rowset,
@@ -120,7 +120,7 @@ pub(crate) async fn json_prefetch(
     chunk_download_data: Vec<ChunkDownloadData>,
     client: Client,
     config: &PrefetchConfig,
-    xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn XpHost>>,
 ) -> Result<(PrefetchChunkReader, AbortHandle), ChunkError> {
     let initial_reader = convert_string_rowset_to_arrow_reader(initial_rowset, &row_types)?;
     open_json_prefetch(
@@ -140,7 +140,7 @@ async fn json_chunks_reader(
     chunk_download_data: Vec<ChunkDownloadData>,
     client: Client,
     config: &PrefetchConfig,
-    xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn XpHost>>,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ChunkError> {
     let (reader, _abort) = open_json_prefetch(
         initial_reader,
@@ -160,7 +160,7 @@ async fn open_json_prefetch(
     chunk_download_data: Vec<ChunkDownloadData>,
     client: Client,
     config: &PrefetchConfig,
-    xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn XpHost>>,
 ) -> Result<(PrefetchChunkReader, AbortHandle), ChunkError> {
     let initial_future =
         tokio::task::spawn_blocking(move || drain_reader_to_batches(initial_reader));
@@ -212,7 +212,7 @@ pub async fn arrow_prefetch_reader(
     client: Client,
     config: &PrefetchConfig,
     nullable_flags: Option<&[bool]>,
-    xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn XpHost>>,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ChunkError> {
     let (reader, _abort) = arrow_prefetch(
         initial_base64_opt,
@@ -230,7 +230,7 @@ pub(crate) async fn arrow_prefetch(
     chunk_download_data: VecDeque<ChunkDownloadData>,
     client: Client,
     config: &PrefetchConfig,
-    xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn XpHost>>,
 ) -> Result<(PrefetchChunkReader, AbortHandle), ChunkError> {
     PrefetchChunkReader::open(
         initial_base64_opt.map(spawn_initial_arrow_decode),
@@ -258,7 +258,7 @@ async fn get_initial_chunk_reader(
     config: &PrefetchConfig,
     remote_format: ChunkFormatKind,
     row_types: &[RowType],
-    xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn XpHost>>,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ChunkError> {
     if let Some(initial_base64) = initial_base64_opt {
         let bytes = BASE64.decode(initial_base64).context(Base64DecodeSnafu)?;
@@ -440,7 +440,7 @@ pub async fn fetch_chunks_reader(
     nullable_flags: &[bool],
     client: Client,
     prefetch_config: &PrefetchConfig,
-    xp_backend: Option<Arc<dyn SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn XpHost>>,
 ) -> Result<Box<dyn RecordBatchReader + Send>, ChunkError> {
     let mut initial_base64_opt = None;
     let mut remote_chunks = VecDeque::new();

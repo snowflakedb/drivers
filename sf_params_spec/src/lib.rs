@@ -1953,6 +1953,9 @@ static PARAM_DEFS: &[ParamDef] = &[
     // TLS protocol-version window.
     ParamDef::builder()
         .canonical_name(param_names::MIN_TLS_VERSION.as_str())
+        .aliases(&[
+            Alias::scoped(Wrapper::DotNet, "MINTLS"),
+        ])
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::String)
         .default(DefaultValue::String("tls12"))
@@ -1964,6 +1967,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::MAX_TLS_VERSION.as_str())
+        .aliases(&[
+            Alias::scoped(Wrapper::DotNet, "MAXTLS"),
+        ])
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::String)
         .default(DefaultValue::String("tls13"))
@@ -1997,6 +2003,7 @@ static PARAM_DEFS: &[ParamDef] = &[
             Alias::scoped(Wrapper::Odbc, "CRL_MODE"),
             Alias::scoped(Wrapper::Odbc, "CRL_ENABLED"),
             Alias::scoped(Wrapper::NodeJs, "certRevocationCheckMode"),
+            Alias::scoped(Wrapper::DotNet, "CERTREVOCATIONCHECKMODE"),
         ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         // Free-form string in core: the ODBC wrapper maps its `CRL_MODE` /
@@ -2017,6 +2024,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_DISK_CACHING"),
             Alias::scoped(Wrapper::NodeJs, "crlOnDiskCache"),
+            Alias::scoped(Wrapper::DotNet, "ENABLECRLDISKCACHING"),
         ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
@@ -2033,6 +2041,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_MEMORY_CACHING"),
             Alias::scoped(Wrapper::NodeJs, "crlInMemoryCache"),
+            Alias::scoped(Wrapper::DotNet, "ENABLECRLINMEMORYCACHING"),
         ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
@@ -2057,7 +2066,10 @@ static PARAM_DEFS: &[ParamDef] = &[
     ParamDef::builder()
         .canonical_name(param_names::CRL_MAX_DOWNLOAD_SIZE.as_str())
         .connection_url_key("crlDownloadMaxSize")
-        .aliases(&[Alias::scoped(Wrapper::NodeJs, "crlDownloadMaxSize")])
+        .aliases(&[
+            Alias::scoped(Wrapper::NodeJs, "crlDownloadMaxSize"),
+            Alias::scoped(Wrapper::DotNet, "CRLDOWNLOADMAXSIZE"),
+        ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
         .default(DefaultValue::Int(20 * 1024 * 1024))
@@ -2129,6 +2141,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_ALLOW_NO_CRL"),
             Alias::scoped(Wrapper::NodeJs, "crlAllowCertificatesWithoutCrlURL"),
+            Alias::scoped(Wrapper::DotNet, "ALLOWCERTIFICATESWITHOUTCRLURL"),
         ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
@@ -2145,6 +2158,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_DOWNLOAD_TIMEOUT"),
             Alias::scoped_millis(Wrapper::NodeJs, "crlDownloadTimeout"),
+            Alias::scoped(Wrapper::DotNet, "CRLDOWNLOADTIMEOUT"),
         ])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Int)
@@ -3766,6 +3780,30 @@ mod tests {
             ("PROXYPORT", "proxy_port", &[NodeJs, DotNet]),
             ("PROXYUSER", "proxy_user", &[NodeJs, DotNet]),
             ("PROXYPASSWORD", "proxy_password", &[NodeJs, DotNet]),
+            (
+                "CERTREVOCATIONCHECKMODE",
+                "crl_check_mode",
+                &[NodeJs, DotNet],
+            ),
+            ("ENABLECRLDISKCACHING", "crl_enable_disk_caching", &[DotNet]),
+            (
+                "ENABLECRLINMEMORYCACHING",
+                "crl_enable_memory_caching",
+                &[DotNet],
+            ),
+            (
+                "ALLOWCERTIFICATESWITHOUTCRLURL",
+                "crl_allow_certificates_without_crl_url",
+                &[DotNet],
+            ),
+            ("CRLDOWNLOADTIMEOUT", "crl_http_timeout", &[NodeJs, DotNet]),
+            (
+                "CRLDOWNLOADMAXSIZE",
+                "crl_max_download_size",
+                &[NodeJs, DotNet],
+            ),
+            ("MINTLS", "min_tls_version", &[DotNet]),
+            ("MAXTLS", "max_tls_version", &[DotNet]),
             // JDBC property that is also a legacy Python kwarg (the latter
             // required by the TOML loader).
             (

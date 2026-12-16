@@ -29,7 +29,7 @@ use futures::{StreamExt, TryStreamExt};
 use snafu::{OptionExt, ResultExt};
 use tokio::sync::Mutex;
 
-use super::connection::{Connection, with_valid_session};
+use super::connection::Connection;
 use super::error::*;
 use super::global_state::DatabaseDriverV1;
 use super::like_pattern;
@@ -37,8 +37,8 @@ use super::query_submit::{
     AbortReport, PollRefresh, RequestAbort, TimedOut, abort_after_timeout, poll_until_complete,
     run_reporting_abort, wait_until,
 };
+use super::session_refresh::with_valid_session;
 use crate::apis::operation_ctx::{CleanupScope, CleanupWait, OperationCtx};
-use crate::chunks::PrefetchConfig;
 use crate::config::retry::RetryPolicy;
 use crate::config::settings::Settings;
 use crate::handle_manager::Handle;
@@ -1999,7 +1999,7 @@ mod tests {
         use snafu::IntoError;
         for code in [2003, 2043, 3030, 1003, 3001] {
             let err = QuerySnafu.into_error(RestError::Backend {
-                source: crate::xp_backend::BackendError::new(code, "SHOW failed"),
+                source: crate::xp_backend::XpHostError::new(code, "SHOW failed"),
                 location: snafu::Location::new("test", 1, 1),
             });
             let result = map_execute_show_error(err, "SHOW TABLES", false);

@@ -272,6 +272,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      # Cleanup prunes Docker images, so it precedes the manylinux pulls.
+      - name: Free disk space (Linux)
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/free-disk-space-linux
+
       - name: Install uv
         if: runner.os != 'Linux'
         uses: astral-sh/setup-uv@v10.0.1

@@ -13,19 +13,15 @@
 //!   when a host backend owns the session.
 
 use super::async_query_registry::AsyncQueryRegistry;
-use super::connection::{Connection, RefreshContext};
+use super::connection::Connection;
 use super::error::*;
+use super::session_refresh::RefreshContext;
 use crate::config::ParamStore;
 use crate::config::logout::LogoutConfig;
-use crate::config::rest_parameters::ClientInfo;
 use crate::config::retry::RetryPolicy;
-use crate::rest::snowflake::logout::logout_session;
 
 /// Data extracted from a locked connection needed to perform HTTP logout.
 pub(super) struct LogoutData {
-    client: reqwest::Client,
-    url: String,
-    info: ClientInfo,
     retry_policy: RetryPolicy,
     refresh_ctx: RefreshContext,
 }
@@ -187,12 +183,8 @@ pub(super) fn prepare_logout_from_conn(
     }
 
     // Logout should be sent - extract required data (all pure reads from conn)
-    match (
-        conn.http_client.clone(),
-        conn.server_url.clone(),
-        conn.client_info.clone(),
-    ) {
-        (Some(client), Some(url), Some(info)) => {
+    match (&conn.http_client, &conn.server_url, &conn.client_info) {
+        (Some(_), Some(_), Some(_)) => {
             let refresh_ctx = RefreshContext::new(conn)?;
 
             let retry_policy = RetryPolicy::logout(retry_settings, config);
@@ -205,9 +197,6 @@ pub(super) fn prepare_logout_from_conn(
             );
 
             Ok(Some(LogoutData {
-                client,
-                url,
-                info,
                 retry_policy,
                 refresh_ctx,
             }))
@@ -231,22 +220,14 @@ pub(super) fn prepare_logout_from_conn(
 /// Calls `execute_with_refresh` directly (not `with_valid_session`) because logout
 /// uses `RefreshContext::new()` (no `is_closed` check — logout runs after close).
 pub(super) async fn send_logout_request(data: LogoutData) -> Result<(), ApiError> {
-    if data.refresh_ctx.host_backend_active() {
-        tracing::info!("Skipping logout HTTP; host owns the session");
-        return Ok(());
-    }
-
     let mut refresh_ctx = data.refresh_ctx;
-    let dpop_key = refresh_ctx.dpop_key().cloned();
+    let session = refresh_ctx.session().clone();
 
     let result = refresh_ctx
         .execute_with_refresh(|token| {
-            let client = &data.client;
-            let url = &data.url;
-            let info = &data.info;
+            let session = &session;
             let retry_policy = &data.retry_policy;
-            let dpop_key = dpop_key.as_ref();
-            async move { logout_session(client, url, &token, info, retry_policy, dpop_key).await }
+            async move { session.close(&token, retry_policy).await }
         })
         .await;
 
@@ -266,7 +247,8 @@ mod tests {
     use crate::config::param_registry::param_names;
     use std::time::Duration;
 
-    use super::super::connection::SessionRenewal;
+    use super::super::session_refresh::SessionRenewal;
+    use crate::config::rest_parameters::ClientInfo;
 
     #[test]
     fn test_validate_config_accepts_none() {
@@ -430,20 +412,20 @@ mod tests {
     async fn send_logout_request_skips_http_when_host_backend_active() {
         use tokio::sync::RwLock as AsyncRwLock;
 
-        let backend: std::sync::Arc<dyn crate::xp_backend::SnowflakeBackend> =
-            std::sync::Arc::new(crate::xp_backend::TestBackend);
+        let tokens = crate::rest::snowflake::SessionTokens {
+            session_token: "session".into(),
+            master_token: "master".into(),
+            session_id: Some(1),
+            session_expires_at: None,
+            master_expires_at: None,
+            master_validity: None,
+        };
         let refresh_ctx = RefreshContext::from_parts(
-            std::sync::Arc::new(AsyncRwLock::new(None)),
-            reqwest::Client::new(),
-            "http://127.0.0.1:1".into(),
-            crate::config::rest_parameters::test_fixtures::test_client_info(),
+            std::sync::Arc::new(AsyncRwLock::new(Some(tokens))),
+            std::sync::Arc::new(super::super::session::HostSession),
             std::sync::Arc::new(SessionRenewal::new()),
-            Some(backend),
         );
         let data = LogoutData {
-            client: reqwest::Client::new(),
-            url: "http://127.0.0.1:1".into(),
-            info: crate::config::rest_parameters::test_fixtures::test_client_info(),
             retry_policy: RetryPolicy::default(),
             refresh_ctx,
         };

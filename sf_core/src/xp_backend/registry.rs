@@ -7,19 +7,19 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::{BackendError, SnowflakeBackend};
+use super::{XpHost, XpHostError};
 use crate::env_vars;
 #[cfg(not(test))]
 use crate::utils::sync::MutexRecoverExt;
 
 static C_TARGET: OnceLock<Arc<XpSlot>> = OnceLock::new();
-static C_PENDING: Mutex<Option<Arc<dyn SnowflakeBackend>>> = Mutex::new(None);
+static C_PENDING: Mutex<Option<Arc<dyn XpHost>>> = Mutex::new(None);
 
 #[cfg(test)]
 std::thread_local! {
     static TEST_TARGET: std::cell::RefCell<Option<Arc<XpSlot>>> =
         const { std::cell::RefCell::new(None) };
-    static TEST_PENDING: std::cell::RefCell<Option<Arc<dyn SnowflakeBackend>>> =
+    static TEST_PENDING: std::cell::RefCell<Option<Arc<dyn XpHost>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -27,7 +27,7 @@ pub(crate) fn install_c_registration_target(slot: Arc<XpSlot>) {
     let _ = C_TARGET.set(slot);
 }
 
-pub(crate) fn register_backend(backend: Arc<dyn SnowflakeBackend>) -> Result<(), BackendError> {
+pub(crate) fn register_backend(backend: Arc<dyn XpHost>) -> Result<(), XpHostError> {
     if let Some(slot) = current_c_target() {
         return slot.register(backend);
     }
@@ -43,12 +43,12 @@ fn current_c_target() -> Option<Arc<XpSlot>> {
     C_TARGET.get().cloned()
 }
 
-fn park_pending(backend: Arc<dyn SnowflakeBackend>) -> Result<(), BackendError> {
+fn park_pending(backend: Arc<dyn XpHost>) -> Result<(), XpHostError> {
     #[cfg(test)]
     {
         TEST_PENDING.with(|pending| {
             if pending.borrow().is_some() {
-                return Err(BackendError::already_registered());
+                return Err(XpHostError::already_registered());
             }
             *pending.borrow_mut() = Some(backend);
             Ok(())
@@ -58,14 +58,14 @@ fn park_pending(backend: Arc<dyn SnowflakeBackend>) -> Result<(), BackendError> 
     {
         let mut pending = C_PENDING.lock_recover();
         if pending.is_some() {
-            return Err(BackendError::already_registered());
+            return Err(XpHostError::already_registered());
         }
         *pending = Some(backend);
         Ok(())
     }
 }
 
-fn take_pending_c_backend() -> Option<Arc<dyn SnowflakeBackend>> {
+fn take_pending_c_backend() -> Option<Arc<dyn XpHost>> {
     #[cfg(test)]
     {
         TEST_PENDING.with(|pending| pending.borrow_mut().take())
@@ -101,7 +101,7 @@ impl Drop for TestCRegistration {
 
 enum XpMode {
     Http,
-    Xp(OnceLock<Arc<dyn SnowflakeBackend>>),
+    Xp(OnceLock<Arc<dyn XpHost>>),
 }
 
 pub struct XpSlot {
@@ -109,7 +109,7 @@ pub struct XpSlot {
 }
 
 impl XpSlot {
-    pub fn new(running_inside_xp: bool, backend: Option<Arc<dyn SnowflakeBackend>>) -> Self {
+    pub fn new(running_inside_xp: bool, backend: Option<Arc<dyn XpHost>>) -> Self {
         let mode = if running_inside_xp {
             let backend = backend.or_else(take_pending_c_backend);
             if backend.is_some() {
@@ -136,11 +136,11 @@ impl XpSlot {
         Self { mode }
     }
 
-    pub fn from_env(backend: Option<Arc<dyn SnowflakeBackend>>) -> Self {
+    pub fn from_env(backend: Option<Arc<dyn XpHost>>) -> Self {
         Self::new(env_running_inside_xp(), backend)
     }
 
-    pub fn register(&self, backend: Arc<dyn SnowflakeBackend>) -> Result<(), BackendError> {
+    pub fn register(&self, backend: Arc<dyn XpHost>) -> Result<(), XpHostError> {
         match &self.mode {
             XpMode::Http => {
                 tracing::warn!(
@@ -151,20 +151,17 @@ impl XpSlot {
             }
             XpMode::Xp(slot) => {
                 slot.set(backend)
-                    .map_err(|_| BackendError::already_registered())?;
+                    .map_err(|_| XpHostError::already_registered())?;
                 tracing::info!("registered host backend; queries will route through it");
                 Ok(())
             }
         }
     }
 
-    pub fn active(&self) -> Result<Option<&Arc<dyn SnowflakeBackend>>, BackendError> {
+    pub fn active(&self) -> Result<Option<&Arc<dyn XpHost>>, XpHostError> {
         match &self.mode {
             XpMode::Http => Ok(None),
-            XpMode::Xp(slot) => slot
-                .get()
-                .map(Some)
-                .ok_or_else(BackendError::not_registered),
+            XpMode::Xp(slot) => slot.get().map(Some).ok_or_else(XpHostError::not_registered),
         }
     }
 
@@ -184,7 +181,7 @@ mod tests {
 
     #[test]
     fn registered_backend_is_returned_inside_xp() {
-        let backend: Arc<dyn SnowflakeBackend> = Arc::new(TestBackend);
+        let backend: Arc<dyn XpHost> = Arc::new(TestBackend);
         let slot = XpSlot::new(true, Some(Arc::clone(&backend)));
 
         let active = slot
@@ -285,7 +282,7 @@ mod tests {
     #[test]
     fn http_slot_does_not_consume_pending_c_backend() {
         let _isolation = TestCRegistration::isolate();
-        let backend: Arc<dyn SnowflakeBackend> = Arc::new(TestBackend);
+        let backend: Arc<dyn XpHost> = Arc::new(TestBackend);
 
         register_backend(Arc::clone(&backend)).expect("parking should succeed");
         let http = XpSlot::new(false, None);
@@ -306,7 +303,7 @@ mod tests {
     #[test]
     fn late_registration_attaches_before_first_use() {
         let slot = XpSlot::new(true, None);
-        let backend: Arc<dyn SnowflakeBackend> = Arc::new(TestBackend);
+        let backend: Arc<dyn XpHost> = Arc::new(TestBackend);
         slot.register(Arc::clone(&backend))
             .expect("registration should succeed");
 

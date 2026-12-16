@@ -526,7 +526,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         {
             var recordsAffected = _resultSetInterpreter.CalculateRecordsAffected(descriptor);
             var sessionTimeZone = await SessionTimeZoneAsync(descriptor, cancellationToken).ConfigureAwait(false);
-            return _resultSetReaderFactory.Create(batches, descriptor, recordsAffected, sessionTimeZone);
+            return _resultSetReaderFactory.Create(batches, descriptor, recordsAffected, sessionTimeZone, numberOverflowAsString: _connection.NumberOverflowAsString);
         }
         catch
         {
@@ -596,7 +596,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         {
             var recordsAffected = _resultSetInterpreter.CalculateRecordsAffected(child.ResultDescriptor);
             var sessionTimeZone = await SessionTimeZoneAsync(child.ResultDescriptor, cancellationToken).ConfigureAwait(false);
-            return _resultSetReaderFactory.CreateResultSet(batches, child.ResultDescriptor, recordsAffected, sessionTimeZone);
+            return _resultSetReaderFactory.CreateResultSet(batches, child.ResultDescriptor, recordsAffected, sessionTimeZone, numberOverflowAsString: _connection.NumberOverflowAsString);
         }
         catch
         {

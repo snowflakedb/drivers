@@ -49,12 +49,12 @@ pub mod error_codes {
 /// `code` is a Snowflake server error code from the host, or one of
 /// [`error_codes`] when the driver itself failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackendError {
+pub struct XpHostError {
     pub code: i32,
     pub message: String,
 }
 
-impl BackendError {
+impl XpHostError {
     pub fn new(code: i32, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -110,15 +110,15 @@ impl BackendError {
     }
 }
 
-impl std::fmt::Display for BackendError {
+impl std::fmt::Display for XpHostError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} (code: {})", self.message, self.code)
     }
 }
 
-impl std::error::Error for BackendError {}
+impl std::error::Error for XpHostError {}
 
-pub type BackendResult<T> = Result<T, BackendError>;
+pub type XpHostResult<T> = Result<T, XpHostError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendCancelTarget<'a> {
@@ -137,7 +137,7 @@ pub enum BackendCancelOutcome {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct BackendQueryOptions {
+pub struct XpHostQueryOptions {
     pub execution_mode: QueryExecutionMode,
     /// Stable across retries of one logical execution, so it can cancel a query
     /// whose server-side id is not known yet.
@@ -147,25 +147,25 @@ pub struct BackendQueryOptions {
 /// A transport the driver can use in place of its own HTTP client. Shared across
 /// threads and may be called concurrently.
 ///
-/// The file-transfer methods default to [`BackendError::unsupported`] so a host
+/// The file-transfer methods default to [`XpHostError::unsupported`] so a host
 /// can be useful without them: SQL works, and `session.file.put` fails naming the
 /// missing operation instead of attempting an upload the sandbox would drop.
 #[async_trait]
-pub trait SnowflakeBackend: Send + Sync {
+pub trait XpHost: Send + Sync {
     /// Reports the session the host is already inside, rather than performing a
     /// credential exchange.
     async fn authenticate(
         &self,
         params: &LoginParameters,
         session_parameters: Option<&HashMap<String, String>>,
-    ) -> BackendResult<LoginResult>;
+    ) -> XpHostResult<LoginResult>;
 
     async fn execute_query(
         &self,
         input: &QueryInput<'_>,
         params: &QueryParameters,
-        options: BackendQueryOptions,
-    ) -> BackendResult<query_response::Response>;
+        options: XpHostQueryOptions,
+    ) -> XpHostResult<query_response::Response>;
 
     /// The query-request response body verbatim, including a `success: false`
     /// envelope for a statement the server rejected, for callers that hand the
@@ -173,24 +173,24 @@ pub trait SnowflakeBackend: Send + Sync {
     async fn execute_query_json(
         &self,
         _input: &QueryInput<'_>,
-        _options: BackendQueryOptions,
-    ) -> BackendResult<String> {
-        Err(BackendError::unsupported("execute_query_json"))
+        _options: XpHostQueryOptions,
+    ) -> XpHostResult<String> {
+        Err(XpHostError::unsupported("execute_query_json"))
     }
 
     /// The monitoring endpoint's body verbatim, so the driver can run the same
     /// extraction it runs on an HTTP response rather than a second one that could
     /// drift from it.
-    async fn get_query_status(&self, query_id: &str) -> BackendResult<String>;
+    async fn get_query_status(&self, query_id: &str) -> XpHostResult<String>;
 
-    async fn get_query_result(&self, query_id: &str) -> BackendResult<query_response::Response>;
+    async fn get_query_result(&self, query_id: &str) -> XpHostResult<query_response::Response>;
 
     async fn cancel_query(
         &self,
         target: BackendCancelTarget<'_>,
-    ) -> BackendResult<BackendCancelOutcome>;
+    ) -> XpHostResult<BackendCancelOutcome>;
 
-    async fn get_session_parameters(&self) -> BackendResult<HashMap<String, String>>;
+    async fn get_session_parameters(&self) -> XpHostResult<HashMap<String, String>>;
 
     /// Writes everything `source` yields to `destination`. The result is the
     /// host's JSON object carrying `padded_file_size`.
@@ -199,20 +199,20 @@ pub trait SnowflakeBackend: Send + Sync {
         _destination: &str,
         _metadata_json: &str,
         _source: Box<dyn std::io::Read + Send>,
-    ) -> BackendResult<String> {
-        Err(BackendError::unsupported("upload_stream"))
+    ) -> XpHostResult<String> {
+        Err(XpHostError::unsupported("upload_stream"))
     }
 
-    async fn download_stream(&self, _source: &str, _metadata_json: &str) -> BackendResult<Vec<u8>> {
-        Err(BackendError::unsupported("download_stream"))
+    async fn download_stream(&self, _source: &str, _metadata_json: &str) -> XpHostResult<Vec<u8>> {
+        Err(XpHostError::unsupported("download_stream"))
     }
 
     async fn list_stage_files(
         &self,
         _stage_location: &str,
         _is_exact_match: bool,
-    ) -> BackendResult<String> {
-        Err(BackendError::unsupported("list_stage_files"))
+    ) -> XpHostResult<String> {
+        Err(XpHostError::unsupported("list_stage_files"))
     }
 
     /// Whether the host serves `list_stage_files`. Without it, XP-mode PUT and
@@ -225,20 +225,20 @@ pub trait SnowflakeBackend: Send + Sync {
         &self,
         _url: &str,
         _headers: &HashMap<String, String>,
-    ) -> BackendResult<Vec<u8>> {
-        Err(BackendError::unsupported("download_query_chunk"))
+    ) -> XpHostResult<Vec<u8>> {
+        Err(XpHostError::unsupported("download_query_chunk"))
     }
 }
 
 /// Lists the files XP-mode PUT and GET act on, in the JSON form
-/// [`SnowflakeBackend::list_stage_files`] returns.
+/// [`XpHost::list_stage_files`] returns.
 #[async_trait]
 pub(crate) trait StageLister: Send + Sync {
     async fn list_stage_files(
         &self,
         stage_location: &str,
         is_exact_match: bool,
-    ) -> BackendResult<String>;
+    ) -> XpHostResult<String>;
 
     /// Lists the files under `stage_location` that match `pattern`, a SQL
     /// string literal. The host ABI takes no pattern, so this always runs `ls`.
@@ -246,7 +246,7 @@ pub(crate) trait StageLister: Send + Sync {
         &self,
         stage_location: &str,
         pattern: &str,
-    ) -> BackendResult<String>;
+    ) -> XpHostResult<String>;
 }
 
 #[cfg(test)]
@@ -254,12 +254,12 @@ pub(crate) struct TestBackend;
 
 #[cfg(test)]
 #[async_trait]
-impl SnowflakeBackend for TestBackend {
+impl XpHost for TestBackend {
     async fn authenticate(
         &self,
         _params: &LoginParameters,
         _session_parameters: Option<&HashMap<String, String>>,
-    ) -> BackendResult<LoginResult> {
+    ) -> XpHostResult<LoginResult> {
         unimplemented!()
     }
 
@@ -267,27 +267,27 @@ impl SnowflakeBackend for TestBackend {
         &self,
         _input: &QueryInput<'_>,
         _params: &QueryParameters,
-        _options: BackendQueryOptions,
-    ) -> BackendResult<query_response::Response> {
+        _options: XpHostQueryOptions,
+    ) -> XpHostResult<query_response::Response> {
         unimplemented!()
     }
 
-    async fn get_query_status(&self, _query_id: &str) -> BackendResult<String> {
+    async fn get_query_status(&self, _query_id: &str) -> XpHostResult<String> {
         unimplemented!()
     }
 
-    async fn get_query_result(&self, _query_id: &str) -> BackendResult<query_response::Response> {
+    async fn get_query_result(&self, _query_id: &str) -> XpHostResult<query_response::Response> {
         unimplemented!()
     }
 
     async fn cancel_query(
         &self,
         _target: BackendCancelTarget<'_>,
-    ) -> BackendResult<BackendCancelOutcome> {
+    ) -> XpHostResult<BackendCancelOutcome> {
         unimplemented!()
     }
 
-    async fn get_session_parameters(&self) -> BackendResult<HashMap<String, String>> {
+    async fn get_session_parameters(&self) -> XpHostResult<HashMap<String, String>> {
         unimplemented!()
     }
 }
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn not_registered_message_names_the_env_var_and_registration_requirement() {
-        let err = BackendError::not_registered();
+        let err = XpHostError::not_registered();
         assert!(
             err.message
                 .contains(crate::env_vars::SNOWFLAKE_RUNNING_INSIDE_XP)

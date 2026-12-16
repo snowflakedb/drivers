@@ -10,6 +10,10 @@
 #   SNOWFLAKE_TEST_ODBC_BUILD_JOBS / SNOWFLAKE_TEST_ODBC_JOBS  override parallel builds / CTest jobs.
 #   FETCHCONTENT_SOURCE_DIR_CATCH2 / FETCHCONTENT_SOURCE_DIR_PICOJSON
 #                   pre-staged sources instead of fetching them during CMake.
+#   ODBC_LIBRARY, ODBC_INCLUDE_DIR
+#                   When both are set, cmake uses these instead of brew/apt paths.
+#   SNOWFLAKE_TEST_ODBC_CMAKE_EXTRA_ARGS
+#                   Extra cmake configure flags (word-split).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -20,33 +24,40 @@ DRIVER_MANAGER="${DRIVER_MANAGER:-unixodbc}"
 # Detect ODBC paths for the chosen driver manager. The C++ test harness binds
 # `SQLWCHAR` size at compile time from the DM's `<sql.h>`, so picking the
 # right include dir here is what flips the test side between UTF-16 and UTF-32.
+# When both ODBC_LIBRARY and ODBC_INCLUDE_DIR are already set, this keeps those
+# paths (nix/Releng hosts that have no Homebrew).
 if [[ "$(uname)" == "Darwin" ]]; then
-    if [[ "$DRIVER_MANAGER" == "iodbc" ]]; then
-        # macOS ships /usr/lib/libiodbc.dylib but its headers aren't in the
-        # public SDK; use Homebrew's libiodbc which provides both.
-        DM_PREFIX=$(brew --prefix libiodbc)
-        ODBC_LIBRARY="${DM_PREFIX}/lib/libiodbc.dylib"
-        ODBC_INCLUDE_DIR="${DM_PREFIX}/include"
-    else
-        DM_PREFIX=$(brew --prefix unixodbc)
-        ODBC_LIBRARY="${DM_PREFIX}/lib/libodbc.dylib"
-        ODBC_INCLUDE_DIR="${DM_PREFIX}/include"
+    if [[ -z "${ODBC_LIBRARY:-}" || -z "${ODBC_INCLUDE_DIR:-}" ]]; then
+        if [[ "$DRIVER_MANAGER" == "iodbc" ]]; then
+            # macOS ships /usr/lib/libiodbc.dylib but its headers aren't in the
+            # public SDK; use Homebrew's libiodbc which provides both.
+            DM_PREFIX=$(brew --prefix libiodbc)
+            ODBC_LIBRARY="${DM_PREFIX}/lib/libiodbc.dylib"
+            ODBC_INCLUDE_DIR="${DM_PREFIX}/include"
+        else
+            DM_PREFIX=$(brew --prefix unixodbc)
+            ODBC_LIBRARY="${DM_PREFIX}/lib/libodbc.dylib"
+            ODBC_INCLUDE_DIR="${DM_PREFIX}/include"
+        fi
     fi
     NPROC=$(sysctl -n hw.ncpu)
 else
-    if [[ "$DRIVER_MANAGER" == "iodbc" ]]; then
-        ODBC_LIBRARY="/usr/lib/x86_64-linux-gnu/libiodbc.so.2"
-        ODBC_INCLUDE_DIR="/usr/include/iodbc"
-    else
-        ODBC_LIBRARY=$(cc -print-file-name=libodbc.so)
-        if [[ "$ODBC_LIBRARY" != /* || ! -f "$ODBC_LIBRARY" ]]; then
-            echo "run_tests: cc could not find libodbc.so for the native architecture. Install unixODBC development files." >&2
-            exit 1
+    if [[ -z "${ODBC_LIBRARY:-}" || -z "${ODBC_INCLUDE_DIR:-}" ]]; then
+        if [[ "$DRIVER_MANAGER" == "iodbc" ]]; then
+            ODBC_LIBRARY="/usr/lib/x86_64-linux-gnu/libiodbc.so.2"
+            ODBC_INCLUDE_DIR="/usr/include/iodbc"
+        else
+            ODBC_LIBRARY=$(cc -print-file-name=libodbc.so)
+            if [[ "$ODBC_LIBRARY" != /* || ! -f "$ODBC_LIBRARY" ]]; then
+                echo "run_tests: cc could not find libodbc.so for the native architecture. Install unixODBC development files." >&2
+                exit 1
+            fi
+            ODBC_INCLUDE_DIR="/usr/include"
         fi
-        ODBC_INCLUDE_DIR="/usr/include"
     fi
     NPROC=$(nproc)
 fi
+echo "run_tests: ODBC_LIBRARY=${ODBC_LIBRARY} ODBC_INCLUDE_DIR=${ODBC_INCLUDE_DIR}"
 
 BUILD_JOBS="${SNOWFLAKE_TEST_ODBC_BUILD_JOBS:-$((NPROC * 2))}"
 TEST_JOBS="${SNOWFLAKE_TEST_ODBC_JOBS:-$((NPROC * 4))}"
@@ -99,6 +110,9 @@ if [[ -n "${FETCHCONTENT_SOURCE_DIR_PICOJSON:-}" ]]; then
 fi
 
 mkdir -p cmake-build
+# SNOWFLAKE_TEST_ODBC_CMAKE_EXTRA_ARGS is extra configure flags (word-split), for example
+# FETCHCONTENT_SOURCE_DIR_* when Catch2/picojson are already on disk.
+# shellcheck disable=SC2086
 cmake -B cmake-build \
     ${GENERATOR_ARGS[@]+"${GENERATOR_ARGS[@]}"} \
     ${FETCHCONTENT_ARGS[@]+"${FETCHCONTENT_ARGS[@]}"} \
@@ -106,6 +120,7 @@ cmake -B cmake-build \
     -D ODBC_INCLUDE_DIR="${ODBC_INCLUDE_DIR}" \
     -D DRIVER_TYPE="${DRIVER_TYPE}" \
     ${CCACHE_ARGS[@]+"${CCACHE_ARGS[@]}"} \
+    ${SNOWFLAKE_TEST_ODBC_CMAKE_EXTRA_ARGS-} \
     .
 
 if command -v ccache &>/dev/null; then

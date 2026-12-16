@@ -21,7 +21,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import sys
+import tempfile
 
 from pathlib import Path
 
@@ -109,9 +111,21 @@ def bootstrap(
     params["SNOWFLAKE_TEST_PRIVATE_KEY_CONTENTS"] = private_pem.rstrip("\n").split("\n")
     params.pop("SNOWFLAKE_TEST_PRIVATE_KEY_PASSWORD", None)
     payload["testconnection"] = params
-    with open(parameters_path, "w") as f:
-        json.dump(payload, f, indent=2)
-        f.write("\n")
+    # Written to a sibling and renamed, so a concurrent reader sees the old or
+    # the new file, never a truncated one. The file holds a private key: the
+    # sibling is created 0600 and then given the original file's mode. A
+    # symlinked parameters.json keeps its link: the target is rewritten.
+    target = Path(os.path.realpath(parameters_path))
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            os.chmod(f.fileno(), stat.S_IMODE(os.stat(target).st_mode))
+            json.dump(payload, f, indent=2)
+            f.write("\n")
+        os.replace(tmp_name, target)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     return True
 
 

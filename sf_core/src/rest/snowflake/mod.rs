@@ -1509,7 +1509,7 @@ pub async fn snowflake_login_with_client(
     token_cache: Option<std::sync::Arc<dyn TokenCache>>,
     prompt_locks: Option<&std::sync::Arc<prompt_lock::PromptLockMap>>,
     retry_policy: &RetryPolicy,
-    xp_backend: Option<&dyn crate::xp_backend::SnowflakeBackend>,
+    xp_backend: Option<&dyn crate::xp_backend::XpHost>,
     login_deadline: Option<Instant>,
 ) -> Result<LoginResult, RestError> {
     let mut policy = retry_policy.clone();
@@ -2438,7 +2438,7 @@ pub async fn snowflake_query_with_client<'a>(
     session_token: impl AsRef<str>,
     query_input: QueryInput<'a>,
     options: QueryOptions,
-    xp_backend: Option<&dyn crate::xp_backend::SnowflakeBackend>,
+    xp_backend: Option<&dyn crate::xp_backend::XpHost>,
 ) -> Result<query_response::Response, RestError> {
     let session_token = session_token.as_ref();
     let retry_policy = options.retry_policy.clone();
@@ -2470,7 +2470,7 @@ pub(crate) async fn snowflake_query_with_client_detachable<'a>(
     session_token: &str,
     query_input: QueryInput<'a>,
     options: QueryOptions,
-    xp_backend: Option<&dyn crate::xp_backend::SnowflakeBackend>,
+    xp_backend: Option<&dyn crate::xp_backend::XpHost>,
 ) -> DetachableQueryOutcome {
     let QueryOptions {
         retry_policy,
@@ -2480,7 +2480,7 @@ pub(crate) async fn snowflake_query_with_client_detachable<'a>(
     let request_id = request_id.unwrap_or_else(Uuid::new_v4);
 
     if let Some(backend) = xp_backend {
-        let backend_options = crate::xp_backend::BackendQueryOptions {
+        let backend_options = crate::xp_backend::XpHostQueryOptions {
             execution_mode,
             request_id,
         };
@@ -2545,94 +2545,6 @@ pub(crate) async fn snowflake_query_with_client_detachable<'a>(
     )
     .await
     .unwrap_or_else(|e| DetachableQueryOutcome::Completed(Err(e)))
-}
-
-/// Execute query in async mode with fallback to sync for error 612.
-/// Returns the response and the client-generated request UUID used on the wire.
-async fn execute_async_with_fallback<'a>(
-    client: &reqwest::Client,
-    query_parameters: &QueryParameters,
-    session_token: &str,
-    query_input: QueryInput<'a>,
-    retry_policy: &RetryPolicy,
-    request_id: uuid::Uuid,
-) -> Result<query_response::Response, RestError> {
-    match snowflake_query_async_style(
-        client,
-        query_parameters,
-        session_token,
-        &query_input,
-        retry_policy,
-        request_id,
-    )
-    .await
-    {
-        Ok(response) => return Ok(response),
-        Err(RestError::AsyncPollResultNotFound {
-            is_first_poll: true,
-            ..
-        }) => {
-            // Error 612 "Result not found" on first poll - fall through to sync retry.
-        }
-        Err(
-            e @ RestError::AsyncPollResultNotFound {
-                is_first_poll: false,
-                ..
-            },
-        ) => {
-            // guarded with: query_log_text, query_log_parameters
-            let (sql, bindings) = query_log_fields(query_parameters, &query_input);
-            tracing::error!(
-                request_id = ?request_id,
-                sql = sql,
-                bindings = bindings,
-                "Error 612 after prior successful polls; not retrying"
-            );
-            return Err(e);
-        }
-        Err(e) => return Err(e),
-    }
-
-    // Fallback to sync after 612
-    let outcome = execute_sync_query(
-        client,
-        query_parameters,
-        session_token,
-        &query_input,
-        request_id,
-        retry_policy,
-    )
-    .await?;
-
-    let response = resolve_sync_outcome(
-        outcome,
-        client,
-        query_parameters,
-        session_token,
-        retry_policy,
-    )
-    .await?;
-
-    // Log based on actual command type after sync completes (we always get here via 612)
-    let is_file_transfer = response
-        .data
-        .command
-        .as_deref()
-        .map(|c| c.eq_ignore_ascii_case("UPLOAD") || c.eq_ignore_ascii_case("DOWNLOAD"))
-        .unwrap_or(false);
-    if is_file_transfer {
-        tracing::info!(
-            command = response.data.command.as_deref(),
-            "Retried async 612 with sync; confirmed file transfer"
-        );
-    } else {
-        tracing::warn!(
-            command = response.data.command.as_deref(),
-            "Retried async 612 with sync; unexpected non-file-transfer query"
-        );
-    }
-
-    Ok(response)
 }
 
 /// Build [`RestError::QueryFailed`] from a Snowflake query-response envelope.
@@ -2854,7 +2766,7 @@ pub async fn snowflake_get_query_result(
     session_token: &str,
     query_id: &str,
     retry_policy: &RetryPolicy,
-    xp_backend: Option<&dyn crate::xp_backend::SnowflakeBackend>,
+    xp_backend: Option<&dyn crate::xp_backend::XpHost>,
 ) -> Result<query_response::Response, RestError> {
     tracing::info!(query_id = query_id, "Fetching query result");
 
@@ -2912,7 +2824,7 @@ pub async fn get_query_status(
     session_token: &SensitiveString,
     query_id: &str,
     retry_policy: &RetryPolicy,
-    xp_backend: Option<&dyn crate::xp_backend::SnowflakeBackend>,
+    xp_backend: Option<&dyn crate::xp_backend::XpHost>,
 ) -> Result<QueryStatusResult, RestError> {
     use crate::http::retry::{HttpContext, execute_with_retry};
 
@@ -2921,7 +2833,7 @@ pub async fn get_query_status(
         let parsed: QueryStatusResponse = match serde_json::from_str(&body) {
             Ok(parsed) => parsed,
             Err(error) => {
-                return Err(crate::xp_backend::BackendError::protocol(format!(
+                return Err(crate::xp_backend::XpHostError::protocol(format!(
                     "backend operation `get_query_status` returned a monitoring body the driver \
                  could not parse: {error}"
                 ))
@@ -3173,7 +3085,7 @@ pub async fn snowflake_abort_query(
     query_parameters: &QueryParameters,
     session_token: &str,
     query_id: &str,
-    xp_backend: Option<&dyn crate::xp_backend::SnowflakeBackend>,
+    xp_backend: Option<&dyn crate::xp_backend::XpHost>,
 ) -> Result<AbortOutcome, RestError> {
     if let Some(backend) = xp_backend {
         return Ok(abort_outcome_from_backend(
@@ -3243,7 +3155,7 @@ pub async fn snowflake_cancel_query(
     session_token: &str,
     request_id: &str,
     sql_text: &str,
-    xp_backend: Option<&dyn crate::xp_backend::SnowflakeBackend>,
+    xp_backend: Option<&dyn crate::xp_backend::XpHost>,
 ) -> Result<AbortOutcome, RestError> {
     if let Some(backend) = xp_backend {
         return Ok(abort_outcome_from_backend(
@@ -3807,7 +3719,7 @@ pub enum RestError {
     #[snafu(visibility(pub(crate)))]
     #[snafu(context(false))]
     Backend {
-        source: crate::xp_backend::BackendError,
+        source: crate::xp_backend::XpHostError,
         #[snafu(implicit)]
         location: Location,
     },
@@ -4381,18 +4293,18 @@ mod tests {
     }
 
     impl RecordingBackend {
-        fn failure() -> crate::xp_backend::BackendError {
-            crate::xp_backend::BackendError::protocol("backend invoked")
+        fn failure() -> crate::xp_backend::XpHostError {
+            crate::xp_backend::XpHostError::protocol("backend invoked")
         }
     }
 
     #[async_trait::async_trait]
-    impl crate::xp_backend::SnowflakeBackend for RecordingBackend {
+    impl crate::xp_backend::XpHost for RecordingBackend {
         async fn authenticate(
             &self,
             _params: &LoginParameters,
             _session_parameters: Option<&HashMap<String, String>>,
-        ) -> crate::xp_backend::BackendResult<LoginResult> {
+        ) -> crate::xp_backend::XpHostResult<LoginResult> {
             self.authenticate_calls.fetch_add(1, Ordering::Relaxed);
             Err(Self::failure())
         }
@@ -4401,8 +4313,8 @@ mod tests {
             &self,
             _input: &QueryInput<'_>,
             _params: &QueryParameters,
-            _options: crate::xp_backend::BackendQueryOptions,
-        ) -> crate::xp_backend::BackendResult<query_response::Response> {
+            _options: crate::xp_backend::XpHostQueryOptions,
+        ) -> crate::xp_backend::XpHostResult<query_response::Response> {
             self.execute_query_calls.fetch_add(1, Ordering::Relaxed);
             Err(Self::failure())
         }
@@ -4410,7 +4322,7 @@ mod tests {
         async fn get_query_status(
             &self,
             _query_id: &str,
-        ) -> crate::xp_backend::BackendResult<String> {
+        ) -> crate::xp_backend::XpHostResult<String> {
             self.get_query_status_calls.fetch_add(1, Ordering::Relaxed);
             Err(Self::failure())
         }
@@ -4418,7 +4330,7 @@ mod tests {
         async fn get_query_result(
             &self,
             _query_id: &str,
-        ) -> crate::xp_backend::BackendResult<query_response::Response> {
+        ) -> crate::xp_backend::XpHostResult<query_response::Response> {
             self.get_query_result_calls.fetch_add(1, Ordering::Relaxed);
             Err(Self::failure())
         }
@@ -4426,14 +4338,14 @@ mod tests {
         async fn cancel_query(
             &self,
             _target: crate::xp_backend::BackendCancelTarget<'_>,
-        ) -> crate::xp_backend::BackendResult<crate::xp_backend::BackendCancelOutcome> {
+        ) -> crate::xp_backend::XpHostResult<crate::xp_backend::BackendCancelOutcome> {
             self.cancel_query_calls.fetch_add(1, Ordering::Relaxed);
             Err(Self::failure())
         }
 
         async fn get_session_parameters(
             &self,
-        ) -> crate::xp_backend::BackendResult<HashMap<String, String>> {
+        ) -> crate::xp_backend::XpHostResult<HashMap<String, String>> {
             Err(Self::failure())
         }
     }

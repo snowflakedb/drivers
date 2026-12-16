@@ -4,8 +4,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{
-    BackendCancelOutcome, BackendCancelTarget, BackendError, BackendQueryOptions, BackendResult,
-    SnowflakeBackend, error_codes,
+    BackendCancelOutcome, BackendCancelTarget, XpHost, XpHostError, XpHostQueryOptions,
+    XpHostResult, error_codes,
 };
 use crate::rest::snowflake::{QueryExecutionMode, QueryInput};
 
@@ -55,12 +55,12 @@ struct AbortRequestBody {
 /// request id, so a caller retrying with the same id sends the same id; without
 /// one, each call gets a fresh id.
 pub(crate) async fn send_http(
-    backend: &dyn SnowflakeBackend,
+    backend: &dyn XpHost,
     method: &str,
     path: &str,
     query: Option<&str>,
     body: Option<&[u8]>,
-) -> BackendResult<Vec<u8>> {
+) -> XpHostResult<Vec<u8>> {
     match method {
         "GET" => {
             if let Some(query_id) = path.strip_prefix(MONITORING_QUERIES_PREFIX)
@@ -79,7 +79,7 @@ pub(crate) async fn send_http(
         "POST" if path == ABORT_REQUEST_PATH => {
             let body: AbortRequestBody =
                 serde_json::from_slice(body.unwrap_or_default()).map_err(|error| {
-                    BackendError::invalid_argument(format!(
+                    XpHostError::invalid_argument(format!(
                         "{ABORT_REQUEST_PATH} needs a JSON body with a string `requestId`: {error}"
                     ))
                 })?;
@@ -96,16 +96,16 @@ pub(crate) async fn send_http(
         }
         _ => {}
     }
-    Err(BackendError::unsupported(&format!("{method} {path}")))
+    Err(XpHostError::unsupported(&format!("{method} {path}")))
 }
 
-fn query_request_id(query: Option<&str>) -> BackendResult<uuid::Uuid> {
+fn query_request_id(query: Option<&str>) -> XpHostResult<uuid::Uuid> {
     let request_id = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
         .find(|(name, _)| name == "requestId")
         .map(|(_, value)| value);
     match request_id {
         Some(value) => uuid::Uuid::parse_str(&value).map_err(|error| {
-            BackendError::invalid_argument(format!(
+            XpHostError::invalid_argument(format!(
                 "{QUERY_REQUEST_PATH} `requestId` {value:?} is not a UUID: {error}"
             ))
         }),
@@ -114,13 +114,13 @@ fn query_request_id(query: Option<&str>) -> BackendResult<uuid::Uuid> {
 }
 
 async fn execute_query_request(
-    backend: &dyn SnowflakeBackend,
+    backend: &dyn XpHost,
     request_id: uuid::Uuid,
     body: Option<&[u8]>,
-) -> BackendResult<String> {
+) -> XpHostResult<String> {
     let mut fields: Map<String, Value> =
         serde_json::from_slice(body.unwrap_or_default()).map_err(|error| {
-            BackendError::invalid_argument(format!(
+            XpHostError::invalid_argument(format!(
                 "{QUERY_REQUEST_PATH} needs a JSON object body: {error}"
             ))
         })?;
@@ -134,7 +134,7 @@ async fn execute_query_request(
         .collect();
     if !unsupported.is_empty() {
         unsupported.sort_unstable();
-        return Err(BackendError::new(
+        return Err(XpHostError::new(
             error_codes::UNSUPPORTED,
             format!(
                 "{QUERY_REQUEST_PATH} body fields {unsupported:?} have no stored-procedure host \
@@ -145,14 +145,14 @@ async fn execute_query_request(
 
     let request: QueryRequestBody =
         serde_json::from_value(Value::Object(fields)).map_err(|error| {
-            BackendError::invalid_argument(format!("{QUERY_REQUEST_PATH} body: {error}"))
+            XpHostError::invalid_argument(format!("{QUERY_REQUEST_PATH} body: {error}"))
         })?;
     let bindings = request
         .bindings
         .map(|value| serde_json::value::to_raw_value(&value))
         .transpose()
         .map_err(|error| {
-            BackendError::invalid_argument(format!("{QUERY_REQUEST_PATH} `bindings`: {error}"))
+            XpHostError::invalid_argument(format!("{QUERY_REQUEST_PATH} `bindings`: {error}"))
         })?;
 
     let mut input = QueryInput::new(request.sql_text);
@@ -160,7 +160,7 @@ async fn execute_query_request(
     input.query_parameters = request.parameters;
     input.bind_stage = request.bind_stage;
     input.bindings = bindings.as_deref();
-    let options = BackendQueryOptions {
+    let options = XpHostQueryOptions {
         execution_mode: if request.async_exec {
             QueryExecutionMode::Async
         } else {
@@ -181,7 +181,7 @@ mod tests {
     use super::*;
     use crate::config::rest_parameters::{LoginParameters, QueryParameters};
     use crate::rest::snowflake::{LoginResult, QueryInput, query_response};
-    use crate::xp_backend::{BackendQueryOptions, error_codes};
+    use crate::xp_backend::{XpHostQueryOptions, error_codes};
 
     #[derive(Debug, PartialEq)]
     struct RecordedQuery {
@@ -206,12 +206,12 @@ mod tests {
     }
 
     #[async_trait]
-    impl SnowflakeBackend for RecordingBackend {
+    impl XpHost for RecordingBackend {
         async fn authenticate(
             &self,
             _params: &LoginParameters,
             _session_parameters: Option<&HashMap<String, String>>,
-        ) -> BackendResult<LoginResult> {
+        ) -> XpHostResult<LoginResult> {
             unimplemented!()
         }
 
@@ -219,16 +219,16 @@ mod tests {
             &self,
             _input: &QueryInput<'_>,
             _params: &QueryParameters,
-            _options: BackendQueryOptions,
-        ) -> BackendResult<query_response::Response> {
+            _options: XpHostQueryOptions,
+        ) -> XpHostResult<query_response::Response> {
             unimplemented!()
         }
 
         async fn execute_query_json(
             &self,
             input: &QueryInput<'_>,
-            options: BackendQueryOptions,
-        ) -> BackendResult<String> {
+            options: XpHostQueryOptions,
+        ) -> XpHostResult<String> {
             self.queries.lock().unwrap().push(RecordedQuery {
                 sql: input.sql.clone(),
                 describe_only: input.describe_only,
@@ -241,7 +241,7 @@ mod tests {
             Ok(QUERY_RESPONSE.to_owned())
         }
 
-        async fn get_query_status(&self, query_id: &str) -> BackendResult<String> {
+        async fn get_query_status(&self, query_id: &str) -> XpHostResult<String> {
             self.status_ids.lock().unwrap().push(query_id.to_owned());
             Ok(r#"{"success":true,"data":{"queries":[{"sqlText":"SELECT PI()"}]}}"#.to_owned())
         }
@@ -249,14 +249,14 @@ mod tests {
         async fn get_query_result(
             &self,
             _query_id: &str,
-        ) -> BackendResult<query_response::Response> {
+        ) -> XpHostResult<query_response::Response> {
             unimplemented!()
         }
 
         async fn cancel_query(
             &self,
             target: BackendCancelTarget<'_>,
-        ) -> BackendResult<BackendCancelOutcome> {
+        ) -> XpHostResult<BackendCancelOutcome> {
             let BackendCancelTarget::QueryId(query_id) = target else {
                 panic!("expected a query-id cancel, got {target:?}");
             };
@@ -266,7 +266,7 @@ mod tests {
                 .unwrap_or(BackendCancelOutcome::Cancelled))
         }
 
-        async fn get_session_parameters(&self) -> BackendResult<HashMap<String, String>> {
+        async fn get_session_parameters(&self) -> XpHostResult<HashMap<String, String>> {
             unimplemented!()
         }
     }

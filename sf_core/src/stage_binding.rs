@@ -139,7 +139,7 @@ pub struct StageBindingContext<'a> {
     /// payload at or above the multipart threshold, which has an abort to register;
     /// a single PUT is discarded by the cloud when the connection is torn down.
     pub cleanup: Option<&'a CleanupScope>,
-    pub xp_backend: Option<std::sync::Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    pub xp_backend: Option<std::sync::Arc<dyn crate::xp_backend::XpHost>>,
     /// Process-wide (or test-injected) transfer governor. Bind-stage CSV
     /// uploads register one PUT operation on this instance.
     pub governor: crate::governor::Governor,
@@ -167,7 +167,7 @@ impl<'a> StageBindingContext<'a> {
         crl_manager: crate::crl::ConnectionCrl,
         root_store_provider: RootStoreProvider,
         cleanup: Option<&'a CleanupScope>,
-        xp_backend: Option<std::sync::Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+        xp_backend: Option<std::sync::Arc<dyn crate::xp_backend::XpHost>>,
         governor: crate::governor::Governor,
     ) -> Self {
         let use_scoped_stage =
@@ -386,7 +386,7 @@ fn stage_transport(
 /// through the backend's `upload_stream`.
 async fn upload_blob_through_backend(
     stage_binding_ctx: &StageBindingContext<'_>,
-    backend: &dyn crate::xp_backend::SnowflakeBackend,
+    backend: &dyn crate::xp_backend::XpHost,
     request_id: Uuid,
     csv_bytes: &[u8],
 ) -> Result<(), StageBindingError> {

@@ -484,6 +484,7 @@ pub(crate) fn validate_c_to_sql_at_bind(
 /// The per-parameter `type` is the Snowflake logical type derived from the
 /// first non-NULL row (it does not vary across rows of an array binding);
 /// if every row is NULL the type defaults to `ANY`.
+#[cfg(test)]
 pub fn odbc_bindings_to_json(
     apd: &ApdDescriptor,
     ipd: &IpdDescriptor,
@@ -586,6 +587,7 @@ pub(crate) fn odbc_bindings_to_json_into(
     serde_json::to_string(&Value::Object(json_bindings)).context(SerializationSnafu)
 }
 
+#[cfg(test)]
 pub fn odbc_bindings_to_csv(
     apd: &ApdDescriptor,
     ipd: &IpdDescriptor,

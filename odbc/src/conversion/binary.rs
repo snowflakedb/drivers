@@ -249,6 +249,7 @@ impl CharKernel for BinaryCharKernel {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn is_binary_sql_parameter_type(sql_type: sql::SqlDataType) -> bool {
     matches!(
         sql_type,

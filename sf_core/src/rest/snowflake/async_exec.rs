@@ -222,14 +222,14 @@ pub async fn submit_statement_async<'a>(
     query_input: &QueryInput<'a>,
     request_id: uuid::Uuid,
     policy: &RetryPolicy,
-    xp_backend: Option<&dyn crate::xp_backend::SnowflakeBackend>,
+    xp_backend: Option<&dyn crate::xp_backend::XpHost>,
 ) -> Result<SubmitOk, RestError> {
     if let Some(backend) = xp_backend {
         let response = backend
             .execute_query(
                 query_input,
                 params,
-                crate::xp_backend::BackendQueryOptions {
+                crate::xp_backend::XpHostQueryOptions {
                     execution_mode: crate::rest::snowflake::QueryExecutionMode::Async,
                     request_id,
                 },

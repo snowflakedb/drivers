@@ -17,8 +17,8 @@ internal sealed class ResultSetReaderFactory : IResultSetReaderFactory
     /// <summary>The shared stateless instance.</summary>
     internal static IResultSetReaderFactory Instance { get; } = new ResultSetReaderFactory();
 
-    public DbDataReader Create(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected, TimeZoneInfo sessionTimeZone) =>
-        Create(ResultSet(batches, descriptor, recordsAffected, sessionTimeZone));
+    public DbDataReader Create(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected, TimeZoneInfo sessionTimeZone, bool numberOverflowAsString) =>
+        Create(ResultSet(batches, descriptor, recordsAffected, sessionTimeZone, numberOverflowAsString));
 
     public DbDataReader Create(ISnowflakeResultSet resultSet) =>
         new SnowflakeDbDataReader(resultSet, LoggerProvider.GetLogger<SnowflakeDbDataReader>());
@@ -27,8 +27,9 @@ internal sealed class ResultSetReaderFactory : IResultSetReaderFactory
         IRecordBatchSource batches,
         ResultSetDescriptor descriptor,
         int recordsAffected,
-        TimeZoneInfo sessionTimeZone) =>
-        ResultSet(batches, descriptor, recordsAffected, sessionTimeZone);
+        TimeZoneInfo sessionTimeZone,
+        bool numberOverflowAsString) =>
+        ResultSet(batches, descriptor, recordsAffected, sessionTimeZone, numberOverflowAsString);
 
     public ISnowflakeResultSet CreateMultiResultSet(
         string parentQueryId,
@@ -41,10 +42,10 @@ internal sealed class ResultSetReaderFactory : IResultSetReaderFactory
             LoggerProvider.GetLogger<SnowflakeMultiStatementResultSet>());
 
     public DbDataReader CreateForSchemaOnly(ResultSetDescriptor descriptor) =>
-        Create(ResultSet(EmptyRecordBatchSource.Instance, descriptor, recordsAffected: -1, TimeZoneInfo.Local));
+        Create(ResultSet(EmptyRecordBatchSource.Instance, descriptor, recordsAffected: -1, TimeZoneInfo.Local, numberOverflowAsString: false));
 
-    private static SnowflakeResultSet ResultSet(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected, TimeZoneInfo sessionTimeZone) =>
+    private static SnowflakeResultSet ResultSet(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected, TimeZoneInfo sessionTimeZone, bool numberOverflowAsString) =>
         new(ResultSetInterpreter.Instance, batches, ColumnConverterFactory.Instance,
-            ConversionOptions.Resolve(descriptor) with { SessionTimeZone = sessionTimeZone },
+            ConversionOptions.Resolve(descriptor, numberOverflowAsString: numberOverflowAsString) with { SessionTimeZone = sessionTimeZone },
             descriptor, recordsAffected, LoggerProvider.GetLogger<SnowflakeResultSet>());
 }

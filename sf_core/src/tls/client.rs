@@ -587,6 +587,7 @@ fn configure_tls_builder(
 /// this helper; the preconfigured TLS config must advertise only HTTP/1.1
 /// before reqwest builds that client. S3 uses [`configure_http1_tls_builder`]
 /// for the same ALPN requirement.
+#[cfg(test)]
 pub(crate) fn configure_storage_client_builder(
     builder: ClientBuilder,
     tls_config: &TlsConfig,

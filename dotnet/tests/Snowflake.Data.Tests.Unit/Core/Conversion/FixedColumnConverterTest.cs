@@ -12,8 +12,12 @@ namespace Snowflake.Data.Tests.Core.Conversion;
 public sealed class FixedColumnConverterTest
 {
     private const int ColumnScale = 2;
+    private const string Default = "Default";
+    private const string OldJson = "OldJson";
+    private const string OldArrow = "OldArrow";
 
     private static readonly BigInteger TenToThe30 = BigInteger.Pow(10, 30);
+    private static readonly BigInteger ThirtyTwoNines = BigInteger.Pow(10, 32) - 1;
 
     private readonly FixedColumnConverter _converter = new(0, ConversionOptions.Default);
 
@@ -597,13 +601,13 @@ public sealed class FixedColumnConverterTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void ScaledValueWhoseCoefficientDoesNotFitInDecimalIsTextOnly()
+    public void ScaledValueWhoseCoefficientDoesNotFitInDecimalDropsTrailingZeros()
     {
         var converter = new FixedColumnConverter(ColumnScale, ConversionOptions.Default);
         converter.Bind(UnitBatches.Int128(TenToThe30));
 
-        Assert.IsType<OverflowException>(ConversionAssert.Fails(() => converter.GetValue(0), "FIXED", typeof(object)).InnerException);
-        Assert.IsType<OverflowException>(ConversionAssert.Fails(() => converter.Get<decimal>(0), "FIXED", typeof(decimal)).InnerException);
+        AssertDecimal(1e28m, 0, converter.GetValue(0));
+        Assert.Equal(1e28m, converter.Get<decimal>(0));
         Assert.Equal("1" + new string('0', 28) + ".00", converter.Get<string>(0));
         Assert.Equal(1E+28, converter.Get<double>(0));
     }
@@ -797,6 +801,274 @@ public sealed class FixedColumnConverterTest
         Assert.Equal(0L, arrow.GetChars(0, 0, null, 0, 0));
         ConversionAssert.FailsForNull(() => arrow.Get<Guid>(0), "FIXED", typeof(Guid));
         Assert.Null(arrow.Get<string>(0));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(Default)]
+    [InlineData(OldJson)]
+    [InlineData(OldArrow)]
+    public void OverflowAsStringReturnsTheDigitsOfAValueOutsideDecimal(string mode)
+    {
+        var scaleZero = new FixedColumnConverter(0, OverflowAsString(mode));
+        scaleZero.Bind(UnitBatches.Int128(ThirtyTwoNines, -ThirtyTwoNines));
+        var scaleOne = new FixedColumnConverter(1, OverflowAsString(mode));
+        scaleOne.Bind(UnitBatches.Int128AtScale(1, ThirtyTwoNines, -ThirtyTwoNines));
+
+        Assert.Equal("99999999999999999999999999999999", Assert.IsType<string>(scaleZero.GetValue(0)));
+        Assert.Equal("-99999999999999999999999999999999", Assert.IsType<string>(scaleZero.GetValue(1)));
+        Assert.Equal("99999999999999999999999999999999", Assert.IsType<string>(scaleZero.Get<object>(0)));
+        Assert.Equal("9999999999999999999999999999999.9", Assert.IsType<string>(scaleOne.GetValue(0)));
+        Assert.Equal("-9999999999999999999999999999999.9", Assert.IsType<string>(scaleOne.GetValue(1)));
+        Assert.Equal("-9999999999999999999999999999999.9", Assert.IsType<string>(scaleOne.Get<object>(1)));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(Default, true, false)]
+    [InlineData(OldJson, false, true)]
+    [InlineData(OldArrow, true, false)]
+    public void OverflowAsStringLeavesEveryOtherGetterOfAValueOutsideDecimalUnchanged(string mode, bool booleanValue, bool readsChar)
+    {
+        var converter = new FixedColumnConverter(0, OverflowAsString(mode));
+        converter.Bind(UnitBatches.Int128(ThirtyTwoNines));
+
+        Assert.Equal("99999999999999999999999999999999", converter.Get<string>(0));
+        Assert.Equal(1e32, converter.Get<double>(0));
+        Assert.Equal(1e32f, converter.Get<float>(0));
+        Assert.Equal(booleanValue, converter.Get<bool>(0));
+        if (readsChar)
+            Assert.Equal('9', converter.Get<char>(0));
+        else
+            Assert.Null(ConversionAssert.Fails(() => converter.Get<char>(0), "FIXED", typeof(char)).InnerException);
+
+        Assert.IsType<OverflowException>(ConversionAssert.Fails(() => converter.Get<decimal>(0), "FIXED", typeof(decimal)).InnerException);
+        Assert.Null(ConversionAssert.Fails(() => converter.Get<long>(0), "FIXED", typeof(long)).InnerException);
+        Assert.Null(ConversionAssert.Fails(() => converter.Get<int>(0), "FIXED", typeof(int)).InnerException);
+        Assert.Null(ConversionAssert.Fails(() => converter.Get<short>(0), "FIXED", typeof(short)).InnerException);
+        Assert.Null(ConversionAssert.Fails(() => converter.Get<byte>(0), "FIXED", typeof(byte)).InnerException);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(Default)]
+    [InlineData(OldJson)]
+    [InlineData(OldArrow)]
+    public void OverflowAsStringKeepsTheTypeOfAnIntegerBatchValue(string mode)
+    {
+        var converter = new FixedColumnConverter(0, OverflowAsString(mode));
+        converter.Bind(UnitBatches.Int64(42, long.MaxValue, long.MinValue));
+        var scaled = new FixedColumnConverter(ColumnScale, OverflowAsString(mode));
+        scaled.Bind(UnitBatches.Int64(150));
+
+        Assert.Equal(42L, Assert.IsType<long>(converter.GetValue(0)));
+        Assert.Equal(long.MaxValue, Assert.IsType<long>(converter.GetValue(1)));
+        Assert.Equal(long.MinValue, Assert.IsType<long>(converter.GetValue(2)));
+        AssertDecimal(1.5m, mode == OldArrow ? 1 : ColumnScale, scaled.GetValue(0));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void OverflowAsStringReadsAScaleZeroDecimalBatchByMode()
+    {
+        var beyondLong = (BigInteger)long.MaxValue + 1;
+        var belowLong = (BigInteger)long.MinValue - 1;
+        var max = (BigInteger)decimal.MaxValue;
+        BigInteger[] coefficients = [42, beyondLong, belowLong, max, -max, max + 1, -max - 1];
+        var standard = new FixedColumnConverter(0, OverflowAsString(Default));
+        standard.Bind(UnitBatches.Int128(coefficients));
+        var json = new FixedColumnConverter(0, OverflowAsString(OldJson));
+        json.Bind(UnitBatches.Int128(coefficients));
+        var arrow = new FixedColumnConverter(0, OverflowAsString(OldArrow));
+        arrow.Bind(UnitBatches.Int128(coefficients));
+
+        Assert.Equal(42L, Assert.IsType<long>(standard.GetValue(0)));
+        AssertDecimal(9223372036854775808m, 0, standard.GetValue(1));
+        AssertDecimal(-9223372036854775809m, 0, standard.GetValue(2));
+        AssertDecimal(decimal.MaxValue, 0, standard.GetValue(3));
+        AssertDecimal(decimal.MinValue, 0, standard.GetValue(4));
+
+        Assert.Equal(42L, Assert.IsType<long>(json.GetValue(0)));
+        Assert.Equal("9223372036854775808", Assert.IsType<string>(json.GetValue(1)));
+        Assert.Equal("-9223372036854775809", Assert.IsType<string>(json.GetValue(2)));
+        Assert.Equal("79228162514264337593543950335", Assert.IsType<string>(json.GetValue(3)));
+        Assert.Equal("-79228162514264337593543950335", Assert.IsType<string>(json.GetValue(4)));
+        Assert.Equal(decimal.MaxValue, json.Get<decimal>(3));
+        Assert.Equal(decimal.MinValue, json.Get<decimal>(4));
+
+        AssertDecimal(42m, 0, arrow.GetValue(0));
+        AssertDecimal(9223372036854775808m, 0, arrow.GetValue(1));
+        AssertDecimal(-9223372036854775809m, 0, arrow.GetValue(2));
+        AssertDecimal(decimal.MaxValue, 0, arrow.GetValue(3));
+        AssertDecimal(decimal.MinValue, 0, arrow.GetValue(4));
+
+        foreach (var converter in new[] { standard, json, arrow })
+        {
+            Assert.Equal("79228162514264337593543950336", Assert.IsType<string>(converter.GetValue(5)));
+            Assert.Equal("-79228162514264337593543950336", Assert.IsType<string>(converter.GetValue(6)));
+            Assert.IsType<OverflowException>(ConversionAssert.Fails(() => converter.Get<decimal>(5), "FIXED", typeof(decimal)).InnerException);
+            Assert.IsType<OverflowException>(ConversionAssert.Fails(() => converter.Get<decimal>(6), "FIXED", typeof(decimal)).InnerException);
+        }
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(Default)]
+    [InlineData(OldJson)]
+    [InlineData(OldArrow)]
+    public void OverflowAsStringReturnsTheNearestDecimalAtTheEdgeOfTheDecimalRangeForAScaledValue(string mode)
+    {
+        var max = (BigInteger)decimal.MaxValue;
+        var converter = new FixedColumnConverter(1, OverflowAsString(mode));
+        converter.Bind(UnitBatches.Int128AtScale(1, max * 10, -max * 10, max, (max * 10) + 4, (max * 10) + 5, (max + 1) * 10, -(max + 1) * 10));
+
+        AssertDecimal(decimal.MaxValue, 0, converter.GetValue(0));
+        AssertDecimal(decimal.MinValue, 0, converter.GetValue(1));
+        AssertDecimal(7922816251426433759354395033.5m, 1, converter.GetValue(2));
+        AssertDecimal(decimal.MaxValue, 0, converter.GetValue(3));
+        Assert.Equal("79228162514264337593543950335.5", Assert.IsType<string>(converter.GetValue(4)));
+        Assert.Equal("79228162514264337593543950336.0", Assert.IsType<string>(converter.GetValue(5)));
+        Assert.Equal("-79228162514264337593543950336.0", Assert.IsType<string>(converter.GetValue(6)));
+        Assert.Equal(decimal.MaxValue, converter.Get<decimal>(0));
+        Assert.Equal(decimal.MinValue, converter.Get<decimal>(1));
+        Assert.IsType<OverflowException>(ConversionAssert.Fails(() => converter.Get<decimal>(4), "FIXED", typeof(decimal)).InnerException);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(Default)]
+    [InlineData(OldJson)]
+    [InlineData(OldArrow)]
+    public void OverflowAsStringKeepsAValueAboveScaleTwentyEightADecimal(string mode)
+    {
+        var scaleThirtyBatch = UnitBatches.Int128AtScale(30, BigInteger.Pow(10, 30), -((5 * BigInteger.Pow(10, 29)) + 60));
+        var scaleThirty = new FixedColumnConverter(30, OverflowAsString(mode));
+        scaleThirty.Bind(scaleThirtyBatch);
+        var scaleThirtySevenBatch = UnitBatches.Int128AtScale(37, BigInteger.Pow(10, 37), -(BigInteger.Pow(10, 38) - 1));
+        var scaleThirtySeven = new FixedColumnConverter(37, OverflowAsString(mode));
+        scaleThirtySeven.Bind(scaleThirtySevenBatch);
+        var integerBatch = new FixedColumnConverter(37, OverflowAsString(mode));
+        integerBatch.Bind(UnitBatches.Int64(1_000_000));
+        decimal Expected(Decimal128Array batch, int row, decimal nearest) =>
+            mode == OldArrow ? batch.GetValue(row)!.Value : nearest;
+
+        var negativeHalf = Expected(scaleThirtyBatch, 1, -0.5000000000000000000000000001m);
+        var almostMinusTen = Expected(scaleThirtySevenBatch, 1, -10.000000000000000000000000000m);
+        AssertDecimal(Expected(scaleThirtyBatch, 0, 1.0000000000000000000000000000m), scaleThirty.GetValue(0));
+        AssertDecimal(negativeHalf, scaleThirty.GetValue(1));
+        AssertDecimal(Expected(scaleThirtySevenBatch, 0, 1.0000000000000000000000000000m), scaleThirtySeven.GetValue(0));
+        AssertDecimal(almostMinusTen, scaleThirtySeven.GetValue(1));
+        AssertDecimal(0.0000000000000000000000000000m, integerBatch.GetValue(0));
+        Assert.Equal(negativeHalf, scaleThirty.Get<decimal>(1));
+        Assert.Equal(almostMinusTen, scaleThirtySeven.Get<decimal>(1));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(Default)]
+    [InlineData(OldJson)]
+    [InlineData(OldArrow)]
+    public void OverflowAsStringReadsNullAsDbNull(string mode)
+    {
+        var integer = new FixedColumnConverter(0, OverflowAsString(mode));
+        integer.Bind(UnitBatches.Int64([null]));
+        var wide = new FixedColumnConverter(30, OverflowAsString(mode));
+        wide.Bind(new Decimal128Array.Builder(new Apache.Arrow.Types.Decimal128Type(38, 30)).AppendNull().Build());
+
+        foreach (var converter in new[] { integer, wide })
+        {
+            Assert.True(converter.IsNull(0));
+            Assert.True(converter.IsDbNull(0));
+            Assert.Same(DBNull.Value, converter.GetValue(0));
+            Assert.Same(DBNull.Value, converter.Get<object>(0));
+            Assert.Null(converter.Get<string>(0));
+            ConversionAssert.FailsForNull(() => converter.Get<long>(0), "FIXED", typeof(long));
+            ConversionAssert.FailsForNull(() => converter.Get<decimal>(0), "FIXED", typeof(decimal));
+            ConversionAssert.FailsForNull(() => converter.Get<double>(0), "FIXED", typeof(double));
+        }
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(Default)]
+    [InlineData(OldJson)]
+    [InlineData(OldArrow)]
+    public void OverflowAsStringFollowsThePhysicalTypeOfEachBatch(string mode)
+    {
+        var beyondLong = (BigInteger)long.MaxValue + 1;
+        var converter = new FixedColumnConverter(0, OverflowAsString(mode));
+
+        converter.Bind(new Int8Array.Builder().Append(42).Build());
+        Assert.Equal(42L, Assert.IsType<long>(converter.GetValue(0)));
+        converter.Bind(new Int16Array.Builder().Append(300).Build());
+        Assert.Equal(300L, Assert.IsType<long>(converter.GetValue(0)));
+        converter.Bind(new Int32Array.Builder().Append(70_000).Build());
+        Assert.Equal(70_000L, Assert.IsType<long>(converter.GetValue(0)));
+        converter.Bind(UnitBatches.Int64(long.MaxValue));
+        Assert.Equal(long.MaxValue, Assert.IsType<long>(converter.GetValue(0)));
+
+        converter.Bind(UnitBatches.Int128(42, ThirtyTwoNines, beyondLong));
+        if (mode == OldArrow)
+            AssertDecimal(42m, 0, converter.GetValue(0));
+        else
+            Assert.Equal(42L, Assert.IsType<long>(converter.GetValue(0)));
+        Assert.Equal("99999999999999999999999999999999", Assert.IsType<string>(converter.GetValue(1)));
+        if (mode == OldJson)
+            Assert.Equal("9223372036854775808", Assert.IsType<string>(converter.GetValue(2)));
+        else
+            AssertDecimal(9223372036854775808m, 0, converter.GetValue(2));
+
+        converter.Bind(new Int8Array.Builder().Append(-7).Build());
+        Assert.Equal(-7L, Assert.IsType<long>(converter.GetValue(0)));
+        Assert.Equal("-7", converter.Get<string>(0));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(Default)]
+    [InlineData(OldJson)]
+    [InlineData(OldArrow)]
+    public void WithoutOverflowAsStringAValueOutsideDecimalIsAConversionError(string mode)
+    {
+        var converter = new FixedColumnConverter(0, OverflowAsString(mode) with { NumberOverflowAsString = false });
+        converter.Bind(UnitBatches.Int128(ThirtyTwoNines));
+        var scaled = new FixedColumnConverter(1, OverflowAsString(mode) with { NumberOverflowAsString = false });
+        scaled.Bind(UnitBatches.Int128AtScale(1, ThirtyTwoNines));
+
+        Assert.IsType<OverflowException>(ConversionAssert.Fails(() => converter.GetValue(0), "FIXED", typeof(object)).InnerException);
+        Assert.IsType<OverflowException>(ConversionAssert.Fails(() => converter.Get<object>(0), "FIXED", typeof(object)).InnerException);
+        Assert.Equal("99999999999999999999999999999999", converter.Get<string>(0));
+        Assert.IsType<OverflowException>(ConversionAssert.Fails(() => scaled.GetValue(0), "FIXED", typeof(object)).InnerException);
+        Assert.IsType<OverflowException>(ConversionAssert.Fails(() => scaled.Get<decimal>(0), "FIXED", typeof(decimal)).InnerException);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void DecimalGettersReturnTheNearestDecimalForAScaledCoefficientWiderThanNinetySixBits()
+    {
+        var max = (BigInteger)decimal.MaxValue;
+        var standard = new FixedColumnConverter(1, ConversionOptions.Default);
+        standard.Bind(UnitBatches.Int128AtScale(1, max * 10, (max * 10) + 4, (max * 10) + 5));
+        var json = new FixedColumnConverter(2, OldConversions(ResultShape.Json));
+        json.Bind(UnitBatches.Int128AtScale(2, BigInteger.Parse("792281625142643375935439503355", CultureInfo.InvariantCulture)));
+
+        Assert.Equal(decimal.MaxValue, standard.Get<decimal>(0));
+        Assert.Equal(0, DecimalScale(standard.Get<decimal>(0)));
+        AssertDecimal(decimal.MaxValue, 0, standard.GetValue(1));
+        Assert.IsType<OverflowException>(ConversionAssert.Fails(() => standard.Get<decimal>(2), "FIXED", typeof(decimal)).InnerException);
+        AssertDecimal(7922816251426433759354395034m, 0, json.GetValue(0));
+    }
+
+    private static ConversionOptions OverflowAsString(string mode)
+    {
+        var options = mode switch
+        {
+            Default => ConversionOptions.Default,
+            OldJson => OldConversions(ResultShape.Json),
+            OldArrow => OldConversions(ResultShape.Arrow),
+            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null),
+        };
+        return options with { NumberOverflowAsString = true };
+    }
+
+    private static void AssertDecimal(decimal expected, object? actual) =>
+        AssertDecimal(expected, DecimalScale(expected), actual);
+
+    private static void AssertDecimal(decimal expected, int scale, object? actual)
+    {
+        var value = Assert.IsType<decimal>(actual);
+        Assert.Equal(expected, value);
+        Assert.Equal(scale, DecimalScale(value));
     }
 
     private static ConversionOptions OldConversions(ResultShape shape) => new(true, shape);

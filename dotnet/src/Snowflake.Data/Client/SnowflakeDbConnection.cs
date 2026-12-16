@@ -35,6 +35,7 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
     private SnowflakeDbTransaction? _activeTransaction;
     private int _connectionTimeout = DefaultConnectionTimeoutSeconds;
     private bool _honorSessionTimezone;
+    private volatile bool _numberOverflowAsString;
 
     public SnowflakeDbConnection()
         : this(string.Empty)
@@ -134,6 +135,8 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
 
     bool IConnectionHandleWrapper.HonorSessionTimezone => _honorSessionTimezone;
 
+    bool IConnectionHandleWrapper.NumberOverflowAsString => _numberOverflowAsString;
+
     /// <summary>Gets the login timeout in seconds; 0 when the login has no time limit.</summary>
     /// <remarks>
     /// Before the connection opens, the value is the default of 300 seconds, whatever the connection string says.
@@ -166,6 +169,7 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         {
             options = SessionOptions.Load(_dsnHandler, _connectionString, _logger);
             _honorSessionTimezone = options.Parameters.Read(DsnParamsRegistry.HonorSessionTimezone);
+            _numberOverflowAsString = options.Parameters.Read(DsnParamsRegistry.AllowNumberOverflowAsString);
             _session = Partition(options).Acquire(_driver, options);
             _connectionTimeout = ConnectionTimeoutSeconds(options);
         }
@@ -193,6 +197,7 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         {
             options = SessionOptions.Load(_dsnHandler, _connectionString, _logger);
             _honorSessionTimezone = options.Parameters.Read(DsnParamsRegistry.HonorSessionTimezone);
+            _numberOverflowAsString = options.Parameters.Read(DsnParamsRegistry.AllowNumberOverflowAsString);
             _session = await Partition(options).AcquireAsync(_driver, options, cancellationToken).ConfigureAwait(false);
             _connectionTimeout = ConnectionTimeoutSeconds(options);
         }

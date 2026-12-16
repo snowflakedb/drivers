@@ -43,12 +43,20 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
-          # The module has no go.sum, which is what setup-go uses as a cache key.
-          cache: false
+          cache-dependency-path: |
+            gosnowflake/go.sum
+            gosnowflake/tools/coregen/go.sum
 
       - name: Test
         working-directory: gosnowflake
         run: go test ./... -coverprofile=coverage.txt -covermode=count
+
+      # coregen is a nested module, so the step above does not run its tests.
+      # TestGolden fails when tools/coregen/testdata/golden no longer matches
+      # what coregen generates.
+      - name: Test coregen and its golden core modules
+        working-directory: gosnowflake/tools/coregen
+        run: go test ./...
 
       - name: Upload coverage artifact
         if: ${{ !cancelled() }}

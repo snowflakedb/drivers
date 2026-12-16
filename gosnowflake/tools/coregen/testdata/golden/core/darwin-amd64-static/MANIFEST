@@ -1,0 +1,6 @@
+LICENSE
+core_darwin_amd64.go
+go.mod
+libsf_core.a
+lock.go
+nocgo_darwin_amd64.go

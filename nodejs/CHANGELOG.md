@@ -8,6 +8,8 @@
 
 #### Breaking Changes
 
+- Query Execution
+  - Changed `PUT` of a symbolic link to store the file under the name of the file that the link points to, not the name of the link. For example, when `link.csv` points to `real.csv`, the stage gets `real.csv.gz`, and the `target` column of the `PUT` result shows that name. If your code reads such files back by the link name, use the name of the file that the link points to.
 - Changed errors to follow one contract, which the JSDoc of the `SnowflakeError` type documents field by field. In 3.x, the error fields were not documented, and different parts of the driver set them differently. The changes are:
   - Removed `LargeResultSetError`. A large query result download that cloud storage answers with an HTTP error status fails with `RequestFailedError`, with the same `code` `402002` and message. Check `error.code === 402002` instead of the name.
   - Changed `InvalidParameterError` to never have a `code`, because one error can name several invalid values. Check `error.name` instead of the code.
@@ -21,10 +23,12 @@
 
 - Added support for the `MANAGED_IDENTITY_CLIENT_ID` environment variable in Azure workload identity login. When `workloadIdentityAzureClientId` is not set, the driver selects the managed identity from `MANAGED_IDENTITY_CLIENT_ID`, then `AZURE_CLIENT_ID`. On Azure ML, it then uses `DEFAULT_IDENTITY_CLIENT_ID`.
 - Added the `sessionParameters` connection option, which sets the session parameters that the connection starts with, for example `sessionParameters: { TIMEZONE: 'UTC', QUERY_TAG: 'nightly-load' }`. Keys are session parameter names in any letter case. A value set there replaces the value that another connection option sets for the same parameter, such as `queryTag`. To set a parameter for one query only, use the `parameters` option of `connection.execute()`, as before. ([#756](https://github.com/snowflakedb/snowflake-connector-nodejs/issues/756))
+- Added support for the macOS and Windows system proxy settings. When a connection has no proxy option, the `useEnvProxy` option of `snowflake.configure()` is `true`, which is the default, and none of the `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY` environment variables is set, the connection uses the proxy from the macOS network settings or the Windows Internet Options. The driver can keep using the old settings until you restart your app, so restart it after you change them.
 
 #### Changes
 
 - Deprecated the `jsTreatIntegerAsBigInt`, `arrayBindingThreshold` and `resultPrefetch` connection options. They still work as before. Use `sessionParameters` with the `JS_TREAT_INTEGER_AS_BIGINT`, `CLIENT_STAGE_ARRAY_BINDING_THRESHOLD` and `CLIENT_PREFETCH_THREADS` session parameters instead. When an option and its session parameter are both set, the value in `sessionParameters` is used.
+- Changed the `Query result precision loss detected` warning to start with the query ID and to name the column by its zero-based index instead of showing the value, for example `Query <query ID>: Query result precision loss detected when converting a value in column at index 0 to a JavaScript Number.`. Cell values can hold sensitive data, so the driver doesn't write them to logs.
 
 #### Bugfixes
 

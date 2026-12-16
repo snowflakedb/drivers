@@ -1,7 +1,8 @@
 use super::ColumnMetadata;
-use super::connection::{Connection, RefreshContext};
+use super::connection::Connection;
 use super::error::{ApiError, QueryResponseProcessSnafu};
 use super::global_state::{PutGetResultsetFlavor, WrapperPresets};
+use super::session_refresh::RefreshContext;
 use super::xp_stage_listing::XpStageBackend;
 use crate::apis::operation_ctx::CleanupScope;
 use crate::arrow_utils::ArrowUtilsError;
@@ -308,7 +309,7 @@ pub(super) async fn download_files_via_xp_backend(
 pub(super) async fn open_download_stream_via_xp_backend(
     stage_path: &str,
     decompress: bool,
-    backend: &dyn crate::xp_backend::SnowflakeBackend,
+    backend: &dyn crate::xp_backend::XpHost,
 ) -> Result<file_manager::DownloadStreamOpen, QueryResponseProcessingError> {
     file_manager::open_xp_backend_download_stream(backend, stage_path, decompress)
         .await
@@ -679,7 +680,7 @@ pub(super) async fn build_reader_from_rowset_data(
     prefetch_config: &PrefetchConfig,
     wrapper_presets: &WrapperPresets,
     nullable_flags: Option<&[bool]>,
-    xp_backend: Option<Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn crate::xp_backend::XpHost>>,
 ) -> Result<Box<dyn RecordBatchReader + Send>, QueryResponseProcessingError> {
     Ok(into_sync_reader(
         open_rowset_data(
@@ -700,7 +701,7 @@ pub(super) async fn read_batches(
     http_client: Client,
     prefetch_config: &PrefetchConfig,
     nullable_flags: Option<&[bool]>,
-    xp_backend: Option<Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn crate::xp_backend::XpHost>>,
 ) -> Result<(Box<dyn RecordBatchReader + Send>, Option<PrefetchStop>), QueryResponseProcessingError>
 {
     let opened = read_query_rowset(
@@ -733,7 +734,7 @@ pub(super) async fn build_async_stream(
     prefetch_config: &PrefetchConfig,
     wrapper_presets: &WrapperPresets,
     nullable_flags: Option<&[bool]>,
-    xp_backend: Option<Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn crate::xp_backend::XpHost>>,
 ) -> Result<super::AsyncArrowBatchFetcher, ApiError> {
     into_async_fetcher(
         open_rowset_data(
@@ -763,7 +764,7 @@ async fn open_rowset_data(
     prefetch_config: &PrefetchConfig,
     wrapper_presets: &WrapperPresets,
     nullable_flags: Option<&[bool]>,
-    xp_backend: Option<Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn crate::xp_backend::XpHost>>,
 ) -> Result<OpenedBatches, QueryResponseProcessingError> {
     match data {
         RowsetData::Upload(put_results) => Ok(OpenedBatches::Reader(
@@ -791,7 +792,7 @@ async fn read_query_rowset(
     http_client: Client,
     prefetch_config: &PrefetchConfig,
     nullable_flags: Option<&[bool]>,
-    xp_backend: Option<Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn crate::xp_backend::XpHost>>,
 ) -> Result<OpenedBatches, ReadBatchesError> {
     match data {
         RowsetData::Upload(_) | RowsetData::Download(_) => UnexpectedPutGetRowsetSnafu.fail(),
@@ -902,7 +903,7 @@ async fn open_json_batches(
     chunk_download_data: Vec<ChunkDownloadData>,
     http_client: Client,
     prefetch_config: &PrefetchConfig,
-    xp_backend: Option<Arc<dyn crate::xp_backend::SnowflakeBackend>>,
+    xp_backend: Option<Arc<dyn crate::xp_backend::XpHost>>,
 ) -> Result<OpenedBatches, ReadBatchesError> {
     let row_types = parsed_json_rowset(rowset, rowtype)?;
     let (reader, abort_handle) = json_prefetch(
@@ -1379,7 +1380,7 @@ pub enum ReadBatchesError {
     #[snafu(display("{}", source))]
     #[snafu(context(false))]
     Backend {
-        source: crate::xp_backend::BackendError,
+        source: crate::xp_backend::XpHostError,
         #[snafu(implicit)]
         location: Location,
     },
@@ -2249,7 +2250,7 @@ mod tests {
     #[tokio::test]
     async fn remote_chunks_route_through_the_registered_backend_in_xp() {
         // XP mode never falls back to HTTP for remote chunks: the chunk is
-        // handed to `SnowflakeBackend::download_query_chunk` instead. A
+        // handed to `XpHost::download_query_chunk` instead. A
         // backend that doesn't implement the callback (like `TestBackend`,
         // which uses the trait's default) surfaces that as an error that
         // still names the unsupported operation, proving the attempt went
@@ -2265,8 +2266,7 @@ mod tests {
                 headers: Default::default(),
             }],
         };
-        let backend: Arc<dyn crate::xp_backend::SnowflakeBackend> =
-            Arc::new(crate::xp_backend::TestBackend);
+        let backend: Arc<dyn crate::xp_backend::XpHost> = Arc::new(crate::xp_backend::TestBackend);
         let result = read_query_rowset(
             data,
             Client::new(),

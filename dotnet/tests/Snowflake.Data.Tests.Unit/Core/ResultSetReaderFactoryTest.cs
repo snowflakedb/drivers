@@ -1,5 +1,7 @@
+using System.Numerics;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.ResultSet;
 
 namespace Snowflake.Data.Tests.Core;
@@ -12,7 +14,7 @@ public sealed class ResultSetReaderFactoryTest
     {
         var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int64(42)));
 
-        using var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, TimeZoneInfo.Local);
+        using var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, TimeZoneInfo.Local, numberOverflowAsString: false);
 
         var snowflakeReader = Assert.IsType<SnowflakeDbDataReader>(reader);
         Assert.Equal("C1", snowflakeReader.GetName(0));
@@ -22,11 +24,44 @@ public sealed class ResultSetReaderFactoryTest
         Assert.False(snowflakeReader.Read());
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CreateAppliesTheNumberOverflowSettingToTheReader(bool numberOverflowAsString)
+    {
+        var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int128(BigInteger.Pow(10, 32) - 1)));
+
+        using var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, TimeZoneInfo.Local, numberOverflowAsString: numberOverflowAsString);
+
+        Assert.True(reader.Read());
+        if (numberOverflowAsString)
+            Assert.Equal("99999999999999999999999999999999", Assert.IsType<string>(reader.GetValue(0)));
+        else
+            AssertOverflowFailure(Assert.Throws<SnowflakeDataConversionException>(() => reader.GetValue(0)));
+        Assert.Equal("99999999999999999999999999999999", reader.GetString(0));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CreateResultSetAppliesTheNumberOverflowSettingToTheResultSet(bool numberOverflowAsString)
+    {
+        var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int128(BigInteger.Pow(10, 32) - 1)));
+
+        using var resultSet = ResultSetReaderFactory.Instance.CreateResultSet(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, TimeZoneInfo.Local, numberOverflowAsString: numberOverflowAsString);
+
+        Assert.True(resultSet.Read());
+        if (numberOverflowAsString)
+            Assert.Equal("99999999999999999999999999999999", Assert.IsType<string>(resultSet.GetValue(0)));
+        else
+            Assert.IsType<OverflowException>(Assert.Throws<SnowflakeDriverException>(() => resultSet.GetValue(0)).InnerException);
+    }
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ReaderFromCreateDisposesTheBatchesWhenClosed()
     {
         var source = new FakeRecordBatchSource();
-        var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), -1, TimeZoneInfo.Local);
+        var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), -1, TimeZoneInfo.Local, numberOverflowAsString: false);
         Assert.Equal(0, source.DisposeCalls);
 
         reader.Close();
@@ -53,7 +88,7 @@ public sealed class ResultSetReaderFactoryTest
     {
         var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int64(42)));
 
-        using var resultSet = ResultSetReaderFactory.Instance.CreateResultSet(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 3, TimeZoneInfo.Local);
+        using var resultSet = ResultSetReaderFactory.Instance.CreateResultSet(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 3, TimeZoneInfo.Local, numberOverflowAsString: false);
 
         Assert.Equal(3, resultSet.RecordsAffected);
         Assert.True(resultSet.Read());
@@ -71,7 +106,8 @@ public sealed class ResultSetReaderFactoryTest
                 queryId == "child-1" ? firstSource : secondSource,
                 UnitBatches.Descriptor(UnitBatches.FixedColumn()),
                 -1,
-                TimeZoneInfo.Local)));
+                TimeZoneInfo.Local,
+                numberOverflowAsString: false)));
         Assert.True(await multiResultSet.NextResultAsync(CancellationToken.None).ConfigureAwait(false));
         using var reader = factory.Create(multiResultSet);
 
@@ -84,5 +120,15 @@ public sealed class ResultSetReaderFactoryTest
         Assert.Equal(2L, snowflakeReader.GetValue(0));
         Assert.False(await snowflakeReader.NextResultAsync(CancellationToken.None).ConfigureAwait(false));
         Assert.False(snowflakeReader.IsClosed);
+    }
+
+    private static void AssertOverflowFailure(SnowflakeDataConversionException error)
+    {
+        Assert.Equal(270003, error.ErrorCode);
+        Assert.Null(error.SqlState);
+        Assert.IsType<OverflowException>(error.InnerException);
+        Assert.Equal(
+            $"Error: Failed to convert data [value hidden] from type FIXED to type Object. SqlState: , VendorCode: 270003, QueryId: {error.QueryId}",
+            error.Message);
     }
 }

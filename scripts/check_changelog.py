@@ -19,6 +19,16 @@ version directory that already exists on the comparison base is frozen, unless
 fragments and a changed ``## <version>`` section until the line is removed.
 Edited, renamed, and deleted fragments stay errors. The file is absent by default.
 
+A version directory may hold a ``.release`` file with a ``date:`` line, which
+the rendered heading shows, and a ``deferred: <slug>.md`` line for each
+fragment the release leaves in ``unreleased/``. With ``--base``, the check
+fails when a version directory that is absent from the base and belongs to a
+component in ``_DEFERRED_LIST_COMPONENTS`` leaves one of the base's
+``unreleased/`` fragments in place without such a line. A fragment that
+reaches the base after the release was cut then fails the check instead of
+staying behind unnoticed. Fragments the change itself adds to ``unreleased/``
+need no line.
+
 ``--allow-released-edits`` lifts the freeze on version folders and shipped
 sections, so files may be added to them, edited, or deleted. CI sets
 ``CHANGELOG_ALLOW_RELEASED_EDITS`` to ``1``, which turns the flag on, when
@@ -80,12 +90,13 @@ OMITTED_FROM_UNRELEASED: frozenset[str] = frozenset({"test-improvements"})
 _CATEGORY_ON_MIGRATE = {"internal-improvements": "internal"}
 
 _VERSION_RE = re.compile(
-    r"^(?P<prefix>v)?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
-    r"(?P<pre>[-+][0-9A-Za-z.-]+)?$"
+    r"^(?P<prefix>v)?(?P<major>[0-9]+)\.(?P<minor>[0-9]+)\.(?P<patch>[0-9]+)"
+    r"(?:-(?P<pre>[0-9A-Za-z.-]+))?(?:\+(?P<build>[0-9A-Za-z.-]+))?\Z"
 )
+VERSION_RE = _VERSION_RE
 _VERSION_HEADING_RE = re.compile(
-    r"^(?P<version>v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)"
-    r"(?:\s+\((?P<date>[^)]*)\))?\s*$"
+    r"^(?P<version>v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"
+    r"(?:\s+\((?P<date>[^)]*)\))?\s*\Z"
 )
 _SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _LABEL_RE = re.compile(r"^([A-Za-z][A-Za-z ]*):$")
@@ -128,6 +139,8 @@ _SECTION_RULES: dict[str, SectionRules] = {
     ),
 }
 
+_DEFERRED_LIST_COMPONENTS: frozenset[str] = frozenset({"odbc"})
+
 
 @dataclass(frozen=True)
 class DiffEntry:
@@ -150,22 +163,29 @@ class LegacySection:
     blocks: list[tuple[str, list[str]]]
 
 
+def _prerelease_key(pre: str) -> tuple[tuple[int, int | str], ...]:
+    return tuple(
+        (0, int(chunk)) if chunk.isdigit() else (1, chunk.casefold())
+        for piece in re.split(r"[.-]", pre)
+        if piece
+        for chunk in re.findall(r"[0-9]+|[^0-9]+", piece)
+    )
+
+
 def version_sort_key(name: str) -> tuple:
-    """Newest release first. A final release sorts ahead of its prereleases."""
+    """Order key for release folder names; the largest key is the newest release.
+
+    A final release sorts ahead of its prereleases. Within a prerelease, runs
+    of digits compare as numbers and text compares without regard to case
+    across ``.`` and ``-`` separators, so ``rc2`` is older than ``rc10``,
+    ``RC1`` is older than ``rc2``, and ``rc1`` is older than ``rc.2``. Build
+    metadata after ``+`` does not affect the order.
+    """
     match = _VERSION_RE.match(name)
     if match is None:
         return (0, 0, 0, (0,))
-    pre = match.group("pre") or ""
-    if pre:
-        parts: list[tuple] = []
-        for piece in re.split(r"[.-]", pre[1:]):
-            if piece.isdigit():
-                parts.append((0, int(piece)))
-            else:
-                parts.append((1, piece))
-        pre_key: tuple = (0, tuple(parts))
-    else:
-        pre_key = (1,)
+    pre = match.group("pre")
+    pre_key: tuple = (0, _prerelease_key(pre)) if pre else (1,)
     return (
         int(match.group("major")),
         int(match.group("minor")),
@@ -441,7 +461,7 @@ def version_sections(text: str) -> dict[str, str]:
 
 
 def _rendered_section(folder: Path) -> str:
-    date, _errors = read_release_date(folder / ".release")
+    date, _deferred, _errors = read_release_file(folder / ".release")
     heading = f"## {folder.name}"
     if date:
         heading += f" ({date})"
@@ -525,11 +545,13 @@ def _fragment_body(path: Path) -> str:
     return body
 
 
-def read_release_date(path: Path) -> tuple[str | None, list[str]]:
+def read_release_file(path: Path) -> tuple[str | None, list[str], list[str]]:
+    """Return the date, the deferred fragment names, and the format errors of a ``.release`` file."""
     if not path.is_file():
-        return None, []
+        return None, [], []
     errors: list[str] = []
     date: str | None = None
+    deferred: list[str] = []
     text = path.read_text(encoding="utf-8")
     if text and not text.endswith("\n"):
         errors.append(f"{path}: .release must end with a newline")
@@ -545,8 +567,17 @@ def read_release_date(path: Path) -> tuple[str | None, list[str]]:
             else:
                 date = value
             continue
-        errors.append(f"{path}:{line_number}: only a date field is allowed in .release")
-    return date, errors
+        if line.startswith("deferred:"):
+            name = line[len("deferred:") :].strip()
+            if parse_fragment_slug(name) is None:
+                errors.append(f"{path}:{line_number}: deferred must name a <slug>.md fragment")
+            elif name in deferred:
+                errors.append(f"{path}:{line_number}: {name} is deferred more than once")
+            else:
+                deferred.append(name)
+            continue
+        errors.append(f"{path}:{line_number}: only date and deferred fields are allowed in .release")
+    return date, deferred, errors
 
 
 def validate_fragment(path: Path, *, released: bool) -> list[str]:
@@ -742,7 +773,7 @@ def _validate_bucket(root: Path, folder: Path, *, released: bool) -> list[str]:
         if path.name == ".gitkeep" and not released:
             continue
         if path.name == ".release" and released:
-            _date, release_errors = read_release_date(path)
+            _date, _deferred, release_errors = read_release_file(path)
             errors.extend(release_errors)
             continue
         errors.extend(validate_fragment(path, released=released))
@@ -834,6 +865,13 @@ def _base_versions(root: Path, base: str, component: str) -> set[str]:
     if result.returncode != 0:
         return set()
     return {name for name in result.stdout.splitlines() if _VERSION_RE.match(name)}
+
+
+def _base_unreleased(root: Path, base: str, component: str) -> set[str]:
+    result = _git(root, "ls-tree", "--name-only", f"{base}:{component}/changelog/unreleased")
+    if result.returncode != 0:
+        return set()
+    return set(result.stdout.splitlines())
 
 
 def _diff_entries(root: Path, base: str) -> list[DiffEntry]:
@@ -973,6 +1011,10 @@ def validate_against_base(root: Path, base: str, *, allow_released_edits: bool =
 
     for (component, version), entries in sorted(new_version_entries.items()):
         errors.extend(_validate_new_version(component, version, entries))
+        if component in _DEFERRED_LIST_COMPONENTS and version not in _base_versions(
+            root, base_commit, component
+        ):
+            errors.extend(_undeferred_fragments(root, base_commit, component, version))
     section_edits, section_errors = _freeze_shipped_sections(root, base_commit, ignored)
     released_edits.extend(section_edits)
     errors.extend(section_errors)
@@ -1199,6 +1241,26 @@ def _validate_new_version(
             f"or moved unchanged from {component}/changelog/unreleased/."
         )
     return errors
+
+
+def _undeferred_fragments(root: Path, base_commit: str, component: str, version: str) -> list[str]:
+    changelog = root / component / "changelog"
+    unreleased = changelog / "unreleased"
+    if not unreleased.is_dir():
+        return []
+    _date, deferred, _errors = read_release_file(changelog / version / ".release")
+    on_base = _base_unreleased(root, base_commit, component)
+    release_file = f"{component}/changelog/{version}/.release"
+    return [
+        f"{component}/changelog/unreleased/{path.name}: the new {version} release leaves "
+        f"this fragment unreleased without a 'deferred: {path.name}' line in {release_file}; "
+        "move it into the release folder or add the line"
+        for path in sorted(unreleased.iterdir())
+        if path.is_file()
+        and path.name in on_base
+        and parse_fragment_slug(path.name) is not None
+        and path.name not in deferred
+    ]
 
 
 def _upcoming_notes_preserved(

@@ -290,7 +290,7 @@ async fn upload_multipart_batch_shares_one_operation_allocation() {
     let governor =
         Arc::new(Governor::try_with_capacity(PROCESS_CAP).expect("test capacity must be nonzero"));
     let part_arrivals = Arc::new(AtomicUsize::new(0));
-    let mock = wiremock::MockServer::start().await;
+    let mock = wiremock::MockServer::builder().start().await;
     mount_multipart_batch_mock(&mock, &part_arrivals).await;
     let data = batch_upload_data(tmp.path(), &mock.uri(), true, PARALLEL, &governor);
     let upload = async { upload_files(&data, &put_get_policy(), TransferCtx::default()).await };
@@ -321,7 +321,7 @@ async fn upload_multipart_batch_respects_process_cap_over_parts() {
     let governor =
         Arc::new(Governor::try_with_capacity(PROCESS_CAP).expect("test capacity must be nonzero"));
     let part_arrivals = Arc::new(AtomicUsize::new(0));
-    let mock = wiremock::MockServer::start().await;
+    let mock = wiremock::MockServer::builder().start().await;
     mount_multipart_batch_mock(&mock, &part_arrivals).await;
     let data = batch_upload_data(tmp.path(), &mock.uri(), true, PARALLEL, &governor);
     let upload = async { upload_files(&data, &put_get_policy(), TransferCtx::default()).await };
@@ -353,7 +353,7 @@ async fn download_ranged_batch_shares_one_operation_allocation() {
     let governor =
         Arc::new(Governor::try_with_capacity(PROCESS_CAP).expect("test capacity must be nonzero"));
     let range_arrivals = Arc::new(AtomicUsize::new(0));
-    let mock = wiremock::MockServer::start().await;
+    let mock = wiremock::MockServer::builder().start().await;
     mount_ranged_download_batch_mock(&mock, &range_arrivals).await;
     let data = batch_download_data(&name_refs, tmp.path(), &mock.uri(), PARALLEL, &governor);
     let download = async { download_files(data, &put_get_policy(), TransferCtx::default()).await };
@@ -384,7 +384,7 @@ async fn download_ranged_batch_respects_process_cap_over_ranges() {
     let governor =
         Arc::new(Governor::try_with_capacity(PROCESS_CAP).expect("test capacity must be nonzero"));
     let range_arrivals = Arc::new(AtomicUsize::new(0));
-    let mock = wiremock::MockServer::start().await;
+    let mock = wiremock::MockServer::builder().start().await;
     mount_ranged_download_batch_mock(&mock, &range_arrivals).await;
     let data = batch_download_data(&name_refs, tmp.path(), &mock.uri(), PARALLEL, &governor);
     let download = async { download_files(data, &put_get_policy(), TransferCtx::default()).await };
@@ -417,7 +417,7 @@ async fn upload_batch_with_head_respects_cap_without_overlapping_head_and_put() 
         Arc::new(Governor::try_with_capacity(PROCESS_CAP).expect("test capacity must be nonzero"));
     let head_arrivals = Arc::new(AtomicUsize::new(0));
     let put_arrivals = Arc::new(AtomicUsize::new(0));
-    let mock = wiremock::MockServer::start().await;
+    let mock = wiremock::MockServer::builder().start().await;
     mount_head_then_put_batch_mock(&mock, &head_arrivals, &put_arrivals).await;
     let data = batch_upload_data(tmp.path(), &mock.uri(), false, PARALLEL, &governor);
     let transfer = data.transfer.clone();
@@ -461,7 +461,7 @@ async fn upload_multipart_16x16_command_limit_binds_in_flight() {
     let governor =
         Arc::new(Governor::try_with_capacity(PROCESS_CAP).expect("test capacity must be nonzero"));
     let part_arrivals = Arc::new(AtomicUsize::new(0));
-    let mock = wiremock::MockServer::start().await;
+    let mock = wiremock::MockServer::builder().start().await;
     mount_multipart_batch_mock(&mock, &part_arrivals).await;
     let data = batch_upload_data(tmp.path(), &mock.uri(), true, PARALLEL, &governor);
     let transfer = data.transfer.clone();

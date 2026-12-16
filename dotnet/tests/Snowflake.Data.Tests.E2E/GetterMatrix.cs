@@ -1,6 +1,10 @@
 extern alias OldDriver;
 
 using System.Data.Common;
+using System.Globalization;
+using System.Numerics;
+using Apache.Arrow;
+using Apache.Arrow.Types;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Tests;
@@ -133,5 +137,22 @@ internal static class GetterMatrix
         var tail = new char[1];
         Assert.Equal(0L, reader.GetChars(ordinal, expected.Length, tail, 0, tail.Length));
         Assert.Throws<ArgumentException>(() => reader.GetChars(ordinal, expected.Length + 1L, tail, 0, tail.Length));
+    }
+
+    /// <summary>
+    /// The <see cref="decimal"/> Apache Arrow's <see cref="Decimal128Array"/> returns for <paramref name="digits"/> at
+    /// <paramref name="scale"/>, which is what an old Arrow result holds. Above scale 28 it depends on the runtime.
+    /// </summary>
+    internal static decimal ArrowDecimal(string digits, int scale)
+    {
+        var coefficient = BigInteger.Parse(digits.Replace(".", string.Empty), CultureInfo.InvariantCulture);
+        var raw = coefficient.ToByteArray();
+        var sign = coefficient.Sign < 0 ? (byte)0xFF : (byte)0x00;
+        var bytes = new byte[16];
+        for (var b = 0; b < bytes.Length; b++)
+            bytes[b] = b < raw.Length ? raw[b] : sign;
+
+        var data = new ArrayData(new Decimal128Type(38, scale), 1, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(bytes)]);
+        return new Decimal128Array(data).GetValue(0) ?? throw new InvalidOperationException("Apache Arrow returned no decimal.");
     }
 }
