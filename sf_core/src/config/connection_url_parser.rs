@@ -107,7 +107,7 @@ pub enum DsnError {
         #[snafu(implicit)]
         location: Location,
     },
-    /// The authority does not contain a valid hostname or bracketed IPv6 literal.
+    /// The connection URL does not yield a valid hostname or bracketed IPv6 literal.
     #[snafu(display("invalid host in connection string"))]
     InvalidHost {
         #[snafu(implicit)]
@@ -210,7 +210,7 @@ pub fn parse_dsn(dsn: &str) -> Result<ParsedDsn, DsnError> {
     }
     if !host.is_empty() {
         let key = if port.is_some() || host.starts_with('[') || is_snowflake_host(host) {
-            if !host.starts_with('[') && !is_valid_unbracketed_host(host) {
+            if !host.starts_with('[') && !is_valid_host(host) {
                 return InvalidHostSnafu.fail();
             }
             param_names::HOST
@@ -316,14 +316,14 @@ fn is_valid_account_authority(account: &str) -> bool {
         && has_valid_dns_labels(account)
 }
 
-fn is_valid_unbracketed_host(host: &str) -> bool {
+pub(super) fn is_valid_host(host: &str) -> bool {
     match Host::parse(host) {
-        Ok(Host::Ipv4(_)) => true,
+        Ok(Host::Ipv4(_) | Host::Ipv6(_)) => true,
         Ok(Host::Domain(domain)) => {
             let domain = domain.strip_suffix('.').unwrap_or(&domain);
             domain.len() <= MAX_DNS_NAME_LEN && has_valid_dns_labels(domain)
         }
-        _ => false,
+        Err(_) => false,
     }
 }
 

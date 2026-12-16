@@ -1,7 +1,9 @@
 use crate::apis::database_driver_v1::validation::normalize_host_underscores;
 use crate::config::ParamStore;
 use crate::config::config_manager;
-use crate::config::connection_url_parser::{DsnError, ParsedDsn, parse_dsn};
+use crate::config::connection_url_parser::{
+    DsnError, InvalidHostSnafu, ParsedDsn, is_valid_host, parse_dsn,
+};
 use crate::config::param_names;
 use crate::config::param_registry;
 use crate::config::param_registry::{ODBC_DEFAULT_AUTHENTICATION_TIMEOUT_SECS, Wrapper};
@@ -209,13 +211,18 @@ pub enum ResolveConnectionUrlError {
 /// Resolve a Snowflake connection URL and return its warnings with the settings.
 ///
 /// Explicit programmatic options override URL settings, which override named
-/// profiles, SPCS environment values, and registry defaults. The URL provides
-/// the connection endpoint as a unit: an inherited host, port, or protocol
-/// must not redirect the URL's credentials. An explicit connection name still
-/// loads its profile, but a URL is never a bare connect. An IP endpoint needs
-/// a caller-supplied account; it cannot be inferred from the IP address.
-/// A URL hostname uses the same account inference and underscore normalization
-/// rules as the same hostname supplied through an explicit `host` option.
+/// profiles, SPCS environment values, and registry defaults, per canonical key.
+/// Core's authentication-selection rules still apply across distinct keys:
+/// a profile's nonempty `token_file_path` supplies the bearer token even if
+/// the URL sets `authenticator=oauth` and an inline `token`.
+///
+/// The URL provides the connection endpoint as a unit: an inherited host,
+/// port, or protocol must not redirect the URL's credentials. An explicit
+/// connection name still loads its profile, but a URL is never a bare connect.
+/// An IP endpoint needs a caller-supplied account; it cannot be inferred from
+/// the IP address. URL hostnames follow the same account inference and
+/// underscore normalization rules as explicit `host` options and must still
+/// be valid after normalization.
 ///
 /// Use [`crate::config::path_resolver::get_config_paths`] for the default file paths.
 pub fn resolve_connection_url(
@@ -244,13 +251,25 @@ fn resolve_connection_url_with_spcs_env(
         params.remove(param_names::PASSWORD.as_str());
         warnings.push("ignored empty password in connection-string userinfo".to_owned());
     }
-    // The explicit SSL flag and the URL protocol choose the same transport.
-    if explicit.get_bool(param_names::SSL).is_some() {
+    let has_explicit_server_url = matches!(
+        explicit.get(param_names::SERVER_URL),
+        Some(Setting::String(_))
+    );
+    // A full server URL or explicit SSL supplies the transport instead.
+    if has_explicit_server_url || explicit.get_bool(param_names::SSL).is_some() {
         params.remove(param_names::PROTOCOL.as_str());
     }
 
     let mut resolved = resolve_layers(explicit, paths, false, None, Some(params), spcs_env)?;
     normalize_host_underscores(&mut resolved);
+    // Replacing a leading or trailing underscore can invalidate a DNS label.
+    if !has_explicit_server_url
+        && !matches!(explicit.get(param_names::HOST), Some(Setting::String(_)))
+        && let Some(host) = resolved.get(param_names::HOST).and_then(Setting::as_string)
+        && !is_valid_host(host)
+    {
+        return Err(InvalidHostSnafu.build().into());
+    }
     Ok((resolved, warnings))
 }
 
@@ -997,6 +1016,60 @@ login_timeout = 29
     }
 
     #[test]
+    fn connection_url_rejects_invalid_normalized_host_unless_preserved() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let mut preserve = ParamStore::new();
+        preserve.insert(
+            param_names::PRESERVE_UNDERSCORES_IN_HOSTNAME.into(),
+            Setting::Bool(true),
+        );
+        for (authority, host) in [
+            ("acct_.us-east-1", "acct_.us-east-1.snowflakecomputing.com"),
+            (
+                "_acct.snowflakecomputing.com",
+                "_acct.snowflakecomputing.com",
+            ),
+        ] {
+            let dsn = format!("url-user:url-pw@{authority}");
+            let Err(err) = resolve_connection_url(&dsn, &ParamStore::new(), &paths) else {
+                panic!("expected an invalid DNS label after underscore normalization");
+            };
+            assert!(matches!(
+                err,
+                ResolveConnectionUrlError::InvalidConnectionUrl {
+                    source: DsnError::InvalidHost { .. },
+                    ..
+                }
+            ));
+            assert_eq!(err.to_string(), "invalid host in connection string");
+            let debug = format!("{err:?}");
+            for value in ["url-user", "url-pw", ".snowflakecomputing.com"] {
+                assert!(!debug.contains(value));
+            }
+
+            let (resolved, _) = resolve_connection_url(&dsn, &preserve, &paths).unwrap();
+            let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
+            assert_eq!(config.server.server_url, format!("https://{host}"));
+        }
+
+        let server_url = "https://override.snowflake.com:8443";
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::SERVER_URL.into(),
+            Setting::String(server_url.into()),
+        );
+        let (resolved, _) = resolve_connection_url(
+            "url-user:url-pw@acct_.snowflakecomputing.com?account=acct_",
+            &explicit,
+            &paths,
+        )
+        .unwrap();
+        let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
+        assert_eq!(config.server.server_url, server_url);
+    }
+
+    #[test]
     fn connection_url_protocol_defers_to_explicit_ssl_but_not_two_explicit_options() {
         let temp_dir = TempDir::new().unwrap();
         let paths = make_paths(&temp_dir);
@@ -1022,6 +1095,40 @@ login_timeout = 29
             issue.parameter == param_names::SSL.as_str()
                 && issue.code == connection_config::ValidationCode::ConflictingParameters
         }));
+    }
+
+    #[test]
+    fn connection_url_protocol_defers_to_explicit_server_url_but_invalid_protocol_is_validated() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let dsn = "url-user:url-pw@url-account?protocol=ftp";
+        let server_url = "https://actual.snowflake.com:8443";
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::SERVER_URL.into(),
+            Setting::String(server_url.into()),
+        );
+
+        let (resolved, _) = resolve_connection_url(dsn, &explicit, &paths).unwrap();
+        let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
+        assert_eq!(config.server.server_url, server_url);
+
+        explicit.insert(param_names::PROTOCOL.into(), Setting::String("ftp".into()));
+        for (dsn, options) in [
+            (dsn, &ParamStore::new()),
+            ("url-user:url-pw@url-account?protocol=https", &explicit),
+        ] {
+            let (resolved, _) = resolve_connection_url(dsn, options, &paths).unwrap();
+            let Err(ConfigError::Validation { issues, .. }) =
+                connection_config::ConnectionConfig::build(&resolved)
+            else {
+                panic!("expected the effective protocol to be validated");
+            };
+            assert!(issues.iter().any(|issue| {
+                issue.parameter == param_names::PROTOCOL.as_str()
+                    && issue.code == connection_config::ValidationCode::InvalidValue
+            }));
+        }
     }
 
     #[test]
