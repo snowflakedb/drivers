@@ -39,7 +39,6 @@ use super::query_submit::{
 };
 use super::session_refresh::with_valid_session;
 use crate::apis::operation_ctx::{CleanupScope, CleanupWait, OperationCtx};
-use crate::chunks::PrefetchConfig;
 use crate::config::retry::RetryPolicy;
 use crate::config::settings::Settings;
 use crate::handle_manager::Handle;

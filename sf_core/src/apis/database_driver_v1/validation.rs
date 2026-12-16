@@ -538,6 +538,7 @@ pub(crate) fn collect_unknown_settings(settings: &ParamStore) -> HashMap<String,
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn collect_registered_session_parameters(
     settings: &ParamStore,
 ) -> HashMap<String, String> {

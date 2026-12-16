@@ -18,7 +18,7 @@
 //! root-store, or proxy settings. They still share the SDK-owned transport
 //! adjustments below.
 //!
-//! Azure/GCS use [`configure_storage_client_builder`](crate::tls::client::configure_storage_client_builder),
+//! Azure/GCS use [`configure_storage_client_builder_prepared`](crate::tls::client::configure_storage_client_builder_prepared),
 //! which also supplies HTTP/1.1-only ALPN for their `.http1_only()` callers.
 //! On reqwest's preconfigured rustls path, setting `.http1_only()` after TLS
 //! configuration cannot change the advertised ALPN protocols. Both paths
@@ -75,6 +75,7 @@ impl AwsSdkReqwestClient {
     /// The pool uses [`apply_http_pool_settings`], like the GS/REST and
     /// Azure/GCS clients: a connection reuses this client across commands, so
     /// idle sockets would otherwise outlive the command at reqwest's defaults.
+    #[cfg(test)]
     pub(crate) fn build(
         tls_config: &TlsConfig,
         proxy: Option<&ProxyConfig>,

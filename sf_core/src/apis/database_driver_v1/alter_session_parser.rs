@@ -26,7 +26,8 @@ pub struct AlterSessionParameter {
 /// - Not an ALTER SESSION SET statement
 /// - Cannot parse parameter name or value
 /// - Statement is malformed
-pub fn parse_alter_session(sql: &str) -> Option<AlterSessionParameter> {
+#[cfg(test)]
+fn parse_alter_session(sql: &str) -> Option<AlterSessionParameter> {
     parse_next_alter_session(sql).map(|(param, _)| param)
 }
 
