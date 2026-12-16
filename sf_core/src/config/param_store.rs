@@ -11,30 +11,44 @@ pub struct ParamStore {
     inner: HashMap<String, Setting>,
 }
 
+/// How a setting's value may appear in `Debug` output; `None` hides it.
+/// Hidden: sensitive parameters, and keys the registry does not know, which
+/// may hold credentials too.
+fn debug_visibility(key: &str) -> Option<LogicalType> {
+    let registry = registry();
+    if let Some(def) = registry.resolve(key) {
+        return (!def.sensitive).then_some(def.logical_type);
+    }
+    // A store has no wrapper context, so a wrapper-scoped spelling can name
+    // more than one parameter: show the value only if every one allows it.
+    let mut named = registry
+        .all_params()
+        .iter()
+        .filter(|def| {
+            def.canonical_name.eq_ignore_ascii_case(key)
+                || def
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.name.eq_ignore_ascii_case(key))
+        })
+        .peekable();
+    let logical_type = named.peek()?.logical_type;
+    named
+        .all(|def| !def.sensitive && def.logical_type == logical_type)
+        .then_some(logical_type)
+}
+
 impl fmt::Debug for ParamStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let registry = registry();
         let mut map = f.debug_map();
         for (key, value) in &self.inner {
-            let def = registry.resolve(key).or_else(|| {
-                // A store has no wrapper context, but can contain scoped spellings.
-                registry.all_params().iter().find(|def| {
-                    def.canonical_name.eq_ignore_ascii_case(key)
-                        || def
-                            .aliases
-                            .iter()
-                            .any(|alias| alias.name.eq_ignore_ascii_case(key))
-                })
-            });
-            let visible_type = def.filter(|def| !def.sensitive).map(|def| def.logical_type);
-            match (visible_type, value) {
+            match (debug_visibility(key), value) {
                 (Some(LogicalType::Url), Setting::String(url)) => {
                     map.entry(key, &sanitize_config_url_for_log(url));
                 }
                 (Some(LogicalType::Unspecified), _) => {
                     map.entry(key, value);
                 }
-                // Unknown settings may also hold credentials.
                 _ => {
                     map.entry(key, &"****");
                 }

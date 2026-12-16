@@ -1175,7 +1175,7 @@ mod tests {
 
     #[test]
     #[tracing_test::traced_test]
-    fn settings_debug_redacts_server_url_normalization_log() {
+    fn server_url_normalization_log_omits_query_fragment_and_password() {
         let mut settings = ParamStore::new();
         settings.insert("account".into(), Setting::String("redact_acct".into()));
         settings.insert(

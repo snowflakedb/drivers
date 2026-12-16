@@ -2,5 +2,5 @@
 category: bugfix
 ---
 
-- Hardened connection settings debug output to hide sensitive and unrecognized values. (snowflakedb/drivers#TBD)
-- Redacted URL credentials, query strings, and fragments from hostname normalization logs without changing the stored URL beyond hostname normalization. (snowflakedb/drivers#TBD)
+- Fixed the debug log written when underscores in the `server_url` hostname are normalized including the URL's password, query string and fragment. (snowflakedb/drivers#TBD)
+- Fixed `Debug` formatting of connection settings showing passwords, tokens and other sensitive or unrecognized values. (snowflakedb/drivers#TBD)
