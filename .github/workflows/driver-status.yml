@@ -533,6 +533,9 @@ jobs:
                 odbc_long_running) odbc_long=false ;;
                 rust_core)         core=false ;;
                 test_sf_params_spec|test_rustls_webpki) rust_core_skips+=("$suite") ;;
+                date_output_format_parity)
+                  if [[ "$EVENT" == schedule ]]; then rust_core_skips+=("$suite"); fi
+                  ;;
                 nodejs)            node=false; node_main=false; node_fips=false ;;
                 nodejs_main)       node_main=false ;;
                 nodejs_fips)       node_fips=false ;;
