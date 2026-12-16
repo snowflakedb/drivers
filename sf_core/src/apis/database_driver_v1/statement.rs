@@ -493,6 +493,15 @@ impl DatabaseDriverV1 {
             (qctx, query_timeout, transport)
         };
 
+        // Taken from the parameters actually sent, so a refresh repeats the tag
+        // however the option was stored (string, UTF-8 bytes, number).
+        let sent_query_tag = query_parameter_map
+            .as_ref()
+            .and_then(|parameters| parameters.get("QUERY_TAG"))
+            .map(|tag| match tag {
+                serde_json::Value::String(tag) => tag.clone(),
+                other => other.to_string(),
+            });
         let query_input = QueryInput {
             sql: query.clone(),
             bindings: query_bindings,
@@ -548,11 +557,7 @@ impl DatabaseDriverV1 {
                 sql: query,
                 query_parameters: transport.query_parameters,
                 conn: conn_arc.clone(),
-                query_tag: if command == "UPLOAD" {
-                    stmt.settings.get_string(param_names::QUERY_TAG)
-                } else {
-                    None
-                },
+                query_tag: sent_query_tag.filter(|_| command == "UPLOAD"),
             });
         let rowset_data = self
             .extract_rowset_data(

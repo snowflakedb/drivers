@@ -1570,7 +1570,13 @@ mod tests {
             source_path.replace('\'', "''")
         );
 
-        for tag in [None, Some("statement-tag")] {
+        // The bytes case stores the tag as UTF-8 bytes, which the initial
+        // request serializes as a string.
+        for (tag, as_bytes) in [
+            (None, false),
+            (Some("statement-tag"), false),
+            (Some("bytes-tag"), true),
+        ] {
             let fixture = mock_upload_refresh(source_path, false).await;
             let driver = &fixture.driver;
             let stmt = driver.statement_new(fixture.conn_handle).unwrap();
@@ -1584,8 +1590,13 @@ mod tests {
                 .unwrap();
             let mut initial_parameters = json!({ "TIMEZONE": "UTC" });
             if let Some(tag) = tag {
+                let setting = if as_bytes {
+                    Setting::Bytes(tag.as_bytes().to_vec())
+                } else {
+                    Setting::String(tag.into())
+                };
                 driver
-                    .statement_set_option(stmt, "QUERY_TAG".into(), Setting::String(tag.into()))
+                    .statement_set_option(stmt, "QUERY_TAG".into(), setting)
                     .await
                     .unwrap();
                 initial_parameters["QUERY_TAG"] = json!(tag);
