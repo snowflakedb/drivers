@@ -30,6 +30,11 @@ on:
         type: string
         required: false
         default: ''
+      skip_cells:
+        description: "Comma-separated Buildkite step keys for Ubuntu x64 current-driver E2E cells."
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   # Group by PR number for PRs; fall back to run ID for push-to-main,
@@ -57,6 +62,8 @@ jobs:
   load-dotnet-matrix:
     if: inputs.run_dotnet || inputs.run_dotnet_reference
     runs-on: ubuntu-latest
+    env:
+      SNOWFLAKE_SKIP_CELLS: ${{ inputs.skip_cells }}
     outputs:
       unit_matrix: ${{ steps.split.outputs.unit_matrix }}
       e2e_matrix: ${{ steps.split.outputs.e2e_matrix }}
@@ -86,12 +93,18 @@ jobs:
           # The old-driver cell runs E2E, Wiremock and E2E JSON as three jobs: in one
           # runner they exceed the wall-clock budget, and running them together
           # exhausts the runner.
-          echo "e2e_matrix=$(echo "$FULL" | jq -c '[.[]
-            | select(.mode == "e2e" or .mode == "e2e_old")
-            | if .mode == "e2e_old"
-              then . as $cell | ["e2e", "wiremock", "e2e-json"][] | $cell + {suite: ., name: ($cell.name + "-" + .)}
-              else . + {suite: "all"}
-              end]')" >> "$GITHUB_OUTPUT"
+          E2E=$(jq -c --arg skip_cells "$SNOWFLAKE_SKIP_CELLS" '
+            ($skip_cells | split(",")) as $skipped
+            | [.[]
+              | select(.mode == "e2e" or .mode == "e2e_old")
+              | "dotnet-e2e-\(.dotnet_version | rtrimstr(".0"))-\(.cloud_provider)" as $key
+              | select((.mode == "e2e" and .arch == "x64"
+                        and (.os | startswith("ubuntu")) and ($key | IN($skipped[]))) | not)
+              | if .mode == "e2e_old"
+                then . as $cell | ["e2e", "wiremock", "e2e-json"][] | $cell + {suite: ., name: ($cell.name + "-" + .)}
+                else . + {suite: "all"}
+                end]' <<< "$FULL")
+          echo "e2e_matrix=$E2E" >> "$GITHUB_OUTPUT"
 
   dotnet_tests:
     needs: load-dotnet-matrix

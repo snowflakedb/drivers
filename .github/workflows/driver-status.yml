@@ -671,6 +671,7 @@ jobs:
       run_dotnet: ${{ needs.plan.outputs.dotnet == 'true' }}
       run_dotnet_ubuntu: ${{ needs.plan.outputs.dotnet_ubuntu == 'true' }}
       run_dotnet_reference: ${{ needs.plan.outputs.dotnet_reference == 'true' }}
+      skip_cells: ${{ needs.plan.outputs.skip_cells }}
 
   gosnowflake:
     needs: plan
