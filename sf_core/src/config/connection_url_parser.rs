@@ -409,7 +409,7 @@ fn parse_query(
         let Some(def) = registry().resolve_connection_url_option(key) else {
             // An unrecognized raw key can be a misplaced credential.
             let warning = if key == "region" {
-                "dropped `region`: sf_core has no region parameter; encode the region in the account identifier (account.region)"
+                "dropped `region`: for account-form URLs, use `account.region`; for host-form URLs, specify the regional hostname"
             } else {
                 "dropped an unsupported connection-string parameter (name omitted)"
             };
@@ -1376,6 +1376,11 @@ mod tests {
         }
         assert_eq!(p.warnings.len(), 5, "warnings: {:?}", p.warnings);
         assert_eq!(get_str(&p, param_names::ACCOUNT), Some("acct"));
+        let region_warning = "dropped `region`: for account-form URLs, use `account.region`; for host-form URLs, specify the regional hostname";
+        assert!(p.warnings.iter().any(|warning| warning == region_warning));
+
+        let host = parse("u:pw@host.snowflake.com:443?account=acct&region=eu-central-1");
+        assert_eq!(host.warnings, [region_warning]);
     }
 
     #[test]

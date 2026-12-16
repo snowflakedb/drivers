@@ -10,7 +10,9 @@ use crate::config::param_registry::{ODBC_DEFAULT_AUTHENTICATION_TIMEOUT_SECS, Wr
 use crate::config::path_resolver::ConfigPaths;
 use crate::config::settings::Setting;
 use crate::config::toml_loader::FilePermissionCheck;
-use crate::config::{ConfigError, MissingParameterSnafu, connection_config};
+use crate::config::{
+    ConfigError, InvalidParameterValueSnafu, MissingParameterSnafu, connection_config,
+};
 use crate::env_vars;
 use snafu::{Location, Snafu};
 use std::collections::HashMap;
@@ -82,8 +84,15 @@ fn derive_account_from_url_endpoint(store: &mut ParamStore) -> Result<(), Config
             url.host_str(),
             matches!(url.host(), Some(Host::Ipv4(_) | Host::Ipv6(_))),
         ),
-        // A supplied server URL takes precedence even if it does not parse.
-        Some(Err(_)) => return Ok(()),
+        // The explicit endpoint is authoritative; do not infer from the DSN host.
+        Some(Err(_)) => {
+            return InvalidParameterValueSnafu {
+                parameter: String::from(param_names::SERVER_URL),
+                value: "(redacted)".to_owned(),
+                explanation: "must be a valid URL".to_owned(),
+            }
+            .fail();
+        }
         None => {
             let host = store
                 .get(param_names::HOST)
@@ -1189,6 +1198,45 @@ login_timeout = 29
                 .unwrap();
         let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
         assert_eq!(config.server.account, "query-account");
+        assert_eq!(config.server.server_url, server_url);
+    }
+
+    #[test]
+    fn connection_url_reports_invalid_server_url_only_when_account_inference_needs_it() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = make_paths(&temp_dir);
+        let dsn = "url-user:PrivatePassword@dsn-acct.snowflakecomputing.com";
+        let server_url = "https://private-host.snowflake.com:99999/?token=PrivateToken";
+        let mut explicit = ParamStore::new();
+        explicit.insert(
+            param_names::SERVER_URL.into(),
+            Setting::String(server_url.into()),
+        );
+
+        let Err(err) = resolve_connection_url(dsn, &explicit, &paths) else {
+            panic!("expected a configuration error for the effective server_url");
+        };
+        assert!(matches!(
+            &err,
+            ResolveConnectionUrlError::Configuration { source, .. }
+                if matches!(source.as_ref(), ConfigError::InvalidParameterValue { parameter, .. }
+                    if parameter.as_str() == param_names::SERVER_URL.as_str())
+        ));
+        let display = err.to_string();
+        assert!(display.contains("server_url"));
+        let debug = format!("{err:?}");
+        for value in ["private-host", "99999", "PrivateToken", "PrivatePassword"] {
+            assert!(!display.contains(value));
+            assert!(!debug.contains(value));
+        }
+
+        explicit.insert(
+            param_names::ACCOUNT.into(),
+            Setting::String("explicit-acct".into()),
+        );
+        let (resolved, _) = resolve_connection_url(dsn, &explicit, &paths).unwrap();
+        let config = connection_config::ConnectionConfig::build(&resolved).unwrap();
+        assert_eq!(config.server.account, "explicit-acct");
         assert_eq!(config.server.server_url, server_url);
     }
 
