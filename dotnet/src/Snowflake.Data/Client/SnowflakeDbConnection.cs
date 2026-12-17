@@ -21,15 +21,21 @@ namespace Snowflake.Data.Client;
 public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConnectionHandleWrapper
 {
     private const string UnableToCloseMessage = "Unable to close connection.";
+    private const string ClosingCancelledMessage = "Closing the connection was cancelled.";
     private const int DefaultConnectionTimeoutSeconds = 300;
+
+    /// <summary>The release of a session whose open finished after the connection closed is not tied to the open's token.</summary>
+    private static readonly CancellationToken LateOpenReleaseToken = default;
 
     private readonly IDatabaseDriverService _driver;
     private readonly ILogger<SnowflakeDbConnection> _logger;
     private readonly IDsnHandler _dsnHandler;
     private readonly SnowflakeDbConnectionPool.PartitionRegistry _registry;
     private string _connectionString = string.Empty;
+    private readonly LockObject _sessionLock = new();
     private ConnectionState _state = ConnectionState.Closed;
     private PooledSession? _session;
+    private int _openAttempt;
     private readonly TransactionFactory _transactionFactory;
     private readonly LockObject _transactionLock = new();
     private SnowflakeDbTransaction? _activeTransaction;
@@ -156,33 +162,51 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
     // TODO this implementation is just PoC and will undergo heavy refactoring.
     /// <summary>Opens the connection with the settings of <see cref="ConnectionString"/>.</summary>
     /// <exception cref="SnowflakeConnectionException">
-    /// The connection is already open (<see cref="SFError.CONNECTION_ALREADY_OPEN"/>), or it could not be opened.
+    /// The connection is already open (<see cref="SFError.CONNECTION_ALREADY_OPEN"/>), it was closed, disposed, or opened
+    /// again before this open finished (<see cref="SFError.CONNECTION_CLOSED_WHILE_OPENING"/>, after the session this
+    /// open acquired is released), or it could not be opened.
     /// </exception>
     /// <exception cref="SnowflakeAuthenticationException">Snowflake rejected the credentials.</exception>
     /// <exception cref="SnowflakeConfigurationException">The connection string is malformed or a setting is missing or invalid.</exception>
     public override void Open()
     {
         ThrowIfOpen();
-        _state = ConnectionState.Connecting;
+        var attempt = BeginOpen();
         SessionOptions? options = null;
+        PooledSession session;
+        OpenSettings settings;
         try
         {
             options = SessionOptions.Load(_dsnHandler, _connectionString, _logger);
-            _honorSessionTimezone = options.Parameters.Read(DsnParamsRegistry.HonorSessionTimezone);
-            _numberOverflowAsString = options.Parameters.Read(DsnParamsRegistry.AllowNumberOverflowAsString);
-            _session = Partition(options).Acquire(_driver, options);
-            _connectionTimeout = ConnectionTimeoutSeconds(options);
+            settings = ReadOpenSettings(options);
+            session = Partition(options).Acquire(_driver, options);
         }
         catch (Exception exception)
         {
-            throw FailOpen(exception, options);
+            throw FailOpen(exception, options, attempt);
         }
 
-        _state = ConnectionState.Open;
+        if (TryPublish(attempt, session, settings))
+            return;
+
+        try
+        {
+            session.Partition.Release(session);
+        }
+        catch (Exception exception)
+        {
+            _logger.LateOpenReleaseFailed(SnowflakeException.FromCoreOrOriginal(exception));
+        }
+
+        throw ClosedWhileOpening();
     }
 
     /// <summary>Opens the connection with the settings of <see cref="ConnectionString"/>; returns without doing anything when the connection is already open.</summary>
-    /// <exception cref="SnowflakeConnectionException">The connection could not be opened.</exception>
+    /// <exception cref="SnowflakeConnectionException">
+    /// The connection was closed, disposed, or opened again before this open finished
+    /// (<see cref="SFError.CONNECTION_CLOSED_WHILE_OPENING"/>, after the session this open acquired is released), or it
+    /// could not be opened.
+    /// </exception>
     /// <exception cref="SnowflakeAuthenticationException">Snowflake rejected the credentials.</exception>
     /// <exception cref="SnowflakeConfigurationException">The connection string is malformed or a setting is missing or invalid.</exception>
     /// <exception cref="TaskCanceledException"><paramref name="cancellationToken"/> was cancelled before the connection opened.</exception>
@@ -191,26 +215,38 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         if (_state == ConnectionState.Open)
             return;
 
-        _state = ConnectionState.Connecting;
+        var attempt = BeginOpen();
         SessionOptions? options = null;
+        PooledSession session;
+        OpenSettings settings;
         try
         {
             options = SessionOptions.Load(_dsnHandler, _connectionString, _logger);
-            _honorSessionTimezone = options.Parameters.Read(DsnParamsRegistry.HonorSessionTimezone);
-            _numberOverflowAsString = options.Parameters.Read(DsnParamsRegistry.AllowNumberOverflowAsString);
-            _session = await Partition(options).AcquireAsync(_driver, options, cancellationToken).ConfigureAwait(false);
-            _connectionTimeout = ConnectionTimeoutSeconds(options);
+            settings = ReadOpenSettings(options);
+            session = await Partition(options).AcquireAsync(_driver, options, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (IsCancellation(exception, cancellationToken))
         {
-            throw CancelOpen(exception);
+            throw CancelOpen(exception, attempt);
         }
         catch (Exception exception)
         {
-            throw FailOpen(exception, options);
+            throw FailOpen(exception, options, attempt);
         }
 
-        _state = ConnectionState.Open;
+        if (TryPublish(attempt, session, settings))
+            return;
+
+        try
+        {
+            await session.Partition.ReleaseAsync(session, LateOpenReleaseToken).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _logger.LateOpenReleaseFailed(SnowflakeException.FromCoreOrOriginal(exception));
+        }
+
+        throw ClosedWhileOpening();
     }
 
     /// <summary>Closes the connection and releases its session through the partition that created it.</summary>
@@ -249,6 +285,15 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         _session.PreventPooling = true;
     }
 
+    /// <summary>Closes the connection as <see cref="Close"/> does, without blocking on the session's close.</summary>
+    /// <remarks>
+    /// The rollback of an active transaction and the logout honor <paramref name="cancellationToken"/>. Once the session's
+    /// close has started, its handles are released and the connection is closed even when the token is cancelled.
+    /// </remarks>
+    /// <exception cref="SnowflakeDbException">
+    /// Closing the session failed. The connection is closed anyway, after every release of the session's handles has run.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     public async Task CloseAsync(CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
@@ -261,7 +306,7 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         if (transaction is not null && await transaction.EndOnConnectionCloseAsync(cancellationToken).ConfigureAwait(false))
             ExcludeSessionFromPooling();
 
-        ReleaseSession();
+        await ReleaseSessionAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public bool IsStillRunning(QueryStatus status) => status.IsStillRunning();
@@ -367,31 +412,82 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
 
     // Built in the catch block rather than an exception filter: an exception thrown inside a filter
     // is swallowed, which would let the internal carrier escape to the caller.
-    private SnowflakeDbException FailOpen(Exception exception, SessionOptions? options)
+    private SnowflakeDbException FailOpen(Exception exception, SessionOptions? options, int attempt)
     {
         var carrier = ToCarrier(exception, options);
         _logger.OpenFailed(carrier);
-        AbandonFailedOpen();
+        AbandonFailedOpen(attempt);
         return PublicExceptionFactory.CreateForFailedOpen(carrier);
     }
 
+    private static SnowflakeDbException ClosedWhileOpening() =>
+        PublicExceptionFactory.CreateForFailedOpen(new SnowflakeDriverException(SFError.CONNECTION_CLOSED_WHILE_OPENING, null));
+
     // A ServiceException is not kept as the cause, for the reason given on SnowflakeException.FromCore.
-    private TaskCanceledException CancelOpen(Exception cause)
+    private TaskCanceledException CancelOpen(Exception cause, int attempt)
     {
-        AbandonFailedOpen();
+        AbandonFailedOpen(attempt);
         return new TaskCanceledException("Connecting was cancelled", cause is ServiceException ? null : cause);
     }
 
-    private void AbandonFailedOpen()
+    private void AbandonFailedOpen(int attempt)
     {
-        lock (_transactionLock)
+        lock (_sessionLock)
         {
-            _activeTransaction?.Abandon();
-            _activeTransaction = null;
-        }
+            if (attempt != _openAttempt)
+                return;
 
-        _state = ConnectionState.Closed;
+            lock (_transactionLock)
+            {
+                _activeTransaction?.Abandon();
+                _activeTransaction = null;
+            }
+
+            _state = ConnectionState.Closed;
+        }
     }
+
+    private int BeginOpen()
+    {
+        lock (_sessionLock)
+        {
+            _state = ConnectionState.Connecting;
+            return ++_openAttempt;
+        }
+    }
+
+    private bool TryPublish(int attempt, PooledSession session, OpenSettings settings)
+    {
+        lock (_sessionLock)
+        {
+            if (attempt != _openAttempt)
+                return false;
+
+            _session = session;
+            _connectionTimeout = settings.ConnectionTimeout;
+            _honorSessionTimezone = settings.HonorSessionTimezone;
+            _numberOverflowAsString = settings.NumberOverflowAsString;
+            _state = ConnectionState.Open;
+            return true;
+        }
+    }
+
+    private PooledSession? TakeSession()
+    {
+        lock (_sessionLock)
+        {
+            var session = _session;
+            _session = null;
+            _state = ConnectionState.Closed;
+            _openAttempt++;
+            return session;
+        }
+    }
+
+    private static OpenSettings ReadOpenSettings(SessionOptions options) => new(
+        ConnectionTimeoutSeconds(options),
+        options.Parameters.Read(DsnParamsRegistry.HonorSessionTimezone),
+        options.Parameters.Read(DsnParamsRegistry.AllowNumberOverflowAsString));
 
     private static int ConnectionTimeoutSeconds(SessionOptions options) =>
         options.CoreOptions
@@ -425,7 +521,7 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
 
     private void ReleaseSession()
     {
-        var session = _session;
+        var session = TakeSession();
         try
         {
             session?.Partition.Release(session);
@@ -434,10 +530,23 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         {
             throw PublicExceptionFactory.Create(SnowflakeException.ToCarrier(exception));
         }
-        finally
+    }
+
+    private async Task ReleaseSessionAsync(CancellationToken cancellationToken)
+    {
+        var session = TakeSession();
+        try
         {
-            _session = null;
-            _state = ConnectionState.Closed;
+            if (session is not null)
+                await session.Partition.ReleaseAsync(session, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (IsCancellation(exception, cancellationToken))
+        {
+            throw new OperationCanceledException(ClosingCancelledMessage, exception is ServiceException ? null : exception, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            throw PublicExceptionFactory.Create(SnowflakeException.ToCarrier(exception));
         }
     }
 
@@ -446,4 +555,6 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         if (_session is { } session)
             session.PreventPooling = true;
     }
+
+    private readonly record struct OpenSettings(int ConnectionTimeout, bool HonorSessionTimezone, bool NumberOverflowAsString);
 }

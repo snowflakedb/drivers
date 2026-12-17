@@ -1,0 +1,18 @@
+name: "An open that is still running when the connection closes throws CONNECTION_CLOSED_WHILE_OPENING"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  A connection that a caller closed or disposed must not become open again and keep a session
+  checked out. The open reports this with a driver error code, as the new driver reports other
+  caller errors, so callers can tell it apart from a cancellation of their own token.
+old_driver_behavior: |
+  `Close` and `Dispose` do nothing while `Open` or `OpenAsync` is still running. The open then
+  finishes and the connection is open with its session checked out.
+new_driver_behavior: |
+  When `Close`, `CloseAsync`, or `Dispose` runs while `Open` or `OpenAsync` is still running, that
+  open releases the session it acquired and throws `SnowflakeConnectionException` with `ErrorCode`
+  270081 and `SqlState` 08006. The connection keeps the state the later call left it in. A
+  cancellation of the token passed to `OpenAsync` still throws `TaskCanceledException`.

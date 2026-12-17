@@ -111,6 +111,8 @@ public sealed class SnowflakeDbSessionPoolTest : IDisposable
             throw new NotImplementedException();
 
         public void Release(PooledSession session) => throw new NotImplementedException();
+
+        public Task ReleaseAsync(PooledSession session, CancellationToken cancellationToken) => throw new NotImplementedException();
     }
 }
 

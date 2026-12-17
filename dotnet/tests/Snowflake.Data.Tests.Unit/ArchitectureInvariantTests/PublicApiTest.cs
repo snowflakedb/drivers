@@ -483,7 +483,7 @@ public sealed class PublicApiTest
         Assert.NotNull(type.GetConstructor(
             BindingFlags.Instance | BindingFlags.NonPublic,
             null,
-            [typeof(PoolKey), typeof(ConnectionPoolConfig)],
+            [typeof(PoolKey), typeof(ConnectionPoolConfig), typeof(ISessionSource)],
             null));
     }
 

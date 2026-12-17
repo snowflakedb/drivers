@@ -47,4 +47,12 @@ internal interface ISnowflakeDbConnectionPoolPartition
     /// </summary>
     /// <exception cref="InvalidOperationException">Thrown when <paramref name="session"/> belongs to another partition.</exception>
     void Release(PooledSession session);
+
+    /// <summary>
+    /// Closes <paramref name="session"/> as <see cref="Release"/> does, without blocking. The logout honors
+    /// <paramref name="cancellationToken"/>; the session's handles are released and the session leaves the count even when it
+    /// is cancelled.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Thrown when <paramref name="session"/> belongs to another partition.</exception>
+    Task ReleaseAsync(PooledSession session, CancellationToken cancellationToken);
 }

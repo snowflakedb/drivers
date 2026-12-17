@@ -11,7 +11,7 @@ namespace Snowflake.Data.Core.Session;
 internal static class SessionOpener
 {
     /// <summary>
-    /// Cleanup of a failed or cancelled acquire is not tied to that acquire's token.
+    /// Cleanup of a failed or cancelled acquire and the handle releases of a close are not tied to the caller's token.
     /// </summary>
     private static readonly CancellationToken CleanupToken = default;
 
@@ -93,6 +93,39 @@ internal static class SessionOpener
             ExceptionDispatchInfo.Capture(first).Throw();
     }
 
+    /// <summary>
+    /// Closes the session. The logout honors <paramref name="cancellationToken"/>, and both handle releases run even when it
+    /// is cancelled or fails. The first failure is rethrown after the others have run, as a carrier when sf_core reported it,
+    /// except a cancellation.
+    /// </summary>
+    internal static async Task CloseAsync(
+        IDatabaseDriverService driver,
+        DatabaseHandle dbHandle,
+        ConnectionHandle connHandle,
+        CancellationToken cancellationToken)
+    {
+        Exception? first = null;
+        try
+        {
+            await driver.ConnectionCloseAsync(new ConnectionCloseRequest { ConnHandle = connHandle }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            first = exception is ServiceException { Error.Kind: ErrorKind.Cancelled } ? exception : SnowflakeException.FromCoreOrOriginal(exception);
+        }
+
+        first = await InvokeAsync(
+            first,
+            token => driver.ConnectionReleaseAsync(new ConnectionReleaseRequest { ConnHandle = connHandle }, token),
+            CleanupToken).ConfigureAwait(false);
+        first = await InvokeAsync(
+            first,
+            token => driver.DatabaseReleaseAsync(new DatabaseReleaseRequest { DbHandle = dbHandle }, token),
+            CleanupToken).ConfigureAwait(false);
+        if (first is not null)
+            ExceptionDispatchInfo.Capture(first).Throw();
+    }
+
     private static void ReleaseCreated(IDatabaseDriverService driver, DatabaseHandle? dbHandle, ConnectionHandle? connHandle)
     {
         if (connHandle is not null)
@@ -168,6 +201,27 @@ internal static class SessionOpener
                 first = failure;
             else
                 s_logger.SessionHandleReleaseFailed(failure);
+        }
+    }
+
+    private static async Task<Exception?> InvokeAsync(
+        Exception? first,
+        Func<CancellationToken, Task> action,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await action(cancellationToken).ConfigureAwait(false);
+            return first;
+        }
+        catch (Exception exception)
+        {
+            var failure = SnowflakeException.FromCoreOrOriginal(exception);
+            if (first is null)
+                return failure;
+
+            s_logger.SessionHandleReleaseFailed(failure);
+            return first;
         }
     }
 

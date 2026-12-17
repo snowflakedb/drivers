@@ -1,4 +1,6 @@
 using System.Data;
+using System.Security;
+using Google.Protobuf.Collections;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -383,9 +385,7 @@ public sealed class PooledConnectionTest
         Assert.Null(opened.Connection.Session);
         Assert.False(opened.Connection.HasActiveExplicitTransaction());
         Assert.Equal(0, registry.CurrentPoolSize());
-        opened.Driver.Received(1).ConnectionClose(Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == opened.Conn));
-        opened.Driver.Received(1).ConnectionRelease(Arg.Is<ConnectionReleaseRequest>(request => request.ConnHandle == opened.Conn));
-        opened.Driver.Received(1).DatabaseRelease(Arg.Is<DatabaseReleaseRequest>(request => request.DbHandle == opened.Db));
+        AssertClosedOnce(opened, closeAsync);
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -403,6 +403,201 @@ public sealed class PooledConnectionTest
         Assert.False(session.PreventPooling);
         Assert.Equal(ConnectionState.Closed, opened.Connection.State);
         Assert.Equal(0, registry.CurrentPoolSize());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task CloseAsyncClosesTheSessionWithoutBlockingCallsAsync()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=close-async", registry);
+        using var cancellation = new CancellationTokenSource();
+
+        await opened.Connection.CloseAsync(cancellation.Token).ConfigureAwait(false);
+
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(opened.Connection.Session);
+        Assert.Equal(0, registry.CurrentPoolSize());
+        await opened.Driver.Received(1).ConnectionCloseAsync(
+            Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == opened.Conn),
+            cancellation.Token).ConfigureAwait(false);
+        AssertClosedOnce(opened, closeAsync: true);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AFailedCloseAsyncReleasesEveryHandleAndThrowsAsync()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=close-async-fails", registry);
+        var failure = new InvalidOperationException("close");
+        opened.Driver.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionCloseResponse>(failure));
+
+        var thrown = await Assert.ThrowsAsync<SnowflakeDbException>(() => opened.Connection.CloseAsync(CancellationToken.None)).ConfigureAwait(false);
+
+        Assert.Equal(SFError.INTERNAL_ERROR.GetErrorCode(), thrown.ErrorCode);
+        Assert.Same(failure, thrown.InnerException);
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(opened.Connection.Session);
+        Assert.Equal(0, registry.CurrentPoolSize());
+        AssertClosedOnce(opened, closeAsync: true);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ACancelledCloseAsyncStillReleasesTheHandlesAndThrowsTheTokenAsync()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=close-async-cancelled", registry);
+        using var cancellation = new CancellationTokenSource();
+        opened.Driver.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                cancellation.Cancel();
+                return Task.FromException<ConnectionCloseResponse>(new OperationCanceledException(call.Arg<CancellationToken>()));
+            });
+
+        var thrown = await Assert.ThrowsAsync<OperationCanceledException>(() => opened.Connection.CloseAsync(cancellation.Token)).ConfigureAwait(false);
+
+        Assert.Equal(cancellation.Token, thrown.CancellationToken);
+        Assert.Equal("Closing the connection was cancelled.", thrown.Message);
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(opened.Connection.Session);
+        Assert.Equal(0, registry.CurrentPoolSize());
+        AssertClosedOnce(opened, closeAsync: true);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOpenThatFinishesAfterDisposeReleasesItsSessionAndThrowsAsync(bool openAsync)
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Prepared("account=disposed-while-opening", registry);
+        opened.Driver.ConnectionInit(Arg.Any<ConnectionInitRequest>()).Returns(_ =>
+        {
+            opened.Connection.Dispose();
+            return new ConnectionInitResponse();
+        });
+        opened.Driver.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            opened.Connection.Dispose();
+            return Task.FromResult(new ConnectionInitResponse());
+        });
+
+        var thrown = openAsync
+            ? await Assert.ThrowsAsync<SnowflakeConnectionException>(() => opened.Connection.OpenAsync(CancellationToken.None)).ConfigureAwait(false)
+            : Assert.Throws<SnowflakeConnectionException>(() => opened.Connection.Open());
+
+        AssertClosedWhileOpening(thrown);
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(opened.Connection.Session);
+        Assert.Equal(0, registry.CurrentPoolSize());
+        if (openAsync)
+        {
+            await opened.Driver.Received(1).ConnectionCloseAsync(
+                Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == opened.Conn),
+                Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+        }
+
+        AssertClosedOnce(opened, openAsync);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AnOpenThatFinishesAfterTheConnectionReopenedReleasesOnlyItsOwnSessionAsync()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Prepared("account=reopened-while-opening", registry);
+        var login = new TaskCompletionSource<ConnectionInitResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        opened.Driver.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(login.Task);
+        var pending = opened.Connection.OpenAsync(CancellationToken.None);
+
+        opened.Connection.Close();
+        opened.Connection.Open();
+        var current = opened.Connection.Session;
+        login.SetResult(new ConnectionInitResponse());
+        AssertClosedWhileOpening(await Assert.ThrowsAsync<SnowflakeConnectionException>(() => pending).ConfigureAwait(false));
+
+        Assert.Equal(ConnectionState.Open, opened.Connection.State);
+        Assert.NotNull(current);
+        Assert.Same(current, opened.Connection.Session);
+        Assert.False(current.IsReleased);
+        Assert.Equal(1, registry.CurrentPoolSize());
+        await opened.Driver.Received(1).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        opened.Driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOpenThatFailsAfterTheConnectionReopenedLeavesTheNewTransactionActiveAsync(bool cancelled)
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = PreparedWithTransaction("account=reopened-before-open-fails", registry);
+        var login = new TaskCompletionSource<ConnectionInitResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        opened.Driver.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(login.Task);
+        using var cancellation = new CancellationTokenSource();
+        var pending = opened.Connection.OpenAsync(cancellation.Token);
+
+        opened.Connection.Close();
+        opened.Connection.Open();
+        var transaction = Assert.IsType<SnowflakeDbTransaction>(opened.Connection.BeginTransaction());
+        if (cancelled)
+        {
+            cancellation.Cancel();
+            login.SetException(new OperationCanceledException(cancellation.Token));
+            await Assert.ThrowsAsync<TaskCanceledException>(() => pending).ConfigureAwait(false);
+        }
+        else
+        {
+            login.SetException(new InvalidOperationException("login"));
+            await Assert.ThrowsAsync<SnowflakeConnectionException>(() => pending).ConfigureAwait(false);
+        }
+
+        Assert.Equal(ConnectionState.Open, opened.Connection.State);
+        Assert.True(opened.Connection.HasActiveExplicitTransaction());
+        Assert.Equal(TransactionState.Active, transaction.State);
+        Assert.Same(opened.Connection, transaction.Connection);
+        Assert.Equal(1, registry.CurrentPoolSize());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AnOpenThatReadsItsSettingsAfterTheConnectionReopenedLeavesTheNewSettingsAsync()
+    {
+        const string StaleConnectionString = "account=stale-settings;HonorSessionTimezone=true;allow_number_overflow_as_string=true";
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var driver = Substitute.For<IDatabaseDriverService>();
+        Configure(driver, new DatabaseHandle { Id = 11, Magic = 1 }, new ConnectionHandle { Id = 22, Magic = 2 }, null, null);
+        using var dsnHandler = new BlockingDsnHandler(StaleConnectionString);
+        var connection = new SnowflakeDbConnection(driver, StaleConnectionString, dsnHandler, registry, NullLogger<SnowflakeDbConnection>.Instance);
+        var stale = Task.Factory.StartNew(connection.Open, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Assert.True(dsnHandler.Entered.Wait(TimeSpan.FromSeconds(10)));
+
+        connection.Close();
+        connection.ConnectionString = "account=stale-settings";
+        connection.Open();
+        dsnHandler.Release.Set();
+        AssertClosedWhileOpening(await Assert.ThrowsAsync<SnowflakeConnectionException>(() => stale).ConfigureAwait(false));
+
+        var wrapper = (IConnectionHandleWrapper)connection;
+        Assert.Equal(ConnectionState.Open, connection.State);
+        Assert.False(wrapper.HonorSessionTimezone);
+        Assert.False(wrapper.NumberOverflowAsString);
+        Assert.Equal(1, registry.CurrentPoolSize());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void OpenUsesThePartitionOfTheConnectionStringAndNotTheOneALookupWithAPasswordSelects()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        using var password = new SecureString();
+        password.AppendChar('p');
+        var withPassword = registry.GetOrCreate(PoolKeyFactory.From("account=secret", password));
+
+        var opened = Opened("account=secret", registry);
+
+        Assert.Same(registry.GetOrCreate(PoolKeyFactory.From("account=secret")), opened.Connection.Session!.Partition);
+        Assert.NotSame(withPassword, opened.Connection.Session.Partition);
+        Assert.Equal(0, withPassword.CurrentPoolSize);
+        Assert.Equal(2, registry.RegisteredKeyCount);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -448,6 +643,14 @@ public sealed class PooledConnectionTest
 
     private static OpenedConnection OpenedWithTransaction(string connectionString, SnowflakeDbConnectionPool.PartitionRegistry registry)
     {
+        var opened = PreparedWithTransaction(connectionString, registry);
+        opened.Connection.Open();
+        opened.Connection.BeginTransaction();
+        return opened;
+    }
+
+    private static OpenedConnection PreparedWithTransaction(string connectionString, SnowflakeDbConnectionPool.PartitionRegistry registry)
+    {
         var db = new DatabaseHandle { Id = 11, Magic = 1 };
         var conn = new ConnectionHandle { Id = 22, Magic = 2 };
         var driver = Substitute.For<IDatabaseDriverService>();
@@ -466,8 +669,6 @@ public sealed class PooledConnectionTest
                 driver,
                 NullLogger<SnowflakeTransaction>.Instance,
                 isolationLevel));
-        connection.Open();
-        connection.BeginTransaction();
         return new OpenedConnection(connection, driver, db, conn);
     }
 
@@ -478,6 +679,41 @@ public sealed class PooledConnectionTest
 
         connection.Close();
         return Task.CompletedTask;
+    }
+
+    private static void AssertClosedOnce(OpenedConnection opened, bool closeAsync)
+    {
+        if (closeAsync)
+        {
+            _ = opened.Driver.Received(1).ConnectionCloseAsync(
+                Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == opened.Conn),
+                Arg.Any<CancellationToken>());
+            _ = opened.Driver.Received(1).ConnectionReleaseAsync(
+                Arg.Is<ConnectionReleaseRequest>(request => request.ConnHandle == opened.Conn),
+                Arg.Is<CancellationToken>(token => !token.CanBeCanceled));
+            _ = opened.Driver.Received(1).DatabaseReleaseAsync(
+                Arg.Is<DatabaseReleaseRequest>(request => request.DbHandle == opened.Db),
+                Arg.Is<CancellationToken>(token => !token.CanBeCanceled));
+            opened.Driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+            opened.Driver.DidNotReceive().ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+            opened.Driver.DidNotReceive().DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+            return;
+        }
+
+        opened.Driver.Received(1).ConnectionClose(Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == opened.Conn));
+        opened.Driver.Received(1).ConnectionRelease(Arg.Is<ConnectionReleaseRequest>(request => request.ConnHandle == opened.Conn));
+        opened.Driver.Received(1).DatabaseRelease(Arg.Is<DatabaseReleaseRequest>(request => request.DbHandle == opened.Db));
+        _ = opened.Driver.DidNotReceive().ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    private static void AssertClosedWhileOpening(SnowflakeConnectionException exception)
+    {
+        Assert.Equal(SFError.CONNECTION_CLOSED_WHILE_OPENING.GetErrorCode(), exception.ErrorCode);
+        Assert.Equal("08006", exception.SqlState);
+        Assert.Null(exception.InnerException);
+        Assert.Equal(
+            "Error: The connection was closed before it finished opening. SqlState: 08006, VendorCode: 270081, QueryId: ",
+            exception.Message);
     }
 
     private static void AssertRolledBackOnce(OpenedConnection opened, bool closeAsync)
@@ -575,6 +811,40 @@ public sealed class PooledConnectionTest
             opened.Driver.Received(1).ConnectionRelease(Arg.Is<ConnectionReleaseRequest>(request => request.ConnHandle == opened.Conn));
         else
             opened.Driver.DidNotReceive().ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+    }
+
+    private sealed class BlockingDsnHandler : IDsnHandler, IDisposable
+    {
+        private readonly string _blockedConnectionString;
+
+        internal BlockingDsnHandler(string blockedConnectionString) => _blockedConnectionString = blockedConnectionString;
+
+        internal ManualResetEventSlim Entered { get; } = new();
+
+        internal ManualResetEventSlim Release { get; } = new();
+
+        public void ApplyHandlers(string key, IDsnParamStore store) => DsnHandler.Instance.ApplyHandlers(key, store);
+
+        public bool Load(string connectionString, IDsnParamStore store)
+        {
+            if (connectionString == _blockedConnectionString)
+            {
+                Entered.Set();
+                Assert.True(Release.Wait(TimeSpan.FromSeconds(10)));
+            }
+
+            return DsnHandler.Instance.Load(connectionString, store);
+        }
+
+        public IReadOnlyDsnParamStore Resolve(IReadOnlyDsnParamStore store) => DsnHandler.Instance.Resolve(store);
+
+        public MapField<string, ConfigSetting> ToCoreOptions(IReadOnlyDsnParamStore store) => DsnHandler.Instance.ToCoreOptions(store);
+
+        public void Dispose()
+        {
+            Entered.Dispose();
+            Release.Dispose();
+        }
     }
 
     private sealed class OpenedConnection

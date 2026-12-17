@@ -11,7 +11,7 @@ public sealed class SnowflakeDbConnectionPoolPartitionTest
     public void DefaultConfigIsReflectedByThePartition()
     {
         var key = PoolKeyFactory.From("account=defaults");
-        var partition = new SnowflakeDbConnectionPool(key, ConnectionPoolConfigParser.Default);
+        var partition = WithDefaultSource(key, ConnectionPoolConfigParser.Default);
 
         Assert.Equal(key, partition.Key);
         Assert.Equal(10, partition.MaxPoolSize);
@@ -36,7 +36,7 @@ public sealed class SnowflakeDbConnectionPoolPartitionTest
             ExpirationTimeout: TimeSpan.FromMinutes(2),
             PoolingEnabled: false,
             ConnectionTimeout: TimeSpan.FromSeconds(12));
-        var partition = new SnowflakeDbConnectionPool(key, config);
+        var partition = WithDefaultSource(key, config);
 
         Assert.Equal(key, partition.Key);
         Assert.Equal(7, partition.MaxPoolSize);
@@ -52,4 +52,7 @@ public sealed class SnowflakeDbConnectionPoolPartitionTest
 
         Assert.Equal(0, partition.CurrentPoolSize);
     }
+
+    private static SnowflakeDbConnectionPool WithDefaultSource(PoolKey key, ConnectionPoolConfig config) =>
+        new(key, config, SnowflakeDbConnectionPool.PartitionRegistry.DefaultSourceFactory(key, config));
 }
