@@ -9,7 +9,7 @@ use sf_core::apis::database_driver_v1::{AsyncArrowBatchFetcher, ColumnMetadata};
 use std::sync::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 
-/// Parks one query result's current batch so `next_row` can decode JS values
+/// Parks one query result's current batch so `next_row` / `drain_batch` can decode JS values
 /// on the main thread while `fetch_next_batch` awaits the next batch off it.
 pub(crate) struct StreamState {
     fetcher: AsyncMutex<AsyncArrowBatchFetcher>,
@@ -29,9 +29,9 @@ impl StreamState {
     /// Pulls the next non-empty batch and installs it, returning `false` once
     /// the stream is drained.
     ///
-    /// Skipping zero-row batches here rather than letting them through means a
-    /// `true` return always guarantees at least one row, so callers can't spin
-    /// between this and [`next_row`](Self::next_row) without making progress.
+    /// Skipping zero-row batches ensures a `true` return always has at least
+    /// one row. `createRowStream` relies on this because it ends the stream if
+    /// the first row after `true` is `null`.
     pub(crate) async fn fetch_next_batch(
         &self,
         session_params: &KnownSessionParameters,
@@ -65,9 +65,6 @@ impl StreamState {
         Ok(batch.is_some())
     }
 
-    /// Decodes one row of the resident batch into a fresh JS array, or `None`
-    /// once that batch is drained and the caller should refill via
-    /// [`fetch_next_batch`](Self::fetch_next_batch).
     pub(crate) fn next_row<'env>(
         &self,
         env: &'env Env,
@@ -75,9 +72,21 @@ impl StreamState {
         on_precision_loss: Option<Function<'env, u32, ()>>,
     ) -> napi::Result<Option<JsArray<'env>>> {
         match self.batch.lock().unwrap().as_mut() {
-            Some(batch) => batch.next_row(env, session, on_precision_loss),
+            Some(batch) => batch.next_row(env, session, on_precision_loss.as_ref()),
             None => Ok(None),
         }
+    }
+
+    pub(crate) fn drain_batch<'env>(
+        &self,
+        env: &'env Env,
+        session: &Session,
+        on_precision_loss: Option<Function<'env, u32, ()>>,
+    ) -> napi::Result<JsArray<'env>> {
+        let Some(mut batch) = self.batch.lock().unwrap().take() else {
+            return env.create_array(0);
+        };
+        batch.drain(env, session, on_precision_loss.as_ref())
     }
 
     fn rows_remaining(&self) -> Option<usize> {
@@ -132,7 +141,7 @@ impl CurrentBatch {
         &mut self,
         env: &'env Env,
         session: &Session,
-        on_precision_loss: Option<Function<'env, u32, ()>>,
+        on_precision_loss: Option<&Function<'env, u32, ()>>,
     ) -> napi::Result<Option<JsArray<'env>>> {
         if self.row_index >= self.num_rows {
             return Ok(None);
@@ -142,7 +151,7 @@ impl CurrentBatch {
             let cell = reader
                 .read(self.row_index)
                 .map_err(|e| BridgeError::from(e).to_js_error(*env, Some(session)))?;
-            if let Some(callback) = &on_precision_loss
+            if let Some(callback) = on_precision_loss
                 && reader.loses_precision(&cell)
             {
                 callback.call(index as u32)?;
@@ -151,6 +160,22 @@ impl CurrentBatch {
         }
         self.row_index += 1;
         Ok(Some(row))
+    }
+
+    fn drain<'env>(
+        &mut self,
+        env: &'env Env,
+        session: &Session,
+        on_precision_loss: Option<&Function<'env, u32, ()>>,
+    ) -> napi::Result<JsArray<'env>> {
+        let remaining = self.rows_remaining();
+        let mut rows = env.create_array(remaining as u32)?;
+        let mut out = 0u32;
+        while let Some(row) = self.next_row(env, session, on_precision_loss)? {
+            rows.set(out, row)?;
+            out += 1;
+        }
+        Ok(rows)
     }
 
     fn rows_remaining(&self) -> usize {
@@ -193,9 +218,6 @@ mod tests {
             .unwrap_or_else(|_| panic!("fetch_next_batch should succeed"))
     }
 
-    /// A `true` return has to guarantee at least one decodable row, otherwise
-    /// the JS loop -- which refills only when `next_row` returns null -- would
-    /// spin between the two calls without ever making progress.
     #[tokio::test]
     async fn fetch_next_batch_skips_zero_row_batches() {
         let schema = Arc::new(Schema::new(vec![boolean_field()]));

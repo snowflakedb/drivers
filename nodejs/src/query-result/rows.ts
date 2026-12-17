@@ -41,10 +41,13 @@ function createPrecisionLossHandler(
   };
 }
 
-// Reads the rows of one native row stream and formats them for the user.
-// - `loadNextBatch()` opens the stream on its first call. `true` means at least one row
-//   is ready, because the bridge skips empty batches.
-// - `nextRow()` returns the next row of the loaded batch, or `null` when the batch is used up.
+// Reads and formats rows from one native row stream. Call `loadNextBatch()` first
+// (it opens the stream on the first call; `true` guarantees at least one row):
+// - Streaming (`createRowStream`): pull rows one by one with `nextRow()` until it
+//   returns `null`, then refill with `loadNextBatch()`.
+// - Collecting the full result (`collectRows`): call `drainBatch()` after each
+//   `loadNextBatch()` to deliver the whole batch in one native call instead of
+//   crossing the FFI boundary per row.
 class RowReader {
   readonly #connection: CoreConnectionInstance;
   readonly #rowStream: CoreRowStreamInstance;
@@ -89,6 +92,15 @@ class RowReader {
       : tryWithErrorReporter(this.#connection, 'data_conversion', () => formatRow(row));
   }
 
+  drainBatch(): unknown[] {
+    if (this.#opened === null) {
+      return [];
+    }
+    const { formatRow, onPrecisionLoss } = this.#opened;
+    const rows = this.#rowStream.drainBatch(onPrecisionLoss);
+    return tryWithErrorReporter(this.#connection, 'data_conversion', () => rows.map(formatRow));
+  }
+
   close(): void {
     this.#rowStream.close();
   }
@@ -103,8 +115,7 @@ export async function collectRows(
   try {
     const rows: unknown[] = [];
     while (await reader.loadNextBatch()) {
-      let row: unknown = null;
-      while ((row = reader.nextRow()) !== null) {
+      for (const row of reader.drainBatch()) {
         rows.push(row);
       }
     }

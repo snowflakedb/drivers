@@ -54,25 +54,26 @@ export declare class Connection {
 
 export declare class RowStream {
   /**
-   * Waits for statement execution to complete and opens the underlying
-   * result stream, returning its query ID and column metadata. Returns
-   * `null` if the statement has no result set or the stream is closed.
+   * Opens the stream and returns its query ID and column metadata, or `null`
+   * if there is no result set or the stream is closed.
    */
   open(renameDuplicates: boolean): Promise<RowStreamMetadata | undefined | null>
   /**
-   * Loads the next batch of rows. Returns `false` when the result set is
-   * exhausted or the stream is closed. Call [`open`](Self::open) first, and
-   * drain the loaded batch with [`get_next_row`](Self::get_next_row) before
-   * calling this again.
+   * Loads the next non-empty batch. Returns `false` when the result set is
+   * exhausted or the stream is closed.
    */
   fetchNextBatch(rowOptions: RowOptions): Promise<boolean>
   /**
-   * Returns the next row of the current batch, or `null` once that batch is
-   * drained (or if the stream is not open). Call
-   * [`fetch_next_batch`](Self::fetch_next_batch) to load another.
+   * Returns the next row of the loaded batch, or `null` when the batch is
+   * drained or the stream is not open.
    */
   getNextRow(onPrecisionLoss?: ((arg: number) => void) | undefined | null): unknown[] | null
-  /** Releases the underlying stream. Subsequent reads return `null` / `false`. */
+  /**
+   * Returns all remaining rows of the loaded batch, or `[]` when none remain
+   * or the stream is not open.
+   */
+  drainBatch(onPrecisionLoss?: ((arg: number) => void) | undefined | null): unknown[][]
+  /** Releases the underlying stream. Subsequent reads return `null` / `[]` / `false`. */
   close(): void
 }
 

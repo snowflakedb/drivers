@@ -56,9 +56,8 @@ impl RowStream {
 
 #[napi]
 impl RowStream {
-    /// Waits for statement execution to complete and opens the underlying
-    /// result stream, returning its query ID and column metadata. Returns
-    /// `null` if the statement has no result set or the stream is closed.
+    /// Opens the stream and returns its query ID and column metadata, or `null`
+    /// if there is no result set or the stream is closed.
     #[napi]
     pub fn open(
         &self,
@@ -75,10 +74,8 @@ impl RowStream {
         })
     }
 
-    /// Loads the next batch of rows. Returns `false` when the result set is
-    /// exhausted or the stream is closed. Call [`open`](Self::open) first, and
-    /// drain the loaded batch with [`get_next_row`](Self::get_next_row) before
-    /// calling this again.
+    /// Loads the next non-empty batch. Returns `false` when the result set is
+    /// exhausted or the stream is closed.
     #[napi]
     pub fn fetch_next_batch(&self, env: &Env, row_options: RowOptions) -> Result<AsyncBlock<bool>> {
         let state = Arc::clone(&self.state);
@@ -99,9 +96,8 @@ impl RowStream {
         })
     }
 
-    /// Returns the next row of the current batch, or `null` once that batch is
-    /// drained (or if the stream is not open). Call
-    /// [`fetch_next_batch`](Self::fetch_next_batch) to load another.
+    /// Returns the next row of the loaded batch, or `null` when the batch is
+    /// drained or the stream is not open.
     #[napi]
     pub fn get_next_row<'env>(
         &self,
@@ -115,7 +111,22 @@ impl RowStream {
         stream.next_row(env, &self.session, on_precision_loss)
     }
 
-    /// Releases the underlying stream. Subsequent reads return `null` / `false`.
+    /// Returns all remaining rows of the loaded batch, or `[]` when none remain
+    /// or the stream is not open.
+    #[napi(ts_return_type = "unknown[][]")]
+    pub fn drain_batch<'env>(
+        &self,
+        env: &'env Env,
+        on_precision_loss: Option<Function<'env, u32, ()>>,
+    ) -> Result<Array<'env>> {
+        let stream = match &*self.state.lock_recover() {
+            State::Open(open) => Arc::clone(&open.stream),
+            State::Unopened | State::Closed => return env.create_array(0),
+        };
+        stream.drain_batch(env, &self.session, on_precision_loss)
+    }
+
+    /// Releases the underlying stream. Subsequent reads return `null` / `[]` / `false`.
     #[napi]
     pub fn close(&self) -> Result<()> {
         *self.state.lock_recover() = State::Closed;
