@@ -889,9 +889,6 @@ public sealed class SFBindTest : LiveE2ETestBase
         string comparisonFormat,
         string? timeZone)
     {
-        // TODO(SNOW-4483010): DATE, TIME and TIMESTAMP result conversion
-        Skip.FutureMilestone();
-
         string[] timestamps =
         {
             "2023/03/15 13:17:29.207 +05:00",
