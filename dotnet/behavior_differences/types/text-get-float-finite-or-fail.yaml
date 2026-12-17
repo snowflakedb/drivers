@@ -7,13 +7,18 @@ impact: low
 old_driver_behavior: |
   `GetFloat` on `1e40` returns positive infinity for both result formats.
   `GetDouble` on the same text returns `1E+40`. A text infinity or NaN stays
-  infinity or NaN.
+  infinity or NaN. A semi-structured column read as text (VARIANT) follows the
+  same rules on the value's JSON text, so `TO_VARIANT(1e40::FLOAT)`, whose text
+  is `1.000000000000000e+40`, returns positive infinity.
 new_driver_behavior: |
   `GetFloat` returns the nearest finite float. A finite number outside the
   float range, such as `1e40`, throws error 270003. A text infinity or NaN
-  still passes through, and `GetDouble` still returns the wider value.
+  still passes through, and `GetDouble` still returns the wider value. The same
+  holds for the JSON text of a semi-structured column read as text (VARIANT).
   Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
   result's shape where the old driver returned one. Text it rejected follows the default.
 rationale: |
   Positive infinity is not the number `1e40`. Callers that ask for a float of a
   finite value should see a conversion error instead of a different magnitude.
+  The driver reads a semi-structured value's JSON text with the same rules as
+  TEXT.

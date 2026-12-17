@@ -153,7 +153,25 @@ public sealed class ColumnConverterFactoryTest
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
-    [InlineData("variant")]
+    [InlineData("variant", false, true)]
+    [InlineData("VARIANT", false, false)]
+    [InlineData("Variant", true, false)]
+    [InlineData("VARIANT", true, true)]
+    public void VariantColumnsGetTheSemiStructuredConverterWithTheResultOptions(string type, bool old, bool arrow)
+    {
+        var options = new ConversionOptions(old, arrow ? ResultShape.Arrow : ResultShape.Json);
+
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), options);
+
+        var variant = Assert.IsType<SemiStructuredColumnConverter>(converter);
+        Assert.Equal(options, variant.Options);
+        Assert.Equal("VARIANT", variant.SnowflakeType);
+        Assert.Equal(typeof(string), variant.FieldType);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("object")]
+    [InlineData("array")]
     [InlineData("geography")]
     [InlineData("a_type_the_driver_has_never_seen")]
     public void EveryOtherTypeGetsTheStub(string type)

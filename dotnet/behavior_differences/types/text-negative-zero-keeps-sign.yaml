@@ -6,13 +6,18 @@ is_breaking_change: false
 impact: low
 old_driver_behavior: |
   On .NET Framework, `GetDouble` and `GetFloat` on `-0` or `-0.0` return
-  positive zero, because the framework parser drops the sign of zero. On
-  .NET 8 and later they return negative zero.
+  positive zero. On .NET 8 and later they return negative zero. A
+  semi-structured column read as text (VARIANT) follows the same rules on the
+  value's JSON text, such as `-0.000000000000000e+00` for
+  `TO_VARIANT(-0.0::FLOAT)`.
 new_driver_behavior: |
   `GetDouble` and `GetFloat` on negative zero text return negative zero on
-  every target framework.
+  every target framework, including the JSON text of a semi-structured column
+  read as text (VARIANT).
   Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value,
   which is positive zero on .NET Framework.
 rationale: |
   The text names negative zero, and a TEXT value reads as the same number on
-  every target framework.
+  every target framework. The old driver's .NET Framework result comes from
+  that framework's parser, which drops the sign of zero. The driver reads a
+  semi-structured value's JSON text with the same rules as TEXT.

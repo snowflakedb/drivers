@@ -5,15 +5,14 @@ using Snowflake.Data.Tests.Compatibility;
 
 namespace Snowflake.Data.Tests.E2E;
 
-[Trait("Category", "E2E")]
-public class SemiStructuredTest : IClassFixture<ITFixture>
+public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
 {
     protected readonly ITestOutputHelper Output;
     protected readonly ITFixture Fixture;
 
     private const int LargeResultSetSize = 20_000;
 
-    public SemiStructuredTest(ITFixture fixture, ITestOutputHelper output)
+    protected SemiStructuredTestBase(ITFixture fixture, ITestOutputHelper output)
     {
         Fixture = fixture;
         Output = output;
@@ -23,7 +22,7 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldCastSemiStructuredValuesToAppropriateTypeAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -52,7 +51,7 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectSemiStructuredLiteralsAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -76,7 +75,6 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectDeeplyNestedSemiStructuredLiteralsAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -98,7 +96,7 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleNullSemiStructuredValuesFromLiteralsAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -124,7 +122,7 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectSemiStructuredValuesFromTableAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -152,7 +150,6 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleNullSemiStructuredValuesFromTableAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -182,7 +179,7 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleEmptyJsonContainersAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -206,7 +203,6 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleEmptyJsonArrayLiteralAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -228,7 +224,7 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldRoundTripEmptyJsonContainersThroughATableAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -256,7 +252,6 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleJsonWithUnicodeContentAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -280,7 +275,6 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleJsonWithUnicodeInKeysAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -304,7 +298,7 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldDownloadSemiStructuredDataInMultipleChunksAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
+        Skip.FutureMilestone("TODO(SNOW-4636743) needs the OBJECT converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -333,7 +327,6 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectVariantUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -379,7 +372,6 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldInsertVariantUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone("TODO SNOW-4483010 future milestone DataConversionNotImplemented");
         var ct = TestContext.Current.CancellationToken;
 
         string[] jsonValues = ["{\"x\":1}", "[1,2,3]", "{\"nested\":{\"a\":true}}"];
@@ -445,4 +437,29 @@ public class SemiStructuredTest : IClassFixture<ITFixture>
 
     private static JsonObject ParseObject(string json) =>
         Assert.IsType<JsonObject>(JsonNode.Parse(json));
+}
+
+[Trait("Category", "E2E")]
+[Trait("Category", "Conversion")]
+public sealed class SemiStructuredTest : SemiStructuredTestBase
+{
+    public SemiStructuredTest(ITFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
+    }
+}
+
+[Collection(OldConversionsCollection.Name)]
+[Trait("Category", "E2E")]
+[Trait("Category", "Conversion")]
+public sealed class SemiStructuredOldConversionsTest : SemiStructuredTestBase, IDisposable
+{
+    private readonly IDisposable _flag = OldConversionsFlag.Enable();
+
+    public SemiStructuredOldConversionsTest(ITFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
+    }
+
+    public void Dispose() => _flag.Dispose();
 }

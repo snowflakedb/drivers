@@ -8,14 +8,20 @@ old_driver_behavior: |
   `GetDecimal` on text that contains an exponent throws `FormatException` for
   both result formats. `1e3` and `1e15` are rejected. A JSON result also rejects
   whitespace and a leading plus. An Arrow result accepts those through
-  `Convert.ToDecimal` and still rejects the exponent.
+  `Convert.ToDecimal` and still rejects the exponent. A semi-structured column
+  read as text (VARIANT) follows the same rules on the value's JSON text, so a
+  VARIANT FLOAT such as `1.500000000000000e+00` is rejected.
 new_driver_behavior: |
   `GetDecimal` parses the text with the invariant culture, including whitespace,
   a leading sign, and an exponent. `1e3` is 1000 and `1e15` is
   1000000000000000. The value rounds half to even, and a magnitude or scale the
-  decimal type cannot hold throws error 270003.
+  decimal type cannot hold throws error 270003. For a semi-structured column
+  read as text (VARIANT), `1.500000000000000e+00` is 1.5 and
+  `1.000000000000000e+15` is 1000000000000000.
   Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
   result's shape where the old driver returned one. Text it rejected follows the default.
 rationale: |
-  Snowflake prints large exact numbers with an exponent. The text is a decimal
-  value, and both result shapes can carry the same characters.
+  Snowflake prints large exact numbers, and every VARIANT FLOAT, with an
+  exponent. The text is a decimal value, both result shapes can carry the same
+  characters, and the driver reads a semi-structured value's JSON text with the
+  same rules as TEXT.

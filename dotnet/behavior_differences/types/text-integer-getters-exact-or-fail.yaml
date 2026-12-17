@@ -8,14 +8,21 @@ old_driver_behavior: |
   Integer getters on text that is not an optional minus followed by digits
   throw `FormatException` for both result formats. `2.0`, `1e3`, `1e15`, and
   `10e-1` are rejected. `GetByte` on an Arrow result throws
-  `InvalidCastException` for every non-NULL value, including those strings.
+  `InvalidCastException` for every non-NULL value, including those strings. A
+  semi-structured column read as text (VARIANT) follows the same rules on the
+  value's JSON text, so a VARIANT FLOAT such as `1.000000000000000e+15` or
+  negative zero, `-0.000000000000000e+00`, is rejected.
 new_driver_behavior: |
   An integer getter, including `GetByte`, returns the number when the text is
   an integer with no fractional part and the value fits the target type. `2.0`
   is 2, `1e3` is 1000, `10e-1` is 1, and `1e15` fits `GetInt64`. A fraction, a
-  non-number, or a value outside the type throws error 270003.
+  non-number, or a value outside the type throws error 270003. For a
+  semi-structured column read as text (VARIANT), `1.000000000000000e+15` fits
+  `GetInt64` and `-0.000000000000000e+00` is 0.
   Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
   result's shape where the old driver returned one. Text it rejected follows the default.
 rationale: |
   `2.0` and `1e3` name integers. Rejecting them loses a value both result
-  shapes can carry, and a fractional text is not an integer.
+  shapes can carry, and a fractional text is not an integer. Snowflake prints
+  a VARIANT FLOAT with an exponent even when the value is an integer, and the
+  driver reads a semi-structured value's JSON text with the same rules as TEXT.

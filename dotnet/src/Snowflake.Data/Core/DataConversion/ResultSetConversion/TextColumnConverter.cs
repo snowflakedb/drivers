@@ -44,7 +44,17 @@ internal sealed class TextColumnConverter :
     private StringArray? _strings;
 
     internal TextColumnConverter(ConversionOptions options)
-        : base(nameof(SFDataType.TEXT), options)
+        : this(SFDataType.TEXT, options)
+    {
+    }
+
+    /// <param name="type">
+    /// The Snowflake type conversion errors name. A converter that reads another type's text with the TEXT rules
+    /// passes that type.
+    /// </param>
+    /// <param name="options">Whether the result reads with the default conversions or the previous driver's.</param>
+    internal TextColumnConverter(SFDataType type, ConversionOptions options)
+        : base(type.ToString(), options)
     {
     }
 

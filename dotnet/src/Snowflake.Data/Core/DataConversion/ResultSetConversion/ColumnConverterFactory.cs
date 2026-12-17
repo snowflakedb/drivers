@@ -35,6 +35,7 @@ internal sealed class ColumnConverterFactory : IColumnConverterFactory
             SFDataType.TIME => new TimeColumnConverter(column.HasScale ? column.Scale : TimeDefaultScale, options),
             SFDataType.BOOLEAN => new BooleanColumnConverter(options),
             SFDataType.DECFLOAT => new DecfloatColumnConverter(options),
+            SFDataType.VARIANT => new SemiStructuredColumnConverter(SFDataType.VARIANT, options),
             _ => new NotImplementedColumnConverter(column.Type.ToUpperInvariant(), options)
         };
     }

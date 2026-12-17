@@ -272,13 +272,13 @@ public sealed class SnowflakeResultSetTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ColumnMetadataComesFromTheDescriptorAndTheConverters()
     {
-        var descriptor = UnitBatches.Descriptor(UnitBatches.FixedColumn("ID"), UnitBatches.Column("PAYLOAD", "variant"));
+        var descriptor = UnitBatches.Descriptor(UnitBatches.FixedColumn("ID"), UnitBatches.Column("PAYLOAD", "map"));
         using var resultSet = ResultSet(new FakeRecordBatchSource(), descriptor);
 
         Assert.Equal(2, resultSet.FieldCount);
         Assert.Equal("ID", resultSet.GetName(0));
         Assert.Equal("FIXED", resultSet.GetDataTypeName(0));
-        Assert.Equal("VARIANT", resultSet.GetDataTypeName(1));
+        Assert.Equal("MAP", resultSet.GetDataTypeName(1));
         Assert.Equal(typeof(long), resultSet.GetFieldType(0));
         Assert.Throws<NotImplementedException>(() => resultSet.GetFieldType(1));
     }
@@ -297,7 +297,7 @@ public sealed class SnowflakeResultSetTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void SchemaTableOfAColumnTheConverterDoesNotReadYetIsStillAvailable()
     {
-        var descriptor = UnitBatches.Descriptor(UnitBatches.Column("PAYLOAD", "variant"));
+        var descriptor = UnitBatches.Descriptor(UnitBatches.Column("PAYLOAD", "map"));
         using var resultSet = ResultSet(new FakeRecordBatchSource(), descriptor);
 
         var row = Assert.Single(resultSet.GetSchemaTable().Rows.Cast<DataRow>());

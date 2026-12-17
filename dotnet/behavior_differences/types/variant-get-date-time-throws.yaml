@@ -1,0 +1,22 @@
+name: "GetDateTime on VARIANT throws"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetDateTime` on a VARIANT follows the result format. A JSON result throws
+  error 270003 for every non-NULL value. An Arrow result parses the JSON text
+  with `DateTime.Parse` and the current culture: in the invariant culture
+  `TO_VARIANT(1.5)` is 5 January of the current year, and in de-DE it is 1 May.
+  A JSON string such as `"2024-01-02"` keeps its quotes and throws
+  `FormatException`.
+new_driver_behavior: |
+  `GetDateTime` on a non-NULL VARIANT throws error 270003 for both result
+  shapes.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
+  result's shape where the old driver returned one. Where the old driver threw, the default result applies.
+rationale: |
+  A date the Arrow result builds from a number depends on the culture and the
+  current year, and the JSON text of a VARIANT date keeps its quotes, so no
+  VARIANT value parses as a date in a way both result shapes agree on.
