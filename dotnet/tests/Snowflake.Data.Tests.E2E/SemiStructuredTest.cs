@@ -22,7 +22,6 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldCastSemiStructuredValuesToAppropriateTypeAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -36,6 +35,7 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
 
         // Then All values should be returned as appropriate type
         Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected one row");
+        Assert.Equal(new[] { "VARIANT", "ARRAY", "OBJECT" }, Enumerable.Range(0, reader.FieldCount).Select(reader.GetDataTypeName).ToArray());
         for (var i = 0; i < 3; i++)
         {
             Assert.Equal(typeof(string), reader.GetFieldType(i));
@@ -51,7 +51,6 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectSemiStructuredLiteralsAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -96,7 +95,6 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleNullSemiStructuredValuesFromLiteralsAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -122,7 +120,6 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectSemiStructuredValuesFromTableAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -179,7 +176,6 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleEmptyJsonContainersAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -224,7 +220,6 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldRoundTripEmptyJsonContainersThroughATableAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in

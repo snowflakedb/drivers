@@ -1,5 +1,4 @@
 extern alias OldDriver;
-
 using System.Data.Common;
 using System.Globalization;
 using System.Numerics;
@@ -7,6 +6,7 @@ using Apache.Arrow;
 using Apache.Arrow.Types;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core.DataConversion.ResultSetConversion;
+using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests;
 using Snowflake.Data.Tests.Compatibility;
 using OldSnowflakeDbDataReader = OldDriver::Snowflake.Data.Client.SnowflakeDbDataReader;
@@ -46,6 +46,41 @@ internal static class GetterMatrix
         using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         Assert.True(await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
         assert(reader);
+    }
+
+    /// <summary>Opens a connection that the caller disposes.</summary>
+    internal static async Task<ISnowflakeDbConnection> OpenAsync(
+        ITFixture fixture,
+        ITestOutputHelper output,
+        CancellationToken cancellationToken)
+    {
+        var connection = fixture.Factory.Create(output);
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return connection;
+    }
+
+    /// <summary>
+    /// <see cref="OnRowAsync"/> with <see cref="CultureInfo.CurrentCulture"/> set to <paramref name="culture"/>
+    /// while the row is read.
+    /// </summary>
+    internal static async Task OnRowInCultureAsync(
+        ITFixture fixture,
+        ITestOutputHelper output,
+        string culture,
+        string selectList,
+        Action<DbDataReader> assert,
+        CancellationToken cancellationToken)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+        try
+        {
+            await OnRowAsync(fixture, output, selectList, assert, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 
     /// <summary>
@@ -156,6 +191,47 @@ internal static class GetterMatrix
 
         var data = new ArrayData(new Decimal128Type(38, scale), 1, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(bytes)]);
         return new Decimal128Array(data).GetValue(0) ?? throw new InvalidOperationException("Apache Arrow returned no decimal.");
+    }
+
+    /// <summary>
+    /// <see cref="DbDataReader.GetBytes"/> for <paramref name="expected"/> from every offset with every length up to one
+    /// past the end, into a buffer at offset 1. Each call copies the part that fits and leaves the rest of the buffer
+    /// untouched.
+    /// </summary>
+    internal static void AssertByteWindows(DbDataReader reader, int ordinal, byte[] expected)
+    {
+        for (var offset = 0; offset <= expected.Length; offset++)
+        {
+            for (var length = 0; length <= expected.Length + 1; length++)
+            {
+                var count = Math.Min(length, expected.Length - offset);
+                var buffer = Enumerable.Repeat((byte)'#', length + 1).ToArray();
+                Assert.Equal(count, reader.GetBytes(ordinal, offset, buffer, 1, length));
+                var window = Enumerable.Repeat((byte)'#', length + 1).ToArray();
+                System.Array.Copy(expected, offset, window, 1, count);
+                Assert.Equal(window, buffer);
+            }
+        }
+    }
+
+    /// <summary>
+    /// <see cref="DbDataReader.GetChars"/> for <paramref name="expected"/> from every offset with every length up to one
+    /// past the end, into a buffer at offset 1, as <see cref="AssertByteWindows"/> does for bytes.
+    /// </summary>
+    internal static void AssertCharWindows(DbDataReader reader, int ordinal, string expected)
+    {
+        for (var offset = 0; offset <= expected.Length; offset++)
+        {
+            for (var length = 0; length <= expected.Length + 1; length++)
+            {
+                var count = Math.Min(length, expected.Length - offset);
+                var buffer = Enumerable.Repeat('#', length + 1).ToArray();
+                Assert.Equal(count, reader.GetChars(ordinal, offset, buffer, 1, length));
+                var window = Enumerable.Repeat('#', length + 1).ToArray();
+                expected.CopyTo(offset, window, 1, count);
+                Assert.Equal(window, buffer);
+            }
+        }
     }
 
     /// <summary>

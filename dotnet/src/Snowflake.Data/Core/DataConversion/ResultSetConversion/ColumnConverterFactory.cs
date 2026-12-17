@@ -38,6 +38,7 @@ internal sealed class ColumnConverterFactory : IColumnConverterFactory
             SFDataType.DECFLOAT => new DecfloatColumnConverter(options),
             SFDataType.VARIANT => new SemiStructuredColumnConverter(SFDataType.VARIANT, options),
             SFDataType.OBJECT when !column.HasNestedFields() => new SemiStructuredColumnConverter(SFDataType.OBJECT, options),
+            SFDataType.ARRAY when !column.HasNestedFields() => new SemiStructuredColumnConverter(SFDataType.ARRAY, options),
             _ => new NotImplementedColumnConverter(column.Type.ToUpperInvariant(), options)
         };
     }

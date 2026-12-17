@@ -199,7 +199,35 @@ public sealed class ColumnConverterFactoryTest
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
-    [InlineData("array")]
+    [InlineData("array", false, true)]
+    [InlineData("ARRAY", false, false)]
+    [InlineData("Array", true, false)]
+    [InlineData("ARRAY", true, true)]
+    public void ArrayColumnsWithoutFieldsGetTheSemiStructuredConverterWithTheResultOptions(string type, bool old, bool arrow)
+    {
+        var options = new ConversionOptions(old, arrow ? ResultShape.Arrow : ResultShape.Json);
+
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), options);
+
+        var semiStructured = Assert.IsType<SemiStructuredColumnConverter>(converter);
+        Assert.Equal(options, semiStructured.Options);
+        Assert.Equal("ARRAY", semiStructured.SnowflakeType);
+        Assert.Equal(typeof(string), semiStructured.FieldType);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void StructuredArrayColumnsWithFieldsGetTheStub()
+    {
+        var column = UnitBatches.Column("C1", "array");
+        column.Fields.Add(UnitBatches.Column("", "fixed"));
+
+        var converter = ColumnConverterFactory.Instance.Create(column, ConversionOptions.Default);
+
+        var stub = Assert.IsType<NotImplementedColumnConverter>(converter);
+        Assert.Equal("ARRAY", stub.SnowflakeType);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("geography")]
     [InlineData("a_type_the_driver_has_never_seen")]
     public void EveryOtherTypeGetsTheStub(string type)
