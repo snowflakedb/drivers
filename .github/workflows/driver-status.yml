@@ -278,8 +278,11 @@ jobs:
           odbc_long=false
           py_w=false; jdbc_w=false; odbc_w=false
           core_w=false; node_w=false; net_w=false; gs_w=false
-          ci_event=""; ci_labels=""; skip_cells=""
+          ci_event=""; ci_labels=""; skip_cells=""; bk_dispatch=false
           rust_core_skips=()
+          if [[ "$EVENT" == "workflow_dispatch" && "$SNOWFLAKE_CI_REPOSITORY" == "snowflakedb/drivers" && -n "$BUILDKITE_JOB_ID" ]]; then
+            bk_dispatch=true
+          fi
 
           # Turn on every lane of a driver. Release-branch pushes, manual
           # dispatch, and the per-driver nightly cron slots use this.
@@ -524,8 +527,7 @@ jobs:
                 jdbc_parity)       jdbc_parity=false ;;
                 odbc)              odbc=false ;;
                 odbc_linux_x64)
-                  if [[ -n "$BUILDKITE_JOB_ID" && "${BK_NIGHTLY,,}" == "true" && "$DISPATCH_DRIVER" == "odbc" \
-                        && -n "$EXPECTED_SHA" && "$EXPECTED_SHA" == "$HEAD_SHA" ]]; then
+                  if [[ "$bk_dispatch" == true && -n "$EXPECTED_SHA" && "$EXPECTED_SHA" == "$HEAD_SHA" ]]; then
                     skip_odbc_linux_x64=true
                   fi
                   ;;
