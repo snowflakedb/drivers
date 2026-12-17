@@ -7,8 +7,10 @@ use opentelemetry_sdk::error::OTelSdkResult;
 use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::config::rest_parameters::QueryParameters;
+use crate::config::settings::Setting;
 use crate::log_foreign_error;
 use crate::rest::snowflake::SessionTokens;
+use crate::rest::snowflake::query_response::current_service_name;
 use crate::rest::snowflake::telemetry as rest;
 
 use super::TELEMETRY_ID_FIELD;
@@ -25,6 +27,7 @@ pub struct ExporterSession {
     pub client: reqwest::Client,
     pub query_parameters: QueryParameters,
     pub session_token: Arc<AsyncRwLock<Option<SessionTokens>>>,
+    pub session_parameters: Arc<AsyncRwLock<HashMap<String, Setting>>>,
 }
 
 impl ExporterSession {
@@ -66,13 +69,13 @@ pub(crate) async fn send_with_token(
         }
     };
 
-    if let Err(e) = rest::send_telemetry(
-        &session.client,
-        &session.query_parameters,
-        token.reveal(),
-        payload,
-    )
-    .await
+    let query_parameters = QueryParameters {
+        service_name: current_service_name(&session.session_parameters).await,
+        ..session.query_parameters.clone()
+    };
+
+    if let Err(e) =
+        rest::send_telemetry(&session.client, &query_parameters, token.reveal(), payload).await
     {
         log_foreign_error!(warn, e, "Failed to export telemetry");
     }
@@ -120,5 +123,56 @@ mod tests {
     fn extract_telemetry_id_returns_none_when_missing() {
         let attrs = vec![KeyValue::new("other.attr", "value")];
         assert_eq!(extract_telemetry_id(&attrs), None);
+    }
+
+    #[tokio::test]
+    async fn send_with_token_sends_the_current_service_name() {
+        use crate::config::rest_parameters::test_fixtures::test_client_info;
+        use crate::sensitive::SensitiveString;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/telemetry/send"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"success": true})),
+            )
+            .mount(&server)
+            .await;
+        let session = ExporterSession {
+            client: reqwest::Client::new(),
+            query_parameters: QueryParameters {
+                server_url: server.uri(),
+                client_info: test_client_info(),
+                log_max_query_length: 80,
+                log_query_text: false,
+                log_query_parameters: false,
+                include_retry_reason: false,
+                external_session_id: None,
+                service_name: Some("cluster-at-connect".into()),
+                dpop_key: None,
+            },
+            session_token: Arc::new(AsyncRwLock::new(Some(SessionTokens {
+                session_token: SensitiveString::from("session-token"),
+                master_token: SensitiveString::from("master-token"),
+                session_id: Some(1),
+                session_expires_at: None,
+                master_expires_at: None,
+                master_validity: None,
+            }))),
+            session_parameters: Arc::new(AsyncRwLock::new(HashMap::from([(
+                "SERVICE_NAME".to_owned(),
+                Setting::String("cluster-now".into()),
+            )]))),
+        };
+
+        send_with_token(&session, &serde_json::json!({"logs": []}))
+            .await
+            .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].headers["X-Snowflake-Service"], "cluster-now");
     }
 }

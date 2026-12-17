@@ -52,6 +52,7 @@ pub fn make_session(server_url: &str, token: Option<SessionTokens>) -> Arc<Expor
         client: reqwest::Client::new(),
         query_parameters: test_query_parameters(server_url),
         session_token: Arc::new(AsyncRwLock::new(token)),
+        session_parameters: Default::default(),
     })
 }
 

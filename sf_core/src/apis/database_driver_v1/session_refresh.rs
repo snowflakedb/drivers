@@ -667,6 +667,7 @@ mod tests {
             None,
             None,
             crate::config::retry::RetryPolicy::default(),
+            Default::default(),
         ))
     }
 

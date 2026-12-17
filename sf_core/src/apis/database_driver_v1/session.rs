@@ -9,6 +9,7 @@
 //! Policy that applies to every session stays above this trait: whether to send a
 //! logout, the refresh budget, the `ApiError` mapping and the close state.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,14 +17,16 @@ use async_trait::async_trait;
 use snafu::OptionExt;
 use tokio::sync::RwLock as AsyncRwLock;
 
+use super::Setting;
 use super::connection::Connection;
 use super::error::*;
-use super::heartbeat::{HeartbeatHandle, spawn_heartbeat_task};
+use super::heartbeat::{HeartbeatHandle, spawn_session_heartbeat_task};
 use super::session_refresh::SessionRenewal;
 use crate::config::rest_parameters::ClientInfo;
 use crate::config::retry::RetryPolicy;
 use crate::http::dpop::DPoPSessionKey;
 use crate::rest::snowflake::logout::logout_session;
+use crate::rest::snowflake::query_response::current_service_name;
 use crate::rest::snowflake::{
     self, RenewedSession, RestError, SessionTokens, TokenRequestResult, heartbeat,
 };
@@ -74,6 +77,9 @@ pub(crate) struct HttpSession {
     /// Set for `PAT_WITH_EXTERNAL_SESSION`: the heartbeat then sends this id.
     external_session_id: Option<SensitiveString>,
     retry_policy: RetryPolicy,
+    /// The connection's session parameters, read on every request for the
+    /// `SERVICE_NAME` the server last returned.
+    session_parameters: Arc<AsyncRwLock<HashMap<String, Setting>>>,
 }
 
 impl HttpSession {
@@ -84,6 +90,7 @@ impl HttpSession {
         dpop_key: Option<DPoPSessionKey>,
         external_session_id: Option<SensitiveString>,
         retry_policy: RetryPolicy,
+        session_parameters: Arc<AsyncRwLock<HashMap<String, Setting>>>,
     ) -> Self {
         Self {
             http_client,
@@ -92,6 +99,7 @@ impl HttpSession {
             dpop_key,
             external_session_id,
             retry_policy,
+            session_parameters,
         }
     }
 
@@ -110,11 +118,16 @@ impl HttpSession {
             conn.dpop_key.clone(),
             conn.external_session_id.clone(),
             conn.retry_policy.clone(),
+            conn.session_parameters.clone(),
         ))
     }
 
     pub(super) fn server_url(&self) -> &str {
         &self.server_url
+    }
+
+    async fn service_name(&self) -> Option<String> {
+        current_service_name(&self.session_parameters).await
     }
 
     #[cfg(test)]
@@ -136,15 +149,20 @@ impl Session for HttpSession {
                 source,
                 location: snafu::Location::default(),
             })?;
+        let service_name = self.service_name().await;
         heartbeat::send_heartbeat_with_timeout(
             &self.http_client,
             &server_url,
             &self.client_info,
             token.reveal(),
             timeout,
-            self.external_session_id
-                .as_ref()
-                .map(|id| id.reveal().as_str()),
+            heartbeat::HeartbeatHeaders {
+                external_session_id: self
+                    .external_session_id
+                    .as_ref()
+                    .map(|id| id.reveal().as_str()),
+                service_name: service_name.as_deref(),
+            },
             self.dpop_key.as_ref(),
         )
         .await
@@ -156,6 +174,7 @@ impl Session for HttpSession {
             &self.server_url,
             &self.client_info,
             tokens,
+            self.service_name().await.as_deref(),
             self.dpop_key.as_ref(),
             &self.retry_policy,
         )
@@ -168,6 +187,7 @@ impl Session for HttpSession {
             &self.server_url,
             &self.client_info,
             tokens,
+            self.service_name().await.as_deref(),
             self.dpop_key.as_ref(),
             &self.retry_policy,
         )
@@ -185,6 +205,7 @@ impl Session for HttpSession {
             token,
             &self.client_info,
             retry_policy,
+            self.service_name().await.as_deref(),
             self.dpop_key.as_ref(),
         )
         .await
@@ -201,15 +222,8 @@ impl Session for HttpSession {
             external_session_id: None,
             ..self.clone()
         };
-        Some(spawn_heartbeat_task(
-            tokens,
-            session.http_client,
-            session.server_url,
-            session.client_info,
-            interval,
-            renewal,
-            session.dpop_key,
-            session.retry_policy,
+        Some(spawn_session_heartbeat_task(
+            tokens, session, interval, renewal,
         ))
     }
 }

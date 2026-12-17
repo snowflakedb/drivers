@@ -10,8 +10,8 @@ use crate::http::dpop::{DPoPBinding, DPoPSessionKey};
 use crate::http::retry::{HttpContext, execute_with_retry};
 use crate::rest::snowflake::{
     HttpRetrySnafu, LogoutSnafu, QueryIds, RestError, SESSION_GONE, SESSION_TOKEN_EXPIRED,
-    SessionExpiredSnafu, SnowflakeResponseError, UrlJoinSnafu, parse_gs_code_or_unavailable,
-    user_agent,
+    SessionExpiredSnafu, SnowflakeResponseError, UrlJoinSnafu, apply_service_name_header,
+    parse_gs_code_or_unavailable, parse_service_name_header, user_agent,
 };
 use crate::sensitive::SensitiveString;
 use reqwest::{Method, header};
@@ -39,13 +39,14 @@ struct LogoutResponse {
 /// - Other Snowflake codes → `Err(RestError::Logout { code, message })`
 /// - Non-2xx with non-JSON body → `Err(RestError::InvalidSnowflakeResponse { ResponseStatus })`
 /// - HTTP transport/retry errors → `Err(RestError::HttpRetry)`
-#[tracing::instrument(skip(client, session_token, dpop_key))]
+#[tracing::instrument(skip(client, session_token, service_name, dpop_key))]
 pub async fn logout_session(
     client: &reqwest::Client,
     server_url: &str,
     session_token: &SensitiveString,
     client_info: &ClientInfo,
     retry_policy: &RetryPolicy,
+    service_name: Option<&str>,
     dpop_key: Option<&DPoPSessionKey>,
 ) -> Result<(), RestError> {
     tracing::info!("Initiating session logout");
@@ -65,6 +66,7 @@ pub async fn logout_session(
     );
 
     let user_agent = user_agent(client_info);
+    let service_name_header = parse_service_name_header(service_name)?;
 
     // Logout is POST but idempotent server-side (safe to retry)
     let http_ctx = HttpContext::new(Method::POST, "/session")
@@ -76,7 +78,7 @@ pub async fn logout_session(
         // request_guid is regenerated on each retry, requestId stays the same
         let retry_request_guid = uuid::Uuid::new_v4();
 
-        client
+        let request = client
             .post(logout_url.clone())
             .query(&[
                 ("delete", "true"),
@@ -89,7 +91,8 @@ pub async fn logout_session(
             )
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/snowflake")
-            .header(header::USER_AGENT, &user_agent)
+            .header(header::USER_AGENT, &user_agent);
+        apply_service_name_header(request, service_name_header.as_ref())
             .json(&serde_json::json!({}))
         // NO .timeout() - execute_with_retry applies it dynamically
     };
@@ -273,6 +276,7 @@ mod tests {
             &SensitiveString::from("session-token".to_owned()),
             &test_client_info(),
             &RetryPolicy::default(),
+            None,
             Some(&key),
         )
         .await

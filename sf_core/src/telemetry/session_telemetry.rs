@@ -262,6 +262,7 @@ mod tests {
                 dpop_key: None,
             },
             session_token: Arc::new(AsyncRwLock::new(Some(tokens))),
+            session_parameters: Default::default(),
         })
     }
 

@@ -7,13 +7,19 @@ use crate::config::rest_parameters::ClientInfo;
 use crate::http::dpop::{self, DPoPBinding, DPoPSessionKey};
 use crate::rest::snowflake::{
     HeartbeatSnafu, RestError, UrlJoinSnafu, apply_query_headers, parse_external_session_header,
-    parse_gs_code_or_unavailable, read_response_json,
+    parse_gs_code_or_unavailable, parse_service_name_header, read_response_json,
 };
 
 const HEARTBEAT_PATH: &str = "/session/heartbeat";
 const DEFAULT_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(300);
 
 type HeartbeatResponse = crate::rest::snowflake::SnowflakeResponse<serde_json::Value>;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HeartbeatHeaders<'a> {
+    pub external_session_id: Option<&'a str>,
+    pub service_name: Option<&'a str>,
+}
 
 /// Send a heartbeat POST to keep the session alive using the default timeout.
 ///
@@ -32,7 +38,7 @@ pub async fn send_heartbeat(
         client_info,
         session_token,
         None,
-        None,
+        HeartbeatHeaders::default(),
         dpop_key,
     )
     .await
@@ -41,27 +47,28 @@ pub async fn send_heartbeat(
 /// Like [`send_heartbeat`] but with an optional timeout override.
 ///
 /// When `timeout` is `None`, the default 300 s HTTP request timeout is used.
-#[tracing::instrument(skip(client, client_info, session_token, external_session_id, dpop_key))]
+#[tracing::instrument(skip(client, client_info, session_token, headers, dpop_key))]
 pub async fn send_heartbeat_with_timeout(
     client: &reqwest::Client,
     server_url: &Url,
     client_info: &ClientInfo,
     session_token: &str,
     timeout: Option<Duration>,
-    external_session_id: Option<&str>,
+    headers: HeartbeatHeaders<'_>,
     dpop_key: Option<&DPoPSessionKey>,
 ) -> Result<(), RestError> {
     let url = server_url.join(HEARTBEAT_PATH).context(UrlJoinSnafu {
         path: HEARTBEAT_PATH,
     })?;
 
-    let external_session_header = parse_external_session_header(external_session_id)?;
+    let external_session_header = parse_external_session_header(headers.external_session_id)?;
+    let service_name_header = parse_service_name_header(headers.service_name)?;
     let request = apply_query_headers(
         client.post(url),
         client_info,
         session_token,
         external_session_header.as_ref(),
-        None,
+        service_name_header.as_ref(),
     )
     .timeout(timeout.unwrap_or(DEFAULT_HEARTBEAT_TIMEOUT))
     .build()

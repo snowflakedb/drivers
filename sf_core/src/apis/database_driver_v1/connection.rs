@@ -824,11 +824,15 @@ impl DatabaseDriverV1 {
                             return Ok(());
                         };
 
-                        let query_parameters = conn.query_transport_parameters().await?;
+                        let query_parameters = QueryParameters {
+                            service_name: None,
+                            ..conn.query_transport_parameters().await?
+                        };
                         let exporter_session = Arc::new(ExporterSession {
                             client: http_client,
                             query_parameters,
                             session_token: conn.tokens.clone(),
+                            session_parameters: conn.session_parameters.clone(),
                         });
 
                         if let Some(sessions) = self.telemetry_sessions() {
@@ -1731,11 +1735,6 @@ impl Connection {
         }
     }
 
-    async fn resolve_service_name(&self) -> Option<String> {
-        let params = self.session_parameters.read().await;
-        snowflake::query_response::read_service_name(&params)
-    }
-
     /// Server URL + client fingerprint for query and refresh calls (transport snapshot).
     pub(crate) async fn query_transport_parameters(&self) -> Result<QueryParameters, ApiError> {
         let empty = ParamStore::new();
@@ -1755,7 +1754,8 @@ impl Connection {
             log_query_parameters: resolve_log_query_parameters(settings),
             include_retry_reason: resolve_include_retry_reason(settings),
             external_session_id: self.external_session_id.clone(),
-            service_name: self.resolve_service_name().await,
+            service_name: snowflake::query_response::current_service_name(&self.session_parameters)
+                .await,
             dpop_key: self.dpop_key.clone(),
         })
     }
@@ -5710,6 +5710,155 @@ mod tests {
             *conn.tokens.write().await = Some(tokens);
         }
         handle
+    }
+
+    async fn receive_service_name(ds: &DatabaseDriverV1, handle: Handle, service_name: &str) {
+        let conn_ptr = ds.connections.get_obj(handle).unwrap();
+        let conn = conn_ptr.lock().await;
+        conn.update_session_params_cache(
+            "SELECT 1",
+            Some(&vec![snowflake::query_response::NameValueParameter {
+                name: "SERVICE_NAME".into(),
+                value: serde_json::json!(service_name),
+            }]),
+            &FinalSessionNames::default(),
+        )
+        .await;
+    }
+
+    async fn service_name_headers(
+        server: &wiremock::MockServer,
+        request_path: &str,
+    ) -> Vec<Option<String>> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path() == request_path)
+            .map(|request| {
+                request
+                    .headers
+                    .get("X-Snowflake-Service")
+                    .map(|value| value.to_str().unwrap().to_owned())
+            })
+            .collect()
+    }
+
+    async fn mount_success(server: &wiremock::MockServer, request_path: &str) {
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path(request_path))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "success": true,
+                    "data": {
+                        "sessionToken": "renewed-session-token",
+                        "masterToken": "renewed-master-token",
+                        "sessionId": 1,
+                        "validityInSecondsST": 3600
+                    }
+                })),
+            )
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn token_request_sends_the_current_service_name() {
+        for request_type in ["RENEW", "ISSUE"] {
+            let server = wiremock::MockServer::start().await;
+            mount_success(&server, "/session/token-request").await;
+            let ds = DatabaseDriverV1::new();
+            let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+
+            for service_name in ["cluster-a", "cluster-b", ""] {
+                receive_service_name(&ds, handle, service_name).await;
+                ds.connection_token_request(None, handle, request_type.into())
+                    .await
+                    .unwrap_or_else(|e| panic!("{request_type} must succeed: {e:?}"));
+            }
+
+            assert_eq!(
+                service_name_headers(&server, "/session/token-request").await,
+                [
+                    Some("cluster-a".to_owned()),
+                    Some("cluster-b".to_owned()),
+                    None
+                ],
+                "{request_type}"
+            );
+            ds.connection_release(handle).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn heartbeat_sends_the_service_name() {
+        let server = wiremock::MockServer::start().await;
+        mount_success(&server, "/session/heartbeat").await;
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+        receive_service_name(&ds, handle, "cluster-a").await;
+
+        assert!(ds.connection_heartbeat(None, handle).await.unwrap());
+
+        assert_eq!(
+            service_name_headers(&server, "/session/heartbeat").await,
+            [Some("cluster-a".to_owned())]
+        );
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn keep_alive_heartbeat_sends_the_current_service_name() {
+        let server = wiremock::MockServer::start().await;
+        mount_success(&server, "/session/heartbeat").await;
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+        let conn_ptr = ds.connections.get_obj(handle).unwrap();
+        {
+            let mut conn = conn_ptr.lock().await;
+            if let Some(tokens) = conn.tokens.write().await.as_mut() {
+                tokens.master_validity = Some(Duration::from_millis(800));
+            }
+            conn.start_heartbeat(None).await.unwrap();
+        }
+
+        for service_name in ["cluster-a", "cluster-b"] {
+            receive_service_name(&ds, handle, service_name).await;
+            let expected = Some(service_name.to_owned());
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !service_name_headers(&server, "/session/heartbeat")
+                    .await
+                    .contains(&expected)
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("no keep-alive heartbeat sent {service_name}"));
+        }
+
+        if let Some(mut heartbeat) = conn_ptr.lock().await.heartbeat_handle.take() {
+            heartbeat.cancel_and_wait().await;
+        }
+        ds.connection_release(handle).unwrap();
+    }
+
+    #[tokio::test]
+    async fn close_sends_the_service_name_on_logout() {
+        let server = wiremock::MockServer::start().await;
+        mount_success(&server, "/session").await;
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+        receive_service_name(&ds, handle, "cluster-a").await;
+
+        ds.connection_close(None, handle).await.unwrap();
+
+        assert_eq!(
+            service_name_headers(&server, "/session").await,
+            [Some("cluster-a".to_owned())]
+        );
+        ds.connection_release(handle).unwrap();
     }
 
     #[tokio::test]

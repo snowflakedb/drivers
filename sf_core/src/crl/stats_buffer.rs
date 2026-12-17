@@ -289,6 +289,7 @@ pub(crate) fn disconnected_session_telemetry(telemetry_id: u64) -> SessionTeleme
             dpop_key: None,
         },
         session_token: Arc::new(AsyncRwLock::new(Some(tokens))),
+        session_parameters: Default::default(),
     });
     let mut map = HashMap::new();
     map.insert(telemetry_id, session);

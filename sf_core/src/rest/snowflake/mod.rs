@@ -2141,6 +2141,7 @@ async fn send_token_request_with_retry(
     tokens: &SessionTokens,
     request_type: &str,
     operation: &'static str,
+    service_name: Option<&str>,
     dpop_key: Option<&DPoPSessionKey>,
     retry_policy: &RetryPolicy,
 ) -> Result<(StatusCode, String), RestError> {
@@ -2150,6 +2151,7 @@ async fn send_token_request_with_retry(
         .context(UrlJoinSnafu {
             path: TOKEN_REQUEST_PATH,
         })?;
+    let service_name_header = parse_service_name_header(service_name)?;
 
     // Build request body per gosnowflake: {"oldSessionToken": "...", "requestType": "RENEW"|"ISSUE"}
     let body = serde_json::json!({
@@ -2163,7 +2165,7 @@ async fn send_token_request_with_retry(
 
     let build_request = || {
         // request_guid is regenerated on each retry, requestId stays the same
-        client
+        let request = client
             .post(token_url.clone())
             .query(&[
                 ("requestId", request_id.as_str()),
@@ -2171,8 +2173,8 @@ async fn send_token_request_with_retry(
             ])
             .header(header::AUTHORIZATION, &auth_header)
             .header(header::ACCEPT, "application/json")
-            .header("User-Agent", &ua)
-            .json(&body)
+            .header("User-Agent", &ua);
+        apply_service_name_header(request, service_name_header.as_ref()).json(&body)
     };
 
     let binding = dpop_key.map(|key| DPoPBinding::new(key, master_token.reveal()));
@@ -2215,6 +2217,7 @@ pub async fn refresh_session(
         server_url,
         client_info,
         tokens,
+        None,
         dpop_key,
         retry_policy,
     )
@@ -2231,12 +2234,13 @@ pub struct RenewedSession {
 }
 
 /// [`refresh_session`], also returning the session validity the server reported.
-#[tracing::instrument(skip(client, client_info, tokens, dpop_key, retry_policy))]
+#[tracing::instrument(skip(client, client_info, tokens, service_name, dpop_key, retry_policy))]
 pub async fn renew_session(
     client: &reqwest::Client,
     server_url: &str,
     client_info: &ClientInfo,
     tokens: &SessionTokens,
+    service_name: Option<&str>,
     dpop_key: Option<&DPoPSessionKey>,
     retry_policy: &RetryPolicy,
 ) -> Result<RenewedSession, RestError> {
@@ -2249,6 +2253,7 @@ pub async fn renew_session(
         tokens,
         "RENEW",
         "session refresh",
+        service_name,
         dpop_key,
         retry_policy,
     )
@@ -2345,6 +2350,7 @@ pub async fn issue_token(
     server_url: &str,
     client_info: &ClientInfo,
     tokens: &SessionTokens,
+    service_name: Option<&str>,
     dpop_key: Option<&DPoPSessionKey>,
     retry_policy: &RetryPolicy,
 ) -> Result<TokenRequestResult, RestError> {
@@ -2356,6 +2362,7 @@ pub async fn issue_token(
         tokens,
         request_type,
         "token request",
+        service_name,
         dpop_key,
         retry_policy,
     )
@@ -3459,6 +3466,13 @@ pub(crate) fn apply_query_headers(
         Some(value) => builder.header(EXTERNAL_SESSION_ID_HEADER, value.clone()),
         None => builder,
     };
+    apply_service_name_header(builder, service_name_header)
+}
+
+pub(crate) fn apply_service_name_header(
+    builder: reqwest::RequestBuilder,
+    service_name_header: Option<&header::HeaderValue>,
+) -> reqwest::RequestBuilder {
     match service_name_header {
         Some(value) => builder.header(SERVICE_NAME_HEADER, value.clone()),
         None => builder,
@@ -3986,6 +4000,7 @@ mod tests {
             "http://127.0.0.1:1",
             &test_client_info(),
             &session_without_master_token(),
+            None,
             None,
             &RetryPolicy::default(),
         )

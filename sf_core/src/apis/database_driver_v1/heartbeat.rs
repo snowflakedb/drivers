@@ -84,6 +84,9 @@ pub fn compute_heartbeat_interval(
 /// The task sends periodic `POST /session/heartbeat` requests to keep the
 /// session alive. It automatically refreshes the session token on 401
 /// responses, and exits when cancelled or when the session tokens are cleared.
+///
+/// It sends no `X-Snowflake-Service` header. A connection's keep-alive uses
+/// `spawn_session_heartbeat_task`, which reads the current service name.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_heartbeat_task(
     tokens: Arc<AsyncRwLock<Option<SessionTokens>>>,
@@ -95,20 +98,38 @@ pub fn spawn_heartbeat_task(
     dpop_key: Option<DPoPSessionKey>,
     retry_policy: RetryPolicy,
 ) -> HeartbeatHandle {
-    let cancel_token = CancellationToken::new();
-    let task_token = cancel_token.clone();
-    let session = Arc::new(HttpSession::new(
+    let session = HttpSession::new(
         http_client,
         server_url,
         client_info,
         dpop_key,
         None,
         retry_policy,
-    ));
+        Default::default(),
+    );
+    spawn_session_heartbeat_task(tokens, session, heartbeat_interval, renewal)
+}
+
+/// Spawn the heartbeat background task for `session`, which then sends what
+/// the session sends on every heartbeat, such as its current service name.
+pub(super) fn spawn_session_heartbeat_task(
+    tokens: Arc<AsyncRwLock<Option<SessionTokens>>>,
+    session: HttpSession,
+    heartbeat_interval: Duration,
+    renewal: Arc<SessionRenewal>,
+) -> HeartbeatHandle {
+    let cancel_token = CancellationToken::new();
+    let task_token = cancel_token.clone();
 
     let task_handle = tokio::spawn(
-        heartbeat_loop(tokens, session, heartbeat_interval, task_token, renewal)
-            .with_current_subscriber(),
+        heartbeat_loop(
+            tokens,
+            Arc::new(session),
+            heartbeat_interval,
+            task_token,
+            renewal,
+        )
+        .with_current_subscriber(),
     );
 
     HeartbeatHandle {
@@ -297,6 +318,7 @@ mod tests {
                 None,
                 None,
                 crate::config::retry::RetryPolicy::default(),
+                Default::default(),
             )),
             Duration::from_millis(10),
             task_token,
@@ -379,6 +401,7 @@ mod tests {
                 None,
                 None,
                 crate::config::retry::RetryPolicy::default(),
+                Default::default(),
             )),
             Duration::from_millis(50),
             task_token,

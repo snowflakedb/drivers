@@ -1150,6 +1150,12 @@ pub fn read_service_name(session_parameters: &HashMap<String, Setting>) -> Optio
     }
 }
 
+pub async fn current_service_name(
+    session_parameters: &tokio::sync::RwLock<HashMap<String, Setting>>,
+) -> Option<String> {
+    read_service_name(&*session_parameters.read().await)
+}
+
 struct StagePlacement {
     bucket: String,
     key_prefix: String,

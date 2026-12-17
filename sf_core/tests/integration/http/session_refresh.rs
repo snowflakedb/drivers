@@ -374,6 +374,7 @@ async fn should_retry_token_request_on_transient_503() {
         &test_client_info(),
         &test_tokens(),
         None,
+        None,
         &fast_retry_policy(),
     )
     .await

@@ -200,6 +200,7 @@ async fn telemetry_handles_token_revoked_between_flushes() {
         client: reqwest::Client::new(),
         query_parameters: test_query_parameters(&server.uri()),
         session_token: token_store.clone(),
+        session_parameters: Default::default(),
     });
     let telemetry = SessionTelemetry::new(make_registry(TELEMETRY_ID, session));
 
@@ -238,6 +239,7 @@ async fn telemetry_uses_refreshed_token() {
         client: reqwest::Client::new(),
         query_parameters: test_query_parameters(&server.uri()),
         session_token: token_store.clone(),
+        session_parameters: Default::default(),
     });
     let telemetry = SessionTelemetry::new(make_registry(TELEMETRY_ID, session));
 
@@ -281,6 +283,7 @@ async fn telemetry_stamps_the_session_id_known_at_send_time() {
         client: reqwest::Client::new(),
         query_parameters: test_query_parameters(&server.uri()),
         session_token: token_store.clone(),
+        session_parameters: Default::default(),
     });
     let telemetry = SessionTelemetry::new(make_registry(TELEMETRY_ID, session));
 
