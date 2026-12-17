@@ -4,6 +4,7 @@ using Apache.Arrow;
 using Microsoft.Extensions.Logging;
 using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Core.Errors;
+using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Proto;
 using Snowflake.Data.Telemetry;
@@ -200,6 +201,12 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
     {
         ThrowIfOutOfRange(ordinal);
         return _converters[ordinal].FieldType;
+    }
+
+    public bool HasNestedFields(int ordinal)
+    {
+        ThrowIfOutOfRange(ordinal);
+        return _descriptor.Columns[ordinal].HasNestedFields();
     }
 
     public DataTable GetSchemaTable()

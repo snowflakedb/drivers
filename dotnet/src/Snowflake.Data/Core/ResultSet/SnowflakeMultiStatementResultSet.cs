@@ -156,6 +156,9 @@ internal sealed class SnowflakeMultiStatementResultSet : ISnowflakeResultSet
     public Type GetFieldType(int ordinal) =>
         (Snapshot() ?? throw OutOfRange(ordinal)).GetFieldType(ordinal);
 
+    public bool HasNestedFields(int ordinal) =>
+        (Snapshot() ?? throw OutOfRange(ordinal)).HasNestedFields(ordinal);
+
     public DataTable GetSchemaTable()
     {
         var current = Snapshot();

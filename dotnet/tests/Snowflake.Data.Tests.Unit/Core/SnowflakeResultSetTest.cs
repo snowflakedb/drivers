@@ -284,6 +284,22 @@ public sealed class SnowflakeResultSetTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void HasNestedFieldsIsWhetherTheColumnMetadataListsFieldsAndStaysAvailableAfterClose()
+    {
+        var structured = UnitBatches.Column("STRUCTURED", "array");
+        structured.Fields.Add(UnitBatches.Column("", "fixed"));
+        var descriptor = UnitBatches.Descriptor(UnitBatches.Column("SEMI_STRUCTURED", "array"), structured);
+        var resultSet = ResultSet(new FakeRecordBatchSource(), descriptor);
+
+        resultSet.Close();
+
+        Assert.False(resultSet.HasNestedFields(0));
+        Assert.True(resultSet.HasNestedFields(1));
+        AssertDriverError(SFError.COLUMN_INDEX_OUT_OF_BOUND, () => resultSet.HasNestedFields(2));
+        AssertDriverError(SFError.COLUMN_INDEX_OUT_OF_BOUND, () => resultSet.HasNestedFields(-1));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void SchemaTableDescribesTheColumnsAndIsBuiltOnce()
     {
         using var resultSet = ResultSet(new FakeRecordBatchSource(), IdAndName);

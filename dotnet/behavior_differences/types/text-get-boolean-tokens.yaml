@@ -9,16 +9,16 @@ old_driver_behavior: |
   character only: `1`, `t`, and `T` are true, every other character is false,
   and empty text throws `IndexOutOfRangeException`. An Arrow result throws
   `InvalidCastException` for every non-NULL value. `yes` is false on a JSON
-  result, and `1.5` is true. A semi-structured column read as text (VARIANT)
-  reads the first character of the value's JSON text, so `123` and `1.5` are
-  true, and the string `"true"`, `null`, and an object are false.
+  result, and `1.5` is true. A semi-structured column read as text (VARIANT or
+  OBJECT) reads the first character of the value's JSON text, so `123` and
+  `1.5` are true, and the string `"true"`, `null`, and an object are false.
 new_driver_behavior: |
   `GetBoolean` accepts `true`, `t`, `yes`, `y`, `on`, and `1`, or `false`, `f`,
   `no`, `n`, `off`, and `0`, after trimming and ignoring case. Any other text,
   including empty text, `1.5`, and `2.0`, throws error 270003. For a
-  semi-structured column read as text (VARIANT), a JSON string keeps its
-  quotes, so `"true"` and `"yes"` are not tokens and throw error 270003, as do
-  `123`, `null`, and an object.
+  semi-structured column read as text (VARIANT or OBJECT), a JSON string keeps
+  its quotes, so `"true"` and `"yes"` are not tokens and throw error 270003, as
+  do `123`, `null`, and an object.
   Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
   result's shape where the old driver returned one. Text it rejected follows the default.
 rationale: |

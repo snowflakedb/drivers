@@ -12,9 +12,10 @@ namespace Snowflake.Data.Interfaces;
 /// </summary>
 /// <remarks>
 /// Column metadata (<see cref="FieldCount"/>, <see cref="GetName"/>, <see cref="GetDataTypeName"/>,
-/// <see cref="GetFieldType"/>, <see cref="GetOrdinal"/>) stays available after <see cref="Close"/>; the cursor and
-/// row data do not. The value reads (<see cref="IsDBNull"/>, <see cref="GetValue"/>, <see cref="GetFieldValue{T}"/>,
-/// <see cref="GetBytes"/>, <see cref="GetChars"/>) use the current row and throw
+/// <see cref="GetFieldType"/>, <see cref="HasNestedFields"/>, <see cref="GetOrdinal"/>) stays available after
+/// <see cref="Close"/>; the cursor and row data do not. The value reads (<see cref="IsDBNull"/>,
+/// <see cref="GetValue"/>, <see cref="GetFieldValue{T}"/>, <see cref="GetBytes"/>, <see cref="GetChars"/>) use
+/// the current row and throw
 /// <see cref="SFError.DATA_READER_NO_CURRENT_ROW"/> when there is none. A column of a Snowflake type the driver does
 /// not read yet throws <see cref="NotImplementedException"/> from <see cref="GetFieldType"/> and from every value
 /// read except <see cref="IsDBNull"/>.
@@ -86,6 +87,12 @@ internal interface ISnowflakeResultSet : IDisposable
 
     /// <summary>The CLR type <see cref="GetValue"/> returns for the column.</summary>
     Type GetFieldType(int ordinal);
+
+    /// <summary>
+    /// Whether the column's metadata lists nested fields, as a structured ARRAY, OBJECT or MAP column's does. A
+    /// semi-structured ARRAY or OBJECT column has none.
+    /// </summary>
+    bool HasNestedFields(int ordinal);
 
     /// <summary>
     /// The description of the columns, built on the first call and returned again afterwards. Available after

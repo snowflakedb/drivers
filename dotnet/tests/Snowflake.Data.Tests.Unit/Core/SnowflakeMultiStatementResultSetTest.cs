@@ -55,6 +55,7 @@ public sealed class SnowflakeMultiStatementResultSetTest
         first.GetChars(2, 1, charBuffer, 0, 3).Returns(3);
         first.GetName(1).Returns("ID");
         first.GetDataTypeName(1).Returns("FIXED");
+        first.HasNestedFields(3).Returns(true);
         first.GetFieldType(1).Returns(typeof(long));
         first.GetOrdinal("id").Returns(1);
         using var resultSet = OpenedMultiResultSet(FirstQueryId);
@@ -70,6 +71,7 @@ public sealed class SnowflakeMultiStatementResultSetTest
         Assert.Equal(3, resultSet.GetChars(2, 1, charBuffer, 0, 3));
         Assert.Equal("ID", resultSet.GetName(1));
         Assert.Equal("FIXED", resultSet.GetDataTypeName(1));
+        Assert.True(resultSet.HasNestedFields(3));
         Assert.Equal(typeof(long), resultSet.GetFieldType(1));
         Assert.Equal(1, resultSet.GetOrdinal("id"));
     }
@@ -171,6 +173,7 @@ public sealed class SnowflakeMultiStatementResultSetTest
 
         Assert.Equal(SFError.COLUMN_INDEX_OUT_OF_BOUND, Assert.Throws<SnowflakeDriverException>(() => resultSet.GetName(0)).Error);
         Assert.Equal(SFError.COLUMN_INDEX_OUT_OF_BOUND, Assert.Throws<SnowflakeDriverException>(() => resultSet.GetDataTypeName(0)).Error);
+        Assert.Equal(SFError.COLUMN_INDEX_OUT_OF_BOUND, Assert.Throws<SnowflakeDriverException>(() => resultSet.HasNestedFields(0)).Error);
         Assert.Equal(SFError.COLUMN_INDEX_OUT_OF_BOUND, Assert.Throws<SnowflakeDriverException>(() => resultSet.GetFieldType(0)).Error);
         Assert.Equal(SFError.COLUMN_INDEX_OUT_OF_BOUND, Assert.Throws<SnowflakeDriverException>(() => resultSet.GetOrdinal("ID")).Error);
         Assert.Equal(SFError.DATA_READER_NO_CURRENT_ROW, Assert.Throws<SnowflakeDriverException>(() => resultSet.GetValue(0)).Error);

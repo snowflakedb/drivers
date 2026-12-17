@@ -22,7 +22,7 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldCastSemiStructuredValuesToAppropriateTypeAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -51,7 +51,7 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectSemiStructuredLiteralsAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -96,7 +96,7 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleNullSemiStructuredValuesFromLiteralsAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -122,7 +122,7 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldSelectSemiStructuredValuesFromTableAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -179,7 +179,7 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldHandleEmptyJsonContainersAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -224,7 +224,7 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldRoundTripEmptyJsonContainersThroughATableAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636744) needs the OBJECT and ARRAY converters");
+        Skip.FutureMilestone("TODO(SNOW-4636744) needs the ARRAY converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -298,7 +298,6 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
     [SnowflakeFact]
     public async Task ShouldDownloadSemiStructuredDataInMultipleChunksAsync()
     {
-        Skip.FutureMilestone("TODO(SNOW-4636743) needs the OBJECT converter");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
@@ -312,12 +311,16 @@ public abstract class SemiStructuredTestBase : IClassFixture<ITFixture>
 
         // Then All 20000 rows should be fetched and each should contain a value with "id" key
         var ids = new HashSet<long>();
+        var rows = 0;
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
             var parsed = ParseObject(reader.GetString(0));
-            Assert.True(parsed.ContainsKey("id"), $"Row {ids.Count} has no \"id\" key");
-            ids.Add((long)parsed["id"]!);
+            Assert.True(parsed.ContainsKey("id"), $"Row {rows} has no \"id\" key");
+            var id = (long)parsed["id"]!;
+            Assert.True(ids.Add(id), $"Row {rows} repeats id {id}");
+            rows++;
         }
+        Assert.Equal(LargeResultSetSize, rows);
         Assert.Equal(LargeResultSetSize, ids.Count);
         Assert.Equal(0L, ids.Min());
         Assert.Equal(LargeResultSetSize - 1L, ids.Max());

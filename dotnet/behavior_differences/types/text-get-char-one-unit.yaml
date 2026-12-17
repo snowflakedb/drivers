@@ -8,15 +8,15 @@ old_driver_behavior: |
   `GetChar` on non-empty text returns the first UTF-16 unit for both result
   formats. `ab` is `a`, and a single emoji, which is two units, returns the
   first surrogate. Empty text throws `IndexOutOfRangeException` for both
-  formats. A semi-structured column read as text (VARIANT) returns the first
-  unit of the value's JSON text: `123` is `1`, the string `"abc"` is the quote
-  character, and an object is `{`.
+  formats. A semi-structured column read as text (VARIANT or OBJECT) returns
+  the first unit of the value's JSON text: `123` is `1`, the string `"abc"` is
+  the quote character, and an object is `{`.
 new_driver_behavior: |
   `GetChar` returns the character only when the text is exactly one UTF-16
   unit. Longer text, including an emoji, and empty text throw error 270003. For
-  a semi-structured column read as text (VARIANT), the JSON text must be one
-  unit, such as `1` or `0`, so every JSON string, object, and array throws
-  error 270003.
+  a semi-structured column read as text (VARIANT or OBJECT), the JSON text must
+  be one unit, such as `1` or `0`, so every JSON string, object, and array
+  throws error 270003.
   Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the
   result's shape where the old driver returned one. Text it rejected follows the default.
 rationale: |

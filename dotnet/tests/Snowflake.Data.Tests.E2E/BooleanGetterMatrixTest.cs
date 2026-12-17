@@ -9,7 +9,6 @@ using NewSnowflakeDbCommand = Snowflake.Data.Client.SnowflakeDbCommand;
 using NewSnowflakeDbDataAdapter = Snowflake.Data.Client.SnowflakeDbDataAdapter;
 using OldSnowflakeDbCommand = OldDriver::Snowflake.Data.Client.SnowflakeDbCommand;
 using OldSnowflakeDbDataAdapter = OldDriver::Snowflake.Data.Client.SnowflakeDbDataAdapter;
-using OldSnowflakeDbDataReader = OldDriver::Snowflake.Data.Client.SnowflakeDbDataReader;
 using OldSnowflakeDbException = OldDriver::Snowflake.Data.Client.SnowflakeDbException;
 
 namespace Snowflake.Data.Tests.E2E;
@@ -17,7 +16,6 @@ namespace Snowflake.Data.Tests.E2E;
 public abstract class BooleanGetterMatrixTestBase : IClassFixture<ITFixture>
 {
     private const int InvalidDataConversion = 270003;
-    private const int StructuredTypeRead = 270062;
     private const int LargeRowCount = 1000000;
     private const string ThreeRowsSql = "SELECT column1 AS I, column2 AS FLAG FROM VALUES (1, TRUE), (2, NULL), (3, FALSE) ORDER BY I";
 
@@ -395,7 +393,7 @@ public abstract class BooleanGetterMatrixTestBase : IClassFixture<ITFixture>
     {
         await GetterMatrix.OnRowAsync(_fixture, _output, sql, reader =>
         {
-            AssertFails(reader, () => ReadTimeSpan(reader), "TimeSpan", expected, typeof(OldSnowflakeDbException), typeof(OldSnowflakeDbException));
+            AssertFails(reader, () => GetterMatrix.ReadTimeSpan(reader), "TimeSpan", expected, typeof(OldSnowflakeDbException), typeof(OldSnowflakeDbException));
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
@@ -410,8 +408,8 @@ public abstract class BooleanGetterMatrixTestBase : IClassFixture<ITFixture>
     {
         await GetterMatrix.OnRowAsync(_fixture, _output, sql, reader =>
         {
-            AssertStructuredReadFails(
-                () => ReadStructured(reader, static oldReader => oldReader.GetArray<int>(0), static newReader => newReader.GetArray<int>(0)),
+            GetterMatrix.AssertStructuredReadFails(
+                () => GetterMatrix.ReadStructured(reader, static oldReader => oldReader.GetArray<int>(0), static newReader => newReader.GetArray<int>(0)),
                 "when getting an array",
                 "Method GetArray<System.Int32> can be used only for structured array or vector types");
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -428,8 +426,8 @@ public abstract class BooleanGetterMatrixTestBase : IClassFixture<ITFixture>
     {
         await GetterMatrix.OnRowAsync(_fixture, _output, sql, reader =>
         {
-            AssertStructuredReadFails(
-                () => ReadStructured(reader, static oldReader => oldReader.GetMap<string, int>(0), static newReader => newReader.GetMap<string, int>(0)),
+            GetterMatrix.AssertStructuredReadFails(
+                () => GetterMatrix.ReadStructured(reader, static oldReader => oldReader.GetMap<string, int>(0), static newReader => newReader.GetMap<string, int>(0)),
                 "when getting a map",
                 "Method GetMap<System.String, System.Int32> can be used only for structured map");
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -446,8 +444,8 @@ public abstract class BooleanGetterMatrixTestBase : IClassFixture<ITFixture>
     {
         await GetterMatrix.OnRowAsync(_fixture, _output, sql, reader =>
         {
-            AssertStructuredReadFails(
-                () => ReadStructured(reader, static oldReader => oldReader.GetObject<object>(0), static newReader => newReader.GetObject<object>(0)),
+            GetterMatrix.AssertStructuredReadFails(
+                () => GetterMatrix.ReadStructured(reader, static oldReader => oldReader.GetObject<object>(0), static newReader => newReader.GetObject<object>(0)),
                 "when getting an object",
                 "Method GetObject<System.Object> can be used only for structured object");
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -481,7 +479,7 @@ public abstract class BooleanGetterMatrixTestBase : IClassFixture<ITFixture>
             AssertFails(reader, () => reader.GetDouble(0), "Double", null, typeof(InvalidCastException), typeof(InvalidCastException));
             AssertFails(reader, () => reader.GetFloat(0), "Single", null, typeof(InvalidCastException), typeof(InvalidCastException));
             AssertFails(reader, () => reader.GetDateTime(0), "DateTime", null, typeof(InvalidCastException), typeof(InvalidCastException));
-            AssertFails(reader, () => ReadTimeSpan(reader), "TimeSpan", null, typeof(InvalidCastException), typeof(InvalidCastException));
+            AssertFails(reader, () => GetterMatrix.ReadTimeSpan(reader), "TimeSpan", null, typeof(InvalidCastException), typeof(InvalidCastException));
             AssertFails(reader, () => reader.GetGuid(0), "Guid", null, typeof(InvalidCastException), typeof(ArgumentNullException));
 
             AssertNullCopies(reader);
@@ -824,14 +822,14 @@ public abstract class BooleanGetterMatrixTestBase : IClassFixture<ITFixture>
             }
 
             Assert.Throws<InvalidCastException>(() => reader.GetChar(0));
-            AssertArrowNullCopiesNothing(reader);
+            GetterMatrix.AssertArrowNullCopiesNothing(reader);
             return;
         }
 
         AssertConversionError(reader, () => reader.GetChar(0), "Char", isNull: true);
         if (OldConversionsFlag.IsEnabled && !ResultFormatLane.IsJson)
         {
-            AssertArrowNullCopiesNothing(reader);
+            GetterMatrix.AssertArrowNullCopiesNothing(reader);
             return;
         }
 
@@ -840,23 +838,6 @@ public abstract class BooleanGetterMatrixTestBase : IClassFixture<ITFixture>
         AssertConversionError(reader, () => reader.GetBytes(0, 0, new byte[1], 0, 1), "Byte[]", isNull: true);
         AssertConversionError(reader, () => reader.GetChars(0, 0, new char[1], 0, 1), "Char[]", isNull: true);
         AssertConversionError(reader, () => reader.GetStream(0), "Byte[]", isNull: true);
-    }
-
-    private static void AssertArrowNullCopiesNothing(DbDataReader reader)
-    {
-        Assert.Equal(0L, reader.GetBytes(0, 0, null, 0, 0));
-        Assert.Equal(0L, reader.GetChars(0, 0, null, 0, 0));
-        var bytes = new byte[] { 7 };
-        var chars = new[] { '#' };
-        Assert.Equal(0L, reader.GetBytes(0, 0, bytes, 0, 1));
-        Assert.Equal(0L, reader.GetChars(0, 0, chars, 0, 1));
-        Assert.Equal(new byte[] { 7 }, bytes);
-        Assert.Equal(new[] { '#' }, chars);
-        Assert.Equal("dataOffset", Assert.Throws<ArgumentException>(() => reader.GetBytes(0, 1, new byte[1], 0, 1)).ParamName);
-        Assert.Equal("dataOffset", Assert.Throws<ArgumentException>(() => reader.GetChars(0, 1, new char[1], 0, 1)).ParamName);
-        using var stream = reader.GetStream(0);
-        Assert.Equal(0L, stream.Length);
-        Assert.Equal(-1, stream.ReadByte());
     }
 
     private static void AssertCopyWindows(DbDataReader reader, int ordinal, string text)
@@ -954,24 +935,6 @@ public abstract class BooleanGetterMatrixTestBase : IClassFixture<ITFixture>
             error.Message);
     }
 
-    private static void AssertStructuredReadFails(Action read, string context, string detail)
-    {
-        var expectedMessage = $"Error: Failed to read structured type {context}. \\n : Error : {detail} SqlState: , VendorCode: 270062, QueryId: ";
-        if (TestDriver.Current == TestDriver.Kind.Old)
-        {
-            var error = Assert.Throws<OldSnowflakeDbException>(read);
-            Assert.Equal(StructuredTypeRead, error.ErrorCode);
-            Assert.Equal(expectedMessage, error.Message);
-            return;
-        }
-
-        var exception = Assert.Throws<SnowflakeDataConversionException>(read);
-        Assert.Equal(StructuredTypeRead, exception.ErrorCode);
-        Assert.Null(exception.SqlState);
-        Assert.Null(exception.InnerException);
-        Assert.Equal(expectedMessage, exception.Message);
-    }
-
     private static void AddBooleanParameter(DbCommand command, string name, object value)
     {
         var parameter = command.CreateParameter();
@@ -989,25 +952,6 @@ public abstract class BooleanGetterMatrixTestBase : IClassFixture<ITFixture>
     }
 
     private static int DecimalScale(decimal value) => (decimal.GetBits(value)[3] >> 16) & 0xFF;
-
-    private static void ReadTimeSpan(DbDataReader reader)
-    {
-        if (reader is OldSnowflakeDbDataReader oldReader)
-            oldReader.GetTimeSpan(0);
-        else
-            Assert.IsType<SnowflakeDbDataReader>(reader).GetTimeSpan(0);
-    }
-
-    private static void ReadStructured(
-        DbDataReader reader,
-        Action<OldSnowflakeDbDataReader> readOld,
-        Action<SnowflakeDbDataReader> readNew)
-    {
-        if (reader is OldSnowflakeDbDataReader oldReader)
-            readOld(oldReader);
-        else
-            readNew(Assert.IsType<SnowflakeDbDataReader>(reader));
-    }
 }
 
 [Trait("Category", "E2E")]

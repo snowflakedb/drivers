@@ -157,19 +157,19 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
     public TimeSpan GetTimeSpan(int ordinal) => Run(ordinal, static (resultSet, column) => resultSet.GetFieldValue<TimeSpan>(column))!;
 
     /// <summary>The value of a structured OBJECT column mapped onto <typeparamref name="T"/>.</summary>
-    /// <exception cref="SnowflakeDataConversionException">The column is not an OBJECT (<see cref="SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR"/>).</exception>
+    /// <exception cref="SnowflakeDataConversionException">The column is not a structured OBJECT (<see cref="SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR"/>).</exception>
     public T GetObject<T>(int ordinal)
         where T : class, new() =>
         Run(ordinal, static (resultSet, column) =>
-            IsColumnOf(resultSet, column, nameof(SFDataType.OBJECT))
+            IsStructuredColumnOf(resultSet, column, nameof(SFDataType.OBJECT))
                 ? resultSet.GetFieldValue<T>(column)
                 : throw NotStructured("when getting an object", $"Method GetObject<{typeof(T)}> can be used only for structured object"))!;
 
     /// <summary>The value of a structured ARRAY or VECTOR column.</summary>
-    /// <exception cref="SnowflakeDataConversionException">The column is not an ARRAY or VECTOR (<see cref="SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR"/>).</exception>
+    /// <exception cref="SnowflakeDataConversionException">The column is not a structured ARRAY or a VECTOR (<see cref="SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR"/>).</exception>
     public T[] GetArray<T>(int ordinal) =>
         Run(ordinal, static (resultSet, column) =>
-            IsColumnOf(resultSet, column, nameof(SFDataType.ARRAY)) || IsColumnOf(resultSet, column, nameof(SFDataType.VECTOR))
+            IsStructuredColumnOf(resultSet, column, nameof(SFDataType.ARRAY)) || IsColumnOf(resultSet, column, nameof(SFDataType.VECTOR))
                 ? resultSet.GetFieldValue<T[]>(column)
                 : throw NotStructured("when getting an array", $"Method GetArray<{typeof(T)}> can be used only for structured array or vector types"))!;
 
@@ -224,9 +224,11 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
         base.Dispose(disposing);
     }
 
-    // TODO(SNOW-4636744): also reject a semi-structured ARRAY or OBJECT, which has no nested fields, as the previous driver does.
     private static bool IsColumnOf(ISnowflakeResultSet resultSet, int column, string snowflakeType) =>
         string.Equals(resultSet.GetDataTypeName(column), snowflakeType, StringComparison.Ordinal);
+
+    private static bool IsStructuredColumnOf(ISnowflakeResultSet resultSet, int column, string snowflakeType) =>
+        IsColumnOf(resultSet, column, snowflakeType) && resultSet.HasNestedFields(column);
 
     private static SnowflakeDriverException NotStructured(string context, string detail) =>
         new(SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR, null, context, detail);

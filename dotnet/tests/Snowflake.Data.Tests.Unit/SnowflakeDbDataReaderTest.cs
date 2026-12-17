@@ -278,6 +278,8 @@ public sealed class SnowflakeDbDataReaderTest
         _resultSet.GetDataTypeName(2).Returns("ARRAY");
         _resultSet.GetDataTypeName(3).Returns("MAP");
         _resultSet.GetDataTypeName(4).Returns("VECTOR");
+        _resultSet.HasNestedFields(1).Returns(true);
+        _resultSet.HasNestedFields(2).Returns(true);
         _resultSet.GetFieldValue<TimeSpan>(2).Returns(time);
         _resultSet.GetFieldValue<object>(1).Returns(structure);
         _resultSet.GetFieldValue<int[]>(2).Returns(array);
@@ -308,6 +310,29 @@ public sealed class SnowflakeDbDataReaderTest
         _resultSet.DidNotReceiveWithAnyArgs().GetFieldValue<object>(default);
         _resultSet.DidNotReceiveWithAnyArgs().GetFieldValue<int[]>(default);
         _resultSet.DidNotReceiveWithAnyArgs().GetFieldValue<Dictionary<string, int>>(default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void GetObjectAndGetArrayOnASemiStructuredColumnAreStructuredTypeReadErrors()
+    {
+        _resultSet.GetDataTypeName(0).Returns("OBJECT");
+        _resultSet.GetDataTypeName(1).Returns("ARRAY");
+        _resultSet.HasNestedFields(0).Returns(false);
+        _resultSet.HasNestedFields(1).Returns(false);
+
+        var code = SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR.GetErrorCode();
+        var objectError = Assert.Throws<SnowflakeDataConversionException>(() => _reader.GetObject<object>(0));
+        Assert.Equal(code, objectError.ErrorCode);
+        Assert.Equal(
+            "Error: Failed to read structured type when getting an object. \\n : Error : Method GetObject<System.Object> can be used only for structured object SqlState: , VendorCode: 270062, QueryId: ",
+            objectError.Message);
+        var arrayError = Assert.Throws<SnowflakeDataConversionException>(() => _reader.GetArray<int>(1));
+        Assert.Equal(code, arrayError.ErrorCode);
+        Assert.Equal(
+            "Error: Failed to read structured type when getting an array. \\n : Error : Method GetArray<System.Int32> can be used only for structured array or vector types SqlState: , VendorCode: 270062, QueryId: ",
+            arrayError.Message);
+        _resultSet.DidNotReceiveWithAnyArgs().GetFieldValue<object>(default);
+        _resultSet.DidNotReceiveWithAnyArgs().GetFieldValue<int[]>(default);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]

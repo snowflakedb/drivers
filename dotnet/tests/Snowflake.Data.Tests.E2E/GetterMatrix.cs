@@ -9,6 +9,7 @@ using Snowflake.Data.Client;
 using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Tests;
 using Snowflake.Data.Tests.Compatibility;
+using OldSnowflakeDbDataReader = OldDriver::Snowflake.Data.Client.SnowflakeDbDataReader;
 using OldSnowflakeDbException = OldDriver::Snowflake.Data.Client.SnowflakeDbException;
 
 namespace Snowflake.Data.Tests.E2E;
@@ -20,6 +21,7 @@ namespace Snowflake.Data.Tests.E2E;
 internal static class GetterMatrix
 {
     private const int InvalidDataConversion = 270003;
+    private const int StructuredTypeRead = 270062;
 
     /// <summary>
     /// Opens a connection, runs <c>SELECT </c> plus <paramref name="selectList"/>, and calls
@@ -154,5 +156,100 @@ internal static class GetterMatrix
 
         var data = new ArrayData(new Decimal128Type(38, scale), 1, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(bytes)]);
         return new Decimal128Array(data).GetValue(0) ?? throw new InvalidOperationException("Apache Arrow returned no decimal.");
+    }
+
+    /// <summary>
+    /// The copy getters on a NULL in column 0 of a column read as text. Where old values apply to an Arrow result,
+    /// they copy nothing as <see cref="AssertArrowNullCopiesNothing"/> describes. Otherwise the new driver throws
+    /// 270003 and the old driver throws <see cref="InvalidCastException"/>.
+    /// </summary>
+    internal static void AssertTextNullCopies(DbDataReader reader)
+    {
+        if (!ResultFormatLane.IsJson && (OldConversionsFlag.IsEnabled || BehaviorDifference.OldDriverOnly("BD#reader-copy-getters-on-null-throw")))
+        {
+            AssertArrowNullCopiesNothing(reader);
+        }
+        else if (BehaviorDifference.OldDriverOnly("BD#reader-copy-getters-on-null-throw"))
+        {
+            Assert.Throws<InvalidCastException>(() => reader.GetBytes(0, 0, null, 0, 0));
+            Assert.Throws<InvalidCastException>(() => reader.GetChars(0, 0, null, 0, 0));
+            Assert.Throws<InvalidCastException>(() => reader.GetBytes(0, 0, new byte[1], 0, 1));
+            Assert.Throws<InvalidCastException>(() => reader.GetChars(0, 0, new char[1], 0, 1));
+            Assert.Throws<InvalidCastException>(() => reader.GetStream(0));
+        }
+        else
+        {
+            AssertSnowflakeError(() => reader.GetBytes(0, 0, null, 0, 0), InvalidDataConversion);
+            AssertSnowflakeError(() => reader.GetChars(0, 0, null, 0, 0), InvalidDataConversion);
+            AssertSnowflakeError(() => reader.GetBytes(0, 0, new byte[1], 0, 1), InvalidDataConversion);
+            AssertSnowflakeError(() => reader.GetChars(0, 0, new char[1], 0, 1), InvalidDataConversion);
+            AssertSnowflakeError(() => reader.GetStream(0), InvalidDataConversion);
+        }
+    }
+
+    /// <summary>
+    /// The copy getters on a NULL in column 0 copy nothing and leave the buffers unchanged, an offset of 1 throws
+    /// <see cref="ArgumentException"/> for <c>dataOffset</c>, and <see cref="DbDataReader.GetStream"/> is empty.
+    /// </summary>
+    internal static void AssertArrowNullCopiesNothing(DbDataReader reader)
+    {
+        Assert.Equal(0L, reader.GetBytes(0, 0, null, 0, 0));
+        Assert.Equal(0L, reader.GetChars(0, 0, null, 0, 0));
+        var bytes = new byte[] { 7 };
+        var chars = new[] { '#' };
+        Assert.Equal(0L, reader.GetBytes(0, 0, bytes, 0, 1));
+        Assert.Equal(0L, reader.GetChars(0, 0, chars, 0, 1));
+        Assert.Equal(new byte[] { 7 }, bytes);
+        Assert.Equal(new[] { '#' }, chars);
+        Assert.Equal("dataOffset", Assert.Throws<ArgumentException>(() => reader.GetBytes(0, 1, new byte[1], 0, 1)).ParamName);
+        Assert.Equal("dataOffset", Assert.Throws<ArgumentException>(() => reader.GetChars(0, 1, new char[1], 0, 1)).ParamName);
+        using var stream = reader.GetStream(0);
+        Assert.Equal(0L, stream.Length);
+        Assert.Equal(-1, stream.ReadByte());
+    }
+
+    /// <summary>
+    /// <paramref name="read"/> throws error 270062 with the old driver's message, built from
+    /// <paramref name="context"/> and <paramref name="detail"/>, on both drivers.
+    /// </summary>
+    internal static void AssertStructuredReadFails(Action read, string context, string detail)
+    {
+        var expectedMessage = $"Error: Failed to read structured type {context}. \\n : Error : {detail} SqlState: , VendorCode: 270062, QueryId: ";
+        if (TestDriver.Current == TestDriver.Kind.Old)
+        {
+            var error = Assert.Throws<OldSnowflakeDbException>(read);
+            Assert.Equal(StructuredTypeRead, error.ErrorCode);
+            Assert.Equal(expectedMessage, error.Message);
+            return;
+        }
+
+        var exception = Assert.Throws<SnowflakeDataConversionException>(read);
+        Assert.Equal(StructuredTypeRead, exception.ErrorCode);
+        Assert.Null(exception.SqlState);
+        Assert.Null(exception.InnerException);
+        Assert.Equal(expectedMessage, exception.Message);
+    }
+
+    /// <summary>
+    /// <c>GetTimeSpan</c> on column 0. It is a member of each driver's reader, not of <see cref="DbDataReader"/>.
+    /// </summary>
+    internal static void ReadTimeSpan(DbDataReader reader)
+    {
+        if (reader is OldSnowflakeDbDataReader oldReader)
+            oldReader.GetTimeSpan(0);
+        else
+            Assert.IsType<SnowflakeDbDataReader>(reader).GetTimeSpan(0);
+    }
+
+    /// <summary>Calls <paramref name="readOld"/> or <paramref name="readNew"/> with the driver's own reader.</summary>
+    internal static void ReadStructured(
+        DbDataReader reader,
+        Action<OldSnowflakeDbDataReader> readOld,
+        Action<SnowflakeDbDataReader> readNew)
+    {
+        if (reader is OldSnowflakeDbDataReader oldReader)
+            readOld(oldReader);
+        else
+            readNew(Assert.IsType<SnowflakeDbDataReader>(reader));
     }
 }

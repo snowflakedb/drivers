@@ -5,7 +5,6 @@ using System.Text;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core;
 using Snowflake.Data.Tests.Compatibility;
-using OldSnowflakeDbDataReader = OldDriver::Snowflake.Data.Client.SnowflakeDbDataReader;
 using OldSnowflakeDbException = OldDriver::Snowflake.Data.Client.SnowflakeDbException;
 
 namespace Snowflake.Data.Tests.E2E;
@@ -562,7 +561,7 @@ public abstract class VariantGetterMatrixTestBase : IClassFixture<ITFixture>
         await OnRowAsync(sql, reader =>
         {
             // Then both drivers throw error 270003
-            GetterMatrix.AssertSnowflakeError(() => ReadTimeSpan(reader), InvalidDataConversion);
+            GetterMatrix.AssertSnowflakeError(() => GetterMatrix.ReadTimeSpan(reader), InvalidDataConversion);
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
@@ -577,9 +576,9 @@ public abstract class VariantGetterMatrixTestBase : IClassFixture<ITFixture>
         await OnRowAsync(sql, reader =>
         {
             // Then both drivers throw error 270062
-            GetterMatrix.AssertSnowflakeError(() => ReadStructured(reader, old => old.GetArray<int>(0), current => current.GetArray<int>(0)), StructuredType);
-            GetterMatrix.AssertSnowflakeError(() => ReadStructured(reader, old => old.GetMap<string, int>(0), current => current.GetMap<string, int>(0)), StructuredType);
-            GetterMatrix.AssertSnowflakeError(() => ReadStructured(reader, old => old.GetObject<StructuredRow>(0), current => current.GetObject<StructuredRow>(0)), StructuredType);
+            GetterMatrix.AssertSnowflakeError(() => GetterMatrix.ReadStructured(reader, old => old.GetArray<int>(0), current => current.GetArray<int>(0)), StructuredType);
+            GetterMatrix.AssertSnowflakeError(() => GetterMatrix.ReadStructured(reader, old => old.GetMap<string, int>(0), current => current.GetMap<string, int>(0)), StructuredType);
+            GetterMatrix.AssertSnowflakeError(() => GetterMatrix.ReadStructured(reader, old => old.GetObject<StructuredRow>(0), current => current.GetObject<StructuredRow>(0)), StructuredType);
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
@@ -598,7 +597,7 @@ public abstract class VariantGetterMatrixTestBase : IClassFixture<ITFixture>
             Assert.Same(DBNull.Value, reader.GetFieldValue<object>(0));
             Assert.Throws<InvalidCastException>(() => reader.GetFieldValue<string>(0));
             Assert.Throws<InvalidCastException>(() => reader.GetFieldValue<int>(0));
-            AssertNullCopyGetters(reader);
+            GetterMatrix.AssertTextNullCopies(reader);
 
             GetterMatrix.AssertFails(() => reader.GetChar(0), typeof(NullReferenceException), typeof(InvalidCastException));
             GetterMatrix.AssertFails(() => reader.GetBoolean(0), typeof(InvalidCastException), typeof(InvalidCastException));
@@ -610,58 +609,15 @@ public abstract class VariantGetterMatrixTestBase : IClassFixture<ITFixture>
             GetterMatrix.AssertFails(() => reader.GetDouble(0), typeof(InvalidCastException), typeof(InvalidCastException));
             GetterMatrix.AssertFails(() => reader.GetFloat(0), typeof(InvalidCastException), typeof(InvalidCastException));
             GetterMatrix.AssertFails(() => reader.GetDateTime(0), typeof(InvalidCastException), typeof(InvalidCastException));
-            GetterMatrix.AssertFails(() => ReadTimeSpan(reader), typeof(InvalidCastException), typeof(InvalidCastException));
+            GetterMatrix.AssertFails(() => GetterMatrix.ReadTimeSpan(reader), typeof(InvalidCastException), typeof(InvalidCastException));
             GetterMatrix.AssertFails(() => reader.GetGuid(0), typeof(InvalidCastException), typeof(ArgumentNullException));
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
-    }
-
-    private static void AssertNullCopyGetters(DbDataReader reader)
-    {
-        var newDriver = BehaviorDifference.NewDriverOnly("BD#reader-copy-getters-on-null-throw");
-        if (!ResultFormatLane.IsJson && (!newDriver || OldConversionsFlag.IsEnabled))
-        {
-            Assert.Equal(0L, reader.GetBytes(0, 0, null, 0, 0));
-            Assert.Equal(0L, reader.GetChars(0, 0, null, 0, 0));
-            using var stream = reader.GetStream(0);
-            Assert.Equal(-1, stream.ReadByte());
-        }
-        else if (newDriver)
-        {
-            GetterMatrix.AssertSnowflakeError(() => reader.GetBytes(0, 0, null, 0, 0), InvalidDataConversion);
-            GetterMatrix.AssertSnowflakeError(() => reader.GetChars(0, 0, null, 0, 0), InvalidDataConversion);
-            GetterMatrix.AssertSnowflakeError(() => reader.GetStream(0), InvalidDataConversion);
-        }
-        else
-        {
-            Assert.Throws<InvalidCastException>(() => reader.GetBytes(0, 0, null, 0, 0));
-            Assert.Throws<InvalidCastException>(() => reader.GetChars(0, 0, null, 0, 0));
-            Assert.Throws<InvalidCastException>(() => reader.GetStream(0));
-        }
     }
 
     private static void AssertUnspecified(DateTime expected, DateTime actual)
     {
         Assert.Equal(expected, actual);
         Assert.Equal(DateTimeKind.Unspecified, actual.Kind);
-    }
-
-    private static void ReadTimeSpan(DbDataReader reader)
-    {
-        if (reader is OldSnowflakeDbDataReader oldReader)
-            oldReader.GetTimeSpan(0);
-        else
-            Assert.IsType<SnowflakeDbDataReader>(reader).GetTimeSpan(0);
-    }
-
-    private static void ReadStructured(
-        DbDataReader reader,
-        Action<OldSnowflakeDbDataReader> readOld,
-        Action<SnowflakeDbDataReader> readNew)
-    {
-        if (reader is OldSnowflakeDbDataReader oldReader)
-            readOld(oldReader);
-        else
-            readNew(Assert.IsType<SnowflakeDbDataReader>(reader));
     }
 
     private Task OnRowAsync(string selectList, Action<DbDataReader> assert, CancellationToken cancellationToken) =>

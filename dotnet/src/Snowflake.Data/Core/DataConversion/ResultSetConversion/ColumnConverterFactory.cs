@@ -1,3 +1,4 @@
+using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Proto;
 
@@ -36,6 +37,7 @@ internal sealed class ColumnConverterFactory : IColumnConverterFactory
             SFDataType.BOOLEAN => new BooleanColumnConverter(options),
             SFDataType.DECFLOAT => new DecfloatColumnConverter(options),
             SFDataType.VARIANT => new SemiStructuredColumnConverter(SFDataType.VARIANT, options),
+            SFDataType.OBJECT when !column.HasNestedFields() => new SemiStructuredColumnConverter(SFDataType.OBJECT, options),
             _ => new NotImplementedColumnConverter(column.Type.ToUpperInvariant(), options)
         };
     }
