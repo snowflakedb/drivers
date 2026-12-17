@@ -1255,6 +1255,7 @@ async fn send_login_request(
             url: Url::parse(&login_url).context(UrlJoinSnafu {
                 path: "/session/v1/login-request",
             })?,
+            access_token: oauth_access_token(&login_request.data),
         }),
         None => None,
     };
@@ -1309,7 +1310,7 @@ async fn send_login_request(
             builder = builder.timeout(timeout);
         }
         if let Some(signer) = dpop_signer.as_ref() {
-            match crate::crypto::dpop::proof_jwt(&signer.key, "POST", &signer.url, None) {
+            match signer.proof() {
                 Ok(proof) => builder = builder.header("DPoP", proof.reveal()),
                 Err(e) => tracing::warn!(
                     error = %e,
@@ -1455,6 +1456,30 @@ async fn complete_duo_challenge(
 struct DPoPSigner {
     key: crate::crypto::dpop::DPoPKey,
     url: Url,
+    access_token: Option<SensitiveString>,
+}
+
+impl DPoPSigner {
+    fn proof(&self) -> Result<SensitiveString, crate::crypto::dpop::DPoPError> {
+        match &self.access_token {
+            Some(token) => crate::crypto::dpop::access_token_proof_jwt(
+                &self.key,
+                "POST",
+                &self.url,
+                None,
+                token.reveal(),
+            ),
+            None => crate::crypto::dpop::proof_jwt(&self.key, "POST", &self.url, None),
+        }
+    }
+}
+
+fn oauth_access_token(data: &AuthRequestData) -> Option<SensitiveString> {
+    if data.authenticator.as_deref() == Some(authenticator::OAUTH) {
+        data.token.clone()
+    } else {
+        None
+    }
 }
 
 #[tracing::instrument(
@@ -6227,7 +6252,7 @@ mod tests {
 
     mod dpop_bound_session_tests {
         use super::*;
-        use crate::crypto::dpop::test_fixtures::{decode_jwt, header_jkt};
+        use crate::crypto::dpop::test_fixtures::{decode_jwt, header_jkt, token_hash};
         use std::sync::{Arc, Mutex};
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -6383,6 +6408,21 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn oauth_login_proof_covers_the_access_token() {
+            let server = MockServer::start().await;
+            mount_idp_token(&server).await;
+            let seen = mount_login(&server, None).await;
+
+            login(&oauth_client_credentials_params(server.uri()))
+                .await
+                .expect("OAuth login");
+
+            let (login_proof, _) = seen.lock().unwrap().clone().expect("login request");
+            let claims = decode_jwt(&login_proof.expect("DPoP header on the login request")).1;
+            assert_eq!(claims["ath"], token_hash("AT-CC"));
+        }
+
+        #[tokio::test]
         async fn key_pair_login_sends_a_proof_and_binds_the_jwt_to_its_key() {
             let server = MockServer::start().await;
             let seen = mount_login(&server, Some(true)).await;
@@ -6396,6 +6436,10 @@ mod tests {
             let (header, claims) = decode_jwt(&proof);
             assert_eq!(header["typ"], "dpop+jwt");
             assert_eq!(claims["htm"], "POST");
+            assert!(
+                claims.get("ath").is_none(),
+                "a key-pair login presents no access token"
+            );
             assert_eq!(
                 claims["htu"],
                 format!("{}/session/v1/login-request", server.uri())
