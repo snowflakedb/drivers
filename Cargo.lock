@@ -4932,6 +4932,7 @@ dependencies = [
  "opentelemetry-semantic-conventions",
  "opentelemetry_sdk",
  "os_info",
+ "parking_lot",
  "pin-project-lite",
  "pkcs8",
  "pprof",

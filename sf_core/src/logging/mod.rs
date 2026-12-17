@@ -23,6 +23,9 @@
 use std::fmt::Debug;
 use std::path::PathBuf;
 
+pub use crate::logging::async_callback_layer::{
+    AsyncCallbackLayer, DEFAULT_ASYNC_QUEUE_MAX_BYTES, LogFlushHandle,
+};
 pub use crate::logging::callback_layer::CLogCallback;
 pub use crate::logging::callback_layer::CallbackLayer;
 pub use crate::logging::error::LogError;
@@ -33,6 +36,7 @@ use tracing_core::Field;
 use tracing_core::field::Visit;
 use tracing_subscriber::Layer;
 
+pub(crate) mod async_callback_layer;
 pub mod c_api;
 pub(crate) mod callback_layer;
 pub(crate) mod error;
@@ -276,6 +280,11 @@ pub fn sanitize_config_url_for_log(url: &str) -> std::borrow::Cow<'_, str> {
 /// events use the normal tracing metadata instead.
 pub const WRAPPER_TARGET: &str = "sf_wrapper";
 
+pub(crate) const WIRE_LEVEL_ERROR: u32 = 0;
+pub(crate) const WIRE_LEVEL_WARN: u32 = 1;
+pub(crate) const WIRE_LEVEL_INFO: u32 = 2;
+pub(crate) const WIRE_LEVEL_DEBUG: u32 = 3;
+
 /// `tracing::event!` requires a compile-time level; dispatch at runtime via match.
 #[macro_export]
 macro_rules! wrapper_event {
@@ -301,6 +310,16 @@ pub struct NormalizedEvent {
     pub line: u32,
     pub function: String,
     pub logger_name: String,
+}
+
+impl NormalizedEvent {
+    pub(crate) fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.message.len())
+            .saturating_add(self.file.len())
+            .saturating_add(self.function.len())
+            .saturating_add(self.logger_name.len())
+    }
 }
 
 #[derive(Default)]
@@ -363,10 +382,10 @@ impl Visit for EventVisitor {
 pub fn normalize_event(event: &tracing::Event<'_>) -> NormalizedEvent {
     let meta = event.metadata();
     let level = match *meta.level() {
-        tracing::Level::ERROR => 0,
-        tracing::Level::WARN => 1,
-        tracing::Level::INFO => 2,
-        _ => 3,
+        tracing::Level::ERROR => WIRE_LEVEL_ERROR,
+        tracing::Level::WARN => WIRE_LEVEL_WARN,
+        tracing::Level::INFO => WIRE_LEVEL_INFO,
+        _ => WIRE_LEVEL_DEBUG,
     };
 
     let mut visitor = EventVisitor::default();

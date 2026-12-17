@@ -112,6 +112,7 @@ async-trait = "0.1"
 # cancellation-cleanup tasks that must outlive a dropped operation future.
 tokio-util = { version = "0.7", features = ["time", "rt"] }
 tokio-stream = "0.1"
+parking_lot = "0.12.5"
 toml = "0.8"
 uuid = { version = "1.18", features = ["v4"] }
 base64 = "0.22.1"
