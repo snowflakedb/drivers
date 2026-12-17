@@ -964,23 +964,22 @@ def build_targets(
     model_path = MODELS_DIR / f"{driver}.py"
     gha_rows = generate(model_path, driver)
     level = level_override if level_override else level_for_event_and_labels(event, labels)
-    active = filter_active(gha_rows, level)
+    return python_build_targets(filter_active(gha_rows, level))
 
-    # Reverse-lookup wheel_artifact -> (os, arch) so we can fetch cibw_key.
-    artifact_to_pair: dict[str, tuple[str, str]] = {
-        meta["wheel_artifact"]: pair for pair, meta in PYTHON_PLATFORM.items()
+
+def python_build_targets(
+    rows: list[dict],
+    *,
+    extra_wheels: tuple[tuple[str, str], ...] = (),
+) -> dict[str, list[str]]:
+    """Return targets for wheel-consuming rows and any extra (artifact, Python version) pairs."""
+    artifact_to_target = {
+        meta["wheel_artifact"]: meta["cibw_key"] for meta in PYTHON_PLATFORM.values()
     }
-
+    matrix_wheels = ((row["wheel_artifact"], row["py"]) for row in rows if row.get("wheel_artifact"))
     targets: dict[str, set[str]] = {}
-    for row in active:
-        artifact = row.get("wheel_artifact")
-        if not artifact:
-            # Sdist-only rows and any other no-wheel rows are skipped: the
-            # build workflow doesn't need to produce a wheel for them.
-            continue
-        pair = artifact_to_pair[artifact]
-        cibw_key = PYTHON_PLATFORM[pair]["cibw_key"]
-        targets.setdefault(cibw_key, set()).add(row["py"])
+    for artifact, py in itertools.chain(matrix_wheels, extra_wheels):
+        targets.setdefault(artifact_to_target[artifact], set()).add(py)
 
     return {key: sorted(versions) for key, versions in sorted(targets.items())}
 

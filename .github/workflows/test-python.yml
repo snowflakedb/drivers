@@ -35,6 +35,11 @@ on:
         type: string
         required: false
         default: ''
+      skip_cells:
+        description: "Comma-separated Python cell names prefixed with python-. Coverage and comparison cells are retained when required."
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   # Group by PR number for PRs; fall back to run ID for push-to-main,
@@ -58,6 +63,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  SNOWFLAKE_PYTHON_FLAKY_WHEEL: manylinux_x86_64_py3.13
   # uv defaults to 3 HTTP retries / 30s timeout. pypi.org flakes take
   # required python_tests (test-pandas hatch install-wheel) down after
   # `Request failed after 3 retries` on python-dateutil (SNOW-4204469).
@@ -70,10 +76,10 @@ jobs:
   load-python-matrix:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
+      matrix: ${{ steps.coverage-plan.outputs.matrix }}
       coverage-eligible: ${{ steps.coverage-plan.outputs.eligible }}
       nightly-coverage-eligible: ${{ steps.coverage-plan.outputs.nightly-eligible }}
-      build-targets: ${{ steps.targets.outputs.targets }}
+      build-targets: ${{ steps.coverage-plan.outputs.targets }}
       cleanup-clouds: ${{ steps.cleanup-clouds.outputs.clouds }}
     steps:
       - uses: actions/checkout@v7
@@ -96,6 +102,7 @@ jobs:
         if: inputs.run_python
         env:
           ACTIVE_MATRIX: ${{ steps.matrix.outputs.matrix }}
+          SNOWFLAKE_SKIP_CELLS: ${{ inputs.skip_cells }}
         run: |
           python ci/test_matrix/python_coverage_plan.py \
             "$RUNNER_TEMP/python-coverage-plan.json" \
@@ -114,24 +121,9 @@ jobs:
           name: coverage-plan-nightly-python
           path: ${{ runner.temp }}/python-nightly-coverage-plan.json
           retention-days: 5
-      - id: targets
-        env:
-          CI_EVENT: ${{ inputs.ci_event || github.event_name }}
-          LABELS: ${{ inputs.ci_labels || join(github.event.pull_request.labels.*.name, ',') }}
-        run: |
-          LEVEL_ARG=""
-          # workflow_dispatch selects nightly too, so the full matrix can be run by hand.
-          if [[ "$CI_EVENT" == "schedule" ]] || \
-             [[ "$CI_EVENT" == "workflow_dispatch" ]] || \
-             [[ "$CI_EVENT" == "push" && "$GITHUB_REF" == refs/heads/release/* ]]; then
-            LEVEL_ARG="--level nightly"
-          fi
-          python ci/test_matrix/generate_matrix.py \
-            --driver python --event "$CI_EVENT" --labels "$LABELS" --emit-build-targets $LEVEL_ARG \
-            >> "$GITHUB_OUTPUT"
       - id: cleanup-clouds
         env:
-          MATRIX_JSON: ${{ steps.matrix.outputs.matrix }}
+          MATRIX_JSON: ${{ steps.coverage-plan.outputs.matrix }}
         run: |
           python3 -c '
           import json, os
@@ -1058,7 +1050,7 @@ jobs:
       - name: Download wheel
         uses: ./.github/actions/download-artifact-retry
         with:
-          name: manylinux_x86_64_py3.13
+          name: ${{ env.SNOWFLAKE_PYTHON_FLAKY_WHEEL }}
           path: python/dist
 
       - name: Decode secrets

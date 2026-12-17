@@ -593,6 +593,7 @@ jobs:
     with:
       ci_event: ${{ needs.plan.outputs.ci_event }}
       ci_labels: ${{ needs.plan.outputs.ci_labels }}
+      skip_cells: ${{ needs.plan.outputs.skip_cells }}
       run_python: ${{ needs.plan.outputs.python == 'true' }}
       run_python_packaging: ${{ needs.plan.outputs.python_packaging == 'true' }}
       run_python_fips: ${{ needs.plan.outputs.python_fips == 'true' }}

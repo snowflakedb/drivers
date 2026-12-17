@@ -7,6 +7,9 @@ from pathlib import Path
 import generate_matrix
 
 
+COMPARE_CELL = "ubuntu-x64-aws-py3.13-test-native-arrow"
+
+
 def artifact_name(row, nightly=False):
     parts = [row["os"], row["py"], row["hatch_env"], row["cloud_provider"]]
     if row.get("result_format"):
@@ -15,8 +18,12 @@ def artifact_name(row, nightly=False):
     return prefix + "-".join(parts)
 
 
+def coverage_baseline(rows, nightly):
+    return rows if nightly else generate_matrix.filter_active(rows, "pr")
+
+
 def coverage_plan(active_rows, all_rows, nightly=False):
-    baseline = all_rows if nightly else generate_matrix.filter_active(all_rows, "pr")
+    baseline = coverage_baseline(all_rows, nightly)
     active = {row["name"]: row for row in active_rows}
     eligible = bool(baseline) and all(
         active.get(row["name"]) == row for row in baseline
@@ -45,6 +52,26 @@ def main():
             json.dumps({"artifacts": nightly_artifacts}) + "\n"
         )
     print("nightly-eligible=" + str(nightly_eligible).lower())
+
+    # Eligible coverage plans require their complete baseline. The comparison
+    # also downloads the fixed universal result by name.
+    selectors = os.environ.get("SNOWFLAKE_SKIP_CELLS")
+    if selectors and not nightly_eligible:
+        skip = set(selectors.split(","))
+        required = {COMPARE_CELL}
+        if eligible:
+            required.update(row["name"] for row in coverage_baseline(rows, nightly=False))
+        active = [
+            row for row in active
+            if row["name"] in required or f"python-{row['name']}" not in skip
+        ]
+    print("matrix=" + json.dumps(active))
+
+    extra_wheels = ()
+    if flaky_wheel := os.environ.get("SNOWFLAKE_PYTHON_FLAKY_WHEEL"):
+        artifact, py = flaky_wheel.rsplit("_py", 1)
+        extra_wheels = ((artifact, py),)
+    print("targets=" + json.dumps(generate_matrix.python_build_targets(active, extra_wheels=extra_wheels)))
 
 
 if __name__ == "__main__":
