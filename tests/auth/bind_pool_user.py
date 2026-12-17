@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""Binds an auth-browser-tests stage to the MFA pool user that Jenkins'
-Lockable Resources plugin assigned it, for both this stage's OAuth-flow test
-and its own native password+MFA test — so the stage's whole run uses exactly
-one exclusively-locked identity for its duration.
+"""Binds an auth-browser lane to the MFA identities assigned to it.
 
 With two comma-separated resource names (a stage that locks two pool users), the
 first user takes the password+MFA keys and the second takes the OAuth keys, so
 the two flows never draw TOTP codes from one seed.
 
-Only manipulates key *names* already present in the decoded parameters file;
-never needs to know or print the actual secret values.
+Updates only credential keys already present in the decoded parameters file.
+Logs show the resource names and pool indices.
 
 Usage: bind_pool_user.py <resource-name[,resource-name]> <python|odbc|jdbc|nodejs|dotnet>
 Example: bind_pool_user.py mfa-pool-03 python
@@ -50,7 +47,8 @@ def pool_credentials(data, resource_name):
     user = pool_user.get("SNOWFLAKE_TEST_MFA_USER")
     password = pool_user.get("SNOWFLAKE_TEST_MFA_PASSWORD")
     seed = pool_user.get("SNOWFLAKE_TEST_MFA_SEED")
-    assert user and password and seed, f"pool user '{pool_index}' is missing credentials"
+    if not all(isinstance(value, str) and value.strip() for value in (user, password, seed)):
+        raise SystemExit(f"pool user '{pool_index}' is missing credentials")
     return pool_index, user, password, seed
 
 
@@ -67,15 +65,7 @@ def bind(section, keys, credentials):
             section[key] = value
 
 
-def main():
-    if len(sys.argv) != 3:
-        raise SystemExit(f"usage: {sys.argv[0]} <resource-name[,resource-name]> <python|odbc|jdbc|nodejs|dotnet>")
-    resource_names = [name.strip() for name in sys.argv[1].split(",")]
-    language = sys.argv[2]
-
-    with open(PARAMS_FILE) as f:
-        data = json.load(f)
-
+def bind_pool_user(data, resource_names, language):
     mfa_credentials = pool_credentials(data, resource_names[0])
     oauth_credentials = pool_credentials(data, resource_names[-1])
 
@@ -86,12 +76,26 @@ def main():
         bind(section, MFA_KEYS, mfa_credentials)
         bind(section, OAUTH_KEYS, oauth_credentials)
 
+    return mfa_credentials[0], oauth_credentials[0]
+
+
+def main():
+    if len(sys.argv) != 3:
+        raise SystemExit(f"usage: {sys.argv[0]} <resource-name[,resource-name]> <python|odbc|jdbc|nodejs|dotnet>")
+    resource_names = [name.strip() for name in sys.argv[1].split(",")]
+    language = sys.argv[2]
+
+    with open(PARAMS_FILE) as f:
+        data = json.load(f)
+
+    mfa_index, oauth_index = bind_pool_user(data, resource_names, language)
+
     with open(PARAMS_FILE, "w") as f:
         json.dump(data, f)
 
     print(
-        f"MFA pool: {language} stage bound to MFA pool user '{mfa_credentials[0]}' "
-        f"and OAuth pool user '{oauth_credentials[0]}' (resources: {', '.join(resource_names)})"
+        f"MFA pool: {language} stage bound to MFA pool user '{mfa_index}' "
+        f"and OAuth pool user '{oauth_index}' (resources: {', '.join(resource_names)})"
     )
 
 

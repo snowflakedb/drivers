@@ -4,20 +4,19 @@
 # Sourced by wrapper-specific scripts (auth_browser_python.sh, etc.)
 #
 # Expects:
-#   - parameters_preprod.json in workspace root (from decode_secrets.sh)
+#   - parameters_preprod.json in the workspace, or SNOWFLAKE_AUTH_BROWSER_PARAMETERS_FILE
 #   - Running inside the snowdrivers-test-external-browser-universal-driver image
 
 set -euo pipefail
 
 WORKSPACE_ROOT="${WORKSPACE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 
-if [ ! -f "${WORKSPACE_ROOT}/parameters_preprod.json" ]; then
-    echo "ERROR: parameters_preprod.json not found in ${WORKSPACE_ROOT}" >&2
-    echo "Run: ./scripts/decode_secrets.sh preprod parameters_preprod.json" >&2
+export PARAMETER_PATH="${SNOWFLAKE_AUTH_BROWSER_PARAMETERS_FILE:-${WORKSPACE_ROOT}/parameters_preprod.json}"
+if [ ! -f "${PARAMETER_PATH}" ]; then
+    echo "ERROR: auth-browser parameters file not found at ${PARAMETER_PATH}" >&2
     exit 1
 fi
 
-export PARAMETER_PATH="${WORKSPACE_ROOT}/parameters_preprod.json"
 export SF_TEST_HEADLESS_BROWSER=true
 export CARGO_TARGET_DIR="${WORKSPACE_ROOT}/target"
 
