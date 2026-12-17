@@ -43,6 +43,7 @@ public final class ParameterKeyNormalizer {
     LEGACY_KEY_ALIASES.put("querytimeout", "query_timeout");
     LEGACY_KEY_ALIASES.put("maxhttpretries", "retry_max_attempts");
     LEGACY_KEY_ALIASES.put("putgetmaxretries", "put_get_max_attempts");
+    LEGACY_KEY_ALIASES.put("uploadstreammaxbufferbytes", "upload_stream_max_buffer_bytes");
     LEGACY_KEY_ALIASES.put("proxyhost", "proxy_host");
     LEGACY_KEY_ALIASES.put("proxyport", "proxy_port");
     LEGACY_KEY_ALIASES.put("proxyuser", "proxy_user");

@@ -2,19 +2,15 @@
 //!
 //! The upload path needs a re-readable, seekable source (digest is computed
 //! once, but the body is re-streamed on every retry). `SpooledBuffer` buffers
-//! chunks in memory below [`SPOOL_MEM_THRESHOLD`], then spills to a
-//! `NamedTempFile` past it — mirroring JDBC's `FileBackedOutputStream` (same
-//! 128 MiB threshold).
+//! chunks in memory up to a caller-supplied threshold, then spills to a
+//! `NamedTempFile` past it — mirroring JDBC's `FileBackedOutputStream`.
 
 use std::io::{self, Write};
+use std::path::Path;
 
 use tempfile::{NamedTempFile, TempPath};
 
 use super::types::ByteSource;
-
-/// Threshold above which [`SpooledBuffer`] spills from memory to a temp file.
-/// Matches JDBC's `FileBackedOutputStream.MAX_BUFFER_SIZE` (128 MiB).
-pub(crate) const SPOOL_MEM_THRESHOLD: usize = 1 << 27;
 
 /// Reassembles chunked upload data into a re-readable source: starts as an
 /// in-memory buffer, spills to a `NamedTempFile` once a chunk would push the
@@ -32,13 +28,13 @@ impl Default for SpooledBuffer {
 
 impl SpooledBuffer {
     /// Appends `chunk`, spilling to a temp file first if it would push the
-    /// buffer past `threshold`. Threshold is a parameter (not baked in) so
-    /// tests can exercise the mem-to-file flip without allocating
-    /// `SPOOL_MEM_THRESHOLD` bytes.
+    /// buffer past `threshold`. The temp file is created in `spill_dir`, or in
+    /// the system temp directory when that is `None`.
     pub(crate) fn write_all_with_threshold(
         &mut self,
         chunk: &[u8],
         threshold: usize,
+        spill_dir: Option<&Path>,
     ) -> io::Result<()> {
         match self {
             SpooledBuffer::File(file) => return file.write_all(chunk),
@@ -55,7 +51,10 @@ impl SpooledBuffer {
         else {
             unreachable!("checked above: self is Mem at this point");
         };
-        let mut file = NamedTempFile::new()?;
+        let mut file = match spill_dir {
+            Some(dir) => NamedTempFile::new_in(dir)?,
+            None => NamedTempFile::new()?,
+        };
         file.write_all(&buf)?;
         file.write_all(chunk)?;
         *self = SpooledBuffer::File(file);
@@ -86,19 +85,23 @@ mod tests {
     #[test]
     fn stays_in_memory_under_threshold() {
         let mut buffer = SpooledBuffer::default();
-        buffer.write_all_with_threshold(b"hello", 16).unwrap();
-        buffer.write_all_with_threshold(b"world", 16).unwrap();
+        buffer.write_all_with_threshold(b"hello", 16, None).unwrap();
+        buffer.write_all_with_threshold(b"world", 16, None).unwrap();
         assert!(matches!(buffer, SpooledBuffer::Mem(ref b) if b == b"helloworld"));
     }
 
     #[test]
     fn flips_to_file_when_threshold_exceeded() {
         let mut buffer = SpooledBuffer::default();
-        buffer.write_all_with_threshold(b"0123456789", 16).unwrap();
+        buffer
+            .write_all_with_threshold(b"0123456789", 16, None)
+            .unwrap();
         assert!(matches!(buffer, SpooledBuffer::Mem(_)));
 
         // Running total 10 + 10 = 20, past the 16-byte threshold.
-        buffer.write_all_with_threshold(b"0123456789", 16).unwrap();
+        buffer
+            .write_all_with_threshold(b"0123456789", 16, None)
+            .unwrap();
         assert!(matches!(buffer, SpooledBuffer::File(_)));
     }
 
@@ -107,11 +110,15 @@ mod tests {
     #[test]
     fn stays_in_memory_when_running_total_lands_exactly_on_threshold() {
         let mut buffer = SpooledBuffer::default();
-        buffer.write_all_with_threshold(b"0123456789", 16).unwrap();
+        buffer
+            .write_all_with_threshold(b"0123456789", 16, None)
+            .unwrap();
         assert!(matches!(buffer, SpooledBuffer::Mem(_)));
 
         // Running total is now exactly 16 — must NOT spill.
-        buffer.write_all_with_threshold(b"012345", 16).unwrap();
+        buffer
+            .write_all_with_threshold(b"012345", 16, None)
+            .unwrap();
         assert!(
             matches!(buffer, SpooledBuffer::Mem(ref b) if b == b"0123456789012345"),
             "landing exactly on the threshold must stay in memory"
@@ -123,11 +130,15 @@ mod tests {
     #[test]
     fn spills_to_file_when_running_total_lands_one_byte_past_threshold() {
         let mut buffer = SpooledBuffer::default();
-        buffer.write_all_with_threshold(b"0123456789", 16).unwrap();
+        buffer
+            .write_all_with_threshold(b"0123456789", 16, None)
+            .unwrap();
         assert!(matches!(buffer, SpooledBuffer::Mem(_)));
 
         // Running total would be 17 — one byte past the 16-byte threshold.
-        buffer.write_all_with_threshold(b"0123456", 16).unwrap();
+        buffer
+            .write_all_with_threshold(b"0123456", 16, None)
+            .unwrap();
         assert!(
             matches!(buffer, SpooledBuffer::File(_)),
             "one byte past the threshold must spill to disk"
@@ -135,20 +146,49 @@ mod tests {
     }
 
     #[test]
+    fn spills_into_the_requested_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut buffer = SpooledBuffer::default();
+        buffer
+            .write_all_with_threshold(&[0u8; 20], 16, Some(dir.path()))
+            .unwrap();
+        let SpooledBuffer::File(file) = &buffer else {
+            panic!("expected the buffer to spill");
+        };
+        assert_eq!(file.path().parent(), Some(dir.path()));
+    }
+
+    #[test]
+    fn spill_fails_when_the_requested_directory_does_not_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let mut buffer = SpooledBuffer::default();
+        assert!(
+            buffer
+                .write_all_with_threshold(&[0u8; 20], 16, Some(&missing))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn never_reverts_from_file_to_mem() {
         let mut buffer = SpooledBuffer::default();
-        buffer.write_all_with_threshold(&[0u8; 20], 16).unwrap();
+        buffer
+            .write_all_with_threshold(&[0u8; 20], 16, None)
+            .unwrap();
         assert!(matches!(buffer, SpooledBuffer::File(_)));
 
         // Small writes after spilling must still land in the file.
-        buffer.write_all_with_threshold(b"x", 16).unwrap();
+        buffer.write_all_with_threshold(b"x", 16, None).unwrap();
         assert!(matches!(buffer, SpooledBuffer::File(_)));
     }
 
     #[test]
     fn into_source_mem_arm_returns_bytes_with_no_temp_path() {
         let mut buffer = SpooledBuffer::default();
-        buffer.write_all_with_threshold(b"in memory", 1024).unwrap();
+        buffer
+            .write_all_with_threshold(b"in memory", 1024, None)
+            .unwrap();
 
         let (source, temp_path) = buffer.into_source();
         assert!(temp_path.is_none());
@@ -161,7 +201,9 @@ mod tests {
     #[test]
     fn into_source_file_arm_returns_path_with_temp_path_guard() {
         let mut buffer = SpooledBuffer::default();
-        buffer.write_all_with_threshold(&[7u8; 20], 16).unwrap();
+        buffer
+            .write_all_with_threshold(&[7u8; 20], 16, None)
+            .unwrap();
         assert!(matches!(buffer, SpooledBuffer::File(_)));
 
         let (source, temp_path) = buffer.into_source();
@@ -188,7 +230,7 @@ mod tests {
 
         let mut buffer = SpooledBuffer::default();
         for chunk in &chunks {
-            buffer.write_all_with_threshold(chunk, 64).unwrap();
+            buffer.write_all_with_threshold(chunk, 64, None).unwrap();
         }
         assert!(
             matches!(buffer, SpooledBuffer::File(_)),
@@ -207,7 +249,7 @@ mod tests {
 
         let mut buffer = SpooledBuffer::default();
         for chunk in &chunks {
-            buffer.write_all_with_threshold(chunk, 4096).unwrap();
+            buffer.write_all_with_threshold(chunk, 4096, None).unwrap();
         }
         assert!(matches!(buffer, SpooledBuffer::Mem(_)));
 

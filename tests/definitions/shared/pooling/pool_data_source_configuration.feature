@@ -119,7 +119,7 @@ Feature: Connection pool data source configuration
 
   # ==========================================================================
   # CLIENT BEHAVIOR
-  # Methods: setApplication, setAllowUnderscoresInHost
+  # Methods: setApplication, setAllowUnderscoresInHost, setUploadStreamMaxBufferBytes
   # ==========================================================================
 
   @jdbc_int
@@ -129,9 +129,10 @@ Feature: Connection pool data source configuration
     Then the <property> is stored in the data source configuration
 
     Examples:
-      | setter                    | property               |
-      | setApplication            | application            |
-      | setAllowUnderscoresInHost | allowUnderscoresInHost |
+      | setter                        | property                   |
+      | setApplication                | application                |
+      | setAllowUnderscoresInHost     | allowUnderscoresInHost     |
+      | setUploadStreamMaxBufferBytes | uploadStreamMaxBufferBytes |
 
   # ==========================================================================
   # TIMEOUTS & RETRIES

@@ -74,6 +74,7 @@ class SnowflakeDataSourceReferenceParityTest {
                   "setQueryTimeout",
                   "setMaxHttpRetries",
                   "setPutGetMaxRetries",
+                  "setUploadStreamMaxBufferBytes",
                   "setDisableSocksProxy",
                   "setUseProxy",
                   "setProxyHost",

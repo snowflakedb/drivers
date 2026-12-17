@@ -31,7 +31,7 @@ use crate::config::{
     rest_parameters::{
         BrowserHooks, BrowserOpenFn, BrowserResponseRenderFn, ClientInfo, LoginMethod,
         LoginParameters, QueryParameters, RedirectInputFn, resolve_log_max_query_length,
-        resolve_log_query_parameters, resolve_log_query_text,
+        resolve_log_query_parameters, resolve_log_query_text, upload_stream_spill_threshold,
     },
     retry::{RetryPolicy, read_optional_duration_secs},
     settings::Settings,
@@ -1675,6 +1675,21 @@ impl Connection {
         self.resolve_override_string(param_names::PUT_TEMPDIR)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
+    }
+
+    pub(crate) fn upload_stream_spill_threshold(&self) -> Result<usize, ApiError> {
+        let key = param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES;
+        let setting = self
+            .session_overrides
+            .get(key)
+            .or_else(|| self.connection_seed.get(key))
+            .or_else(|| {
+                self.resolved_connect
+                    .as_ref()
+                    .and_then(|settings| settings.get(key))
+            })
+            .or_else(|| self.database_seed.get(key));
+        upload_stream_spill_threshold(setting).context(ConfigurationSnafu)
     }
 
     /// The resolved TLS config for this connection, read from the established
@@ -3985,6 +4000,76 @@ mod tests {
         assert_eq!(
             conn.put_compress_level(WrapperPresets::default().put_compress_level_default),
             4
+        );
+    }
+
+    #[test]
+    fn upload_stream_spill_threshold_defaults_to_128_mib_when_unset() {
+        let conn = make_connection_with_settings(vec![]);
+        assert_eq!(
+            conn.upload_stream_spill_threshold().unwrap(),
+            128 * 1024 * 1024
+        );
+    }
+
+    #[test]
+    fn upload_stream_spill_threshold_reads_the_connection_setting() {
+        let conn = make_connection_with_settings(vec![(
+            "upload_stream_max_buffer_bytes",
+            Setting::Int(64 * 1024 * 1024),
+        )]);
+        assert_eq!(
+            conn.upload_stream_spill_threshold().unwrap(),
+            64 * 1024 * 1024
+        );
+    }
+
+    #[test]
+    fn upload_stream_spill_threshold_prefers_a_post_connect_option_over_the_login_snapshot() {
+        let mut conn = make_connection_with_settings(vec![(
+            "upload_stream_max_buffer_bytes",
+            Setting::Int(4096),
+        )]);
+        let mut resolved = ParamStore::new();
+        resolved.insert(
+            param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES.into(),
+            Setting::Int(128 * 1024 * 1024),
+        );
+        conn.resolved_connect = Some(resolved);
+        assert_eq!(conn.upload_stream_spill_threshold().unwrap(), 4096);
+    }
+
+    #[test]
+    fn upload_stream_spill_threshold_zero_is_the_default() {
+        let conn = make_connection_with_settings(vec![(
+            "upload_stream_max_buffer_bytes",
+            Setting::Int(0),
+        )]);
+        assert_eq!(
+            conn.upload_stream_spill_threshold().unwrap(),
+            128 * 1024 * 1024
+        );
+    }
+
+    #[test]
+    fn upload_stream_spill_threshold_minus_one_never_spills() {
+        let conn = make_connection_with_settings(vec![(
+            "upload_stream_max_buffer_bytes",
+            Setting::Int(-1),
+        )]);
+        assert_eq!(conn.upload_stream_spill_threshold().unwrap(), usize::MAX);
+    }
+
+    #[test]
+    fn upload_stream_spill_threshold_rejects_values_below_minus_one() {
+        let conn = make_connection_with_settings(vec![(
+            "upload_stream_max_buffer_bytes",
+            Setting::Int(-2),
+        )]);
+        let err = conn.upload_stream_spill_threshold().unwrap_err();
+        assert!(
+            err.to_string().contains("upload_stream_max_buffer_bytes"),
+            "{err}"
         );
     }
 

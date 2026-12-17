@@ -198,7 +198,7 @@ pub use multipart::{FileTooLargeError, MultipartParams, MultipartThreshold};
 // the type must be reachable for external callers (including tests) to
 // pattern-match on it.
 pub use s3_transfer::{DownloadFileError, UploadFileError};
-pub(crate) use spool::{SPOOL_MEM_THRESHOLD, SpooledBuffer};
+pub(crate) use spool::SpooledBuffer;
 
 use crate::apis::database_driver_v1::PutGetResultsetFlavor;
 use crate::apis::operation_ctx::with_cleanup_scope_opt;

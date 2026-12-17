@@ -545,6 +545,10 @@ public class SnowflakeBasicDataSourceTest {
         Arguments.of(
             "putGetMaxRetries", "3", (DataSourceConfigurer) ds -> ds.setPutGetMaxRetries(3)),
         Arguments.of(
+            "uploadStreamMaxBufferBytes",
+            "4294967296",
+            (DataSourceConfigurer) ds -> ds.setUploadStreamMaxBufferBytes(4_294_967_296L)),
+        Arguments.of(
             "allowUnderscoresInHost",
             "true",
             (DataSourceConfigurer) ds -> ds.setAllowUnderscoresInHost(true)),

@@ -377,6 +377,11 @@ public class SnowflakeBasicDataSource
   }
 
   @Override
+  public void setUploadStreamMaxBufferBytes(long uploadStreamMaxBufferBytes) {
+    setProperty(SessionProperty.UPLOAD_STREAM_MAX_BUFFER_BYTES, uploadStreamMaxBufferBytes);
+  }
+
+  @Override
   public void setDisableSocksProxy(boolean disableSocksProxy) {
     setProperty(SessionProperty.DISABLE_SOCKS_PROXY, disableSocksProxy);
   }
@@ -475,6 +480,10 @@ public class SnowflakeBasicDataSource
 
   private void setProperty(Property property, int value) {
     this.properties.setProperty(property.getKey(), Integer.toString(value));
+  }
+
+  private void setProperty(Property property, long value) {
+    this.properties.setProperty(property.getKey(), Long.toString(value));
   }
 
   private void clearProperty(Property property) {

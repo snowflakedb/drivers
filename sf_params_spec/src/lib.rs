@@ -204,6 +204,7 @@ pub mod param_names {
     pub const RETRY_EXTRA_STATUS_CODES: ParamKey = ParamKey("retry_extra_status_codes");
     // PUT/GET file transfer configuration
     pub const PUT_GET_MAX_ATTEMPTS: ParamKey = ParamKey("put_get_max_attempts");
+    pub const UPLOAD_STREAM_MAX_BUFFER_BYTES: ParamKey = ParamKey("upload_stream_max_buffer_bytes");
     /// JDBC-only. When `false`, client-side PUT/GET (file transfers) are
     /// rejected before dispatch with "File transfers have been disabled."
     /// Default `true`. Mirrors legacy snowflake-jdbc's `enablePutGet` client
@@ -385,6 +386,10 @@ pub const DEFAULT_RETRY_WINDOW_SECS: u64 = 300;
 
 /// Default `put_get_max_attempts` (mirrors the `ParamDef`).
 pub const DEFAULT_PUT_GET_MAX_ATTEMPTS: u32 = 6;
+
+/// Default `upload_stream_max_buffer_bytes`: legacy JDBC's
+/// `FileBackedOutputStream.MAX_BUFFER_SIZE` (128 MiB, mirrors the `ParamDef`).
+pub const DEFAULT_UPLOAD_STREAM_MAX_BUFFER_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Default `login_timeout` in seconds (mirrors the `ParamDef`).
 pub const DEFAULT_LOGIN_TIMEOUT_SECS: u64 = 120;
@@ -2283,6 +2288,19 @@ static PARAM_DEFS: &[ParamDef] = &[
         .sensitive(false)
         .auth(false)
         .description("Maximum total attempts for a single PUT/GET file transfer (1 = no retry)")
+        .scopes(&[ParamScope::Connection])
+        .mutable_after_connect(true)
+        .build(),
+    ParamDef::builder()
+        .canonical_name(param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES.as_str())
+        // ODBC and Node.js have no stream-upload API, so the setting would
+        // have no effect there.
+        .visible_to(all_except!(NodeJs, Odbc))
+        .value_type(ValueType::Int)
+        .default(DefaultValue::Int(DEFAULT_UPLOAD_STREAM_MAX_BUFFER_BYTES as i64))
+        .sensitive(false)
+        .auth(false)
+        .description("Maximum bytes of one upload stream, counted before compression, held in memory before it spills to a temporary file in put_tempdir (or the system temp directory). 0 uses the default (128 MiB) and -1 never spills; other negative values are rejected. The limit applies to each concurrent upload separately. Client-only, never sent to the server")
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(true)
         .build(),

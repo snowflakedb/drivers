@@ -57,6 +57,7 @@ public enum SessionProperty implements Property {
   QUERY_TIMEOUT_SECONDS("queryTimeoutSeconds"),
   MAX_HTTP_RETRIES("maxHttpRetries"),
   PUT_GET_MAX_RETRIES("putGetMaxRetries"),
+  UPLOAD_STREAM_MAX_BUFFER_BYTES("uploadStreamMaxBufferBytes"),
   BROWSER_RESPONSE_TIMEOUT("browser_response_timeout"),
 
   // Hostname handling

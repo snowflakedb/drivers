@@ -15,7 +15,7 @@ use crate::config::rest_parameters::{
     BrowserHooks, ClientInfo, DEFAULT_AUTHENTICATION_TIMEOUT_SECS, LoginMethod, LoginParameters,
     NativeOktaConfig, OAuthAuthorizationCodeConfig, OAuthClientCredentialsConfig, OAuthFlowOptions,
     WifProvider, WorkloadIdentityConfig, jwt_timeout_secs, parse_browser_redirect_port,
-    require_http_header_value,
+    require_http_header_value, upload_stream_spill_threshold,
 };
 use crate::config::settings::Settings;
 use crate::config::{
@@ -736,6 +736,15 @@ pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
         issues.push(ValidationIssue {
             severity: ValidationSeverity::Error,
             parameter: JWT_TIMEOUT.into(),
+            message: err.to_string(),
+            code: ValidationCode::InvalidValue,
+        });
+    }
+
+    if let Err(err) = upload_stream_spill_threshold(settings.get(UPLOAD_STREAM_MAX_BUFFER_BYTES)) {
+        issues.push(ValidationIssue {
+            severity: ValidationSeverity::Error,
+            parameter: UPLOAD_STREAM_MAX_BUFFER_BYTES.into(),
             message: err.to_string(),
             code: ValidationCode::InvalidValue,
         });

@@ -427,6 +427,14 @@ class ConnectionConfig(ConnectionConfigMixin):
     Default: False
     """
 
+    upload_stream_max_buffer_bytes: int | None = 134217728
+    """Maximum bytes of one upload stream, counted before compression, held in memory before it spills to a temporary
+    file in put_tempdir (or the system temp directory). 0 uses the default (128 MiB) and -1 never spills; other negative
+    values are rejected. The limit applies to each concurrent upload separately. Client-only, never sent to the server.
+
+    Default: 134217728
+    """
+
     use_core_arrow: bool | None = None
     """Python-only. Use the core Arrow converter for result fetches"""
 

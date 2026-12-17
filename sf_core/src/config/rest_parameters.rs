@@ -9,7 +9,7 @@ use super::token::{
     read_optional_bearer_token, read_required_bearer_token, read_required_header_bearer_token,
 };
 use crate::config::configured_redirect_uri::ConfiguredRedirectUri;
-use crate::config::param_registry::param_names;
+use crate::config::param_registry::{DEFAULT_UPLOAD_STREAM_MAX_BUFFER_BYTES, param_names};
 use crate::config::retry::read_max_attempts;
 use crate::config::settings::Setting;
 use crate::config::settings::Settings;
@@ -401,6 +401,31 @@ pub(crate) fn jwt_timeout_secs(settings: &dyn Settings) -> Result<i64, ConfigErr
             parameter: param_names::JWT_TIMEOUT.as_str(),
             value: value.to_wire_string(),
             explanation: "must be a non-negative integer number of seconds",
+        }
+        .fail(),
+    }
+}
+
+pub(crate) fn upload_stream_spill_threshold(
+    setting: Option<&Setting>,
+) -> Result<usize, ConfigError> {
+    let default = DEFAULT_UPLOAD_STREAM_MAX_BUFFER_BYTES as usize;
+    let Some(setting) = setting else {
+        return Ok(default);
+    };
+    let bytes = match setting {
+        Setting::Int(bytes) => Some(*bytes),
+        Setting::String(bytes) => bytes.parse::<i64>().ok(),
+        _ => None,
+    };
+    match bytes {
+        Some(0) => Ok(default),
+        Some(-1) => Ok(usize::MAX),
+        Some(bytes) if bytes > 0 => Ok(usize::try_from(bytes).unwrap_or(usize::MAX)),
+        _ => InvalidParameterValueSnafu {
+            parameter: param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES.as_str(),
+            value: setting.to_wire_string(),
+            explanation: "must be an integer number of bytes, 0 for the default, or -1 for no limit",
         }
         .fail(),
     }
@@ -1273,6 +1298,31 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect()
+    }
+
+    #[test_case(None, Ok(128 * 1024 * 1024) ; "unset uses the default")]
+    #[test_case(Some(Setting::Int(0)), Ok(128 * 1024 * 1024) ; "zero uses the default")]
+    #[test_case(Some(Setting::Int(1)), Ok(1) ; "one byte")]
+    #[test_case(Some(Setting::Int(4096)), Ok(4096) ; "positive int")]
+    #[test_case(Some(Setting::String("1048576".into())), Ok(1_048_576) ; "numeric string")]
+    #[test_case(Some(Setting::Int(-1)), Ok(usize::MAX) ; "minus one never spills")]
+    #[test_case(Some(Setting::Int(-2)), Err(()) ; "below minus one is rejected")]
+    #[test_case(Some(Setting::String("64MB".into())), Err(()) ; "non numeric string is rejected")]
+    #[test_case(Some(Setting::Bool(true)), Err(()) ; "wrong type is rejected")]
+    fn upload_stream_spill_threshold_cases(setting: Option<Setting>, expected: Result<usize, ()>) {
+        let actual = upload_stream_spill_threshold(setting.as_ref()).map_err(|_| ());
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn upload_stream_spill_threshold_error_names_the_parameter_and_value() {
+        let err = upload_stream_spill_threshold(Some(&Setting::Int(-5))).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("upload_stream_max_buffer_bytes"),
+            "{message}"
+        );
+        assert!(message.contains("-5"), "{message}");
     }
 
     #[test]

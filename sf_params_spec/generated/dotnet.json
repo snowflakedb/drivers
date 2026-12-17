@@ -723,6 +723,12 @@
     },
     {
       "alternative_names": [],
+      "canonical_name": "upload_stream_max_buffer_bytes",
+      "dotnet_name": "UPLOAD_STREAM_MAX_BUFFER_BYTES",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
       "canonical_name": "use_current_catalog",
       "dotnet_name": "USE_CURRENT_CATALOG",
       "value_type": "bool"

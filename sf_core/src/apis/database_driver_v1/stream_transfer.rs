@@ -52,6 +52,7 @@
 //! `statement.rs` so the retry/refresh plumbing lives in one place.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -75,7 +76,7 @@ use super::result_set::{ResultSetInfo, resolve_reader_ctx, response_to_descripto
 use super::stage_transfer::{StageTransferOptions, XpStreamUpload, xp_download_stream_source};
 use super::statement::skip_leading_whitespace_and_comments;
 use crate::apis::operation_ctx::OperationCtx;
-use crate::file_manager::{self, ByteSource, SPOOL_MEM_THRESHOLD, SpooledBuffer};
+use crate::file_manager::{self, ByteSource, SpooledBuffer};
 use crate::governor::TransferOp;
 use crate::handle_manager::Handle;
 use crate::rest::snowflake::{QueryExecutionMode, QueryInput, RestError, query_response};
@@ -108,10 +109,12 @@ pub(super) struct UploadStreamSession {
     pub conn_handle: Handle,
     pub target: UploadStreamTarget,
     pub buffer: Mutex<SpooledBuffer>,
-    /// Mem-to-file spill threshold for `buffer`. Always `SPOOL_MEM_THRESHOLD`
-    /// in production; tests inject a smaller value to exercise the mem→file
-    /// flip without allocating that many bytes.
+    /// Mem-to-file spill threshold for `buffer`, taken from the connection's
+    /// `upload_stream_max_buffer_bytes` when the session opens.
     pub(crate) spill_threshold: usize,
+    /// Directory for the spill file, taken from the connection's
+    /// `put_tempdir` when the session opens. `None` uses the system temp dir.
+    pub(crate) spill_dir: Option<PathBuf>,
 }
 
 /// Mutable state for a chunked download: the producer's chunk channel plus a
@@ -245,7 +248,8 @@ impl DatabaseDriverV1 {
         sql: String,
         query_tag: Option<String>,
     ) -> Result<Handle, ApiError> {
-        self.connections
+        let conn = self
+            .connections
             .get_obj(conn_handle)
             .context(InvalidArgumentSnafu {
                 argument: "Connection handle not found",
@@ -258,7 +262,12 @@ impl DatabaseDriverV1 {
             .fail();
         }
 
-        Ok(self.add_upload_stream_session(conn_handle, UploadStreamTarget::Sql { sql, query_tag }))
+        self.add_upload_stream_session(
+            conn_handle,
+            &conn,
+            UploadStreamTarget::Sql { sql, query_tag },
+        )
+        .await
     }
 
     /// Begins a chunked upload to `stage_location`, a path that includes the
@@ -280,16 +289,28 @@ impl DatabaseDriverV1 {
         let target = self
             .stage_upload_stream_target(&conn, &stage_location, options)
             .await?;
-        Ok(self.add_upload_stream_session(conn_handle, target))
+        self.add_upload_stream_session(conn_handle, &conn, target)
+            .await
     }
 
-    fn add_upload_stream_session(&self, conn_handle: Handle, target: UploadStreamTarget) -> Handle {
-        self.upload_streams.add_handle(UploadStreamSession {
+    async fn add_upload_stream_session(
+        &self,
+        conn_handle: Handle,
+        conn: &Mutex<Connection>,
+        target: UploadStreamTarget,
+    ) -> Result<Handle, ApiError> {
+        let (spill_threshold, spill_dir) = {
+            let conn = conn.lock().await;
+            (conn.upload_stream_spill_threshold()?, conn.put_tempdir())
+        };
+        tracing::debug!(spill_threshold, ?spill_dir, "Opened upload stream session");
+        Ok(self.upload_streams.add_handle(UploadStreamSession {
             conn_handle,
             target,
             buffer: Mutex::new(SpooledBuffer::default()),
-            spill_threshold: SPOOL_MEM_THRESHOLD,
-        })
+            spill_threshold,
+            spill_dir,
+        }))
     }
 
     /// Appends one chunk to a pending upload started by
@@ -311,7 +332,11 @@ impl DatabaseDriverV1 {
         // off the async executor thread. Safe: the core always runs on a
         // multi-thread tokio runtime (see `CApiState::runtime`).
         tokio::task::block_in_place(|| {
-            buffer.write_all_with_threshold(&data, session.spill_threshold)
+            buffer.write_all_with_threshold(
+                &data,
+                session.spill_threshold,
+                session.spill_dir.as_deref(),
+            )
         })
         .context(SpoolBufferWriteSnafu)
     }
@@ -1091,6 +1116,7 @@ fn contains_unescaped_single_quote(content: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::settings::Setting;
 
     #[test]
     fn build_stage_path_basic() {
@@ -1236,6 +1262,19 @@ mod tests {
         driver.connections.add_handle(Mutex::new(Connection::new()))
     }
 
+    async fn connection_with_spill_threshold(driver: &DatabaseDriverV1, bytes: i64) -> Handle {
+        let conn_handle = driver.connection_new();
+        driver
+            .connection_set_option(
+                conn_handle,
+                "upload_stream_max_buffer_bytes".into(),
+                Setting::Int(bytes),
+            )
+            .await
+            .unwrap();
+        conn_handle
+    }
+
     /// A `Handle` never registered with any `HandleManager` — exercises the
     /// "handle not found" branches.
     fn bogus_handle() -> Handle {
@@ -1307,6 +1346,170 @@ mod tests {
             &session.target,
             UploadStreamTarget::Sql { query_tag: Some(tag), .. } if tag == "stream_tag"
         ));
+    }
+
+    #[tokio::test]
+    async fn upload_stream_begin_uses_the_default_spill_threshold_when_unset() {
+        let driver = DatabaseDriverV1::new();
+        let conn_handle = register_bare_connection(&driver);
+        let upload_handle = driver
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
+            .await
+            .unwrap();
+
+        let session = driver.upload_streams.get_obj(upload_handle).unwrap();
+        assert_eq!(session.spill_threshold, 128 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn upload_stream_begin_takes_the_spill_threshold_from_the_connection_setting() {
+        let driver = DatabaseDriverV1::new();
+        let conn_handle = connection_with_spill_threshold(&driver, 4096).await;
+
+        let upload_handle = driver
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
+            .await
+            .unwrap();
+
+        let session = driver.upload_streams.get_obj(upload_handle).unwrap();
+        assert_eq!(session.spill_threshold, 4096);
+    }
+
+    #[tokio::test]
+    async fn upload_stream_begin_picks_up_a_spill_threshold_set_after_connect() {
+        let driver = DatabaseDriverV1::new();
+        let conn_handle = driver.connection_new();
+        driver
+            .connections
+            .get_obj(conn_handle)
+            .unwrap()
+            .lock()
+            .await
+            .http_client = Some(reqwest::Client::new());
+        driver
+            .connection_set_option(
+                conn_handle,
+                "upload_stream_max_buffer_bytes".into(),
+                Setting::Int(4096),
+            )
+            .await
+            .unwrap();
+
+        let upload_handle = driver
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
+            .await
+            .unwrap();
+
+        let session = driver.upload_streams.get_obj(upload_handle).unwrap();
+        assert_eq!(session.spill_threshold, 4096);
+    }
+
+    #[tokio::test]
+    async fn stage_upload_stream_begin_takes_the_spill_threshold_from_the_connection_setting() {
+        let driver = DatabaseDriverV1::new();
+        let conn_handle = connection_with_spill_threshold(&driver, 4096).await;
+
+        let upload_handle = driver
+            .connection_stage_upload_stream_begin(
+                conn_handle,
+                "'st/dir/name.csv'".into(),
+                StageTransferOptions::default(),
+            )
+            .await
+            .unwrap();
+
+        let session = driver.upload_streams.get_obj(upload_handle).unwrap();
+        assert_eq!(session.spill_threshold, 4096);
+    }
+
+    #[tokio::test]
+    async fn upload_stream_begin_treats_a_zero_setting_as_the_default() {
+        let driver = DatabaseDriverV1::new();
+        let conn_handle = connection_with_spill_threshold(&driver, 0).await;
+
+        let upload_handle = driver
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
+            .await
+            .unwrap();
+
+        let session = driver.upload_streams.get_obj(upload_handle).unwrap();
+        assert_eq!(session.spill_threshold, 128 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn upload_stream_begin_treats_minus_one_as_no_limit() {
+        let driver = DatabaseDriverV1::new();
+        let conn_handle = connection_with_spill_threshold(&driver, -1).await;
+
+        let upload_handle = driver
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
+            .await
+            .unwrap();
+
+        let session = driver.upload_streams.get_obj(upload_handle).unwrap();
+        assert_eq!(session.spill_threshold, usize::MAX);
+    }
+
+    #[tokio::test]
+    async fn upload_stream_begin_rejects_a_setting_below_minus_one() {
+        let driver = DatabaseDriverV1::new();
+        let conn_handle = connection_with_spill_threshold(&driver, -2).await;
+
+        let err = driver
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, ApiError::Configuration { .. }), "{err:?}");
+        assert!(err.to_string().contains("upload_stream_max_buffer_bytes"));
+    }
+
+    #[tokio::test]
+    async fn stage_upload_stream_begin_rejects_a_setting_below_minus_one() {
+        let driver = DatabaseDriverV1::new();
+        let conn_handle = connection_with_spill_threshold(&driver, -2).await;
+
+        let err = driver
+            .connection_stage_upload_stream_begin(
+                conn_handle,
+                "'st/dir/name.csv'".into(),
+                StageTransferOptions::default(),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, ApiError::Configuration { .. }), "{err:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_stream_chunk_spills_into_the_put_tempdir() {
+        let driver = DatabaseDriverV1::new();
+        let conn_handle = connection_with_spill_threshold(&driver, 1).await;
+        let tempdir = tempfile::tempdir().unwrap();
+        driver
+            .connection_set_option(
+                conn_handle,
+                "put_tempdir".into(),
+                Setting::String(tempdir.path().to_string_lossy().into_owned()),
+            )
+            .await
+            .unwrap();
+        let upload_handle = driver
+            .connection_upload_stream_begin(conn_handle, "PUT file://x @s".into(), None)
+            .await
+            .unwrap();
+
+        driver
+            .connection_upload_stream_chunk(upload_handle, b"xy".to_vec())
+            .await
+            .unwrap();
+
+        let session = driver.upload_streams.get_obj(upload_handle).unwrap();
+        let buffer = session.buffer.lock().await;
+        let SpooledBuffer::File(file) = &*buffer else {
+            panic!("expected the stream to spill to disk");
+        };
+        assert_eq!(file.path().parent(), Some(tempdir.path()));
     }
 
     #[tokio::test]
@@ -1396,6 +1599,7 @@ mod tests {
             },
             buffer: Mutex::new(SpooledBuffer::default()),
             spill_threshold: 16,
+            spill_dir: None,
         });
 
         // Varying chunk sizes, crossing the 16-byte threshold partway through.

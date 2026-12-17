@@ -258,6 +258,11 @@ class PoolDataSourceConfigurationTests {
             (Consumer<SnowflakePooledConnectionDataSource>)
                 ds -> ds.setAllowUnderscoresInHost(true)),
         Arguments.of(
+            "uploadStreamMaxBufferBytes",
+            "4096",
+            (Consumer<SnowflakePooledConnectionDataSource>)
+                ds -> ds.setUploadStreamMaxBufferBytes(4096L)),
+        Arguments.of(
             "tracing",
             "FINE",
             (Consumer<SnowflakePooledConnectionDataSource>) ds -> ds.setTracing("FINE")),

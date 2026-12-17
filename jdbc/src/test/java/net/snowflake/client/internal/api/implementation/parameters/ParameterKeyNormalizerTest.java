@@ -139,6 +139,10 @@ class ParameterKeyNormalizerTest {
         () ->
             assertEquals(
                 "put_get_max_attempts", ParameterKeyNormalizer.normalize("putGetMaxRetries")),
+        () ->
+            assertEquals(
+                "upload_stream_max_buffer_bytes",
+                ParameterKeyNormalizer.normalize("uploadStreamMaxBufferBytes")),
         () -> assertEquals("proxy_host", ParameterKeyNormalizer.normalize("proxyHost")),
         () -> assertEquals("proxy_port", ParameterKeyNormalizer.normalize("proxyPort")),
         () -> assertEquals("proxy_user", ParameterKeyNormalizer.normalize("proxyUser")),

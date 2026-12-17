@@ -89,6 +89,8 @@ public interface SnowflakeDataSource extends DataSource {
 
   void setPutGetMaxRetries(int putGetMaxRetries);
 
+  void setUploadStreamMaxBufferBytes(long uploadStreamMaxBufferBytes);
+
   void setDisableSocksProxy(boolean disableSocksProxy);
 
   void setUseProxy(boolean useProxy);
