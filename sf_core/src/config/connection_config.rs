@@ -454,11 +454,15 @@ impl ConnectionConfig {
     /// Runtime errors that go beyond static validation (e.g. base64
     /// decoding failures, file I/O) are still returned individually.
     pub fn build(settings: &ParamStore) -> Result<Self, ConfigError> {
-        let issues = validate_settings(settings);
-        let errors: Vec<_> = issues
+        let (errors, warnings): (Vec<_>, Vec<_>) = validate_settings(settings)
             .into_iter()
-            .filter(|i| i.severity == ValidationSeverity::Error)
-            .collect();
+            .partition(|i| i.severity == ValidationSeverity::Error);
+        for ignored in warnings
+            .iter()
+            .filter(|i| i.code == ValidationCode::ConflictingWifParameters)
+        {
+            tracing::warn!(parameter = %ignored.parameter, "{}", ignored.message);
+        }
         if !errors.is_empty() {
             return ValidationSnafu { issues: errors }.fail();
         }
@@ -1238,8 +1242,14 @@ pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
         });
     }
 
-    // --- ConflictingParameters: WIF-only params require WORKLOAD_IDENTITY ---
+    // --- ConflictingWifParameters: WIF-only params are ignored without WORKLOAD_IDENTITY ---
     if !matches!(auth_upper.as_str(), "WORKLOAD_IDENTITY") {
+        let ignored_wif_param = |param: crate::config::ParamKey| ValidationIssue {
+            severity: ValidationSeverity::Warning,
+            parameter: param.into(),
+            message: format!("{param} is ignored because authenticator is not WORKLOAD_IDENTITY"),
+            code: ValidationCode::ConflictingWifParameters,
+        };
         for param in [
             WORKLOAD_IDENTITY_PROVIDER,
             WORKLOAD_IDENTITY_ENTRA_RESOURCE,
@@ -1248,25 +1258,11 @@ pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
             WIF_HOST,
         ] {
             if non_empty_string(settings, param).is_some() {
-                issues.push(ValidationIssue {
-                    severity: ValidationSeverity::Error,
-                    parameter: param.into(),
-                    message: format!(
-                        "{param} was set but authenticator was not set to WORKLOAD_IDENTITY"
-                    ),
-                    code: ValidationCode::ConflictingWifParameters,
-                });
+                issues.push(ignored_wif_param(param));
             }
         }
         if settings.get_bool_or(WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN.as_str(), false) {
-            issues.push(ValidationIssue {
-                severity: ValidationSeverity::Error,
-                parameter: WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN.into(),
-                message: format!(
-                    "{WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN} was set but authenticator was not set to WORKLOAD_IDENTITY"
-                ),
-                code: ValidationCode::ConflictingWifParameters,
-            });
+            issues.push(ignored_wif_param(WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN));
         }
     }
 
@@ -3879,106 +3875,95 @@ mod tests {
         );
     }
 
-    // ── WIF cross-param guard: WIF-only params require WORKLOAD_IDENTITY ──
+    // ── WIF-only params are ignored without WORKLOAD_IDENTITY ──
 
     #[test]
-    fn validate_wif_provider_with_non_wif_auth_emits_error() {
-        let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("authenticator", Setting::String("snowflake".into())),
+    fn validate_wif_params_under_non_wif_auth_are_ignored_with_warnings() {
+        let cases = [
             ("workload_identity_provider", Setting::String("aws".into())),
-        ]);
-        let issues = validate_settings(&settings);
-        assert!(
-            issues.iter().any(|i| {
-                i.parameter == "workload_identity_provider"
-                    && i.code == ValidationCode::ConflictingWifParameters
-                    && i.severity == ValidationSeverity::Error
-            }),
-            "Expected ConflictingWifParameters warning for workload_identity_provider, got: {issues:?}"
-        );
-    }
-
-    #[test]
-    fn validate_wif_entra_resource_with_non_wif_auth_emits_error() {
-        let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
             (
                 "workload_identity_entra_resource",
-                Setting::String("https://resource.example.com".into()),
+                Setting::String("https://resource.snowflake.com".into()),
             ),
-        ]);
-        let issues = validate_settings(&settings);
-        assert!(
-            issues.iter().any(|i| {
-                i.parameter == "workload_identity_entra_resource"
-                    && i.code == ValidationCode::ConflictingWifParameters
-            }),
-            "Expected ConflictingWifParameters for workload_identity_entra_resource, got: {issues:?}"
-        );
-    }
-
-    #[test]
-    fn validate_wif_azure_client_id_with_non_wif_auth_emits_error() {
-        let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
             (
                 "workload_identity_azure_client_id",
                 Setting::String("user-assigned-mi".into()),
             ),
-        ]);
-        let issues = validate_settings(&settings);
-        assert!(
-            issues.iter().any(|i| {
-                i.parameter == "workload_identity_azure_client_id"
-                    && i.code == ValidationCode::ConflictingWifParameters
-            }),
-            "Expected ConflictingWifParameters for workload_identity_azure_client_id, got: {issues:?}"
-        );
-    }
-
-    #[test]
-    fn validate_wif_impersonation_path_with_non_wif_auth_emits_error() {
-        let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
             (
                 "workload_identity_impersonation_path",
                 Setting::String("arn:aws:iam::123:role/A".into()),
             ),
-        ]);
+            ("wif_host", Setting::String("sts.snowflake.com".into())),
+            (
+                "workload_identity_aws_use_outbound_token",
+                Setting::Bool(true),
+            ),
+        ];
+        for authenticator in [None, Some("snowflake"), Some("SNOWFLAKE_JWT")] {
+            for (param, value) in &cases {
+                let mut settings = minimal_password_settings();
+                if let Some(authenticator) = authenticator {
+                    settings.insert(
+                        "authenticator".into(),
+                        Setting::String(authenticator.into()),
+                    );
+                }
+                settings.insert((*param).into(), value.clone());
+
+                let wif_issues: Vec<_> = validate_settings(&settings)
+                    .into_iter()
+                    .filter(|i| i.code == ValidationCode::ConflictingWifParameters)
+                    .map(|i| (i.severity, i.parameter, i.message))
+                    .collect();
+
+                assert_eq!(
+                    wif_issues,
+                    vec![(
+                        ValidationSeverity::Warning,
+                        (*param).to_string(),
+                        format!(
+                            "{param} is ignored because authenticator is not WORKLOAD_IDENTITY"
+                        ),
+                    )],
+                    "{param} under {authenticator:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn validate_unset_aws_outbound_token_under_non_wif_auth_is_not_reported() {
+        let mut settings = minimal_password_settings();
+        settings.insert(
+            WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN.into(),
+            Setting::Bool(false),
+        );
+
         let issues = validate_settings(&settings);
+
         assert!(
-            issues.iter().any(|i| {
-                i.parameter == "workload_identity_impersonation_path"
-                    && i.code == ValidationCode::ConflictingWifParameters
-            }),
-            "Expected ConflictingWifParameters for workload_identity_impersonation_path, got: {issues:?}"
+            !issues
+                .iter()
+                .any(|i| i.code == ValidationCode::ConflictingWifParameters),
+            "got: {issues:?}"
         );
     }
 
     #[test]
-    fn validate_wif_params_absent_authenticator_emits_error() {
-        // absent authenticator defaults to non-WIF → guard must fire
-        let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("workload_identity_provider", Setting::String("gcp".into())),
-        ]);
-        let issues = validate_settings(&settings);
+    fn build_password_auth_ignores_wif_params() {
+        let mut settings = minimal_password_settings();
+        settings.insert(
+            WORKLOAD_IDENTITY_PROVIDER.into(),
+            Setting::String("AWS".into()),
+        );
+        settings.insert(WIF_HOST.into(), Setting::String("not a host://".into()));
+
+        let config = ConnectionConfig::build(&settings).unwrap();
+
         assert!(
-            issues.iter().any(|i| {
-                i.parameter == "workload_identity_provider"
-                    && i.code == ValidationCode::ConflictingWifParameters
-            }),
-            "Expected ConflictingWifParameters when authenticator absent, got: {issues:?}"
+            matches!(config.auth, AuthConfig::Password { .. }),
+            "got: {:?}",
+            config.auth
         );
     }
 

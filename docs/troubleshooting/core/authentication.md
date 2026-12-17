@@ -206,9 +206,10 @@ The session has no master token, so it is never renewed.
 
 ### Symptom: workload identity parameter errors
 
-- `<param> was set but authenticator was not set to WORKLOAD_IDENTITY` — a
-  `workload_identity_*` / `wif_host` parameter is present without
-  `authenticator=workload_identity`.
+- `<param> is ignored because authenticator is not WORKLOAD_IDENTITY` — WARN
+  log, not an error: a `workload_identity_*` / `wif_host` parameter is present
+  without `authenticator=workload_identity`. The connection uses the selected
+  authenticator and the parameter has no effect.
 - `wif_host is supported only for AWS` — `wif_host` with another provider.
 - `workload_identity_impersonation_path is currently only supported for GCP, AWS, and AZURE`.
 - `Azure WIF impersonation only supports a single service principal (single-hop)`

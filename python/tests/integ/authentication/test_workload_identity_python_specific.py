@@ -6,7 +6,6 @@ Gherkin scenario in the shared ``workload_identity.feature``:
 * ``workload_identity_impersonation_path`` accepted as ``list[str]`` (legacy API).
 * ``authenticator="workload_identity"`` (lowercase) is not rejected.
 * ``user=`` is optional for WORKLOAD_IDENTITY.
-* WIF-specific params with a non-WIF authenticator raise an error.
 * ``workload_identity_impersonation_path`` with provider=OIDC raises an error.
 * All four provider strings (AWS/AZURE/GCP/OIDC) are forwarded to sf_core
   without being rejected as unknown at the wrapper layer.
@@ -98,62 +97,6 @@ class TestWorkloadIdentityApiNormalisation:
 
 
 # ---------------------------------------------------------------------------
-# Dependent-parameter guards
-# ---------------------------------------------------------------------------
-
-
-class TestWorkloadIdentityDependentParamGuards:
-    """WIF-specific params must not silently accept a non-WIF authenticator."""
-
-    @pytest.mark.parametrize(
-        "extra_kwarg,value",
-        [
-            ("workload_identity_provider", "AWS"),
-            ("workload_identity_entra_resource", "api://00000000-0000-0000-0000-000000000001"),
-            ("workload_identity_impersonation_path", "arn:aws:iam::123456789012:role/A"),
-            ("workload_identity_aws_use_outbound_token", True),
-        ],
-    )
-    def test_should_fail_when_wif_param_set_without_wif_authenticator(
-        self, extra_kwarg, value, int_test_connection_factory
-    ):
-        # Local import: pytestmark's skipif shields this from the reference driver, which lacks `_internal`.
-        from snowflake.connector._internal.errorcode import ER_INVALID_WIF_SETTINGS
-
-        # Given a WIF-specific param is set but authenticator is snowflake (not WORKLOAD_IDENTITY)
-        kwargs = {
-            "authenticator": "snowflake",
-            "user": "test_user",
-            "password": "test_password",
-            # int_test_connection_factory defaults to private_key_file + SNOWFLAKE_JWT;
-            # clearing the key prevents a 251007 conflict that would mask the WIF validation error.
-            "private_key_file": None,
-            extra_kwarg: value,
-        }
-
-        # When Trying to Connect
-        exception = connect_expecting_error(int_test_connection_factory, **kwargs)
-
-        # Then Connection fails with an error that mentions the offending WIF param
-        text = full_error_text(exception)
-        assert extra_kwarg.lower() in text.lower(), (
-            f"Expected error to mention {extra_kwarg!r} when set without WORKLOAD_IDENTITY "
-            f"authenticator, but got: {text}"
-        )
-
-        # The wrapper re-maps sf_core's generic InvalidParameterValue (raised by
-        # connection_init, not connection_set_options) to the legacy WIF errno, matching
-        # snowflake-connector-python's ProgrammingError (errno 251017).
-        assert isinstance(exception, ProgrammingError), f"Expected ProgrammingError, got {exception!r}"
-        assert exception.errno == ER_INVALID_WIF_SETTINGS, (
-            f"Expected errno ER_INVALID_WIF_SETTINGS ({ER_INVALID_WIF_SETTINGS}), got {exception.errno}: {text}"
-        )
-        # The re-raise preserves the original core error via `from e` (not `from None`),
-        # so callers can still inspect the underlying cause.
-        assert exception.__cause__ is not None, "WIF errno re-map should chain the original core error"
-
-
-# ---------------------------------------------------------------------------
 # Provider-specific restrictions
 # ---------------------------------------------------------------------------
 
@@ -183,9 +126,8 @@ class TestWorkloadIdentityProviderRestrictions:
             f"Expected error citing 'workload_identity_impersonation_path', got: {text}"
         )
 
-        # This check now lives in sf_core alongside the other WIF cross-param guards
-        # (see TestWorkloadIdentityDependentParamGuards), so it gets the same legacy
-        # errno and cause-chaining treatment.
+        # sf_core rejects this at connection_init with a WIF ValidationCode, which the
+        # wrapper re-maps to the legacy errno and chains to the core error.
         assert isinstance(exception, ProgrammingError), f"Expected ProgrammingError, got {exception!r}"
         assert exception.errno == ER_INVALID_WIF_SETTINGS, (
             f"Expected errno ER_INVALID_WIF_SETTINGS ({ER_INVALID_WIF_SETTINGS}), got {exception.errno}: {text}"

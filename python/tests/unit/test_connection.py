@@ -803,9 +803,9 @@ class TestMfaCallback:
 
 
 class TestWifConflictErrnoRemap:
-    """Unit tests for the WIF cross-param errno remap in Connection._connect().
+    """Unit tests for the WIF parameter errno remap in Connection._connect().
 
-    ``connection_init`` surfaces sf_core's WIF cross-param validation failures as a
+    ``connection_init`` surfaces sf_core's WIF parameter validation failures as a
     ``ProgrammingError`` with ``errno=ER_INVALID_VALUE`` and structured ``parameter``/
     ``validation_code`` attributes set by the lower conversion layer. ``_connect()``
     re-raises with ``errno=ER_INVALID_WIF_SETTINGS`` for legacy parity, and must forward
@@ -816,9 +816,9 @@ class TestWifConflictErrnoRemap:
     def test_remapped_exception_carries_parameter_and_validation_code(self, mock_db_api):
         """The remapped ProgrammingError should carry the original parameter/validation_code."""
         mock_db_api.connection_init.side_effect = ProgrammingError(
-            msg="workload_identity_provider was set but authenticator was not WORKLOAD_IDENTITY",
+            msg="workload_identity_impersonation_path is currently only supported for GCP, AWS, and AZURE",
             errno=ER_INVALID_VALUE,
-            parameter="workload_identity_provider",
+            parameter="workload_identity_impersonation_path",
             validation_code=VALIDATION_CODE_CONFLICTING_WIF_PARAMETERS,
         )
 
@@ -826,7 +826,7 @@ class TestWifConflictErrnoRemap:
             Connection(user="test_user", account="test_account")
 
         assert excinfo.value.errno == ER_INVALID_WIF_SETTINGS
-        assert excinfo.value.parameter == "workload_identity_provider"
+        assert excinfo.value.parameter == "workload_identity_impersonation_path"
         assert excinfo.value.validation_code == VALIDATION_CODE_CONFLICTING_WIF_PARAMETERS
 
     def test_non_wif_programming_error_is_reraised_unchanged(self, mock_db_api):
@@ -846,7 +846,7 @@ class TestWifConflictErrnoRemap:
 
 
 class TestAsyncWifConflictErrnoRemap:
-    """Unit tests for the WIF cross-param errno remap in the async Connection.connect()."""
+    """Unit tests for the WIF parameter errno remap in the async Connection.connect()."""
 
     def test_remapped_exception_carries_parameter_and_validation_code(self, mock_async_db_api):
         # reference-driver: local import avoids collection-time ImportError — the
@@ -857,9 +857,9 @@ class TestAsyncWifConflictErrnoRemap:
         from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
 
         mock_async_db_api.connection_init.side_effect = ProgrammingError(
-            msg="workload_identity_provider was set but authenticator was not WORKLOAD_IDENTITY",
+            msg="workload_identity_impersonation_path is currently only supported for GCP, AWS, and AZURE",
             errno=ER_INVALID_VALUE,
-            parameter="workload_identity_provider",
+            parameter="workload_identity_impersonation_path",
             validation_code=VALIDATION_CODE_CONFLICTING_WIF_PARAMETERS,
         )
 
@@ -868,7 +868,7 @@ class TestAsyncWifConflictErrnoRemap:
             asyncio.run(conn.connect())
 
         assert excinfo.value.errno == ER_INVALID_WIF_SETTINGS
-        assert excinfo.value.parameter == "workload_identity_provider"
+        assert excinfo.value.parameter == "workload_identity_impersonation_path"
         assert excinfo.value.validation_code == VALIDATION_CODE_CONFLICTING_WIF_PARAMETERS
 
     def test_non_wif_programming_error_is_reraised_unchanged(self, mock_async_db_api):

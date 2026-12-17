@@ -2497,10 +2497,10 @@ behavior_differences:
 
   108:
     name: 'WIF-only connection options are rejected unless authenticator is WORKLOAD_IDENTITY'
-    status: allowed
+    status: fixed
     type: bugfix
     reviewed: true
-    is_breaking_change: true
+    is_breaking_change: false
     impact: medium
     old_driver_behavior: |
       workloadIdentityProvider, workloadIdentityAzureEntraIdResource,
@@ -2508,11 +2508,12 @@ behavior_differences:
       when authenticator is not WORKLOAD_IDENTITY. Login uses the non-WIF authenticator
       (JWT or password) as if those options were absent.
     new_driver_behavior: |
-      Each of those options errors with `{param} was set but authenticator was not set to
-      WORKLOAD_IDENTITY`, citing the snake_case parameter name.
+      Same as the old driver: those options are ignored when authenticator is not
+      WORKLOAD_IDENTITY. The new driver also logs a warning naming each ignored option.
     status_rationale: |
-      Ignoring these options hides a mistake in the connection settings, so failing is
-      better. Listed under breaking changes in the changelog.
+      Rejecting these options broke connection settings that carry credentials for several
+      authenticators and switch only `authenticator`. Every new driver now ignores them, as
+      the old Node.js driver did, and logs a warning instead of failing.
 
   121:
     name: 'credentialCacheDir is not a connection option; the system keyring is used when present'

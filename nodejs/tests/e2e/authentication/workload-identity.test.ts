@@ -1,7 +1,9 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Connection, ConnectionOptions } from '../../types/sdk-types.js';
 import { stubEnv } from '../utils/env.js';
-import { createLiveConnection } from '../utils/fixtures.js';
+import { createLiveConnection, createTempDir } from '../utils/fixtures.js';
 import getTestParameter from '../utils/getTestParameter.js';
 import {
   connectAsyncWithErrorBD,
@@ -9,8 +11,8 @@ import {
   executeAsync,
   IS_RUNNING_FOR_OLD_DRIVER,
   isRunningNewDriverWithBD,
+  resetGlobalConfig,
   snowflake,
-  TEST_CONNECTION_OPTIONS,
 } from '../utils/index.js';
 import { verifySimpleQuery } from '../utils/query.js';
 import { loginSuccess, logoutSuccess, WiremockServer } from '../utils/wiremock/index.js';
@@ -414,7 +416,6 @@ describe('tests/definitions/shared/authentication/workload_identity.feature', ()
 });
 
 describe('Workload identity wrapper rules', () => {
-  // TODO(SNOW-4232907): same wording gap as the provider and token cases above.
   it.each([
     {
       option: 'workloadIdentityProvider',
@@ -437,25 +438,30 @@ describe('Workload identity wrapper rules', () => {
       snakeCaseParam: 'workload_identity_aws_use_outbound_token',
     },
   ])(
-    'should reject $option under a non-WIF authenticator',
+    'should ignore $option under a non-WIF authenticator',
     async ({ option, value, snakeCaseParam }) => {
-      if (isRunningNewDriverWithBD('BD#108')) {
-        const connection = snowflake.createConnection({
-          ...TEST_CONNECTION_OPTIONS,
-          [option]: value,
+      const logsIgnoredOption = !IS_RUNNING_FOR_OLD_DRIVER;
+      const logFilePath = path.join(createTempDir({ prefix: 'sf-log' }).path, 'snowflake.log');
+      if (logsIgnoredOption) {
+        snowflake.configure({ logLevel: 'WARN', logFilePath, additionalLogToConsole: false });
+        onTestFinished(() => {
+          resetGlobalConfig();
         });
-        await expect(connectAsyncWithErrorBD(connection)).rejects.toMatchObject({
-          name: 'InvalidParameterError',
-          message: formatSingleIssueConfigurationValidationMessage(
-            snakeCaseParam,
-            `${snakeCaseParam} was set but authenticator was not set to WORKLOAD_IDENTITY`,
-          ),
-        });
-        return;
       }
-
       const connection = await createLiveConnection({ [option]: value });
       await verifySimpleQuery(connection);
+      if (logsIgnoredOption) {
+        await vi.waitUntil(
+          () =>
+            fs.existsSync(logFilePath) &&
+            fs
+              .readFileSync(logFilePath, 'utf8')
+              .includes(
+                `${snakeCaseParam} is ignored because authenticator is not WORKLOAD_IDENTITY`,
+              ),
+          { timeout: 2000 },
+        );
+      }
     },
   );
 
