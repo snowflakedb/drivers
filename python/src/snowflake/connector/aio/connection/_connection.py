@@ -51,6 +51,7 @@ from ..._internal.protobuf_gen.database_driver_v1_pb2 import (
     WrapperIdentity,
 )
 from ..._internal.query_status import parse_query_status, query_status_info_from_response
+from ..._internal.redirect_input import register_redirect_input_provider
 from ..._internal.text_utils import split_statements
 from ..._internal.utils import _rewrite_legacy_statement_params_kwargs, get_application_path
 from ...connection_config import ConnectionConfig
@@ -198,6 +199,7 @@ class Connection(ConnectionMixin):
         self._telemetry_client = AsyncTelemetryClient(conn_handle)
 
     async def _initialize_core_connection(self, conn_handle: ConnectionHandle, db_handle: DatabaseHandle) -> None:
+        register_redirect_input_provider(conn_handle, on_calling_thread=False)
         await async_core_driver.connection_init(
             conn_handle=conn_handle,
             db_handle=db_handle,

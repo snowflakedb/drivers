@@ -42,7 +42,7 @@ def _get_parameter_side_effect(request: object):
 
 
 @pytest.fixture
-def mock_db_api():
+def mock_db_api(redirect_input_registrations):
     """Create a mock DatabaseDriverClient patched into core_driver."""
     from snowflake.connector._internal.api_client.client_api import core_driver
 

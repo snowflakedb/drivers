@@ -5,21 +5,25 @@ mod token_cache;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 use futures::FutureExt;
 use proto_utils::{CancellableTransport, ProtoError};
+use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes};
 use pyo3_async_runtimes::tokio::future_into_py;
-use sf_core::apis::database_driver_v1::{DriverProviders, WrapperPresets};
-use sf_core::config::rest_parameters::BrowserOpenFn;
+use sf_core::apis::database_driver_v1::{DatabaseDriverV1, DriverProviders, WrapperPresets};
+use sf_core::config::rest_parameters::{
+    BrowserOpenFn, RedirectInputError, RedirectInputFlow, RedirectInputFn, RedirectInputRequest,
+};
 use sf_core::config::toml_loader::FilePermissionCheck;
 use sf_core::handle_manager::Handle;
 use sf_core::logging::{CallbackLayer, LogManager, LoggingConfig, NormalizedEvent};
 use sf_core::perf_timing;
 use sf_core::protobuf::apis::RustTransport;
+use sf_core::sensitive::SensitiveString;
 use sf_core::telemetry::snowflake_exporter::SessionRegistry;
 use sf_core::token_cache::{BackendTokenCache, TokenCache};
 use tokio_util::sync::CancellationToken;
@@ -104,9 +108,9 @@ fn python_log_callback(logger_callback: &Py<PyAny>, event: NormalizedEvent) {
 }
 
 /// How often a blocking [`call_proto`] re-enters Python to run pending signal
-/// handlers. Python runs handlers only on the main thread between bytecodes,
-/// so without this a `KeyboardInterrupt` or a raising `SIGALRM` handler waits
-/// for the whole call.
+/// handlers and caller-thread jobs. Python runs handlers only on the main
+/// thread between bytecodes, so without this a `KeyboardInterrupt` or a
+/// raising `SIGALRM` handler waits for the whole call.
 const SIGNAL_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// How long a blocking [`call_proto`] keeps waiting after an interrupt has
@@ -116,8 +120,26 @@ const SIGNAL_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 /// passes.
 const CANCEL_WAIT: Duration = Duration::from_secs(10);
 
+type CallerThreadJob = Box<dyn FnOnce(Python<'_>) -> Option<PyErr> + Send>;
+
+thread_local! {
+    static CALLER_THREAD_JOBS: (mpsc::Sender<CallerThreadJob>, mpsc::Receiver<CallerThreadJob>) =
+        mpsc::channel();
+}
+
+fn run_caller_thread_jobs(py: Python<'_>) -> Option<PyErr> {
+    let jobs: Vec<CallerThreadJob> = CALLER_THREAD_JOBS.with(|(_, jobs)| jobs.try_iter().collect());
+    let mut interrupt = None;
+    for job in jobs {
+        if let Some(err) = job(py) {
+            interrupt.get_or_insert(err);
+        }
+    }
+    interrupt
+}
+
 fn pending_signal_exception() -> Option<PyErr> {
-    Python::attach(|py| py.check_signals().err())
+    Python::attach(|py| run_caller_thread_jobs(py).or_else(|| py.check_signals().err()))
 }
 
 /// Waits for `task` on the calling thread, calling `check` between waits with
@@ -364,14 +386,6 @@ fn connection_set_browser_opener(
     conn_magic: i64,
     opener: Py<PyAny>,
 ) -> PyResult<u32> {
-    let Some(bridge) = BRIDGE.get() else {
-        return Ok(2);
-    };
-    let runtime = match runtime() {
-        Ok(runtime) => runtime,
-        Err(RuntimeUnavailable::BuildFailed) => return Ok(3),
-        Err(unavailable) => return Err(unavailable.into_py_err(py)),
-    };
     let opener: BrowserOpenFn = Arc::new(move |url: &str| {
         Python::attach(|py| {
             opener
@@ -380,22 +394,154 @@ fn connection_set_browser_opener(
                 .map_err(|e| e.to_string())
         })
     });
+    set_connection_hook(py, conn_id, conn_magic, |driver, handle| {
+        driver.connection_set_browser_opener(handle, opener)
+    })
+}
+
+/// Register `provider` as the connection's redirect-input provider for
+/// EXTERNALBROWSER and OAUTH_AUTHORIZATION_CODE logins whose system browser
+/// cannot be opened.
+///
+/// Core calls `provider(authorize_url, authenticator)`, where `authenticator`
+/// is `"EXTERNALBROWSER"` or `"OAUTH_AUTHORIZATION_CODE"`, and waits for the
+/// URL it returns with no time limit. With `on_calling_thread`, the call runs
+/// on the thread that registered the provider while that thread is blocked in
+/// `call_proto`, so `connection_init` must be called from it with
+/// `call_proto`. Without it, the call runs on a blocking worker thread.
+/// Returning `None` leaves the login waiting on the loopback listener; a raised
+/// exception fails the login with the exception text. On the calling thread, an
+/// exception that is not an `Exception` subclass, such as `KeyboardInterrupt`,
+/// is also raised from `call_proto`.
+///
+/// Returns `0` on success, `1` for an unknown connection handle, `2` when
+/// `init` was not called, and `3` when the tokio runtime could not be built.
+/// Raises `ProgrammingError` in a process forked after the core was first used.
+#[pyfunction]
+fn connection_set_redirect_input_provider(
+    py: Python,
+    conn_id: i64,
+    conn_magic: i64,
+    provider: Py<PyAny>,
+    on_calling_thread: bool,
+) -> PyResult<u32> {
+    let provider = Arc::new(provider);
+    let provider = if on_calling_thread {
+        redirect_input_on_calling_thread(
+            provider,
+            CALLER_THREAD_JOBS.with(|(jobs, _)| jobs.clone()),
+        )
+    } else {
+        redirect_input_on_blocking_thread(provider)
+    };
+    set_connection_hook(py, conn_id, conn_magic, |driver, handle| {
+        driver.connection_set_redirect_input_provider(handle, provider)
+    })
+}
+
+fn set_connection_hook<F, Fut, E>(
+    py: Python<'_>,
+    conn_id: i64,
+    conn_magic: i64,
+    set: F,
+) -> PyResult<u32>
+where
+    F: FnOnce(&'static DatabaseDriverV1, Handle) -> Fut + Send,
+    Fut: Future<Output = Result<(), E>>,
+{
+    let Some(bridge) = BRIDGE.get() else {
+        return Ok(2);
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(RuntimeUnavailable::BuildFailed) => return Ok(3),
+        Err(unavailable) => return Err(unavailable.into_py_err(py)),
+    };
     let handle = Handle {
         id: conn_id as u64,
         magic: conn_magic as u64,
     };
     Ok(py.detach(|| {
         let _logging_guard = tracing::dispatcher::set_default(&bridge.dispatch);
-        match runtime.block_on(
-            bridge
-                .transport
-                .database_driver()
-                .connection_set_browser_opener(handle, opener),
-        ) {
+        match runtime.block_on(set(bridge.transport.database_driver(), handle)) {
             Ok(()) => 0,
             Err(_) => 1,
         }
     }))
+}
+
+fn call_redirect_input(
+    py: Python<'_>,
+    provider: &Py<PyAny>,
+    request: &RedirectInputRequest,
+) -> PyResult<Option<SensitiveString>> {
+    let authenticator = match request.flow {
+        RedirectInputFlow::ExternalBrowser => "EXTERNALBROWSER",
+        RedirectInputFlow::OAuthAuthorizationCode => "OAUTH_AUTHORIZATION_CODE",
+    };
+    provider
+        .call1(py, (request.authorize_url.reveal().as_str(), authenticator))?
+        .extract::<Option<String>>(py)
+        .map(|answer| answer.map(SensitiveString::from))
+}
+
+fn redirect_input_failed(reason: impl ToString) -> RedirectInputError {
+    RedirectInputError {
+        reason: reason.to_string(),
+    }
+}
+
+fn redirect_input_on_blocking_thread(provider: Arc<Py<PyAny>>) -> RedirectInputFn {
+    Arc::new(move |request: RedirectInputRequest| {
+        let provider = Arc::clone(&provider);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                Python::attach(|py| {
+                    call_redirect_input(py, &provider, &request).map_err(redirect_input_failed)
+                })
+            })
+            .await
+            .unwrap_or_else(|e| Err(redirect_input_failed(e)))
+        })
+    })
+}
+
+fn redirect_input_on_calling_thread(
+    provider: Arc<Py<PyAny>>,
+    jobs: mpsc::Sender<CallerThreadJob>,
+) -> RedirectInputFn {
+    Arc::new(move |request: RedirectInputRequest| {
+        let provider = Arc::clone(&provider);
+        let jobs = jobs.clone();
+        Box::pin(async move {
+            let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+            let job: CallerThreadJob = Box::new(move |py| {
+                if answer_tx.is_closed() {
+                    return None;
+                }
+                match call_redirect_input(py, &provider, &request) {
+                    Ok(answer) => {
+                        let _ = answer_tx.send(Ok(answer));
+                        None
+                    }
+                    Err(err) => {
+                        let interrupt =
+                            (!err.is_instance_of::<PyException>(py)).then(|| err.clone_ref(py));
+                        let _ = answer_tx.send(Err(redirect_input_failed(&err)));
+                        interrupt
+                    }
+                }
+            });
+            jobs.send(job).map_err(|_| {
+                redirect_input_failed("the thread that started the login has exited")
+            })?;
+            answer_rx.await.unwrap_or_else(|_| {
+                Err(redirect_input_failed(
+                    "the thread that started the login exited before prompting",
+                ))
+            })
+        })
+    })
 }
 
 /// Send core token cache reads, writes, and removals to `backend`, or back to
@@ -544,6 +690,7 @@ fn sf_core_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(call_proto, m)?)?;
     m.add_function(wrap_pyfunction!(call_proto_async, m)?)?;
     m.add_function(wrap_pyfunction!(connection_set_browser_opener, m)?)?;
+    m.add_function(wrap_pyfunction!(connection_set_redirect_input_provider, m)?)?;
     m.add_function(wrap_pyfunction!(perf_enabled, m)?)?;
     m.add_function(wrap_pyfunction!(get_perf_data, m)?)?;
     m.add_function(wrap_pyfunction!(reset_perf_metrics, m)?)?;
@@ -766,5 +913,176 @@ mod tests {
         });
 
         assert_eq!(inside_runtime, Some(false));
+    }
+
+    fn redirect_request(flow: super::RedirectInputFlow) -> super::RedirectInputRequest {
+        super::RedirectInputRequest {
+            flow,
+            authorize_url: "https://snowflake.com/sso?session=s1".to_string().into(),
+            redirect_uri: "http://localhost:50123/".to_string(),
+        }
+    }
+
+    fn python_callable(source: &std::ffi::CStr) -> Arc<pyo3::Py<pyo3::PyAny>> {
+        pyo3::Python::attach(|py| Arc::new(py.eval(source, None, None).expect("eval").unbind()))
+    }
+
+    fn ask_on_blocking_thread(
+        source: &std::ffi::CStr,
+    ) -> Result<Option<String>, super::RedirectInputError> {
+        pyo3::Python::initialize();
+        let provider = super::redirect_input_on_blocking_thread(python_callable(source));
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let request = redirect_request(super::RedirectInputFlow::OAuthAuthorizationCode);
+        let answer = pyo3::Python::attach(|py| py.detach(|| runtime.block_on(provider(request))));
+        answer.map(|url| url.map(|url| url.reveal().to_string()))
+    }
+
+    #[test]
+    fn blocking_thread_provider_passes_the_url_and_authenticator() {
+        let answer = ask_on_blocking_thread(c"lambda url, authenticator: f'{url}|{authenticator}'");
+
+        assert_eq!(
+            answer.expect("answer").as_deref(),
+            Some("https://snowflake.com/sso?session=s1|OAUTH_AUTHORIZATION_CODE")
+        );
+    }
+
+    #[test]
+    fn blocking_thread_provider_returning_none_is_no_url() {
+        let answer = ask_on_blocking_thread(c"lambda url, authenticator: None");
+
+        assert_eq!(answer.expect("answer"), None);
+    }
+
+    #[test]
+    fn blocking_thread_provider_exception_is_the_failure_reason() {
+        let err = ask_on_blocking_thread(c"lambda url, authenticator: int('closed')")
+            .expect_err("a raised exception must fail");
+
+        assert!(
+            err.reason.starts_with("ValueError: "),
+            "got {:?}",
+            err.reason
+        );
+    }
+
+    #[test]
+    fn blocking_thread_provider_non_string_answer_fails() {
+        let err = ask_on_blocking_thread(c"lambda url, authenticator: 5")
+            .expect_err("a non-string answer must fail");
+
+        assert!(
+            err.reason.starts_with("TypeError: "),
+            "got {:?}",
+            err.reason
+        );
+    }
+
+    fn ask_on_calling_thread(
+        source: &std::ffi::CStr,
+    ) -> (
+        Option<Result<Option<String>, super::RedirectInputError>>,
+        Option<pyo3::PyErr>,
+    ) {
+        pyo3::Python::initialize();
+        let jobs = super::CALLER_THREAD_JOBS.with(|(jobs, _)| jobs.clone());
+        let provider = super::redirect_input_on_calling_thread(python_callable(source), jobs);
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let request = redirect_request(super::RedirectInputFlow::ExternalBrowser);
+        let task = runtime.spawn(provider(request));
+        let cancel_token = tokio_util::sync::CancellationToken::new();
+        let (joined, interrupt) = pyo3::Python::attach(|py| {
+            py.detach(|| {
+                super::await_interruptibly(
+                    &runtime,
+                    task,
+                    &cancel_token,
+                    super::pending_signal_exception,
+                )
+            })
+        });
+        let answer = joined.map(|joined| {
+            joined
+                .expect("joined")
+                .map(|url| url.map(|url| url.reveal().to_string()))
+        });
+        (answer, interrupt)
+    }
+
+    #[test]
+    fn calling_thread_provider_runs_on_the_thread_waiting_in_call_proto() {
+        let caller = pyo3::Python::attach(|py| {
+            py.eval(c"__import__('threading').get_ident()", None, None)
+                .expect("eval")
+                .to_string()
+        });
+
+        let (answer, interrupt) = ask_on_calling_thread(
+            c"lambda url, authenticator: f\"{__import__('threading').get_ident()}|{authenticator}\"",
+        );
+
+        assert!(interrupt.is_none());
+        assert_eq!(
+            answer.expect("not abandoned").expect("answer"),
+            Some(format!("{caller}|EXTERNALBROWSER"))
+        );
+    }
+
+    #[test]
+    fn calling_thread_keyboard_interrupt_fails_the_prompt_and_interrupts_the_call() {
+        let (answer, interrupt) = ask_on_calling_thread(
+            c"lambda url, authenticator: (_ for _ in ()).throw(KeyboardInterrupt('stop'))",
+        );
+
+        let err = answer
+            .expect("not abandoned")
+            .expect_err("the prompt must fail");
+        assert!(
+            err.reason.starts_with("KeyboardInterrupt: "),
+            "got {:?}",
+            err.reason
+        );
+        let interrupt = interrupt.expect("interrupt");
+        pyo3::Python::attach(|py| {
+            assert!(interrupt.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py));
+        });
+    }
+
+    #[test]
+    fn calling_thread_exception_fails_the_prompt_without_interrupting_the_call() {
+        let (answer, interrupt) =
+            ask_on_calling_thread(c"lambda url, authenticator: int('closed')");
+
+        let err = answer
+            .expect("not abandoned")
+            .expect_err("the prompt must fail");
+        assert!(
+            err.reason.starts_with("ValueError: "),
+            "got {:?}",
+            err.reason
+        );
+        assert!(interrupt.is_none());
+    }
+
+    #[test]
+    fn calling_thread_provider_fails_once_the_registering_thread_has_exited() {
+        pyo3::Python::initialize();
+        let jobs = std::thread::spawn(|| super::CALLER_THREAD_JOBS.with(|(jobs, _)| jobs.clone()))
+            .join()
+            .expect("thread");
+        let provider = super::redirect_input_on_calling_thread(
+            python_callable(c"lambda url, authenticator: url"),
+            jobs,
+        );
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+        let err = runtime
+            .block_on(provider(redirect_request(
+                super::RedirectInputFlow::ExternalBrowser,
+            )))
+            .expect_err("no thread can run the prompt");
+
+        assert_eq!(err.reason, "the thread that started the login has exited");
     }
 }

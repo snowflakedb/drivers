@@ -277,15 +277,26 @@ pub type BrowserOpenFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub type BrowserResponseRenderFn =
     Arc<dyn Fn(Option<&str>) -> Result<String, String> + Send + Sync>;
 
-/// What an OAuth authorization code login hands the redirect-input provider
-/// when the system browser cannot be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedirectInputFlow {
+    ExternalBrowser,
+    OAuthAuthorizationCode,
+}
+
+/// What a browser login hands the redirect-input provider when the system
+/// browser cannot be opened.
 #[derive(Debug, Clone)]
 pub struct RedirectInputRequest {
+    pub flow: RedirectInputFlow,
     /// URL the user opens in a browser on another machine. Its query carries
-    /// the CSRF state, so it is revealed only to display or open it.
+    /// the CSRF state or SSO session, so it is revealed only to display or
+    /// open it.
     pub authorize_url: SensitiveString,
-    /// Redirect URI advertised to the IdP, verbatim. A pasted URL is accepted
-    /// only when its scheme, host, effective port and path match it.
+    /// Local callback URI the browser is sent back to. For
+    /// `OAuthAuthorizationCode` this is the redirect URI advertised to the
+    /// IdP, verbatim, and a pasted URL is accepted only when its scheme, host,
+    /// effective port and path match it. `ExternalBrowser` does not check the
+    /// pasted URL against it.
     pub redirect_uri: String,
 }
 
@@ -297,10 +308,11 @@ pub struct RedirectInputError {
 }
 
 /// Asks the user for the URL the browser was redirected to. The wrapper owns
-/// the prompt, its input source and its concurrency; core drops the returned
-/// future when the loopback listener receives the redirect first or the
-/// authentication timeout expires. Resolving to `Ok(None)` leaves the login
-/// waiting on the loopback listener; resolving to `Err` fails the login.
+/// the prompt and its input source. Core awaits the returned future with no
+/// time limit and does not race it against the loopback listener, so the
+/// future is dropped only when the login itself is dropped. Resolving to
+/// `Ok(None)` sends the login back to the loopback listener for what is left
+/// of the authentication timeout; resolving to `Err` fails the login.
 pub type RedirectInputFn = Arc<
     dyn Fn(
             RedirectInputRequest,

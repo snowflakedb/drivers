@@ -26,20 +26,23 @@ if TYPE_CHECKING:
 
 BrowserCallback = Callable[[str], object]
 
-_SET_OPENER_ERRORS = {
+_SET_HOOK_ERRORS = {
     1: "the connection handle is not known to the core",
     2: "the native core was not initialized",
     3: "the native runtime could not be started",
 }
 
 
+def raise_for_hook_status(status: int, hook: str) -> None:
+    """Raise for a non-zero status from a ``sf_core_python.connection_set_*`` call."""
+    if status != 0:
+        reason = _SET_HOOK_ERRORS.get(status, f"status {status}")
+        raise OperationalError(msg=f"Could not register {hook}: {reason}. Create a new connection and retry.")
+
+
 def register_browser_opener(conn_handle: ConnectionHandle, opener: Callable[[str], None]) -> None:
     status = sf_core_python.connection_set_browser_opener(conn_handle.id, conn_handle.magic, opener)
-    if status != 0:
-        reason = _SET_OPENER_ERRORS.get(status, f"status {status}")
-        raise OperationalError(
-            msg=f"Could not register open_external_browser_callback: {reason}. Create a new connection and retry."
-        )
+    raise_for_hook_status(status, "open_external_browser_callback")
 
 
 class CallerThreadBrowserOpener:

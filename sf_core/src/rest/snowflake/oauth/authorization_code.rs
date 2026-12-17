@@ -47,7 +47,8 @@ use super::loopback_server::{self, RedirectResult};
 use super::pkce;
 use super::token;
 use crate::config::rest_parameters::{
-    OAuthAuthorizationCodeConfig, RedirectInputError, RedirectInputFn, RedirectInputRequest,
+    OAuthAuthorizationCodeConfig, RedirectInputError, RedirectInputFlow, RedirectInputFn,
+    RedirectInputRequest,
 };
 use crate::config::retry::RetryPolicy;
 use crate::crypto::dpop::{self, DPoPKey};
@@ -259,38 +260,41 @@ pub(crate) fn launcher_from_url_opener(
     })
 }
 
+enum RedirectSource {
+    Loopback,
+    Pasted,
+}
+
 /// Waits for the redirect after the system browser could not be opened.
-/// With a redirect-input provider, the provider races the loopback
-/// listener, and whichever finishes first wins; the loser is dropped. The
-/// loopback future carries the remaining authentication budget, so its
-/// timeout also bounds the provider. A provider error fails the login at
-/// once. The pasted URL carries the authorization code and is never logged.
+/// With a redirect-input provider, only the provider is awaited, with no time
+/// limit, so a prompt the wrapper cannot cancel is never abandoned. The
+/// loopback listener is consulted again only when the provider returns no URL. A
+/// provider error fails the login at once. The pasted URL carries the
+/// authorization code and is never logged.
 async fn await_redirect_without_browser(
     redirect_input: Option<&RedirectInputFn>,
     request: RedirectInputRequest,
-    mut loopback: Pin<&mut impl Future<Output = Result<RedirectResult, OAuthError>>>,
-) -> Result<RedirectResult, OAuthError> {
+    loopback: Pin<&mut impl Future<Output = Result<RedirectResult, OAuthError>>>,
+) -> Result<(RedirectResult, RedirectSource), OAuthError> {
     let Some(redirect_input) = redirect_input else {
         // User-facing fallback on stdout (drift C.6), not a diagnostic.
         println!(
             "Open this URL in your browser to continue: {}",
             request.authorize_url.reveal()
         );
-        return loopback.await;
+        return Ok((loopback.await?, RedirectSource::Loopback));
     };
     let advertised = Url::parse(&request.redirect_uri).context(RedirectUriParseSnafu)?;
-    let pasted = redirect_input(request);
-    tokio::select! {
-        biased;
-        redirect = &mut loopback => redirect,
-        pasted = pasted => match pasted {
-            Err(RedirectInputError { reason }) => RedirectInputFailedSnafu { reason }.fail(),
-            Ok(Some(pasted)) => loopback_server::parse_pasted_redirect(pasted.reveal().trim(), &advertised),
-            Ok(None) => {
-                tracing::debug!("Redirect-input provider returned no URL; waiting on loopback");
-                loopback.await
-            }
-        },
+    match redirect_input(request).await {
+        Err(RedirectInputError { reason }) => RedirectInputFailedSnafu { reason }.fail(),
+        Ok(Some(pasted)) => Ok((
+            loopback_server::parse_pasted_redirect(pasted.reveal().trim(), &advertised)?,
+            RedirectSource::Pasted,
+        )),
+        Ok(None) => {
+            tracing::debug!("Redirect-input provider returned no URL; waiting on loopback");
+            Ok((loopback.await?, RedirectSource::Loopback))
+        }
     }
 }
 
@@ -738,7 +742,7 @@ async fn run_interactive_flow(
         .ok_or_else(|| deadline.timeout_error())?;
 
     let authorize_url_text = SensitiveString::from(authorize_url.to_string());
-    let redirect: RedirectResult = {
+    let (redirect, source) = {
         let redirect_fut =
             listener.wait_for_redirect(loopback_budget, config.browser_response_renderer.clone());
         tokio::pin!(redirect_fut);
@@ -746,14 +750,15 @@ async fn run_interactive_flow(
         tokio::pin!(launch_fut);
         tokio::select! {
             biased;
-            redirect = &mut redirect_fut => redirect?,
+            redirect = &mut redirect_fut => (redirect?, RedirectSource::Loopback),
             launched = &mut launch_fut => match launched {
                 Err(reason) => return BrowserCallbackSnafu { reason }.fail(),
-                Ok(LaunchOutcome::Opened) => redirect_fut.await?,
+                Ok(LaunchOutcome::Opened) => (redirect_fut.await?, RedirectSource::Loopback),
                 Ok(LaunchOutcome::NotOpened) => {
                     await_redirect_without_browser(
                         config.redirect_input.as_ref(),
                         RedirectInputRequest {
+                            flow: RedirectInputFlow::OAuthAuthorizationCode,
                             authorize_url: authorize_url_text,
                             redirect_uri: redirect_uri_advertised,
                         },
@@ -762,6 +767,12 @@ async fn run_interactive_flow(
                     .await?
                 }
             },
+        }
+    };
+    let deadline = match source {
+        RedirectSource::Loopback => deadline,
+        RedirectSource::Pasted => {
+            FlowDeadline::new(config.flow_options.authentication_timeout_secs)
         }
     };
 
@@ -1308,24 +1319,6 @@ mod tests {
         })
     }
 
-    struct SetOnDrop(Arc<std::sync::atomic::AtomicBool>);
-
-    impl Drop for SetOnDrop {
-        fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-
-    fn pending_provider(dropped: Arc<std::sync::atomic::AtomicBool>) -> RedirectInputFn {
-        Arc::new(move |_request| {
-            let guard = SetOnDrop(Arc::clone(&dropped));
-            Box::pin(async move {
-                let _guard = guard;
-                std::future::pending::<Result<Option<SensitiveString>, RedirectInputError>>().await
-            })
-        })
-    }
-
     async fn token_endpoint(code: &str, access_token: &str, server: &MockServer) {
         Mock::given(method("POST"))
             .and(path("/oauth/token"))
@@ -1460,24 +1453,52 @@ mod tests {
         );
     }
 
+    fn delayed_pasting_provider(code: &'static str, delay: Duration) -> RedirectInputFn {
+        Arc::new(move |request: RedirectInputRequest| {
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                let state = authorize_state(request.authorize_url.reveal());
+                Ok(Some(SensitiveString::from(format!(
+                    "{}?code={code}&state={state}",
+                    request.redirect_uri
+                ))))
+            })
+        })
+    }
+
     #[tokio::test]
-    async fn loopback_redirect_wins_over_pending_provider_and_drops_it() {
+    async fn loopback_redirect_does_not_preempt_a_pending_provider() {
         let server = MockServer::start().await;
-        token_endpoint("LOOPBACK-CODE", "AT-LOOPBACK", &server).await;
-        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        token_endpoint("PASTED-CODE", "AT-PASTED", &server).await;
         let mut config = interactive_cfg(&server);
-        config.redirect_input = Some(pending_provider(Arc::clone(&dropped)));
+        config.redirect_input = Some(delayed_pasting_provider(
+            "PASTED-CODE",
+            Duration::from_millis(800),
+        ));
 
         let acquired = run_flow(
             &config,
             browser_not_opened_then_loopback_hit("LOOPBACK-CODE"),
         )
         .await
-        .expect("a loopback redirect must complete the flow while the provider waits");
-        assert_eq!(acquired.access_token.reveal(), "AT-LOOPBACK");
-        assert!(
-            dropped.load(std::sync::atomic::Ordering::Relaxed),
-            "the provider future must be dropped once the loopback wins"
+        .expect("the pasted redirect must complete the flow");
+        assert_eq!(acquired.access_token.reveal(), "AT-PASTED");
+    }
+
+    #[tokio::test]
+    async fn provider_receives_the_oauth_flow() {
+        let server = MockServer::start().await;
+        token_endpoint("PASTED-CODE", "AT-PASTED", &server).await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut config = interactive_cfg(&server);
+        config.redirect_input = Some(pasting_provider("PASTED-CODE", None, Arc::clone(&seen)));
+
+        run_flow(&config, browser_not_opened())
+            .await
+            .expect("pasted redirect must complete the flow");
+        assert_eq!(
+            seen.lock().unwrap()[0].flow,
+            RedirectInputFlow::OAuthAuthorizationCode
         );
     }
 
@@ -1569,27 +1590,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authentication_timeout_drops_pending_provider() {
+    async fn paste_after_the_authentication_timeout_still_completes_the_exchange() {
         let server = MockServer::start().await;
-        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        token_endpoint("PASTED-CODE", "AT-PASTED", &server).await;
         let mut config = interactive_cfg(&server);
         config.flow_options.authentication_timeout_secs = 1;
-        config.redirect_input = Some(pending_provider(Arc::clone(&dropped)));
+        config.redirect_input = Some(delayed_pasting_provider(
+            "PASTED-CODE",
+            Duration::from_millis(1500),
+        ));
 
-        let err = run_flow(&config, browser_not_opened())
+        let acquired = run_flow(&config, browser_not_opened())
             .await
-            .expect_err("a provider that never answers must time out");
-        assert!(
-            matches!(
-                err,
-                OAuthError::BrowserTimeout { .. } | OAuthError::AuthenticationTimeout { .. }
-            ),
-            "got {err:?}"
-        );
-        assert!(
-            dropped.load(std::sync::atomic::Ordering::Relaxed),
-            "the provider future must be dropped once the flow times out"
-        );
+            .expect("a slow paste must not be cut off by the authentication timeout");
+        assert_eq!(acquired.access_token.reveal(), "AT-PASTED");
     }
 
     #[tokio::test]
@@ -1598,22 +1612,16 @@ mod tests {
         token_endpoint("CODE-A", "AT-A", &server).await;
         token_endpoint("CODE-B", "AT-B", &server).await;
 
-        let delayed_provider = |code: &'static str, delay_ms: u64| -> RedirectInputFn {
-            Arc::new(move |request: RedirectInputRequest| {
-                Box::pin(async move {
-                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                    let state = authorize_state(request.authorize_url.reveal());
-                    Ok(Some(SensitiveString::from(format!(
-                        "{}?code={code}&state={state}",
-                        request.redirect_uri
-                    ))))
-                })
-            })
-        };
         let mut config_a = interactive_cfg(&server);
-        config_a.redirect_input = Some(delayed_provider("CODE-A", 300));
+        config_a.redirect_input = Some(delayed_pasting_provider(
+            "CODE-A",
+            Duration::from_millis(300),
+        ));
         let mut config_b = interactive_cfg(&server);
-        config_b.redirect_input = Some(delayed_provider("CODE-B", 100));
+        config_b.redirect_input = Some(delayed_pasting_provider(
+            "CODE-B",
+            Duration::from_millis(100),
+        ));
 
         let (a, b) = tokio::join!(
             run_flow(&config_a, browser_not_opened()),

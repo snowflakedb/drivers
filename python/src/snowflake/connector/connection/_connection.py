@@ -41,6 +41,7 @@ from .._internal.logout_config_mapping import (
     LogoutOptionKeys,
     logout_config_options_modifier,
 )
+from .._internal.native_blocking import runs_inline
 from .._internal.protobuf_gen.database_driver_v1_pb2 import (
     VALIDATION_CODE_CONFLICTING_WIF_PARAMETERS,
     ConnectionHandle,
@@ -51,6 +52,7 @@ from .._internal.protobuf_gen.database_driver_v1_services import (
     ConnectionGetQueryStatusResponse,
 )
 from .._internal.query_status import parse_query_status, query_status_info_from_response
+from .._internal.redirect_input import register_redirect_input_provider
 from .._internal.snowflake_restful import SnowflakeRestful
 from .._internal.text_utils import split_statements
 from .._internal.utils import _rewrite_legacy_statement_params_kwargs, get_application_path
@@ -225,6 +227,7 @@ class Connection(ConnectionMixin):
             atexit.register(self._close_at_process_exit)
 
     def _initialize_core_connection(self) -> None:
+        register_redirect_input_provider(cast(ConnectionHandle, self.conn_handle), on_calling_thread=runs_inline())
         core_driver.connection_init(
             conn_handle=self.conn_handle,  # type: ignore[arg-type]
             db_handle=self.db_handle,  # type: ignore[arg-type]

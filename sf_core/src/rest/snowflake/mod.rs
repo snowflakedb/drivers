@@ -17,7 +17,6 @@ pub(crate) use external_browser::BrowserOpenFn;
 /// carry a `Arc<dyn Fn() -> BrowserLaunchFn + Send + Sync>` factory
 /// without reaching into the private `oauth` module hierarchy.
 pub(crate) use oauth::BrowserLaunchFn;
-#[cfg(any(test, feature = "test-utils"))]
 pub(crate) use oauth::LaunchOutcome;
 /// Re-exported under `cfg(any(test, feature = "test-utils"))` so e2e
 /// tests can derive the OAuth token-cache key host without

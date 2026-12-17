@@ -4243,6 +4243,7 @@ mod tests {
         drop(conn);
 
         let pasted = provider(crate::config::rest_parameters::RedirectInputRequest {
+            flow: crate::config::rest_parameters::RedirectInputFlow::OAuthAuthorizationCode,
             authorize_url: "https://snowflake.com/oauth/authorize".to_string().into(),
             redirect_uri: "http://127.0.0.1:50123/".to_string(),
         })

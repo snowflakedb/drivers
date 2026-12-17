@@ -60,7 +60,26 @@ def make_all_parameters_response(parameters: dict[str, Any]) -> ConnectionGetAll
 
 
 @pytest.fixture
-def mock_db_api():
+def redirect_input_registrations(monkeypatch):
+    """Record redirect-input registrations instead of sending them to the core.
+
+    The db_api mocks hand out connection handles the core does not know, so a
+    real registration would fail.
+    """
+    from snowflake.connector._internal.api_client.bridge import sf_core_python
+
+    calls: list[tuple[int, int, object, bool]] = []
+
+    def set_provider(conn_id: int, conn_magic: int, provider: object, on_calling_thread: bool) -> int:
+        calls.append((conn_id, conn_magic, provider, on_calling_thread))
+        return 0
+
+    monkeypatch.setattr(sf_core_python, "connection_set_redirect_input_provider", set_provider)
+    return calls
+
+
+@pytest.fixture
+def mock_db_api(redirect_input_registrations):
     """MagicMock db_api patched into core_driver for Connection.__init__ tests.
 
     Sets ``core_driver.client`` to the mock so that all RPC calls flow
@@ -90,7 +109,7 @@ def mock_db_api():
 
 
 @pytest.fixture
-def mock_async_db_api():
+def mock_async_db_api(redirect_input_registrations):
     """MagicMock async db_api patched into async_core_driver for async Connection tests.
 
     Sets ``async_core_driver.client`` to the mock so that all RPC calls flow

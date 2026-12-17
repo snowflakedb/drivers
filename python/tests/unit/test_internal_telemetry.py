@@ -24,7 +24,7 @@ class TestConnectionInitIdentity:
     """Tests that wrapper identity fields are passed in connection_init."""
 
     @pytest.fixture
-    def full_mock_db_api(self):
+    def full_mock_db_api(self, redirect_input_registrations):
         from snowflake.connector._internal.api_client.client_api import core_driver
 
         db_api = MagicMock()

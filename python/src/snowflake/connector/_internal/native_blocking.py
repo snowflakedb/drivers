@@ -136,6 +136,11 @@ def _run_on_pool(hub: Any, fn: Callable[..., _T], args: tuple[Any, ...], kwargs:
     return result
 
 
+def runs_inline() -> bool:
+    """Whether :func:`run_native_blocking` would call ``fn`` on the calling thread."""
+    return _offload_hub() is None
+
+
 def run_native_blocking(fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
     """Call ``fn`` on the gevent thread pool when running it inline would stall the hub."""
     hub = _offload_hub()

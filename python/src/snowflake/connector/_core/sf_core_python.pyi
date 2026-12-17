@@ -73,6 +73,28 @@ def connection_set_browser_opener(conn_id: int, conn_magic: int, opener: object)
     """
     ...
 
+def connection_set_redirect_input_provider(conn_id: int, conn_magic: int, provider: object, on_calling_thread: bool) -> int:
+    """Register `provider` as the connection's redirect-input provider for
+    EXTERNALBROWSER and OAUTH_AUTHORIZATION_CODE logins whose system browser
+    cannot be opened.
+
+    Core calls `provider(authorize_url, authenticator)`, where `authenticator`
+    is `"EXTERNALBROWSER"` or `"OAUTH_AUTHORIZATION_CODE"`, and waits for the
+    URL it returns with no time limit. With `on_calling_thread`, the call runs
+    on the thread that registered the provider while that thread is blocked in
+    `call_proto`, so `connection_init` must be called from it with
+    `call_proto`. Without it, the call runs on a blocking worker thread.
+    Returning `None` leaves the login waiting on the loopback listener; a raised
+    exception fails the login with the exception text. On the calling thread, an
+    exception that is not an `Exception` subclass, such as `KeyboardInterrupt`,
+    is also raised from `call_proto`.
+
+    Returns `0` on success, `1` for an unknown connection handle, `2` when
+    `init` was not called, and `3` when the tokio runtime could not be built.
+    Raises `ProgrammingError` in a process forked after the core was first used.
+    """
+    ...
+
 def set_token_cache_backend(backend: object | None) -> None:
     """Send core token cache reads, writes, and removals to `backend`, or back to
     the core's own cache when `backend` is `None`.

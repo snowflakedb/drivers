@@ -1,9 +1,12 @@
-use crate::config::rest_parameters::{BrowserResponseRenderFn, LoginParameters};
+use crate::config::rest_parameters::{
+    BrowserResponseRenderFn, LoginParameters, RedirectInputError, RedirectInputFlow,
+    RedirectInputRequest,
+};
 use crate::config::retry::RetryPolicy;
 use crate::env_vars;
 use crate::http::retry::{HttpContext, HttpError};
 use crate::rest::snowflake::auth::{AuthRequest, AuthRequestData};
-use crate::rest::snowflake::{parse_gs_code_or_unavailable, url_origin_matches};
+use crate::rest::snowflake::{LaunchOutcome, parse_gs_code_or_unavailable, url_origin_matches};
 use crate::sensitive::SensitiveString;
 use reqwest::{Method, StatusCode, header};
 use serde::Deserialize;
@@ -40,7 +43,7 @@ pub(crate) struct ExternalBrowserAuthResult {
 
 /// Opens the SSO / authorize URL. Allows injecting a custom callback.
 pub(crate) trait BrowserOpener: Send + Sync {
-    fn open(&self, url: &str) -> Result<(), String>;
+    fn open(&self, url: &str) -> Result<LaunchOutcome, String>;
 }
 
 pub(crate) type BrowserOpenFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
@@ -52,32 +55,29 @@ pub(crate) struct DefaultBrowserOpener;
 pub(crate) struct FnBrowserOpener(pub(crate) BrowserOpenFn);
 
 impl BrowserOpener for FnBrowserOpener {
-    fn open(&self, url: &str) -> Result<(), String> {
-        (self.0)(url)
+    fn open(&self, url: &str) -> Result<LaunchOutcome, String> {
+        (self.0)(url).map(|()| LaunchOutcome::Opened)
     }
 }
 
 impl BrowserOpener for DefaultBrowserOpener {
-    fn open(&self, url: &str) -> Result<(), String> {
+    fn open(&self, url: &str) -> Result<LaunchOutcome, String> {
         if std::env::var(env_vars::SF_TEST_BROWSER_OPENER).as_deref() == Ok("noop") {
             tracing::info!(
                 url,
                 "Browser open suppressed by SF_TEST_BROWSER_OPENER=noop"
             );
-            return Ok(());
+            return Ok(LaunchOutcome::Opened);
         }
         // Route through the WSL-safe launcher (SNOW-3649282); off WSL this
         // defers to the `webbrowser` crate.
-        if let Err(e) = super::browser::open_url(url) {
-            eprintln!(
-                "Could not open browser. Open the following URL in your browser manually:\n{url}"
-            );
-            tracing::warn!(
-                error = %e,
-                "Could not open browser — waiting for callback anyway"
-            );
+        match super::browser::open_url(url) {
+            Ok(()) => Ok(LaunchOutcome::Opened),
+            Err(e) => {
+                tracing::warn!(error = %e, "Could not open browser");
+                Ok(LaunchOutcome::NotOpened)
+            }
         }
-        Ok(())
     }
 }
 
@@ -108,6 +108,17 @@ pub enum ExternalBrowserError {
     #[snafu(display("{reason}"))]
     BrowserCallback {
         reason: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
+    #[snafu(display("Redirect input failed: {reason}"))]
+    RedirectInputFailed {
+        reason: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
+    #[snafu(display("Pasted URL did not include an SSO token"))]
+    PastedUrlMissingToken {
         #[snafu(implicit)]
         location: Location,
     },
@@ -189,7 +200,10 @@ pub enum ExternalBrowserError {
 ///    sent as `BROWSER_MODE_REDIRECT_PORT`.
 /// 2. Ask Snowflake for the SSO URL and proof key.
 /// 3. Open the SSO URL in the user's default browser.
-/// 4. Wait for the IdP to redirect back with a token (or time out).
+/// 4. Wait for the IdP to redirect back with a token (or time out). When the
+///    system browser cannot be opened and the wrapper registered a
+///    redirect-input provider, the provider is awaited instead, with no time
+///    limit, and the token is read from the URL it returns.
 #[tracing::instrument(
     skip(client, login_parameters, browser_opener),
     fields(authentication_timeout_secs)
@@ -261,7 +275,7 @@ pub(crate) async fn external_browser_authenticate(
         result = &mut open_fut => {
             match result {
                 Err(reason) => return BrowserCallbackSnafu { reason }.fail(),
-                Ok(()) => {
+                Ok(LaunchOutcome::Opened) => {
                     eprintln!(
                         "Initiating login request with your identity provider. A browser window \
                          should have opened for you to complete the login. If you can't see it, \
@@ -270,6 +284,38 @@ pub(crate) async fn external_browser_authenticate(
                         idp_data.sso_url
                     );
                     accept_fut.await.map_err(|_| timeout_err())??
+                }
+                Ok(LaunchOutcome::NotOpened) => {
+                    match login_parameters.browser_hooks.redirect_input.as_ref() {
+                        None => {
+                            eprintln!(
+                                "Could not open browser. Open the following URL in your browser \
+                                 manually:\n{}",
+                                idp_data.sso_url
+                            );
+                            accept_fut.await.map_err(|_| timeout_err())??
+                        }
+                        Some(redirect_input) => {
+                            let request = RedirectInputRequest {
+                                flow: RedirectInputFlow::ExternalBrowser,
+                                authorize_url: SensitiveString::from(idp_data.sso_url.clone()),
+                                redirect_uri: format!("http://localhost:{local_port}/"),
+                            };
+                            match redirect_input(request).await {
+                                Err(RedirectInputError { reason }) => {
+                                    return RedirectInputFailedSnafu { reason }.fail();
+                                }
+                                Ok(Some(pasted)) => token_from_pasted_url(pasted.reveal().trim())
+                                    .ok_or_else(|| PastedUrlMissingTokenSnafu.build())?,
+                                Ok(None) => {
+                                    tracing::debug!(
+                                        "Redirect-input provider returned no URL; waiting for callback"
+                                    );
+                                    accept_fut.await.map_err(|_| timeout_err())??
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -682,6 +728,15 @@ fn extract_token_from_get(first_line: &str) -> Option<TokenFromCallback> {
     let path = first_line.split_whitespace().nth(1)?;
     let query = path.split_once('?').map(|(_, q)| q)?;
     let token = extract_nonempty_query_param(query, "token")?;
+    Some(TokenFromCallback {
+        token: SensitiveString::from(token),
+        consent_cache_id_token: None,
+    })
+}
+
+fn token_from_pasted_url(pasted: &str) -> Option<TokenFromCallback> {
+    let url = url::Url::parse(pasted).ok()?;
+    let token = extract_nonempty_query_param(url.query()?, "token")?;
     Some(TokenFromCallback {
         token: SensitiveString::from(token),
         consent_cache_id_token: None,
@@ -2031,6 +2086,145 @@ mod tests {
                     if reason == "you don't have a browser"
             ),
             "expected BrowserCallback with the opener message, got: {err}"
+        );
+    }
+
+    struct NotOpenedBrowser;
+
+    impl BrowserOpener for NotOpenedBrowser {
+        fn open(&self, _url: &str) -> Result<LaunchOutcome, String> {
+            Ok(LaunchOutcome::NotOpened)
+        }
+    }
+
+    async fn sso_server() -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/session/authenticator-request"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": true,
+                "data": {
+                    "ssoUrl": "https://idp.snowflake.com/sso?session=s1",
+                    "proofKey": "proof"
+                }
+            })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn authenticate_with_redirect_input(
+        redirect_input: crate::config::rest_parameters::RedirectInputFn,
+    ) -> Result<ExternalBrowserAuthResult, ExternalBrowserError> {
+        let server = sso_server().await;
+        let login_parameters = crate::config::rest_parameters::LoginParameters {
+            account_name: "testaccount".to_string(),
+            login_method: crate::config::rest_parameters::LoginMethod::ExternalBrowser {
+                username: "alice".to_string(),
+                authentication_timeout_secs: 1,
+                client_store_temporary_credential: false,
+                browser_redirect_port: 0,
+            },
+            server_url: server.uri(),
+            database: None,
+            schema: None,
+            warehouse: None,
+            role: None,
+            secondary_roles: None,
+            client_info: crate::config::rest_parameters::test_fixtures::test_client_info(),
+            session_parameters: None,
+            spcs_token: None,
+            disable_parallel_user_prompt: true,
+            enable_dpop_bound_session: false,
+            validate_session_token: true,
+            browser_hooks: crate::config::rest_parameters::BrowserHooks {
+                redirect_input: Some(redirect_input),
+                ..Default::default()
+            },
+        };
+        external_browser_authenticate(
+            &reqwest::Client::new(),
+            &login_parameters,
+            "alice",
+            1,
+            0,
+            Arc::new(NotOpenedBrowser),
+            &crate::config::retry::RetryPolicy::default(),
+        )
+        .await
+    }
+
+    fn pasting(
+        pasted: &'static str,
+        delay: Duration,
+        seen: Arc<std::sync::Mutex<Vec<RedirectInputRequest>>>,
+    ) -> crate::config::rest_parameters::RedirectInputFn {
+        Arc::new(move |request: RedirectInputRequest| {
+            let seen = Arc::clone(&seen);
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                seen.lock().expect("lock").push(request);
+                Ok(Some(SensitiveString::from(pasted)))
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn pasted_sso_redirect_completes_the_flow_after_the_authentication_timeout() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let result = authenticate_with_redirect_input(pasting(
+            " http://localhost:50123/?token=pasted-token \n",
+            Duration::from_millis(1500),
+            Arc::clone(&seen),
+        ))
+        .await
+        .expect("pasted redirect must complete the flow");
+
+        assert_eq!(result.token.reveal(), "pasted-token");
+        assert_eq!(result.proof_key.reveal(), "proof");
+        let seen = seen.lock().expect("lock");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].flow, RedirectInputFlow::ExternalBrowser);
+        assert_eq!(
+            seen[0].authorize_url.reveal(),
+            "https://idp.snowflake.com/sso?session=s1"
+        );
+    }
+
+    #[tokio::test]
+    async fn pasted_sso_redirect_without_a_token_fails() {
+        let err = authenticate_with_redirect_input(pasting(
+            "http://localhost:50123/?session=s1",
+            Duration::ZERO,
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+        ))
+        .await
+        .expect_err("a paste without a token must fail");
+
+        assert!(
+            matches!(err, ExternalBrowserError::PastedUrlMissingToken { .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sso_redirect_input_failure_fails_the_login() {
+        let err = authenticate_with_redirect_input(Arc::new(|_request| {
+            Box::pin(async {
+                Err(RedirectInputError {
+                    reason: "input closed".to_string(),
+                })
+            })
+        }))
+        .await
+        .expect_err("a provider failure must fail the login");
+
+        assert!(
+            matches!(&err, ExternalBrowserError::RedirectInputFailed { reason, .. } if reason == "input closed"),
+            "got {err:?}"
         );
     }
 }
