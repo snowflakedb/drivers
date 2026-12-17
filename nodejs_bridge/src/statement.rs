@@ -159,14 +159,15 @@ impl Statement {
     // - maybe an util to get field value so we don't repeat the match
     #[napi]
     pub fn get_query_id(&self, _env: &Env) -> Result<Option<String>> {
-        match self.result.get() {
-            None => Ok(None),
-            Some(Ok(value)) => Ok(Some(value.query_id())),
+        let query_id = match self.result.get() {
+            Some(Ok(value)) => Some(value.query_id()),
             Some(Err(error)) => match error.inner() {
-                BridgeError::Core(api_error) => Ok(api_error.query_id()),
-                _ => Ok(None),
+                BridgeError::Core(api_error) => api_error.query_id(),
+                _ => None,
             },
-        }
+            None => None,
+        };
+        Ok(query_id.or_else(|| self.operation_ctx.query_id()))
     }
 
     /// `None` while pending, on failure, or for async-submitted queries.

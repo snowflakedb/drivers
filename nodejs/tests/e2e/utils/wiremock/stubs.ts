@@ -55,6 +55,7 @@ export interface StubMapping {
 }
 
 export const LOGIN_REQUEST_PATH = '/session/v1/login-request.*';
+export const QUERY_REQUEST_PATH = '/queries/v1/query-request.*';
 
 /** Returns a copy of `mapping` with `patch` deep-merged into its response */
 export function withResponse(
@@ -167,9 +168,63 @@ export function queryRequestFail(code?: string, message?: string): StubMapping {
   return {
     request: {
       method: 'POST',
-      urlPathPattern: '/queries/v1/query-request.*',
+      urlPathPattern: QUERY_REQUEST_PATH,
     },
     response: jsonResponse(200, { success: false, code, message }),
+  };
+}
+
+export function queryResultResponse(
+  queryId: string,
+  rowtype: Record<string, unknown>[],
+  rowset: (string | null)[][],
+): ResponseDefinition {
+  return jsonResponse(200, {
+    success: true,
+    code: null,
+    message: null,
+    data: {
+      queryId,
+      rowtype,
+      rowset,
+      total: rowset.length,
+      returned: rowset.length,
+      queryResultFormat: 'json',
+      statementTypeId: 4096,
+    },
+  });
+}
+
+export function queryRequestSuccess(response: ResponseDefinition): StubMapping {
+  return {
+    request: {
+      method: 'POST',
+      urlPathPattern: QUERY_REQUEST_PATH,
+    },
+    response,
+  };
+}
+
+export function queryRequestInProgress(queryId: string): StubMapping {
+  return queryRequestSuccess(
+    jsonResponse(200, {
+      success: true,
+      code: '333333',
+      data: {
+        queryId,
+        getResultUrl: `/queries/${queryId}/result`,
+      },
+    }),
+  );
+}
+
+export function queryResult(queryId: string, response: ResponseDefinition): StubMapping {
+  return {
+    request: {
+      method: 'GET',
+      urlPathPattern: `/queries/${queryId}/result.*`,
+    },
+    response,
   };
 }
 

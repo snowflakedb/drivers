@@ -10,6 +10,8 @@ import {
   jsonResponse,
   loginSuccess,
   logoutSuccess,
+  queryRequestSuccess,
+  queryResult,
   type ResponseDefinition,
   resultWithOneRemoteChunk,
   WiremockServer,
@@ -37,10 +39,9 @@ describe('Large Result Set Errors', () => {
   });
 
   async function stubResultWithOneRemoteChunk(chunkResponse: ResponseDefinition): Promise<void> {
-    await wiremock.stub({
-      request: { method: 'POST', urlPathPattern: '/queries/v1/query-request.*' },
-      response: resultWithOneRemoteChunk(QUERY_ID, `${wiremock.url}${CHUNK_PATH}`),
-    });
+    await wiremock.stub(
+      queryRequestSuccess(resultWithOneRemoteChunk(QUERY_ID, `${wiremock.url}${CHUNK_PATH}`)),
+    );
     await wiremock.stub({
       request: { method: 'GET', urlPath: CHUNK_PATH },
       response: chunkResponse,
@@ -67,10 +68,12 @@ describe('Large Result Set Errors', () => {
   it('should fetch the result again for fresh chunk URLs when cloud storage answers a chunk download with 403', async () => {
     patchOldDriverChunkRetrySleepCap(0);
     await stubResultWithOneRemoteChunk(jsonResponse(403, {}));
-    await wiremock.stub({
-      request: { method: 'GET', urlPath: `/queries/${QUERY_ID}/result` },
-      response: resultWithOneRemoteChunk(QUERY_ID, `${wiremock.url}${FRESH_CHUNK_PATH}`),
-    });
+    await wiremock.stub(
+      queryResult(
+        QUERY_ID,
+        resultWithOneRemoteChunk(QUERY_ID, `${wiremock.url}${FRESH_CHUNK_PATH}`),
+      ),
+    );
     await wiremock.stub({
       request: { method: 'GET', urlPath: FRESH_CHUNK_PATH },
       response: { status: 200, body: '["1"]' },

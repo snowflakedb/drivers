@@ -326,6 +326,7 @@ pub(super) async fn submit_query(
         SubmitDeadline::Request(budget) => (budget, None, false),
     };
 
+    let operation_ctx = cancellation.map(|(operation_ctx, _)| operation_ctx);
     let cancellation = cancellation.map(|(operation_ctx, report)| {
         (
             operation_ctx.bind_cleanup_scope(transport.cleanup_wait),
@@ -340,6 +341,7 @@ pub(super) async fn submit_query(
             execution_mode,
             request_id,
             retry_polls_until_stopped,
+            operation_ctx,
         );
         let Some((budget, expires)) =
             budget.and_then(|budget| Some((budget, Instant::now().checked_add(budget)?)))
@@ -446,6 +448,7 @@ async fn post_then_poll(
     execution_mode: QueryExecutionMode,
     request_id: uuid::Uuid,
     retry_polls_until_stopped: bool,
+    operation_ctx: Option<&OperationCtx>,
 ) -> Result<Response, ApiError> {
     let posted = with_session_refresh(conn_arc, |token| {
         let query_input = query_input.clone();
@@ -476,6 +479,10 @@ async fn post_then_poll(
     let result = match posted {
         Ok(Posted::Done(response)) => Ok(*response),
         Ok(Posted::Poll(detached_ctx)) => {
+            if let (Some(operation_ctx), Some(query_id)) = (operation_ctx, detached_ctx.query_id())
+            {
+                operation_ctx.set_query_id(query_id.to_owned());
+            }
             let poll_policy =
                 retry_polls_until_stopped.then(|| transport.retry_policy.for_accepted_query_poll());
             let polled = poll_until_complete(

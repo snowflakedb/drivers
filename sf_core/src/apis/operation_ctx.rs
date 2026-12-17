@@ -36,7 +36,8 @@
 
 use crate::apis::database_driver_v1::ApiError;
 pub use crate::config::retry::CleanupWait;
-use std::sync::{Arc, OnceLock};
+use crate::utils::sync::MutexRecoverExt;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -57,6 +58,8 @@ pub struct OperationCtx {
     /// Operation handle for log/telemetry correlation. `0` means the operation_ctx has no
     /// entry in the transport's registry (an in-process owner minted it).
     id: u64,
+    /// Snowflake query ID once the server accepts a long-running query and polling begins.
+    query_id: Mutex<Option<String>>,
 }
 
 impl OperationCtx {
@@ -65,6 +68,7 @@ impl OperationCtx {
         Self {
             scope: CleanupScope::new(token),
             id,
+            query_id: Mutex::new(None),
         }
     }
 
@@ -79,6 +83,7 @@ impl OperationCtx {
         Self {
             scope: CleanupScope::new(CancellationToken::new()),
             id: 0,
+            query_id: Mutex::new(None),
         }
     }
 
@@ -91,6 +96,15 @@ impl OperationCtx {
     /// The operation handle, or `0` for a operation_ctx with no registry entry.
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Snowflake query ID assigned to this operation, once known.
+    pub fn query_id(&self) -> Option<String> {
+        self.query_id.lock_recover().clone()
+    }
+
+    pub(crate) fn set_query_id(&self, query_id: String) {
+        *self.query_id.lock_recover() = Some(query_id);
     }
 
     /// The underlying token — for deriving child tokens for spawned subtasks,
@@ -1035,5 +1049,17 @@ mod tests {
         assert_eq!(out, 7, "work must still run without an operation context");
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(!ran.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn query_id_starts_none_and_updates_when_set() {
+        let operation_ctx = OperationCtx::with_own_token();
+        assert_eq!(operation_ctx.query_id(), None);
+
+        operation_ctx.set_query_id("query-1".to_owned());
+        assert_eq!(operation_ctx.query_id().as_deref(), Some("query-1"));
+
+        operation_ctx.set_query_id("query-2".to_owned());
+        assert_eq!(operation_ctx.query_id().as_deref(), Some("query-2"));
     }
 }

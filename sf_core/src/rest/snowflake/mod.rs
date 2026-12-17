@@ -3062,6 +3062,10 @@ impl DetachedContext {
             query_id: query_ids.query_id.clone(),
         }
     }
+
+    pub(crate) fn query_id(&self) -> Option<&str> {
+        self.query_id.as_deref()
+    }
 }
 
 /// Abort a running query by its Snowflake Query ID.

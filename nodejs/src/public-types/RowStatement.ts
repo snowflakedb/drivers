@@ -92,10 +92,11 @@ export interface RowStatement {
   getRequestId(): string | undefined;
 
   /**
-   * Query ID that Snowflake gave to this statement. Set when the `complete`
-   * callback is called, even when the query failed.
+   * Query ID that Snowflake gave to this statement.
+   * Set when Snowflake answers with ID (even if the query is still polling),
+   * kept after `complete` callback is called, even when the query failed.
    *
-   * `undefined` until `complete` is called, and when Snowflake did not answer, for
+   * `undefined` before Snowflake answers and when Snowflake did not answer, for
    * example after a network error.
    */
   getQueryId(): string | undefined;

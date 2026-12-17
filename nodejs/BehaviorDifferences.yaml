@@ -330,7 +330,6 @@ behavior_differences:
       a check or a `!`. They return undefined in the same cases as the old driver, except:
       - getNumRows and getColumn on an asyncExec statement return undefined. The old driver
         throws a TypeError (BD#49).
-      - getQueryId stays undefined until the complete callback is called (BD#175).
       - getSqlText after fetchResult() or getResultsFromQueryId() is always undefined,
         because FetchResultOptions has no sqlText field (BD#174).
     status_rationale: |
@@ -4000,30 +3999,22 @@ behavior_differences:
 
   175:
     name: 'getQueryId is undefined while a long query runs'
-    status: unknown
+    status: fixed
     type: api_incompatibility
-    reviewed: false
-    is_breaking_change: true
+    reviewed: true
+    is_breaking_change: false
     impact: low
     old_driver_behavior: |
       For a query that Snowflake first answers with "query in progress" (code 333333), the
-      old driver saves the query ID from that answer and keeps polling for the result.
-      statement.getQueryId() returns that ID while the query runs, before complete is
-      called. No event says when the ID is set, so a caller that wants it early has to poll
-      getQueryId(). For a query that finishes in the first answer, the ID is set when
-      complete is called, as in the new driver.
+      old driver saves the query ID from that answer and returns it from
+      statement.getQueryId() while polling.
     new_driver_behavior: |
-      statement.getQueryId() returns undefined until the complete callback is called, also
-      for a query that Snowflake reports as still running. Code that reads the query ID of
-      a running query, for example to log it or to pass it to another process, gets
-      undefined. To get the ID right after the query is submitted, use asyncExec: true and
-      read getQueryId() in complete. statement.cancel() works before the ID is known,
-      because it cancels by request ID.
+      Same as the old driver.
+    status_rationale: |
+      sf_core now records the query ID from the "query in progress" response on OperationCtx
+      and nodejs_bridge returns it from get_query_id() while the query is still polling.
     description: |
-      sf_core submit_query keeps the query ID of a still-running query in a local
-      OnceLock<DetachedContext> and does not expose it until the query finishes. The
-      bridge's get_query_id reads only the finished result. Matching the old driver needs
-      sf_core to share the ID from the "query in progress" answer with the bridge.
+      No longer a difference between drivers.
 
   176:
     name: 'forceStageBindError is removed'

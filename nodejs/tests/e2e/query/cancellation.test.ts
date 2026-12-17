@@ -20,7 +20,10 @@ import {
   jsonResponse,
   loginSuccess,
   logoutSuccess,
+  QUERY_REQUEST_PATH,
+  queryRequestInProgress,
   WiremockServer,
+  withResponse,
 } from '../utils/wiremock/index.js';
 
 const NOT_EXECUTING_CODE = '000605';
@@ -144,19 +147,7 @@ describe('Query Cancellation with Wiremock', () => {
 
   beforeEach(async () => {
     await wiremock.reset();
-    await wiremock.stub(loginSuccess());
-    await wiremock.stub(logoutSuccess());
-    await wiremock.stub({
-      request: {
-        method: 'POST',
-        urlPathPattern: '/queries/v1/query-request.*',
-      },
-      response: jsonResponse(200, {
-        success: true,
-        code: '333333',
-        data: { queryId },
-      }),
-    });
+    await wiremock.stub([loginSuccess(), logoutSuccess(), queryRequestInProgress(queryId)]);
   });
 
   afterAll(async () => {
@@ -198,19 +189,10 @@ describe('Query Cancellation with Wiremock', () => {
 
   async function holdQueryRequest(): Promise<void> {
     await wiremock.stub({
-      priority: 1,
-      request: {
-        method: 'POST',
-        urlPathPattern: '/queries/v1/query-request.*',
-      },
-      response: {
-        ...jsonResponse(200, {
-          success: true,
-          code: '333333',
-          data: { queryId },
-        }),
+      ...withResponse(queryRequestInProgress(queryId), {
         fixedDelayMilliseconds: QUERY_REQUEST_DELAY_MS,
-      },
+      }),
+      priority: 1,
     });
   }
 
@@ -243,7 +225,7 @@ describe('Query Cancellation with Wiremock', () => {
       asyncExec ? { asyncExec: true } : {},
     );
     await expect
-      .poll(async () => (await wiremock.findRequests('/queries/v1/query-request.*')).length, {
+      .poll(async () => (await wiremock.findRequests(QUERY_REQUEST_PATH)).length, {
         interval: 50,
         timeout: 2500,
       })

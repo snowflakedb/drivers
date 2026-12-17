@@ -2,10 +2,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createLiveConnection } from './utils/fixtures.js';
 import { destroyConnectionAsync, executeAsync, IS_RUNNING_FOR_OLD_DRIVER } from './utils/index.js';
 import {
-  jsonResponse,
   loginSuccess,
   logoutSuccess,
   queryRequestFail,
+  queryRequestSuccess,
+  queryResultResponse,
   type StubMapping,
   telemetrySuccess,
   WiremockServer,
@@ -40,24 +41,13 @@ describe.skipIf(IS_RUNNING_FOR_OLD_DRIVER)('wrapper_error telemetry', () => {
   });
 
   function createVariantQueryStub(value: string): StubMapping {
-    return {
-      request: {
-        method: 'POST',
-        urlPathPattern: '/queries/v1/query-request.*',
-      },
-      response: jsonResponse(200, {
-        success: true,
-        data: {
-          queryId: '01b2c3d4-0000-0000-0000-000000000001',
-          rowtype: [{ name: 'V', type: 'variant', nullable: true }],
-          rowset: [[value]],
-          total: 1,
-          returned: 1,
-          queryResultFormat: 'json',
-          statementTypeId: 4096,
-        },
-      }),
-    };
+    return queryRequestSuccess(
+      queryResultResponse(
+        '01b2c3d4-0000-0000-0000-000000000001',
+        [{ name: 'V', type: 'variant', nullable: true }],
+        [[value]],
+      ),
+    );
   }
 
   async function getExceptionMessages(): Promise<TelemetryMessage[]> {

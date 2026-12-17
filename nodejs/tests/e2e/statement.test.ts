@@ -1,5 +1,5 @@
 import type { RowStatement as NewRowStatement } from 'snowflake-sdk';
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { Connection, RowStatement, SessionState } from '../types/sdk-types.js';
 import { createLiveConnection } from './utils/fixtures.js';
 import {
@@ -12,6 +12,15 @@ import {
   isRunningNewDriverWithBD,
   randomizeName,
 } from './utils/index.js';
+import {
+  loginSuccess,
+  logoutSuccess,
+  queryRequestInProgress,
+  queryResult,
+  queryResultResponse,
+  WiremockServer,
+  withResponse,
+} from './utils/wiremock/index.js';
 
 function getSessionState(statement: RowStatement): SessionState | undefined {
   if (isRunningNewDriverWithBD('BD#57')) {
@@ -234,5 +243,55 @@ describe('RowStatement', () => {
       await completion;
       expect(fetchedStatement.getStatus()).toBe('complete');
     });
+  });
+});
+
+describe('RowStatement.getQueryId while polling', () => {
+  const queryId = '01baf79b-0108-1a60-0000-01110354a6cf';
+  let wiremock: WiremockServer;
+
+  beforeAll(async () => {
+    wiremock = await WiremockServer.spawn();
+  });
+
+  beforeEach(async () => {
+    await wiremock.reset();
+    await wiremock.stub([
+      loginSuccess(),
+      logoutSuccess(),
+      queryRequestInProgress(queryId),
+      withResponse(
+        queryResult(
+          queryId,
+          queryResultResponse(
+            queryId,
+            [{ name: 'N', type: 'fixed', nullable: false, precision: 38, scale: 0 }],
+            [['1']],
+          ),
+        ),
+        { fixedDelayMilliseconds: 1500 },
+      ),
+    ]);
+  });
+
+  afterAll(async () => {
+    await wiremock.destroy();
+  });
+
+  it('should expose getQueryId while a long-running query is polling', async () => {
+    const connection = await createLiveConnection(wiremock.connectionOptions);
+    let completed = false;
+    const { statement, completion } = sendExecute(connection, 'SELECT 1 AS n');
+    const trackedCompletion = completion.finally(() => {
+      completed = true;
+    });
+
+    await expect.poll(() => statement.getQueryId(), { interval: 25, timeout: 1000 }).toBe(queryId);
+    expect(completed).toBe(false);
+    expect(statement.getStatus()).toBe('fetching');
+
+    await trackedCompletion;
+    expect(statement.getStatus()).toBe('complete');
+    expect(statement.getQueryId()).toBe(queryId);
   });
 });

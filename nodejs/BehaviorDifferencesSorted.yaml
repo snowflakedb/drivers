@@ -511,33 +511,6 @@ behavior_differences:
       useless to it.
       The difference is valid. Further investigation is tracked in SNOW-4756292.
 
-  175:
-    name: 'getQueryId is undefined while a long query runs'
-    status: unknown
-    type: api_incompatibility
-    reviewed: false
-    is_breaking_change: true
-    impact: low
-    old_driver_behavior: |
-      For a query that Snowflake first answers with "query in progress" (code 333333), the
-      old driver saves the query ID from that answer and keeps polling for the result.
-      statement.getQueryId() returns that ID while the query runs, before complete is
-      called. No event says when the ID is set, so a caller that wants it early has to poll
-      getQueryId(). For a query that finishes in the first answer, the ID is set when
-      complete is called, as in the new driver.
-    new_driver_behavior: |
-      statement.getQueryId() returns undefined until the complete callback is called, also
-      for a query that Snowflake reports as still running. Code that reads the query ID of
-      a running query, for example to log it or to pass it to another process, gets
-      undefined. To get the ID right after the query is submitted, use asyncExec: true and
-      read getQueryId() in complete. statement.cancel() works before the ID is known,
-      because it cancels by request ID.
-    description: |
-      sf_core submit_query keeps the query ID of a still-running query in a local
-      OnceLock<DetachedContext> and does not expose it until the query finishes. The
-      bridge's get_query_id reads only the finished result. Matching the old driver needs
-      sf_core to share the ID from the "query in progress" answer with the bridge.
-
   177:
     name: 'oauthChallengeMethod is removed; code_challenge_method is always S256'
     status: unknown
