@@ -9,7 +9,6 @@ use pyo3_async_runtimes::tokio::future_into_py;
 use sf_core::apis::database_driver_v1::AsyncArrowBatchFetcher;
 use sf_core::handle_manager::Handle;
 use tokio::sync::Mutex;
-use tracing::instrument::WithSubscriber;
 
 use crate::arrow::batch_converter::BatchConverter;
 use crate::arrow::converters::ConversionContext;
@@ -87,7 +86,6 @@ impl AsyncArrowStreamIterator {
                 .transport
                 .database_driver()
                 .result_set_get_async_stream(handle)
-                .with_subscriber(bridge.dispatch.clone())
                 .await
                 .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
             let iterator =

@@ -4,13 +4,16 @@ use crate::telemetry::snowflake_exporter::SessionRegistry;
 use crate::{logging, wrapper_event};
 use std::ffi::{CStr, c_char};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-static LOG_DISPATCH: OnceLock<tracing::dispatcher::Dispatch> = OnceLock::new();
+static INIT_RESULT: OnceLock<SfCoreInitResult> = OnceLock::new();
+static LOGGING_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// Configuration returned to the wrapper from [`sf_core_init_python`] and
 /// [`sf_core_init_dotnet`].
 ///
 /// Wrappers use this to seed their own state without calling back into core.
+#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct SfCoreInitResult {
     /// 0 = success, 1 = logging initialization failed.
@@ -50,30 +53,39 @@ fn init_with_presets(
     callback: logging::CLogCallback,
     wrapper_presets: WrapperPresets,
 ) -> SfCoreInitResult {
-    let layer = logging::CallbackLayer::from_c(callback);
-    let sessions = SessionRegistry::default();
+    *INIT_RESULT.get_or_init(|| {
+        let layer = logging::CallbackLayer::from_c(callback);
+        let sessions = SessionRegistry::default();
 
-    match LogManager::with_app_sink(LoggingConfig::default(), layer, sessions) {
-        Ok(lm) => {
-            let troubleshooting_enabled = u32::from(lm.is_troubleshooting());
-            let _ = LOG_DISPATCH.set(lm.dispatch().clone());
-            #[cfg(feature = "protobuf")]
-            crate::protobuf::c_api::init_core_state(lm, wrapper_presets);
-            #[cfg(not(feature = "protobuf"))]
-            drop((lm, wrapper_presets));
-            SfCoreInitResult {
-                status: 0,
-                troubleshooting_enabled,
+        match LogManager::with_app_sink(LoggingConfig::default(), layer, sessions) {
+            Ok(lm) => {
+                let troubleshooting_enabled = u32::from(lm.is_troubleshooting());
+                match tracing::dispatcher::set_global_default(lm.dispatch().clone()) {
+                    Ok(()) => LOGGING_INITIALIZED.store(true, Ordering::Release),
+                    Err(e) => {
+                        // Logging bootstrap failure: tracing pipeline is unavailable, so report to stderr.
+                        eprintln!("sf_core: log dispatcher not installed: {e}");
+                    }
+                }
+                #[cfg(feature = "protobuf")]
+                crate::protobuf::c_api::init_core_state(lm, wrapper_presets);
+                #[cfg(not(feature = "protobuf"))]
+                drop((lm, wrapper_presets));
+                SfCoreInitResult {
+                    status: 0,
+                    troubleshooting_enabled,
+                }
+            }
+            Err(e) => {
+                // Logging bootstrap failure: tracing pipeline is unavailable, so report to stderr.
+                eprintln!("Failed to initialize core: {e:?}");
+                SfCoreInitResult {
+                    status: 1,
+                    troubleshooting_enabled: 0,
+                }
             }
         }
-        Err(e) => {
-            eprintln!("Failed to initialize core: {e:?}");
-            SfCoreInitResult {
-                status: 1,
-                troubleshooting_enabled: 0,
-            }
-        }
-    }
+    })
 }
 
 /// Emit a wrapper-originated log event through the tracing pipeline.
@@ -97,10 +109,9 @@ pub unsafe extern "C" fn sf_core_log_event(
 ) -> u32 {
     // Prevent unwinding across the FFI boundary; any panic becomes status 2.
     std::panic::catch_unwind(|| {
-        let Some(dispatch) = LOG_DISPATCH.get() else {
+        if !LOGGING_INITIALIZED.load(Ordering::Acquire) {
             return 1;
-        };
-        let _guard = tracing::dispatcher::set_default(dispatch);
+        }
 
         let message = cstr_or_empty(message);
         let file = cstr_or_empty(file);

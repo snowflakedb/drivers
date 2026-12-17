@@ -6,7 +6,6 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use sf_core::handle_manager::Handle;
 use snafu::{ResultExt, ensure};
-use tracing::instrument::WithSubscriber;
 
 use crate::initialized_bridge;
 
@@ -56,11 +55,7 @@ impl RowStream {
         let driver = bridge.transport.database_driver();
         let reader = py
             .detach(|| {
-                runtime.block_on(
-                    driver
-                        .result_set_get_stream_without_nullable_metadata(handle)
-                        .with_subscriber(bridge.dispatch.clone()),
-                )
+                runtime.block_on(driver.result_set_get_stream_without_nullable_metadata(handle))
             })
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
         Ok(Self { reader })

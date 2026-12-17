@@ -217,10 +217,9 @@ fn iterator_debug_enabled(py: Python<'_>) -> bool {
 }
 
 fn log_iterator_debug(message: &str) {
-    let Some(bridge) = crate::initialized_bridge() else {
+    if crate::initialized_bridge().is_none() {
         return;
-    };
-    let _guard = tracing::dispatcher::set_default(&bridge.dispatch);
+    }
     sf_core::wrapper_event!(
         3u32,
         message = message,

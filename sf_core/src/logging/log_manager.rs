@@ -164,16 +164,18 @@ impl tracing::Subscriber for DriverSubscriber {
 /// Call exactly one of [`LogManager::init`], [`LogManager::with_app_sink`],
 /// [`LogManager::for_odbc`], or [`LogManager::for_toml`] per driver
 /// lifecycle. The returned instance holds a [`tracing::dispatcher::Dispatch`]
-/// that consumers install per-thread via
-/// [`tracing::dispatcher::set_default`], the `SessionRegistry`, and
-/// lazily-computed OS details. Inject it into [`DatabaseDriverV1`] via
-/// [`DriverProviders`].
+/// that `cdylib` bridges install once via
+/// [`tracing::dispatcher::set_global_default`] (and tests or embedded Rust
+/// callers install per-thread via [`tracing::dispatcher::set_default`]), the
+/// `SessionRegistry`, and lazily-computed OS details. Inject it into
+/// [`DatabaseDriverV1`] via [`DriverProviders`].
+#[derive(Clone)]
 pub struct LogManager {
     dispatch: tracing::dispatcher::Dispatch,
     /// Unified per-session telemetry buffer: both the OTel span lane and the
     /// raw-log lane push into it, and it owns the shared `SessionRegistry`.
     telemetry: SessionTelemetry,
-    os_details: once_cell::sync::OnceCell<Option<HashMap<String, String>>>,
+    os_details: Arc<once_cell::sync::OnceCell<Option<HashMap<String, String>>>>,
     fs: Arc<dyn FsAdapter>,
     /// Process-wide default for `log_query_text` parsed from `sf.odbc.ini` /
     /// `[log]` TOML. `None` means "unset; let the registry default win".
@@ -340,9 +342,10 @@ impl LogManager {
     }
 
     /// The [`tracing::dispatcher::Dispatch`] wrapping the configured
-    /// subscriber. Consumers install this per-thread via
-    /// [`tracing::dispatcher::set_default`] or propagate it to spawned
-    /// futures with `.with_current_subscriber()`.
+    /// subscriber. `cdylib` bridges install this once via
+    /// [`tracing::dispatcher::set_global_default`]; tests and embedded Rust
+    /// callers can install it per-thread via
+    /// [`tracing::dispatcher::set_default`].
     pub fn dispatch(&self) -> &tracing::dispatcher::Dispatch {
         &self.dispatch
     }
@@ -368,7 +371,7 @@ impl LogManager {
         Self {
             dispatch: noop,
             telemetry: SessionTelemetry::new(SessionRegistry::default()),
-            os_details: once_cell::sync::OnceCell::new(),
+            os_details: Arc::new(once_cell::sync::OnceCell::new()),
             fs,
             log_query_text: None,
             log_query_parameters: None,
@@ -414,7 +417,7 @@ impl LogManager {
         let lm = Self {
             dispatch,
             telemetry,
-            os_details: once_cell::sync::OnceCell::new(),
+            os_details: Arc::new(once_cell::sync::OnceCell::new()),
             fs: Arc::new(RealFs),
             log_query_text,
             log_query_parameters,
@@ -455,7 +458,7 @@ impl LogManager {
         let lm = Self {
             dispatch,
             telemetry,
-            os_details: once_cell::sync::OnceCell::new(),
+            os_details: Arc::new(once_cell::sync::OnceCell::new()),
             fs: Arc::new(RealFs),
             log_query_text,
             log_query_parameters,

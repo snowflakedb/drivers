@@ -10,16 +10,6 @@ use crate::api::{self, Narrow, ToSqlReturn, Wide};
 use crate::conversion::warning::Warnings;
 use odbc_sys as sql;
 
-/// Set the ODBC tracing dispatcher as the thread-local default for the
-/// duration of the current C API call so that all `tracing::` output
-/// (not just code inside [`OdbcGlobals::block_on`]) reaches the
-/// configured log sink.
-macro_rules! set_dispatch {
-    () => {
-        let _dispatch_guard = crate::api::runtime::dispatch_guard();
-    };
-}
-
 macro_rules! log_api {
     ($name:literal) => {
         tracing::trace!(concat!($name, ": entry"));
@@ -76,7 +66,6 @@ pub unsafe extern "C" fn SFGetFipsStatus(status: *mut SFFipsStatus) -> i32 {
 /// This function is called by the ODBC driver manager.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLAllocEnv(output_handle: *mut sql::Handle) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLAllocEnv");
     record_api!(sql::HandleType::Env, std::ptr::null_mut(), "SQLAllocEnv");
     let result = api::handle_allocation::sql_alloc_handle(
@@ -94,7 +83,6 @@ pub unsafe extern "system" fn SQLAllocConnect(
     environment_handle: sql::Handle,
     output_handle: *mut sql::Handle,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLAllocConnect");
     record_api!(sql::HandleType::Env, environment_handle, "SQLAllocConnect");
     let result = api::handle_allocation::sql_alloc_handle(
@@ -113,7 +101,6 @@ pub unsafe extern "system" fn SQLAllocConnect(
 /// This function is called by the ODBC driver manager.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLFreeConnect(connection_handle: sql::Handle) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLFreeConnect");
     record_api!(sql::HandleType::Dbc, connection_handle, "SQLFreeConnect");
     let result = api::handle_allocation::sql_free_handle(sql::HandleType::Dbc, connection_handle);
@@ -128,7 +115,6 @@ pub unsafe extern "system" fn SQLFreeConnect(connection_handle: sql::Handle) -> 
 /// This function is called by the ODBC driver manager.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLFreeEnv(environment_handle: sql::Handle) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLFreeEnv");
     record_api!(sql::HandleType::Env, environment_handle, "SQLFreeEnv");
     let result = api::handle_allocation::sql_free_handle(sql::HandleType::Env, environment_handle);
@@ -144,7 +130,6 @@ pub unsafe extern "system" fn SQLAllocHandle(
     input_handle: sql::Handle,
     output_handle: *mut sql::Handle,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLAllocHandle");
     // Use the *parent* handle for telemetry attribution: SQLAllocHandle(STMT, dbc)
     // is reportable against the connection that owns the soon-to-exist statement.
@@ -162,7 +147,6 @@ pub unsafe extern "system" fn SQLExecDirect(
     statement_text: *const sql::Char,
     text_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLExecDirect");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLExecDirect");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -191,7 +175,6 @@ pub unsafe extern "system" fn SQLExecDirectW(
     statement_text: *const WideChar,
     text_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLExecDirectW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLExecDirect");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -228,7 +211,6 @@ pub unsafe extern "system" fn SQLTables(
     table_type: *const sql::Char,
     name_length4: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLTables");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLTables");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -262,7 +244,6 @@ pub unsafe extern "system" fn SQLTablesW(
     table_type: *const WideChar,
     name_length4: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLTablesW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLTables");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -295,7 +276,6 @@ pub unsafe extern "system" fn SQLGetTypeInfo(
     statement_handle: sql::Handle,
     data_type: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetTypeInfo");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLGetTypeInfo");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -317,7 +297,6 @@ pub unsafe extern "system" fn SQLPrimaryKeys(
     table_name: *const sql::Char,
     name_length3: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLPrimaryKeys");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLPrimaryKeys");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -347,7 +326,6 @@ pub unsafe extern "system" fn SQLPrimaryKeysW(
     table_name: *const WideChar,
     name_length3: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLPrimaryKeysW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLPrimaryKeys");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -385,7 +363,6 @@ pub unsafe extern "system" fn SQLForeignKeys(
     fk_table_name: *const sql::Char,
     name_length6: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLForeignKeys");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLForeignKeys");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -421,7 +398,6 @@ pub unsafe extern "system" fn SQLProcedures(
     proc_name: *const sql::Char,
     name_length3: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLProcedures");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLProcedures");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -459,7 +435,6 @@ pub unsafe extern "system" fn SQLForeignKeysW(
     fk_table_name: *const WideChar,
     name_length6: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLForeignKeysW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLForeignKeys");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -495,7 +470,6 @@ pub unsafe extern "system" fn SQLProceduresW(
     proc_name: *const WideChar,
     name_length3: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLProceduresW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLProcedures");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -531,7 +505,6 @@ pub unsafe extern "system" fn SQLProcedureColumns(
     column_name: *const sql::Char,
     name_length4: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLProcedureColumns");
     record_api!(
         sql::HandleType::Stmt,
@@ -570,7 +543,6 @@ pub unsafe extern "system" fn SQLProcedureColumnsW(
     column_name: *const WideChar,
     name_length4: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLProcedureColumnsW");
     record_api!(
         sql::HandleType::Stmt,
@@ -610,7 +582,6 @@ pub unsafe extern "system" fn SQLColumns(
     column_name: *const sql::Char,
     name_length4: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLColumns");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLColumns");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -637,7 +608,6 @@ pub unsafe extern "system" fn SQLGetTypeInfoW(
     statement_handle: sql::Handle,
     data_type: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetTypeInfoW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLGetTypeInfo");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -665,7 +635,6 @@ pub unsafe extern "system" fn SQLSpecialColumns(
     scope: sql::SmallInt,
     nullable: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSpecialColumns");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLSpecialColumns");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -701,7 +670,6 @@ pub unsafe extern "system" fn SQLSpecialColumnsW(
     scope: sql::SmallInt,
     nullable: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSpecialColumnsW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLSpecialColumns");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -739,7 +707,6 @@ pub unsafe extern "system" fn SQLColumnPrivileges(
     column_name: *const sql::Char,
     name_length4: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLColumnPrivileges");
     record_api!(
         sql::HandleType::Stmt,
@@ -777,7 +744,6 @@ pub unsafe extern "system" fn SQLColumnPrivilegesW(
     column_name: *const WideChar,
     name_length4: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLColumnPrivilegesW");
     record_api!(
         sql::HandleType::Stmt,
@@ -816,7 +782,6 @@ pub unsafe extern "system" fn SQLTablePrivileges(
     table_name: *const sql::Char,
     name_length3: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLTablePrivileges");
     record_api!(
         sql::HandleType::Stmt,
@@ -850,7 +815,6 @@ pub unsafe extern "system" fn SQLTablePrivilegesW(
     table_name: *const WideChar,
     name_length3: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLTablePrivilegesW");
     record_api!(
         sql::HandleType::Stmt,
@@ -889,7 +853,6 @@ pub unsafe extern "system" fn SQLStatistics(
     unique: sql::SmallInt,
     reserved: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLStatistics");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLStatistics");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -923,7 +886,6 @@ pub unsafe extern "system" fn SQLStatisticsW(
     unique: sql::SmallInt,
     reserved: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLStatisticsW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLStatistics");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -957,7 +919,6 @@ pub unsafe extern "system" fn SQLColumnsW(
     column_name: *const WideChar,
     name_length4: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLColumnsW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLColumns");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -984,7 +945,6 @@ pub unsafe extern "system" fn SQLFreeHandle(
     handle_type: sql::HandleType,
     handle: sql::Handle,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLFreeHandle");
     record_api!(handle_type, handle, "SQLFreeHandle");
     let result = api::handle_allocation::sql_free_handle(handle_type, handle);
@@ -1008,7 +968,6 @@ pub unsafe extern "system" fn SQLFreeStmt(
     statement_handle: sql::Handle,
     option: sql::USmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLFreeStmt");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLFreeStmt");
     if statement_handle.is_null() {
@@ -1041,7 +1000,6 @@ pub unsafe extern "system" fn SQLFreeStmt(
 /// This function is called by the ODBC driver manager.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLCloseCursor(statement_handle: sql::Handle) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLCloseCursor");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLCloseCursor");
     if statement_handle.is_null() {
@@ -1062,7 +1020,6 @@ pub unsafe extern "system" fn SQLSetCursorName(
     cursor_name: *const sql::Char,
     name_length: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetCursorName");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLSetCursorName");
     if statement_handle.is_null() {
@@ -1087,7 +1044,6 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
     cursor_name: *const WideChar,
     name_length: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetCursorNameW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLSetCursorName");
     if statement_handle.is_null() {
@@ -1113,7 +1069,6 @@ pub unsafe extern "system" fn SQLGetCursorName(
     buffer_length: sql::SmallInt,
     name_length_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetCursorName");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLGetCursorName");
     if statement_handle.is_null() {
@@ -1147,7 +1102,6 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
     buffer_length: sql::SmallInt,
     name_length_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetCursorNameW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLGetCursorName");
     if statement_handle.is_null() {
@@ -1208,7 +1162,6 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
 /// cross-thread cancel skips diagnostics.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLCancel(statement_handle: sql::Handle) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLCancel");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLCancel");
     if statement_handle.is_null() {
@@ -1247,7 +1200,6 @@ pub unsafe extern "system" fn SQLCancelHandle(
     handle_type: sql::HandleType,
     handle: sql::Handle,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLCancelHandle");
     record_api!(handle_type, handle, "SQLCancelHandle");
     if handle.is_null() {
@@ -1292,7 +1244,6 @@ pub unsafe extern "system" fn SQLConnect(
     authentication: *const sql::Char,
     name_length3: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLConnect");
     api::diagnostic::clear_diag_info(sql::HandleType::Dbc, connection_handle);
     let mut warnings = vec![];
@@ -1332,7 +1283,6 @@ pub unsafe extern "system" fn SQLConnectW(
     authentication: *const WideChar,
     name_length3: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLConnectW");
     api::diagnostic::clear_diag_info(sql::HandleType::Dbc, connection_handle);
     let mut warnings = vec![];
@@ -1366,7 +1316,6 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
     value: sql::Pointer,
     string_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetEnvAttr");
     record_api!(sql::HandleType::Env, environment_handle, "SQLSetEnvAttr");
     if environment_handle.is_null() {
@@ -1390,7 +1339,6 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
     buffer_length: sql::Integer,
     string_length_ptr: *mut sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetEnvAttr");
     record_api!(sql::HandleType::Env, environment_handle, "SQLGetEnvAttr");
     if environment_handle.is_null() {
@@ -1419,7 +1367,6 @@ pub unsafe extern "system" fn SQLGetInfo(
     buffer_length: sql::SmallInt,
     string_length_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetInfo");
     record_api!(sql::HandleType::Dbc, connection_handle, "SQLGetInfo");
     api::diagnostic::clear_diag_info(sql::HandleType::Dbc, connection_handle);
@@ -1452,7 +1399,6 @@ pub unsafe extern "system" fn SQLGetInfoW(
     buffer_length: sql::SmallInt,
     string_length_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetInfoW");
     record_api!(sql::HandleType::Dbc, connection_handle, "SQLGetInfo");
     api::diagnostic::clear_diag_info(sql::HandleType::Dbc, connection_handle);
@@ -1483,7 +1429,6 @@ pub unsafe extern "system" fn SQLGetFunctions(
     function_id: sql::USmallInt,
     supported_ptr: *mut sql::USmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetFunctions");
     record_api!(sql::HandleType::Dbc, connection_handle, "SQLGetFunctions");
     if connection_handle.is_null() {
@@ -1505,7 +1450,6 @@ pub unsafe extern "system" fn SQLSetConnectAttr(
     value: sql::Pointer,
     string_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetConnectAttr");
     set_connect_attr_dispatch::<Narrow>(connection_handle, attribute, value, string_length)
 }
@@ -1519,7 +1463,6 @@ pub unsafe extern "system" fn SQLSetConnectAttrW(
     value: sql::Pointer,
     string_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetConnectAttrW");
     set_connect_attr_dispatch::<Wide>(connection_handle, attribute, value, string_length)
 }
@@ -1563,7 +1506,6 @@ pub unsafe extern "system" fn SQLGetConnectAttr(
     buffer_length: sql::Integer,
     string_length_ptr: *mut sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetConnectAttr");
     record_api!(sql::HandleType::Dbc, connection_handle, "SQLGetConnectAttr");
     if connection_handle.is_null() {
@@ -1599,7 +1541,6 @@ pub unsafe extern "system" fn SQLGetConnectAttrW(
     buffer_length: sql::Integer,
     string_length_ptr: *mut sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetConnectAttrW");
     record_api!(sql::HandleType::Dbc, connection_handle, "SQLGetConnectAttr");
     if connection_handle.is_null() {
@@ -1652,7 +1593,6 @@ pub unsafe extern "system" fn SQLSetConnectOption(
     option: sql::USmallInt,
     value: sql::ULen,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetConnectOption");
     set_connect_attr_dispatch::<Narrow>(
         connection_handle,
@@ -1674,7 +1614,6 @@ pub unsafe extern "system" fn SQLSetConnectOptionW(
     option: sql::USmallInt,
     value: sql::ULen,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetConnectOptionW");
     set_connect_attr_dispatch::<Wide>(
         connection_handle,
@@ -1697,7 +1636,6 @@ pub unsafe extern "system" fn SQLDriverConnect(
     out_string_length: *mut sql::SmallInt,
     _driver_completion: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLDriverConnect");
     api::diagnostic::clear_diag_info(sql::HandleType::Dbc, connection_handle);
     let mut warnings = vec![];
@@ -1735,7 +1673,6 @@ pub unsafe extern "system" fn SQLDriverConnectW(
     out_string_length: *mut sql::SmallInt,
     _driver_completion: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLDriverConnectW");
     api::diagnostic::clear_diag_info(sql::HandleType::Dbc, connection_handle);
     let mut warnings = vec![];
@@ -1790,7 +1727,6 @@ pub unsafe extern "system" fn SQLBrowseConnect(
     buffer_length: sql::SmallInt,
     out_string_length: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLBrowseConnect");
     api::diagnostic::clear_diag_info(sql::HandleType::Dbc, connection_handle);
     let mut warnings = vec![];
@@ -1825,7 +1761,6 @@ pub unsafe extern "system" fn SQLBrowseConnectW(
     buffer_length: sql::SmallInt,
     out_string_length: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLBrowseConnectW");
     api::diagnostic::clear_diag_info(sql::HandleType::Dbc, connection_handle);
     let mut warnings = vec![];
@@ -1853,7 +1788,6 @@ pub unsafe extern "system" fn SQLBrowseConnectW(
 /// This function is called by the ODBC driver manager.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLDisconnect(connection_handle: sql::Handle) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLDisconnect");
     // Record BEFORE disconnect tears down the session so the resolver still
     // finds the connection in `Connected` state.
@@ -1925,7 +1859,6 @@ pub unsafe extern "system" fn SQLEndTran(
     handle: sql::Handle,
     completion_type: sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLEndTran");
     record_api!(handle_type, handle, "SQLEndTran");
     if handle.is_null() {
@@ -1948,7 +1881,6 @@ pub unsafe extern "system" fn SQLTransact(
     connection_handle: sql::Handle,
     completion_type: sql::USmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLTransact");
     let (handle_type, handle) = if !connection_handle.is_null() {
         (sql::HandleType::Dbc, connection_handle)
@@ -1965,7 +1897,6 @@ pub unsafe extern "system" fn SQLTransact(
 /// This function is called by the ODBC driver manager.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLFetch(statement_handle: sql::Handle) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLFetch");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
     let mut warnings = vec![];
@@ -1988,7 +1919,6 @@ pub unsafe extern "system" fn SQLFetchScroll(
     fetch_orientation: sql::SmallInt,
     _fetch_offset: sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLFetchScroll");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
     let mut warnings = vec![];
@@ -2013,7 +1943,6 @@ pub unsafe extern "system" fn SQLExtendedFetch(
     row_count_ptr: *mut sql::ULen,
     row_status_ptr: *mut sql::USmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLExtendedFetch");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
     let mut warnings = vec![];
@@ -2046,7 +1975,6 @@ pub unsafe extern "system" fn SQLGetData(
     buffer_length: sql::Len,
     str_len_or_ind_ptr: *mut sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetData");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
     let mut warnings = vec![];
@@ -2081,7 +2009,6 @@ pub unsafe extern "system" fn SQLColAttribute(
     string_length_ptr: *mut sql::SmallInt,
     numeric_attribute_ptr: *mut sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLColAttribute");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLColAttribute");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2118,7 +2045,6 @@ pub unsafe extern "system" fn SQLColAttributeW(
     string_length_ptr: *mut sql::SmallInt,
     numeric_attribute_ptr: *mut sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLColAttributeW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLColAttributeW");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2155,7 +2081,6 @@ pub unsafe extern "system" fn SQLColAttributes(
     string_length_ptr: *mut sql::SmallInt,
     numeric_attribute_ptr: *mut sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLColAttributes");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLColAttributes");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2192,7 +2117,6 @@ pub unsafe extern "system" fn SQLColAttributesW(
     string_length_ptr: *mut sql::SmallInt,
     numeric_attribute_ptr: *mut sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLColAttributesW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLColAttributesW");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2231,7 +2155,6 @@ pub unsafe extern "system" fn SQLDescribeCol(
     decimal_digits_ptr: *mut sql::SmallInt,
     nullable_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLDescribeCol");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLDescribeCol");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2272,7 +2195,6 @@ pub unsafe extern "system" fn SQLDescribeColW(
     decimal_digits_ptr: *mut sql::SmallInt,
     nullable_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLDescribeColW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLDescribeCol");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2306,7 +2228,6 @@ pub unsafe extern "system" fn SQLNumResultCols(
     statement_handle: sql::Handle,
     column_count_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLNumResultCols");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLNumResultCols");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2323,7 +2244,6 @@ pub unsafe extern "system" fn SQLNumParams(
     statement_handle: sql::Handle,
     param_count_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLNumParams");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLNumParams");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2344,7 +2264,6 @@ pub unsafe extern "system" fn SQLDescribeParam(
     decimal_digits_ptr: *mut sql::SmallInt,
     nullable_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLDescribeParam");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLDescribeParam");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2368,7 +2287,6 @@ pub unsafe extern "system" fn SQLRowCount(
     statement_handle: sql::Handle,
     row_count_ptr: *mut sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLRowCount");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLRowCount");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2393,7 +2311,6 @@ pub unsafe extern "system" fn SQLBindParameter(
     buffer_length: sql::Len,
     str_len_or_ind_ptr: *mut sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLBindParameter");
     // omit record_api! - so n binds are not n telemetry RPCs
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2422,7 +2339,6 @@ pub unsafe extern "system" fn SQLPrepare(
     statement_text: *const sql::Char,
     text_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLPrepare");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLPrepare");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2440,7 +2356,6 @@ pub unsafe extern "system" fn SQLPrepareW(
     statement_text: *const WideChar,
     text_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLPrepareW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLPrepare");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2457,7 +2372,6 @@ pub unsafe extern "system" fn SQLParamData(
     statement_handle: sql::Handle,
     value_ptr_ptr: *mut sql::Pointer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLParamData");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLParamData");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2475,7 +2389,6 @@ pub unsafe extern "system" fn SQLPutData(
     data_ptr: sql::Pointer,
     str_len_or_ind: sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLPutData");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLPutData");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2489,7 +2402,6 @@ pub unsafe extern "system" fn SQLPutData(
 /// This function is called by the ODBC driver manager.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLExecute(statement_handle: sql::Handle) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLExecute");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLExecute");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2518,7 +2430,6 @@ pub unsafe extern "system" fn SQLGetDiagRec(
     buffer_length: sql::SmallInt,
     text_length_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetDiagRec");
     let mut warnings = vec![];
     let result = unsafe {
@@ -2551,7 +2462,6 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
     buffer_length: sql::SmallInt,
     text_length_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetDiagRecW");
     let mut warnings = vec![];
     let result = unsafe {
@@ -2583,7 +2493,6 @@ pub unsafe extern "system" fn SQLGetDiagField(
     buffer_length: sql::SmallInt,
     string_length_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetDiagField");
     let mut warnings = vec![];
     let result = api::diagnostic::get_diag_field::<Narrow>(
@@ -2612,7 +2521,6 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
     buffer_length: sql::SmallInt,
     string_length_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetDiagFieldW");
     let mut warnings = vec![];
     let result = api::diagnostic::get_diag_field::<Wide>(
@@ -2641,7 +2549,6 @@ pub unsafe extern "system" fn SQLBindCol(
     buffer_length: sql::Len,
     str_len_or_ind_ptr: *mut sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLBindCol");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLBindCol");
     api::diagnostic::clear_diag_info(sql::HandleType::Stmt, statement_handle);
@@ -2667,7 +2574,6 @@ pub unsafe extern "system" fn SQLSetStmtAttr(
     value_ptr: sql::Pointer,
     string_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetStmtAttr");
     set_stmt_attr_dispatch(statement_handle, attribute, value_ptr, string_length)
 }
@@ -2681,7 +2587,6 @@ pub unsafe extern "system" fn SQLSetStmtAttrW(
     value_ptr: sql::Pointer,
     string_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetStmtAttrW");
     set_stmt_attr_dispatch(statement_handle, attribute, value_ptr, string_length)
 }
@@ -2730,7 +2635,6 @@ pub unsafe extern "system" fn SQLSetStmtOption(
     option: sql::USmallInt,
     value: sql::ULen,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetStmtOption");
     set_stmt_attr_dispatch(
         statement_handle,
@@ -2750,7 +2654,6 @@ pub unsafe extern "system" fn SQLSetStmtOptionW(
     option: sql::USmallInt,
     value: sql::ULen,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetStmtOptionW");
     set_stmt_attr_dispatch(
         statement_handle,
@@ -2775,7 +2678,6 @@ pub unsafe extern "system" fn SQLSetScrollOptions(
     crow_keyset: sql::Len,
     crow_rowset: sql::USmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetScrollOptions");
     record_api!(
         sql::HandleType::Stmt,
@@ -2815,7 +2717,6 @@ pub unsafe extern "system" fn SQLParamOptions(
     crow: sql::ULen,
     pi_row: *mut sql::ULen,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLParamOptions");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLParamOptions");
     if statement_handle.is_null() {
@@ -2855,7 +2756,6 @@ pub unsafe extern "system" fn SQLGetStmtAttr(
     buffer_length: sql::Integer,
     string_length_ptr: *mut sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetStmtAttr");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLGetStmtAttr");
     if statement_handle.is_null() {
@@ -2891,7 +2791,6 @@ pub unsafe extern "system" fn SQLGetStmtAttrW(
     buffer_length: sql::Integer,
     string_length_ptr: *mut sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetStmtAttrW");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLGetStmtAttr");
     if statement_handle.is_null() {
@@ -2921,7 +2820,6 @@ pub unsafe extern "system" fn SQLGetStmtAttrW(
 /// This function is called by the ODBC driver manager.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLMoreResults(statement_handle: sql::Handle) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLMoreResults");
     record_api!(sql::HandleType::Stmt, statement_handle, "SQLMoreResults");
     if statement_handle.is_null() {
@@ -2945,7 +2843,6 @@ pub unsafe extern "system" fn SQLNativeSql(
     buffer_length: sql::Integer,
     text_length2_ptr: *mut sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLNativeSql");
     record_api!(sql::HandleType::Dbc, connection_handle, "SQLNativeSql");
     if connection_handle.is_null() {
@@ -2983,7 +2880,6 @@ pub unsafe extern "system" fn SQLNativeSqlW(
     buffer_length: sql::Integer,
     text_length2_ptr: *mut sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLNativeSqlW");
     record_api!(sql::HandleType::Dbc, connection_handle, "SQLNativeSql");
     if connection_handle.is_null() {
@@ -3021,7 +2917,6 @@ pub unsafe extern "system" fn SQLGetDescField(
     buffer_length: sql::Integer,
     string_length_ptr: *mut sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetDescField");
     record_api!(sql::HandleType::Desc, descriptor_handle, "SQLGetDescField");
     api::diagnostic::clear_diag_info(sql::HandleType::Desc, descriptor_handle);
@@ -3055,7 +2950,6 @@ pub unsafe extern "system" fn SQLGetDescFieldW(
     buffer_length: sql::Integer,
     string_length_ptr: *mut sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetDescFieldW");
     record_api!(sql::HandleType::Desc, descriptor_handle, "SQLGetDescFieldW");
     api::diagnostic::clear_diag_info(sql::HandleType::Desc, descriptor_handle);
@@ -3095,7 +2989,6 @@ pub unsafe extern "system" fn SQLGetDescRec(
     scale_ptr: *mut sql::SmallInt,
     nullable_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetDescRec");
     record_api!(sql::HandleType::Desc, descriptor_handle, "SQLGetDescRec");
     api::diagnostic::clear_diag_info(sql::HandleType::Desc, descriptor_handle);
@@ -3139,7 +3032,6 @@ pub unsafe extern "system" fn SQLGetDescRecW(
     scale_ptr: *mut sql::SmallInt,
     nullable_ptr: *mut sql::SmallInt,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLGetDescRecW");
     record_api!(sql::HandleType::Desc, descriptor_handle, "SQLGetDescRecW");
     api::diagnostic::clear_diag_info(sql::HandleType::Desc, descriptor_handle);
@@ -3183,7 +3075,6 @@ pub unsafe extern "system" fn SQLSetDescRec(
     string_length_ptr: *mut sql::Len,
     indicator_ptr: *mut sql::Len,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetDescRec");
     record_api!(sql::HandleType::Desc, descriptor_handle, "SQLSetDescRec");
     api::diagnostic::clear_diag_info(sql::HandleType::Desc, descriptor_handle);
@@ -3211,7 +3102,6 @@ pub unsafe extern "system" fn SQLCopyDesc(
     source_desc_handle: sql::Handle,
     target_desc_handle: sql::Handle,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLCopyDesc");
     record_api!(sql::HandleType::Desc, source_desc_handle, "SQLCopyDesc");
     api::diagnostic::clear_diag_info(sql::HandleType::Desc, target_desc_handle);
@@ -3231,7 +3121,6 @@ pub unsafe extern "system" fn SQLSetDescField(
     value_ptr: sql::Pointer,
     buffer_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetDescField");
     record_api!(sql::HandleType::Desc, descriptor_handle, "SQLSetDescField");
     api::diagnostic::clear_diag_info(sql::HandleType::Desc, descriptor_handle);
@@ -3257,7 +3146,6 @@ pub unsafe extern "system" fn SQLSetDescFieldW(
     value_ptr: sql::Pointer,
     buffer_length: sql::Integer,
 ) -> sql::RetCode {
-    set_dispatch!();
     log_api!("SQLSetDescFieldW");
     record_api!(sql::HandleType::Desc, descriptor_handle, "SQLSetDescFieldW");
     api::diagnostic::clear_diag_info(sql::HandleType::Desc, descriptor_handle);

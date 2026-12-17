@@ -1,5 +1,5 @@
 use std::ops::Deref;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 #[cfg(target_os = "windows")]
 use parking_lot::Mutex;
@@ -9,7 +9,6 @@ use sf_core::protobuf::apis::database_driver_v1::{
 use snafu::{Location, ResultExt, Snafu};
 
 use crate::api::handle_registry::{DescLookup, HandleKind, HandleManager};
-use tracing::instrument::WithSubscriber;
 
 /// Serializes "last environment freed → `OdbcGlobals` destroyed" vs "first environment of the
 /// next epoch allocates a new `OdbcGlobals`".
@@ -61,7 +60,6 @@ static GLOBALS_TEARDOWN_LOCK: Mutex<()> = Mutex::new(());
 pub struct OdbcGlobals {
     runtime: tokio::runtime::Runtime,
     client: Arc<DatabaseDriverClient>,
-    dispatch: tracing::dispatcher::Dispatch,
     log_reload: Option<crate::api::log_reload::LogReloadState>,
     pub env_registry: HandleManager<crate::api::Env>,
     pub dbc_registry: HandleManager<crate::api::Dbc>,
@@ -71,7 +69,6 @@ pub struct OdbcGlobals {
 
 impl OdbcGlobals {
     pub fn block_on<T>(&self, f: impl AsyncFnOnce(&DatabaseDriverClient) -> T) -> T {
-        let _guard = tracing::dispatcher::set_default(&self.dispatch);
         self.runtime.block_on(f(&self.client))
     }
 
@@ -80,8 +77,7 @@ impl OdbcGlobals {
         F: std::future::Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let dispatch = self.dispatch.clone();
-        self.runtime.spawn(f.with_subscriber(dispatch))
+        self.runtime.spawn(f)
     }
 
     pub fn client(&self) -> Arc<DatabaseDriverClient> {
@@ -148,17 +144,19 @@ pub fn global() -> Result<GlobalsGuard, OdbcRuntimeError> {
     Ok(GlobalsGuard(arc))
 }
 
-/// Installs the ODBC tracing dispatcher as the thread-local default for the
-/// duration of the returned guard. Returns `None` when globals are not yet
-/// initialized (e.g. during the very first `SQLAllocHandle(SQL_HANDLE_ENV)`).
-pub fn dispatch_guard() -> Option<tracing::dispatcher::DefaultGuard> {
-    #[cfg(test)]
-    if crate::api::tracing_capture::is_capturing() {
-        return None;
-    }
-    let g = global().ok()?;
-    Some(tracing::dispatcher::set_default(&g.dispatch))
-}
+/// Process-wide `LogManager` initialized once per DLL load alongside the global
+/// tracing dispatcher.
+///
+/// On Windows, `env_freed` tears down `OdbcGlobals` (and its Tokio runtime)
+/// before the Driver Manager can call `FreeLibrary`, while this static and the
+/// global dispatcher stay alive if the DLL remains mapped across a re-init.
+/// Reusing the same `LogManager` keeps `SessionRegistry`, `SessionTelemetry`,
+/// and `LogReloadHandle` aligned with the installed subscriber. This remains
+/// safe across `FreeLibrary` because ODBC's active layers (`RollingFileAppender`
+/// and `SnowflakeSpanProcessor`) are synchronous with no background threads or
+/// stored Tokio runtime handles, and `open_telemetry` is never enabled from
+/// `sf.odbc.ini`.
+static ODBC_LOG_MANAGER: OnceLock<Option<sf_core::logging::LogManager>> = OnceLock::new();
 
 pub fn env_allocated() -> Result<(), OdbcRuntimeError> {
     #[cfg(target_os = "windows")]
@@ -173,14 +171,19 @@ pub fn env_allocated() -> Result<(), OdbcRuntimeError> {
     }
     load_ini_config();
     let windows_utf32_ignored = crate::api::encoding::negotiate_from_config();
-    let log_manager = sf_core::logging::LogManager::for_odbc();
-    if let Some(lm) = &log_manager {
-        crate::api::error_trace_flag::set_error_trace_enabled(lm.error_trace_enabled());
-    }
-    let dispatch = log_manager
-        .as_ref()
-        .map(|lm| lm.dispatch().clone())
-        .unwrap_or_else(tracing::dispatcher::Dispatch::none);
+    let log_manager = ODBC_LOG_MANAGER
+        .get_or_init(|| {
+            let lm = sf_core::logging::LogManager::for_odbc();
+            if let Some(lm) = &lm {
+                crate::api::error_trace_flag::set_error_trace_enabled(lm.error_trace_enabled());
+                if let Err(e) = tracing::dispatcher::set_global_default(lm.dispatch().clone()) {
+                    // Logging bootstrap failure: tracing pipeline is unavailable, so report to stderr.
+                    eprintln!("sfodbc: log dispatcher not installed: {e}");
+                }
+            }
+            lm
+        })
+        .clone();
     let reload_seed = log_manager.as_ref().and_then(|lm| {
         lm.reload_handle().map(|handle| {
             (
@@ -201,14 +204,12 @@ pub fn env_allocated() -> Result<(), OdbcRuntimeError> {
         .build()
         .context(RuntimeCreationSnafu)?;
     let client = Arc::new(database_driver_client_with(providers));
-    let _log_guard = tracing::dispatcher::set_default(&dispatch);
     let log_reload = reload_seed.map(|(handle, troubleshooting, report_dir)| {
         crate::api::log_reload::init_state(handle, troubleshooting, &report_dir)
     });
     guard.globals = Some(Arc::new(OdbcGlobals {
         runtime,
         client,
-        dispatch,
         log_reload,
         env_registry: HandleManager::new(HandleKind::Env),
         dbc_registry: HandleManager::new(HandleKind::Dbc),
@@ -232,8 +233,6 @@ pub fn env_freed() -> Result<(), OdbcRuntimeError> {
         let mut guard = STATE.write().map_err(|_| LockPoisonedSnafu.build())?;
         guard.env_count = guard.env_count.saturating_sub(1);
         if guard.env_count == 0 {
-            let dispatch = guard.globals.as_ref().map(|g| g.dispatch.clone());
-            let _log_guard = dispatch.as_ref().map(tracing::dispatcher::set_default);
             tracing::info!("Last ODBC environment freed, tearing down global state");
             let globals = guard.globals.take();
             drop(guard);
@@ -269,95 +268,7 @@ fn load_ini_config() {
 
 #[cfg(test)]
 mod tests {
-    use crate::api::handle_registry::{HandleKind, HandleManager};
-    use crate::api::runtime::OdbcGlobals;
-    use crate::api::tracing_capture::CaptureLayer;
-    use sf_core::apis::database_driver_v1::DriverProviders;
-    use sf_core::protobuf::apis::database_driver_v1::database_driver_client_with;
     use std::sync::Arc;
-    use tracing_subscriber::layer::SubscriberExt;
-
-    fn test_globals(dispatch: tracing::dispatcher::Dispatch) -> OdbcGlobals {
-        test_globals_with_workers(dispatch, 1)
-    }
-
-    fn test_globals_with_workers(
-        dispatch: tracing::dispatcher::Dispatch,
-        worker_threads: usize,
-    ) -> OdbcGlobals {
-        OdbcGlobals {
-            runtime: tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(worker_threads)
-                .enable_all()
-                .build()
-                .expect("test runtime"),
-            client: Arc::new(database_driver_client_with(DriverProviders::default())),
-            dispatch,
-            log_reload: None,
-            env_registry: HandleManager::new(HandleKind::Env),
-            dbc_registry: HandleManager::new(HandleKind::Dbc),
-            stmt_registry: HandleManager::new(HandleKind::Stmt),
-            desc_manager: HandleManager::new(HandleKind::Desc),
-        }
-    }
-
-    #[test]
-    fn spawn_propagates_tracing_dispatch_to_task() {
-        let layer = CaptureLayer::new();
-        let dispatch =
-            tracing::dispatcher::Dispatch::new(tracing_subscriber::registry().with(layer.clone()));
-        let globals = test_globals(dispatch);
-
-        let handle = globals.spawn(async {
-            tracing::info!("spawned_task_event");
-        });
-        globals.block_on(async move |_c| handle.await.expect("spawned task"));
-
-        let captured = layer.snapshot();
-        assert!(
-            captured.iter().any(|m| m.contains("spawned_task_event")),
-            "event emitted inside OdbcGlobals::spawn must reach the globals' \
-             tracing dispatch; captured = {captured:?}"
-        );
-    }
-
-    #[test]
-    fn spawn_keeps_tracing_dispatch_after_await_on_other_worker() {
-        use std::time::Duration;
-
-        const AFTER: &str = "after_await_on_possibly_other_worker";
-
-        for _ in 0..40 {
-            let layer = CaptureLayer::new();
-            let dispatch = tracing::dispatcher::Dispatch::new(
-                tracing_subscriber::registry().with(layer.clone()),
-            );
-            let globals = test_globals_with_workers(dispatch, 4);
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let handle = globals.spawn(async move {
-                let before = std::thread::current().id();
-                let _ = rx.await;
-                tracing::info!("after_await_on_possibly_other_worker");
-                (before, std::thread::current().id())
-            });
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(20));
-                let _ = tx.send(());
-            });
-            let (before, after) =
-                globals.block_on(async move |_c| handle.await.expect("spawned task"));
-            let captured = layer.snapshot();
-            if before == after {
-                continue;
-            }
-            assert!(
-                captured.iter().any(|m| m.contains(AFTER)),
-                "post-await event must reach the dispatch after a worker hop; captured = {captured:?}"
-            );
-            return;
-        }
-        panic!("could not force a tokio worker hop in 40 attempts");
-    }
 
     #[test]
     fn env_freed_globals_lifecycle() {

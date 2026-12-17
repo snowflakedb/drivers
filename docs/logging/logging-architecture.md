@@ -152,13 +152,11 @@ per log; the record still lands on its originating logger.
 ODBC emits `tracing` events directly on the shared core pipeline:
 
 1. The first `SQLAllocHandle(SQL_HANDLE_ENV)` loads `sf.odbc.ini`, calls
-   `LogManager::for_odbc()`, and stores the resulting dispatch on `OdbcGlobals`.
-2. Every ODBC C API entry point installs that dispatch as the thread-local
-   default for the duration of the call (`set_dispatch!` in `c_api.rs`), so
-   wrapper `tracing::` output reaches the same layered subscriber as core events.
-3. `OdbcGlobals::block_on` and `spawn` also set the dispatch on the thread or
-   tokio task handling async work (worker threads do not inherit the caller's dispatch).
-4. With `LogPath` configured in `sf.odbc.ini`, the file layer is the sink;
+   `LogManager::for_odbc()`, and installs the resulting dispatch as the
+   library's global default (`tracing::dispatcher::set_global_default`), so
+   wrapper `tracing::` output and core worker threads share the same layered
+   subscriber without per-call guards.
+2. With `LogPath` configured in `sf.odbc.ini`, the file layer is the sink;
    there is no app sink. Core and wrapper events share one format and filtering policy.
 
 ### .NET

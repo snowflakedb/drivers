@@ -17,7 +17,8 @@
 // Reproduce with `CARGO_INCREMENTAL=0` on a cleaned crate.
 #![recursion_limit = "256"]
 
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use java_functions::JavaFunctions;
 use jni::JNIEnv;
@@ -30,7 +31,6 @@ use sf_core::protobuf::apis::database_driver_v1::{DriverProviders, WrapperPreset
 use sf_core::telemetry::snowflake_exporter::SessionRegistry;
 use sf_core::utils::sync::MutexRecoverExt;
 use sf_core::wrapper_event;
-use tracing::instrument::WithSubscriber;
 
 mod arrow_stream;
 mod java_functions;
@@ -51,7 +51,6 @@ fn jstring_to_string(env: &mut JNIEnv, s: &JString) -> String {
 struct JdbcBridge {
     runtime: tokio::runtime::Runtime,
     transport: RustTransport,
-    dispatch: tracing::dispatcher::Dispatch,
     native_buffers: native_buffer::NativeBufferRegistry,
     arrow_streams: arrow_stream::ArrowStreamRegistry,
     java_functions: Option<JavaFunctions>,
@@ -64,10 +63,6 @@ impl JdbcBridge {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         let java_functions = JDBC_JAVA_FUNCTIONS.lock_recover().take();
-        let dispatch = lm
-            .as_ref()
-            .map(|m| m.dispatch().clone())
-            .unwrap_or_else(tracing::dispatcher::Dispatch::none);
         let providers = DriverProviders {
             log_manager: lm,
             wrapper_presets: WrapperPresets::jdbc(),
@@ -79,7 +74,6 @@ impl JdbcBridge {
                 .build()
                 .expect("Failed to create tokio runtime"),
             transport: RustTransport::new_with(providers),
-            dispatch,
             native_buffers: native_buffer::NativeBufferRegistry::new(),
             arrow_streams: arrow_stream::ArrowStreamRegistry::new(),
             java_functions,
@@ -92,7 +86,6 @@ impl JdbcBridge {
         method_name: &str,
         request_bytes: Vec<u8>,
     ) -> Result<Vec<u8>, ProtoError<Vec<u8>>> {
-        let _guard = tracing::dispatcher::set_default(&self.dispatch);
         self.runtime.block_on(self.transport.handle_message(
             service_name,
             method_name,
@@ -111,19 +104,15 @@ impl JdbcBridge {
         F: FnOnce(i32, Vec<u8>) + Send + 'static,
     {
         let (handle, _token) = self.transport.register();
-        let dispatch = self.dispatch.clone();
-        self.runtime.spawn(
-            async move {
-                let guard = java_functions::CompletionGuard::new(on_complete);
-                let result = JDBC_BRIDGE
-                    .transport
-                    .handle_message_cancellable(&service_name, &method_name, request_bytes, handle)
-                    .await;
-                let (code, bytes) = encode_result(result);
-                guard.complete(code, bytes);
-            }
-            .with_subscriber(dispatch),
-        );
+        self.runtime.spawn(async move {
+            let guard = java_functions::CompletionGuard::new(on_complete);
+            let result = JDBC_BRIDGE
+                .transport
+                .handle_message_cancellable(&service_name, &method_name, request_bytes, handle)
+                .await;
+            let (code, bytes) = encode_result(result);
+            guard.complete(code, bytes);
+        });
         handle
     }
 }
@@ -199,7 +188,7 @@ static JDBC_BRIDGE: LazyLock<JdbcBridge> = LazyLock::new(JdbcBridge::new);
 
 mod sflogger_layer;
 
-static LOG_DISPATCH: OnceLock<tracing::dispatcher::Dispatch> = OnceLock::new();
+static LOGGING_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
@@ -224,8 +213,15 @@ pub extern "system" fn JNI_OnLoad(jvm: *mut jni::sys::JavaVM, _: *mut u8) -> jin
     let sessions = SessionRegistry::default();
     match LogManager::with_app_sink(sf_core::logging::LoggingConfig::default(), layer, sessions) {
         Ok(lm) => {
-            let _ = LOG_DISPATCH.set(lm.dispatch().clone());
+            let dispatch = lm.dispatch().clone();
             *JDBC_LOG_MANAGER.lock().unwrap_or_else(|e| e.into_inner()) = Some(lm);
+            match tracing::dispatcher::set_global_default(dispatch) {
+                Ok(()) => LOGGING_INITIALIZED.store(true, Ordering::Release),
+                Err(e) => {
+                    // Logging bootstrap failure: tracing pipeline is unavailable, so report to stderr.
+                    eprintln!("jdbc_bridge: log dispatcher not installed: {e}");
+                }
+            }
             jni::sys::JNI_VERSION_1_2
         }
         Err(e) => {
@@ -660,10 +656,9 @@ pub extern "system" fn Java_net_snowflake_client_internal_unicore_CoreLoggingBri
 ) -> jint {
     // Prevent unwinding across the JNI boundary; any panic becomes status 2.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(dispatch) = LOG_DISPATCH.get() else {
+        if !LOGGING_INITIALIZED.load(Ordering::Acquire) {
             return 1;
-        };
-        let _guard = tracing::dispatcher::set_default(dispatch);
+        }
 
         let message = jstring_to_string(&mut env, &message);
         let file = jstring_to_string(&mut env, &file);
@@ -728,63 +723,5 @@ mod tests {
             .driver_get_fips_status_blocking(DriverGetFipsStatusRequest {})
             .expect("no-connection status RPC must succeed");
         assert_eq!(status.is_fips, cfg!(feature = "fips"));
-    }
-
-    struct CaptureLayer {
-        messages: std::sync::Arc<Mutex<Vec<String>>>,
-    }
-
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let normalized = sf_core::logging::normalize_event(event);
-            self.messages
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(normalized.message);
-        }
-    }
-
-    #[test]
-    fn spawned_task_keeps_events_after_await_on_multi_worker_runtime() {
-        use std::sync::Arc;
-        use std::time::Duration;
-        use tracing_subscriber::layer::SubscriberExt;
-
-        let messages = Arc::new(Mutex::new(Vec::new()));
-        let dispatch =
-            tracing::dispatcher::Dispatch::new(tracing_subscriber::registry().with(CaptureLayer {
-                messages: Arc::clone(&messages),
-            }));
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()
-            .expect("test runtime");
-
-        let join = runtime.spawn(
-            async {
-                tracing::debug!("before_await");
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                tracing::debug!("Login successful, extracting session tokens");
-            }
-            .with_subscriber(dispatch),
-        );
-        runtime.block_on(join).expect("spawned task");
-
-        let captured = messages.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        assert!(
-            captured.iter().any(|m| m.contains("before_await")),
-            "pre-await event must reach the dispatch; captured = {captured:?}"
-        );
-        assert!(
-            captured
-                .iter()
-                .any(|m| m.contains("Login successful, extracting session tokens")),
-            "post-await event must reach the dispatch after a worker hop; captured = {captured:?}"
-        );
     }
 }

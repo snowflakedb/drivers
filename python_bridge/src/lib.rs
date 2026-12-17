@@ -27,7 +27,6 @@ use sf_core::sensitive::SensitiveString;
 use sf_core::telemetry::snowflake_exporter::SessionRegistry;
 use sf_core::token_cache::{BackendTokenCache, TokenCache};
 use tokio_util::sync::CancellationToken;
-use tracing::instrument::WithSubscriber;
 
 use crate::token_cache::{
     BACKEND_CALL_TIMEOUT, CallLimits, MAX_BACKEND_CALLS_IN_FLIGHT, PyBackend,
@@ -44,15 +43,8 @@ pub(crate) fn initialized_bridge() -> Option<&'static Bridge> {
     BRIDGE.get()
 }
 
-fn bridge_log_guard() -> Option<tracing::dispatcher::DefaultGuard> {
-    BRIDGE
-        .get()
-        .map(|bridge| tracing::dispatcher::set_default(&bridge.dispatch))
-}
-
 pub(crate) struct Bridge {
     pub(crate) transport: RustTransport,
-    pub(crate) dispatch: tracing::dispatcher::Dispatch,
     token_cache_calls_in_flight: Arc<AtomicUsize>,
 }
 
@@ -62,7 +54,9 @@ impl Bridge {
         let sessions = SessionRegistry::default();
         let lm = LogManager::with_app_sink(LoggingConfig::default(), layer, sessions)
             .expect("Failed to initialize logging");
-        let dispatch = lm.dispatch().clone();
+        if let Err(e) = tracing::dispatcher::set_global_default(lm.dispatch().clone()) {
+            eprintln!("sf_core_python: log dispatcher not installed: {e}");
+        }
         let providers = DriverProviders {
             log_manager: Some(lm),
             wrapper_presets: WrapperPresets::python(),
@@ -70,7 +64,6 @@ impl Bridge {
         };
         Self {
             transport: RustTransport::new_with(providers),
-            dispatch,
             token_cache_calls_in_flight: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -222,10 +215,9 @@ pub fn log_event(
 ) -> u32 {
     // Prevent unwinding across the FFI boundary; any panic becomes status 2.
     std::panic::catch_unwind(|| {
-        let Some(bridge) = BRIDGE.get() else {
+        if BRIDGE.get().is_none() {
             return 1;
-        };
-        let _logging_guard = tracing::dispatcher::set_default(&bridge.dispatch);
+        }
         sf_core::wrapper_event!(
             level,
             message = message,
@@ -247,19 +239,16 @@ fn spawn_call(
     request: Vec<u8>,
     handle: u64,
 ) -> tokio::task::JoinHandle<Result<Vec<u8>, ProtoError<Vec<u8>>>> {
-    runtime.spawn(
-        async move {
-            std::panic::AssertUnwindSafe(
-                bridge
-                    .transport
-                    .handle_message_cancellable(&api, &method, request, handle),
-            )
-            .catch_unwind()
-            .await
-            .unwrap_or_else(|_| Err(ProtoError::Transport("sf_core panic in async task".into())))
-        }
-        .with_subscriber(bridge.dispatch.clone()),
-    )
+    runtime.spawn(async move {
+        std::panic::AssertUnwindSafe(
+            bridge
+                .transport
+                .handle_message_cancellable(&api, &method, request, handle),
+        )
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err(ProtoError::Transport("sf_core panic in async task".into())))
+    })
 }
 
 /// Synchronous proto API call. Releases the GIL and blocks until complete.
@@ -301,7 +290,6 @@ fn call_proto<'py>(
     let request = request.to_vec();
     let (code, bytes) = py.detach(|| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _logging_guard = tracing::dispatcher::set_default(&bridge.dispatch);
             let (handle, cancel_token) = bridge.transport.register();
             let task = spawn_call(runtime, bridge, api, method, request, handle);
             let (joined, interrupt) =
@@ -461,13 +449,12 @@ where
         id: conn_id as u64,
         magic: conn_magic as u64,
     };
-    Ok(py.detach(|| {
-        let _logging_guard = tracing::dispatcher::set_default(&bridge.dispatch);
-        match runtime.block_on(set(bridge.transport.database_driver(), handle)) {
+    Ok(py.detach(
+        || match runtime.block_on(set(bridge.transport.database_driver(), handle)) {
             Ok(()) => 0,
             Err(_) => 1,
-        }
-    }))
+        },
+    ))
 }
 
 fn call_redirect_input(
@@ -565,7 +552,7 @@ fn set_token_cache_backend(backend: Option<Bound<'_, PyAny>>) -> PyResult<()> {
         };
         Arc::new(BackendTokenCache::new(
             PyBackend::new(backend.unbind(), limits),
-            bridge.dispatch.clone(),
+            tracing::dispatcher::get_default(|d| d.clone()),
         )) as Arc<dyn TokenCache>
     });
     bridge
@@ -640,7 +627,6 @@ fn split_sql_script(
 
 #[pyfunction]
 fn config_get_paths() -> PyResult<(String, String)> {
-    let _logging_guard = bridge_log_guard();
     let paths = sf_core::config::path_resolver::get_config_paths()
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
     let (Some(config_file), Some(connections_file)) = (paths.config_file, paths.connections_file)
@@ -671,7 +657,6 @@ fn config_load_all_sections(
     let config_file = config_file.map(PathBuf::from);
     let connections_file = connections_file.map(PathBuf::from);
     py.detach(|| {
-        let _logging_guard = bridge_log_guard();
         sf_core::config::config_manager::load_all_config_json(
             config_file,
             connections_file,
@@ -711,95 +696,7 @@ fn sf_core_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
-
-    use tracing::Subscriber;
-    use tracing::instrument::WithSubscriber;
-    use tracing_subscriber::Layer;
-    use tracing_subscriber::layer::{Context, SubscriberExt};
-
-    struct CaptureLayer {
-        messages: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl<S: Subscriber> Layer<S> for CaptureLayer {
-        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
-            let normalized = sf_core::logging::normalize_event(event);
-            self.messages
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(normalized.message);
-        }
-    }
-
-    fn hop_and_capture(use_with_subscriber: bool) -> Option<Vec<String>> {
-        let messages = Arc::new(Mutex::new(Vec::new()));
-        let dispatch =
-            tracing::dispatcher::Dispatch::new(tracing_subscriber::registry().with(CaptureLayer {
-                messages: Arc::clone(&messages),
-            }));
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let task = async move {
-            let before = std::thread::current().id();
-            let _ = rx.await;
-            tracing::info!("after_await_on_possibly_other_worker");
-            (before, std::thread::current().id())
-        };
-        let join = if use_with_subscriber {
-            runtime.spawn(task.with_subscriber(dispatch))
-        } else {
-            runtime.spawn(async move {
-                let _guard = tracing::dispatcher::set_default(&dispatch);
-                task.await
-            })
-        };
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            let _ = tx.send(());
-        });
-        let (before, after) = runtime.block_on(join).expect("spawned task");
-        if before == after {
-            return None;
-        }
-        Some(messages.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn capture_after_hop(use_with_subscriber: bool) -> Vec<String> {
-        for _ in 0..40 {
-            if let Some(captured) = hop_and_capture(use_with_subscriber) {
-                return captured;
-            }
-        }
-        panic!("could not force a tokio worker hop in 40 attempts");
-    }
-
-    #[test]
-    fn set_default_across_await_drops_events_after_worker_hop() {
-        let captured = capture_after_hop(false);
-        assert!(
-            !captured
-                .iter()
-                .any(|m| m.contains("after_await_on_possibly_other_worker")),
-            "set_default is thread-local; a worker hop must drop the event; captured = {captured:?}"
-        );
-    }
-
-    #[test]
-    fn with_subscriber_keeps_events_after_worker_hop() {
-        let captured = capture_after_hop(true);
-        assert!(
-            captured
-                .iter()
-                .any(|m| m.contains("after_await_on_possibly_other_worker")),
-            "with_subscriber must keep the event after a worker hop; captured = {captured:?}"
-        );
-    }
+    use std::sync::Arc;
 
     fn interrupt(message: &str) -> pyo3::PyErr {
         pyo3::exceptions::PyKeyboardInterrupt::new_err(message.to_owned())
