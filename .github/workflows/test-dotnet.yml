@@ -265,7 +265,7 @@ jobs:
           "$tool/coverlet" "$dll" \
             --target dotnet \
             --targetargs "run --no-build --framework ${{ matrix.dotnet_version }}" \
-            --include '[Snowflake.Data]*' \
+            --include '[Snowflake.Data.UD]*' \
             --format cobertura \
             --output "${{ github.workspace }}/coverage.cobertura.xml"
 
