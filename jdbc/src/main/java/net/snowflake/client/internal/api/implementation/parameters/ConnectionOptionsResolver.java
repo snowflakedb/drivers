@@ -40,7 +40,6 @@ public final class ConnectionOptionsResolver {
         populateFromAutoConnectionUrl(effectiveUrl, resolved, environment);
         return resolved;
       }
-      resolved.setProperty("url", effectiveUrl);
       populateFromConnectionString(effectiveUrl, resolved);
     }
     return resolved;
@@ -162,6 +161,7 @@ public final class ConnectionOptionsResolver {
       return;
     }
 
+    resolved.setProperty("url", parsed.getServerUrl());
     setIfAbsent(resolved, "host", parsed.getHost());
     if (parsed.getPort() > 0) {
       setIfAbsentInt(resolved, "port", parsed.getPort());

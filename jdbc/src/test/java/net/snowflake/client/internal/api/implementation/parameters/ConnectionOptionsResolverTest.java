@@ -45,12 +45,39 @@ class ConnectionOptionsResolverTest {
   }
 
   @Test
-  public void resolveWritesEffectiveUrlBackToUrlProperty() {
+  public void resolveWritesServerUrlWithPortToUrlProperty() {
     Properties resolved =
         ConnectionOptionsResolver.resolve(
             "jdbc:snowflake://testaccount.snowflakecomputing.com", new Properties());
     assertEquals(
-        "jdbc:snowflake://testaccount.snowflakecomputing.com", resolved.getProperty("url"));
+        "jdbc:snowflake://testaccount.snowflakecomputing.com:443/", resolved.getProperty("url"));
+  }
+
+  @Test
+  public void resolveDropsQueryStringFromUrlProperty() {
+    Properties resolved =
+        ConnectionOptionsResolver.resolve(
+            "jdbc:snowflake://testaccount.snowflakecomputing.com:8443/?password=secret&warehouse=WH",
+            new Properties());
+    assertEquals(
+        "jdbc:snowflake://testaccount.snowflakecomputing.com:8443/", resolved.getProperty("url"));
+  }
+
+  @Test
+  public void resolveDoesNotKeepRawUrlWithQueryStringWhenUrlCannotBeParsed() {
+    Properties resolved =
+        ConnectionOptionsResolver.resolve("jdbc:snowflake://?password=secret", new Properties());
+    assertNull(resolved.getProperty("url"));
+  }
+
+  @Test
+  public void resolveReportsConnectPortInUrlPropertyWhenSslIsOffAndPortIsAbsent() {
+    Properties resolved =
+        ConnectionOptionsResolver.resolve(
+            "jdbc:snowflake://testaccount.snowflakecomputing.com?ssl=off", new Properties());
+    assertEquals(
+        "jdbc:snowflake://testaccount.snowflakecomputing.com:80/", resolved.getProperty("url"));
+    assertEquals(80, resolved.get("port"));
   }
 
   @Test
@@ -58,7 +85,8 @@ class ConnectionOptionsResolverTest {
     Properties input = new Properties();
     input.setProperty("url", "jdbc:snowflake://fromprops.snowflakecomputing.com");
     Properties resolved = ConnectionOptionsResolver.resolve(null, input);
-    assertEquals("jdbc:snowflake://fromprops.snowflakecomputing.com", resolved.getProperty("url"));
+    assertEquals(
+        "jdbc:snowflake://fromprops.snowflakecomputing.com:443/", resolved.getProperty("url"));
     assertEquals("fromprops.snowflakecomputing.com", resolved.getProperty("host"));
   }
 
@@ -339,7 +367,7 @@ class ConnectionOptionsResolverTest {
   }
 
   @Test
-  public void parseConnectStringKeepsSchemeWhenSslOnOverridesUrlSslOffForJdbcCompatibility() {
+  public void parseConnectStringUsesHttpsWhenPropertySslOnOverridesUrlSslOff() {
     Properties input = new Properties();
     input.setProperty("warehouse", "FROM_PROPERTIES");
     input.setProperty("ssl", "on");
@@ -351,7 +379,8 @@ class ConnectionOptionsResolverTest {
             input);
 
     assertTrue(parsed.isValid());
-    assertEquals("http", parsed.getScheme());
+    assertEquals("https", parsed.getScheme());
+    assertEquals(443, parsed.getPort());
     assertEquals("from_properties_account", parsed.getAccount());
     assertEquals("FROM_PROPERTIES", parsed.getParameters().get("WAREHOUSE"));
     assertEquals("on", parsed.getParameters().get("SSL"));
@@ -648,7 +677,7 @@ class ConnectionOptionsResolverTest {
   public void shouldLeaveHostAndProtocolUnsetWhenConnectionStringIsInvalid() {
     Properties resolved = ConnectionOptionsResolver.resolve("jdbc:snowflake://", new Properties());
 
-    assertEquals("jdbc:snowflake://", resolved.getProperty("url"));
+    assertNull(resolved.getProperty("url"));
     assertNull(resolved.get("host"));
     assertNull(resolved.get("port"));
     assertNull(resolved.get("protocol"));

@@ -30,6 +30,13 @@ public interface InternalSnowflakeConnection
   /** Centralized access to session and client-only parameters for this connection. */
   ParametersRegistry getParameters();
 
+  /**
+   * {@code jdbc:snowflake://<host>:<port>/} built from the host and port sf_core resolved for this
+   * session, for connections whose JDBC URL carries no endpoint (for example {@code
+   * jdbc:snowflake:auto}).
+   */
+  String getResolvedJdbcUrl();
+
   void checkClosed();
 
   /** Narrows {@link Connection#isClosed()} to drop {@code throws SQLException} */

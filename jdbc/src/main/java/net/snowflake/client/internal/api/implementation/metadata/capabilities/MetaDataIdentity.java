@@ -94,7 +94,8 @@ public final class MetaDataIdentity {
 
   public String getURL() {
     connection.checkClosed();
-    return connection.getParameters().getOrThrow(SessionProperty.URL);
+    String url = connection.getParameters().get(SessionProperty.URL, null);
+    return url != null ? url : connection.getResolvedJdbcUrl();
   }
 
   public String getUserName() {

@@ -21,6 +21,7 @@ import net.snowflake.client.internal.api.implementation.exception.SFSQLException
 import net.snowflake.client.internal.api.implementation.exception.SqlExceptionMapper;
 import net.snowflake.client.internal.unicore.CoreDriverApi;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ConfigSetting;
+import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ConnectionGetInfoResponse;
 import net.snowflake.client.internal.unicore.protobuf_gen.DatabaseDriverV1.ConnectionHandle;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -208,6 +209,62 @@ public class AutoConnectionPrefixTests {
     assertTrue(thrown.getMessage().contains("must not contain fragments"));
     assertEquals(ErrorCode.INVALID_PARAMETER_VALUE, thrown.getErrorCode());
     verifyNoInteractions(coreDriverApi);
+  }
+
+  @Test
+  public void shouldReportTheResolvedHostAndPortFromGetUrlOfAnAutoConnection() throws Exception {
+    // Given sf_core resolved the profile to host profile.snowflakecomputing.com and port 8443
+    when(coreDriverApi.connectionGetInfo(any()))
+        .thenReturn(
+            ConnectionGetInfoResponse.newBuilder()
+                .setHost("profile.snowflakecomputing.com")
+                .setPort(8443)
+                .build());
+
+    // When DatabaseMetaData.getURL is called on a jdbc:snowflake:auto connection
+    String url = metaDataUrl("jdbc:snowflake:auto?connectionName=readOnly");
+
+    // Then the URL names the resolved host and port
+    assertEquals("jdbc:snowflake://profile.snowflakecomputing.com:8443/", url);
+  }
+
+  @Test
+  public void shouldReportPort443FromGetUrlOfAnAutoConnectionWhenCoreResolvedNoPort()
+      throws Exception {
+    // Given sf_core resolved the profile to a host and no port
+    when(coreDriverApi.connectionGetInfo(any()))
+        .thenReturn(
+            ConnectionGetInfoResponse.newBuilder()
+                .setHost("profile.snowflakecomputing.com")
+                .build());
+
+    // When DatabaseMetaData.getURL is called on a jdbc:snowflake:auto connection
+    String url = metaDataUrl("jdbc:snowflake:auto");
+
+    // Then the URL carries the default port 443
+    assertEquals("jdbc:snowflake://profile.snowflakecomputing.com:443/", url);
+  }
+
+  @Test
+  public void shouldFailGetUrlOfAnAutoConnectionWhenCoreResolvedNoHost() throws Exception {
+    // Given sf_core reports no host for the session
+    when(coreDriverApi.connectionGetInfo(any()))
+        .thenReturn(ConnectionGetInfoResponse.getDefaultInstance());
+
+    // When DatabaseMetaData.getURL is called on a jdbc:snowflake:auto connection
+    SQLException thrown =
+        assertThrows(SQLException.class, () -> metaDataUrl("jdbc:snowflake:auto"));
+
+    // Then it fails with an internal error
+    assertEquals(ErrorCode.INTERNAL_ERROR.getSqlState(), thrown.getSQLState());
+    assertEquals(ErrorCode.INTERNAL_ERROR.getMessageCode(), thrown.getErrorCode());
+  }
+
+  private String metaDataUrl(String url) throws Exception {
+    try (SnowflakeConnectionImpl connection =
+        new SnowflakeConnectionImpl(url, new Properties(), coreDriverApi, ignored -> null)) {
+      return connection.getMetaData().getURL();
+    }
   }
 
   private Map<String, ConfigSetting> connectAndCaptureOptions(

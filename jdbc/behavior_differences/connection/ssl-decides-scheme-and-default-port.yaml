@@ -1,0 +1,24 @@
+name: "ssl decides the scheme, and a URL without a port uses 80 for http and 443 for https"
+status: allowed
+type: bugfix
+reviewed: true
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  A connection URL without a port defaults to 443 before `ssl=off` switches the scheme to
+  `http`, so `jdbc:snowflake://host?ssl=off` connects to `http://host:443`. `ssl=on` does not
+  switch the scheme back: `jdbc:snowflake://http://host?ssl=on`, or `ssl=off` in the URL with
+  the `ssl=on` connection property, connects with plain HTTP.
+new_driver_behavior: |
+  `ssl` decides the scheme: `ssl=off` (or `false`) uses `http` and any other value uses
+  `https`, whatever scheme the URL is written with. The `ssl` connection property takes
+  precedence over `ssl` in the URL. Without `ssl`, the URL scheme is used. A URL without a port
+  uses 80 for `http` and 443 for `https`; an explicit port is used as written.
+description: |
+  `jdbc:snowflake://host?ssl=off` connects to `http://host:80` instead of `http://host:443`;
+  writing the port (`jdbc:snowflake://host:443?ssl=off`) keeps the old target. A connection
+  with `ssl=on` uses HTTPS even when the URL says `http://` or `ssl=off`.
+  `DatabaseMetaData.getURL()` reports the port the connection uses.
+status_rationale: |
+  Accepted. Plain HTTP on port 443, and plain HTTP after `ssl=on`, are side effects of the old
+  parse order, so the new driver follows `ssl` and uses the port that matches the scheme.

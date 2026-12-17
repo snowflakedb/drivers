@@ -911,11 +911,9 @@ class SnowflakeDatabaseMetaDataTests extends SnowflakeIntegrationTestBase {
         url != null && url.startsWith("jdbc:snowflake://"),
         () -> "getURL must return a jdbc:snowflake:// URL, got: " + url);
 
-    // Both drivers should expose the connecting host in the URL. The legacy driver
-    // derives it from SERVER_URL; universal-driver returns the URL the caller passed.
-    // Snowflake normalizes underscores to hyphens in DNS hostnames (e.g.
-    // sfengineering-drivers_aws_us_east_2 → sfengineering-drivers-aws-us-east-2), so
-    // normalize both sides before comparing.
+    // Both drivers expose the connecting host in the URL. Snowflake normalizes underscores to
+    // hyphens in DNS hostnames (e.g. sfengineering-drivers_aws_us_east_2 →
+    // sfengineering-drivers-aws-us-east-2), so normalize both sides before comparing.
     Properties props = loadDefaultConnectionProperties();
     String host =
         props.getProperty("host", props.getProperty("account") + ".snowflakecomputing.com");

@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Properties;
 import lombok.Getter;
 import net.snowflake.client.internal.api.implementation.exception.SFSQLException;
@@ -20,6 +21,7 @@ public class ConnectionString {
   private static final SFLogger logger = SFLoggerFactory.getLogger(ConnectionString.class);
   private static final String PREFIX = "jdbc:snowflake://";
   private static final String ALLOW_UNDERSCORES_IN_HOST = "ALLOWUNDERSCORESINHOST";
+  private static final int DEFAULT_SERVER_URL_PORT = 443;
 
   private static final ConnectionString INVALID_CONNECT_STRING =
       new ConnectionString("", "", -1, Collections.emptyMap(), "");
@@ -74,12 +76,24 @@ public class ConnectionString {
     }
   }
 
+  public String getServerUrl() {
+    return serverUrl(host, OptionalLong.of(port));
+  }
+
+  static String serverUrl(String host, OptionalLong port) {
+    return PREFIX + host + ":" + port.orElse(DEFAULT_SERVER_URL_PORT) + "/";
+  }
+
   public boolean isValid() {
     return !isNullOrEmpty(host);
   }
 
   public Map<String, Object> getParameters() {
     return Collections.unmodifiableMap(parameters);
+  }
+
+  private static String schemeForSsl(Object value) {
+    return isSslDisabled(value) ? "http" : "https";
   }
 
   private static boolean isSslDisabled(Object value) {
@@ -187,8 +201,8 @@ public class ConnectionString {
       for (Map.Entry<Object, Object> entry : info.entrySet()) {
         String key = entry.getKey().toString();
         Object value = entry.getValue();
-        if ("ssl".equalsIgnoreCase(key) && isSslDisabled(value)) {
-          scheme = "http";
+        if ("ssl".equalsIgnoreCase(key)) {
+          scheme = schemeForSsl(value);
         } else if ("account".equalsIgnoreCase(key)) {
           account = value.toString();
         }
@@ -243,8 +257,8 @@ public class ConnectionString {
     }
 
     private void applyParameter(String key, String value) {
-      if ("ssl".equalsIgnoreCase(key) && isSslDisabled(value)) {
-        scheme = "http";
+      if ("ssl".equalsIgnoreCase(key)) {
+        scheme = schemeForSsl(value);
       } else if ("account".equalsIgnoreCase(key)) {
         if (value.contains("=")) {
           throw new IllegalArgumentException("Invalid account identifier");

@@ -13,6 +13,7 @@ import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 @Isolated("mutates the ConnectionString JUL logger handlers")
@@ -76,6 +77,27 @@ class ConnectionStringTest {
     assertEquals("org-acct", parsed.getAccount());
     assertEquals("http", parsed.getScheme());
     assertEquals(80, parsed.getPort());
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "jdbc:snowflake://acct.snowflakecomputing.com,https,443",
+    "jdbc:snowflake://acct.snowflakecomputing.com?ssl=on,https,443",
+    "jdbc:snowflake://acct.snowflakecomputing.com?ssl=true,https,443",
+    "jdbc:snowflake://acct.snowflakecomputing.com?ssl=off,http,80",
+    "jdbc:snowflake://acct.snowflakecomputing.com?ssl=false,http,80",
+    "jdbc:snowflake://http://acct.snowflakecomputing.com,http,80",
+    "jdbc:snowflake://http://acct.snowflakecomputing.com?ssl=on,https,443",
+    "jdbc:snowflake://https://acct.snowflakecomputing.com?ssl=off,http,80",
+    "jdbc:snowflake://acct.snowflakecomputing.com:8080?ssl=on,https,8080"
+  })
+  void shouldDeriveSchemeFromSslAndDefaultPortFromScheme(
+      String url, String expectedScheme, int expectedPort) {
+    ConnectionString parsed = ConnectionString.parse(url);
+
+    assertTrue(parsed.isValid());
+    assertEquals(expectedScheme, parsed.getScheme());
+    assertEquals(expectedPort, parsed.getPort());
   }
 
   @ParameterizedTest

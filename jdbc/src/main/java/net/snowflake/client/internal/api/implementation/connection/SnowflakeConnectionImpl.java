@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -493,6 +494,17 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
       return null;
     }
     return info.getDatabase();
+  }
+
+  @Override
+  public String getResolvedJdbcUrl() {
+    checkClosed();
+    ConnectionGetInfoResponse info = coreDriverApi.connectionGetInfo(connectionHandle);
+    if (info == null || !info.hasHost() || info.getHost().isEmpty()) {
+      throw new SFSQLException(INTERNAL_ERROR, "Connection host is not available");
+    }
+    return ConnectionString.serverUrl(
+        info.getHost(), info.hasPort() ? OptionalLong.of(info.getPort()) : OptionalLong.empty());
   }
 
   @Override
