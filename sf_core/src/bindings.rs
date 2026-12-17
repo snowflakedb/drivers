@@ -54,7 +54,7 @@
 //! [`ParamValue::IntervalYearMonth`] and [`ParamValue::IntervalDayTime`] for
 //! ODBC-compatible forms and examples.
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use serde_json::Value;
 use snafu::{Location, ResultExt, Snafu, ensure};
 use std::collections::BTreeMap;
@@ -81,14 +81,6 @@ const NANOS_PER_SECOND: u32 = 1_000_000_000;
 /// for every legal timezone offset and matches the legacy ODBC / Python
 /// connectors.
 const TZ_OFFSET_BIAS_MINUTES: i32 = 1440;
-
-/// Maximum magnitude, in minutes, of a legal `TIMESTAMP_TZ` offset.
-///
-/// The driver accepts offsets within +/-1439 minutes (past the +/-14:00 the
-/// SQL spec requires), matching the ODBC converter. Validating against this
-/// bound also guarantees `offset_minutes + TZ_OFFSET_BIAS_MINUTES` cannot
-/// overflow `i32` for arbitrary caller input to `ParamValue::TimestampTz`.
-const MAX_TZ_OFFSET_MINUTES: i32 = 1439;
 
 /// Largest magnitude a `FIXED` bind may have: `NUMBER` holds at most 38
 /// digits.
@@ -142,13 +134,10 @@ pub enum ParamValue {
     /// converter, which sends a `TEXT` wall-clock literal.
     TimestampLtz(DateTime<Utc>),
     /// Timestamp with timezone (`TIMESTAMP_TZ`); encoded as two space-separated
-    /// tokens `"<epoch_nanos> <offset_minutes + 1440>"`.
-    TimestampTz {
-        /// The instant, in UTC.
-        utc: NaiveDateTime,
-        /// Original UTC offset in minutes (e.g. `330` for `+05:30`).
-        offset_minutes: i32,
-    },
+    /// tokens `"<epoch_nanos> <offset_minutes + 1440>"`. The wire format has
+    /// minute resolution, so an offset with a seconds part returns
+    /// [`BindingError::TimestampTzOffsetNotWholeMinutes`].
+    TimestampTz(DateTime<FixedOffset>),
     /// Year-month interval (`INTERVAL_YEAR_MONTH`), supplied as a
     /// **pre-formatted literal string** and sent to the server verbatim — the
     /// builder does not assemble it from components.
@@ -227,8 +216,8 @@ pub enum BindingError {
         #[snafu(implicit)]
         location: Location,
     },
-    #[snafu(display("TIMESTAMP_TZ offset is outside the legal range of +/-1439 minutes"))]
-    TimestampTzOffsetOutOfRange {
+    #[snafu(display("TIMESTAMP_TZ offset is not a whole number of minutes"))]
+    TimestampTzOffsetNotWholeMinutes {
         #[snafu(implicit)]
         location: Location,
     },
@@ -278,6 +267,10 @@ fn bind_parameter(logical_type: &str, value: Value) -> BindParameter {
 /// column; a column that is entirely NULL is tagged `ANY`. NULL cells never
 /// participate in type derivation, so an `ANY` (NULL) value does not count as a
 /// distinct logical type when detecting mixed columns.
+///
+/// The whole batch is built inline, whatever its size. The legacy drivers stop
+/// doing that above `CLIENT_STAGE_ARRAY_BINDING_THRESHOLD` and upload the
+/// rows to a stage as CSV instead; that switch is the caller's responsibility.
 pub fn to_json_arrays(columns: &[Vec<ParamValue>]) -> Result<String, BindingError> {
     let mut bindings = BTreeMap::new();
 
@@ -363,10 +356,7 @@ fn encode(value: &ParamValue) -> Result<(&'static str, Option<String>), BindingE
             Some(epoch_nanos(&v.and_utc())?.to_string()),
         ),
         ParamValue::TimestampLtz(v) => ("TIMESTAMP_LTZ", Some(epoch_nanos(v)?.to_string())),
-        ParamValue::TimestampTz {
-            utc,
-            offset_minutes,
-        } => ("TIMESTAMP_TZ", Some(encode_tz(utc, *offset_minutes)?)),
+        ParamValue::TimestampTz(v) => ("TIMESTAMP_TZ", Some(encode_tz(v)?)),
         ParamValue::IntervalYearMonth(v) => ("INTERVAL_YEAR_MONTH", Some(v.clone())),
         ParamValue::IntervalDayTime(v) => ("INTERVAL_DAY_TIME", Some(v.clone())),
     })
@@ -450,21 +440,20 @@ fn checked_subsec_nanos(nanos: u32) -> Result<u32, BindingError> {
 
 /// Encode a `TIMESTAMP_TZ` as `"<epoch_nanos> <offset_minutes + 1440>"`.
 ///
-/// The bias ([`TZ_OFFSET_BIAS_MINUTES`]) keeps the offset token non-negative
-/// for any legal offset. `offset_minutes` is caller-supplied on the public API,
-/// so it is validated against [`MAX_TZ_OFFSET_MINUTES`] first: this rejects
-/// nonsensical offsets and guarantees the biased sum cannot overflow `i32`.
-/// Returns [`BindingError::TimestampTzOffsetOutOfRange`] for an out-of-range
-/// offset.
-fn encode_tz(utc: &NaiveDateTime, offset_minutes: i32) -> Result<String, BindingError> {
+/// Chrono keeps a `FixedOffset` strictly within a day, so the bias
+/// ([`TZ_OFFSET_BIAS_MINUTES`]) makes the offset token non-negative for every
+/// input. The token counts minutes; an offset with a seconds part would be
+/// sent as a different offset, so it is rejected instead.
+fn encode_tz(dt: &DateTime<FixedOffset>) -> Result<String, BindingError> {
+    let offset_seconds = dt.offset().local_minus_utc();
     ensure!(
-        (-MAX_TZ_OFFSET_MINUTES..=MAX_TZ_OFFSET_MINUTES).contains(&offset_minutes),
-        TimestampTzOffsetOutOfRangeSnafu
+        offset_seconds % 60 == 0,
+        TimestampTzOffsetNotWholeMinutesSnafu
     );
     Ok(format!(
         "{} {}",
-        epoch_nanos(&utc.and_utc())?,
-        offset_minutes + TZ_OFFSET_BIAS_MINUTES
+        epoch_nanos(&dt.to_utc())?,
+        offset_seconds / 60 + TZ_OFFSET_BIAS_MINUTES
     ))
 }
 
@@ -474,6 +463,12 @@ mod tests {
 
     fn parse(json: &str) -> Value {
         serde_json::from_str(json).expect("produced JSON must parse")
+    }
+
+    /// The instant `utc`, carried at a UTC offset of `offset_seconds`.
+    fn tz(utc: NaiveDateTime, offset_seconds: i32) -> DateTime<FixedOffset> {
+        utc.and_utc()
+            .with_timezone(&FixedOffset::east_opt(offset_seconds).unwrap())
     }
 
     fn single(param: ParamValue) -> Value {
@@ -604,13 +599,7 @@ mod tests {
             ("TIME", ParamValue::Time(dt.time())),
             ("TIMESTAMP_NTZ", ParamValue::TimestampNtz(dt)),
             ("TIMESTAMP_LTZ", ParamValue::TimestampLtz(dt.and_utc())),
-            (
-                "TIMESTAMP_TZ",
-                ParamValue::TimestampTz {
-                    utc: dt,
-                    offset_minutes: 0,
-                },
-            ),
+            ("TIMESTAMP_TZ", ParamValue::TimestampTz(tz(dt, 0))),
         ] {
             let err = to_json_single(&[param]).expect_err(name);
             assert!(
@@ -623,17 +612,9 @@ mod tests {
     #[test]
     fn binding_errors_omit_invalid_values() {
         let leap_second = NaiveTime::from_hms_nano_opt(23, 59, 59, 1_500_000_000).unwrap();
-        let utc = UNIX_EPOCH.and_hms_opt(0, 0, 0).unwrap();
         for (param, raw) in [
             (ParamValue::Fixed(i128::MIN), i128::MIN.to_string()),
             (ParamValue::Time(leap_second), leap_second.to_string()),
-            (
-                ParamValue::TimestampTz {
-                    utc,
-                    offset_minutes: i32::MAX,
-                },
-                i32::MAX.to_string(),
-            ),
         ] {
             let err = to_json_single(&[param]).unwrap_err();
             assert!(!format!("{err} {err:?}").contains(&raw));
@@ -646,31 +627,26 @@ mod tests {
             .unwrap()
             .and_hms_opt(0, 0, 0)
             .unwrap();
-        let v = single(ParamValue::TimestampTz {
-            utc,
-            offset_minutes: 330,
-        });
+        let v = single(ParamValue::TimestampTz(tz(utc, 330 * 60)));
         assert_eq!(v["1"]["type"], "TIMESTAMP_TZ");
         assert_eq!(v["1"]["value"], "0 1770");
     }
 
     #[test]
-    fn timestamp_tz_offset_out_of_range_is_rejected() {
+    fn timestamp_tz_offset_with_seconds_is_rejected() {
         let utc = NaiveDate::from_ymd_opt(2024, 1, 1)
             .unwrap()
             .and_hms_opt(0, 0, 0)
             .unwrap();
-        // i32::MAX would overflow `offset_minutes + 1440`; the builder must
-        // return an error rather than panic (debug) or wrap (release).
-        let err = to_json_single(&[ParamValue::TimestampTz {
-            utc,
-            offset_minutes: i32::MAX,
-        }])
-        .expect_err("out-of-range offset must be rejected");
-        assert!(matches!(
-            err,
-            BindingError::TimestampTzOffsetOutOfRange { .. }
-        ));
+        // Truncating to minutes would bind a different offset than the caller's.
+        for offset_seconds in [30, -30, 3601] {
+            let err = to_json_single(&[ParamValue::TimestampTz(tz(utc, offset_seconds))])
+                .expect_err("offset with a seconds part must be rejected");
+            assert!(matches!(
+                err,
+                BindingError::TimestampTzOffsetNotWholeMinutes { .. }
+            ));
+        }
     }
 
     #[test]
@@ -679,12 +655,9 @@ mod tests {
             .unwrap()
             .and_hms_opt(0, 0, 0)
             .unwrap();
-        for (offset_minutes, biased) in [(MAX_TZ_OFFSET_MINUTES, 2879), (-MAX_TZ_OFFSET_MINUTES, 1)]
-        {
-            let v = single(ParamValue::TimestampTz {
-                utc,
-                offset_minutes,
-            });
+        // +/-23:59 is the widest whole-minute offset chrono can represent.
+        for (offset_minutes, biased) in [(1439, 2879), (-1439, 1)] {
+            let v = single(ParamValue::TimestampTz(tz(utc, offset_minutes * 60)));
             assert_eq!(v["1"]["type"], "TIMESTAMP_TZ");
             assert_eq!(v["1"]["value"], Value::String(format!("0 {biased}")));
         }
@@ -774,11 +747,8 @@ mod tests {
             let ltz = single(ParamValue::TimestampLtz(dt.and_utc()));
             assert_eq!(ltz["1"]["value"], nanos);
 
-            let tz = single(ParamValue::TimestampTz {
-                utc: dt,
-                offset_minutes: -60,
-            });
-            assert_eq!(tz["1"]["value"], format!("{nanos} 1380"));
+            let with_offset = single(ParamValue::TimestampTz(tz(dt, -3600)));
+            assert_eq!(with_offset["1"]["value"], format!("{nanos} 1380"));
         }
     }
 
