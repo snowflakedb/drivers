@@ -152,6 +152,23 @@ class UploadDownloadStreamTest {
   }
 
   @Test
+  void shouldRejectUploadWithEmptyDestinationBaseName() {
+    InputStream data = new ByteArrayInputStream(new byte[0]);
+
+    SFSQLException empty =
+        assertThrows(SFSQLException.class, () -> connection.uploadStream("@s", "", data));
+    SFSQLException trailingSlash =
+        assertThrows(SFSQLException.class, () -> connection.uploadStream("@s", "dir/", data));
+
+    assertEquals(ErrorCode.INTERNAL_ERROR, empty.getErrorCode());
+    assertEquals(
+        "JDBC driver internal error: destination file name is empty or ends with '/'.",
+        empty.getMessage());
+    assertEquals(ErrorCode.INTERNAL_ERROR, trailingSlash.getErrorCode());
+    verify(mockCoreApi, never()).connectionUploadStreamBegin(any(), anyString());
+  }
+
+  @Test
   void shouldRejectDownloadWithoutStageNameOrSourceFileName() {
     SFSQLException noStage =
         assertThrows(SFSQLException.class, () -> connection.downloadStream("", "f.csv"));
@@ -171,9 +188,10 @@ class UploadDownloadStreamTest {
   // ---------------------------------------------------------------------------
 
   @Test
-  void shouldOmitAutoCompressClauseWhenCompressIsDefault() {
+  void shouldDisableSourceCompressionDetectionWhenCompressIsDefault() {
     String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "data.csv", null, true);
-    assertEquals("PUT 'file:///data.csv' @my_stage OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
   }
 
   @Test
@@ -185,56 +203,143 @@ class UploadDownloadStreamTest {
   @Test
   void shouldAppendPrefixToStagePath() {
     String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "data.csv", "subdir", true);
-    assertEquals("PUT 'file:///data.csv' @my_stage/subdir OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage/subdir SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
   }
 
   @Test
   void shouldAvoidDoubleSlashWhenStageHasTrailingSlash() {
     String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage/", "data.csv", "subdir", true);
-    assertEquals("PUT 'file:///data.csv' @my_stage/subdir OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage/subdir SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
   }
 
   @Test
   void shouldTreatEmptyPrefixAsNoPrefix() {
     String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "data.csv", "", true);
-    assertEquals("PUT 'file:///data.csv' @my_stage OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
   }
 
   @Test
   void shouldQuoteNonAsciiStageRefInPutSql() {
     String sql =
         SnowflakeConnectionImpl.buildPutSql("@\"DB\".\"日本語\".STAGE", "data.csv", null, true);
-    assertEquals("PUT 'file:///data.csv' '@\"DB\".\"日本語\".STAGE' OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' '@\"DB\".\"日本語\".STAGE' SOURCE_COMPRESSION = NONE OVERWRITE = TRUE",
+        sql);
   }
 
   @Test
   void shouldQuoteStageRefContainingSpaceInPutSql() {
     String sql =
         SnowflakeConnectionImpl.buildPutSql("@\"my stage\"/path/file.csv", "data.csv", null, true);
-    assertEquals("PUT 'file:///data.csv' '@\"my stage\"/path/file.csv' OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' '@\"my stage\"/path/file.csv' SOURCE_COMPRESSION = NONE OVERWRITE = TRUE",
+        sql);
   }
 
   @Test
   void shouldDoubleEmbeddedSingleQuoteInPutSql() {
     String sql = SnowflakeConnectionImpl.buildPutSql("@stage_O'Brien", "data.csv", null, true);
-    assertEquals("PUT 'file:///data.csv' '@stage_O''Brien' OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' '@stage_O''Brien' SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
+  }
+
+  @Test
+  void shouldEscapeSingleQuoteInDestFileNameInPutSql() {
+    String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "it's.csv", null, false);
+    assertEquals("PUT 'file:///it''s.csv' @my_stage AUTO_COMPRESS = FALSE OVERWRITE = TRUE", sql);
+  }
+
+  @Test
+  void shouldKeepDestFileNameWithClosingQuoteInsideLiteralInPutSql() {
+    String sql =
+        SnowflakeConnectionImpl.buildPutSql(
+            "@my_stage", "a' @other_stage OVERWRITE = FALSE --", null, false);
+    assertEquals(
+        "PUT 'file:///a'' @other_stage OVERWRITE = FALSE --' @my_stage"
+            + " AUTO_COMPRESS = FALSE OVERWRITE = TRUE",
+        sql);
+  }
+
+  @Test
+  void shouldEscapeBackslashInDestFileNameInPutSql() {
+    String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "a\\b.csv", null, false);
+    assertEquals("PUT 'file:///a\\\\b.csv' @my_stage AUTO_COMPRESS = FALSE OVERWRITE = TRUE", sql);
+  }
+
+  @Test
+  void shouldEscapeQuoteAndBackslashInDestFileNameDirectoryInPutSql() {
+    String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "d'ir\\/data.csv", null, false);
+    assertEquals(
+        "PUT 'file:///data.csv' '@my_stage/d''ir\\\\' AUTO_COMPRESS = FALSE OVERWRITE = TRUE", sql);
+  }
+
+  @Test
+  void shouldMoveDirectoryPartOfDestFileNameIntoStagePath() {
+    String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "sub/data.csv", null, false);
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage/sub AUTO_COMPRESS = FALSE OVERWRITE = TRUE", sql);
+  }
+
+  @Test
+  void shouldPlaceDirectoryPartOfDestFileNameAfterPrefix() {
+    String sql =
+        SnowflakeConnectionImpl.buildPutSql("'@my_stage'", "sub/dir/data.csv", "prefix/", false);
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage/prefix/sub/dir AUTO_COMPRESS = FALSE OVERWRITE = TRUE",
+        sql);
+  }
+
+  @Test
+  void shouldDropTrailingGzFromDestFileNameWhenCompressing() {
+    String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "data.csv.gz", null, true);
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
+  }
+
+  @Test
+  void shouldMoveDirectoryAndDropTrailingGzWhenCompressing() {
+    String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "sub/data.csv.gz", null, true);
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage/sub SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
+  }
+
+  @Test
+  void shouldKeepTrailingGzInDestFileNameWhenNotCompressing() {
+    String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "data.csv.gz", null, false);
+    assertEquals("PUT 'file:///data.csv.gz' @my_stage AUTO_COMPRESS = FALSE OVERWRITE = TRUE", sql);
+  }
+
+  @Test
+  void shouldDisableSourceCompressionDetectionForParquetDestFileNameWhenCompressing() {
+    String sql = SnowflakeConnectionImpl.buildPutSql("@my_stage", "data.parquet", null, true);
+    assertEquals(
+        "PUT 'file:///data.parquet' @my_stage SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
   }
 
   @Test
   void shouldLeaveAlreadyQuotedStageRefUnchangedInPutSql() {
     String sql =
         SnowflakeConnectionImpl.buildPutSql("'@\"DB\".\"日本語\".STAGE'", "data.csv", null, true);
-    assertEquals("PUT 'file:///data.csv' '@\"DB\".\"日本語\".STAGE' OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' '@\"DB\".\"日本語\".STAGE' SOURCE_COMPRESSION = NONE OVERWRITE = TRUE",
+        sql);
 
     sql = SnowflakeConnectionImpl.buildPutSql("$$@\"DB\".\"日本語\".STAGE$$", "data.csv", null, true);
-    assertEquals("PUT 'file:///data.csv' $$@\"DB\".\"日本語\".STAGE$$ OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' $$@\"DB\".\"日本語\".STAGE$$ SOURCE_COMPRESSION = NONE OVERWRITE = TRUE",
+        sql);
   }
 
   @Test
   void shouldAppendPrefixInsideUnwrappedSingleQuotes() {
     String sql =
         SnowflakeConnectionImpl.buildPutSql("'@\"DB\".\"日本語\".STAGE'", "data.csv", "subdir", true);
-    assertEquals("PUT 'file:///data.csv' '@\"DB\".\"日本語\".STAGE/subdir' OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' '@\"DB\".\"日本語\".STAGE/subdir' SOURCE_COMPRESSION = NONE OVERWRITE = TRUE",
+        sql);
   }
 
   @Test
@@ -242,38 +347,45 @@ class UploadDownloadStreamTest {
     String sql =
         SnowflakeConnectionImpl.buildPutSql(
             "$$@\"DB\".\"日本語\".STAGE$$", "data.csv", "subdir", true);
-    assertEquals("PUT 'file:///data.csv' '@\"DB\".\"日本語\".STAGE/subdir' OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' '@\"DB\".\"日本語\".STAGE/subdir' SOURCE_COMPRESSION = NONE OVERWRITE = TRUE",
+        sql);
   }
 
   @Test
   void shouldAppendPrefixToUnwrappedAsciiStageRefWithoutQuoting() {
     String sql = SnowflakeConnectionImpl.buildPutSql("'@my_stage'", "data.csv", "subdir", true);
-    assertEquals("PUT 'file:///data.csv' @my_stage/subdir OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage/subdir SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
   }
 
   @Test
   void shouldAppendPrefixAfterUnescapingDoubledSingleQuote() {
     String sql =
         SnowflakeConnectionImpl.buildPutSql("'@stage_O''Brien'", "data.csv", "subdir", true);
-    assertEquals("PUT 'file:///data.csv' '@stage_O''Brien/subdir' OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' '@stage_O''Brien/subdir' SOURCE_COMPRESSION = NONE OVERWRITE = TRUE",
+        sql);
   }
 
   @Test
   void shouldAvoidDoubleSlashWhenQuotedStageHasTrailingSlash() {
     String sql = SnowflakeConnectionImpl.buildPutSql("'@my_stage/'", "data.csv", "subdir", true);
-    assertEquals("PUT 'file:///data.csv' @my_stage/subdir OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage/subdir SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
   }
 
   @Test
   void shouldAddAtPrefixToStageNameWithoutOne() {
     String sql = SnowflakeConnectionImpl.buildPutSql("MYSTAGE", "data.csv", null, true);
-    assertEquals("PUT 'file:///data.csv' @MYSTAGE OVERWRITE = TRUE", sql);
+    assertEquals("PUT 'file:///data.csv' @MYSTAGE SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
   }
 
   @Test
   void shouldAddAtPrefixToUserStageWithPrefix() {
     String sql = SnowflakeConnectionImpl.buildPutSql("~", "data.csv", "subdir", true);
-    assertEquals("PUT 'file:///data.csv' @~/subdir OVERWRITE = TRUE", sql);
+    assertEquals(
+        "PUT 'file:///data.csv' @~/subdir SOURCE_COMPRESSION = NONE OVERWRITE = TRUE", sql);
   }
 
   // ---------------------------------------------------------------------------
@@ -287,7 +399,9 @@ class UploadDownloadStreamTest {
 
     ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
     verify(mockCoreApi).connectionUploadStreamBegin(eq(CONN_HANDLE), sqlCaptor.capture());
-    assertEquals("PUT 'file:///data.csv' @my_stage OVERWRITE = TRUE", sqlCaptor.getValue());
+    assertEquals(
+        "PUT 'file:///data.csv' @my_stage SOURCE_COMPRESSION = NONE OVERWRITE = TRUE",
+        sqlCaptor.getValue());
 
     assertArrayEquals(payload, capturedUploadedChunk());
     verify(mockCoreApi).connectionUploadStreamFinish(UPLOAD_HANDLE);

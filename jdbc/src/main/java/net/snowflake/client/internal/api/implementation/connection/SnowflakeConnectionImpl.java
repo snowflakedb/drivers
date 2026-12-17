@@ -112,6 +112,7 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
   // matching sf_core's own per-RPC chunk bound (see ConnectionUploadStreamChunk /
   // ConnectionDownloadStreamChunk in database_driver_v1.proto).
   private static final int STREAM_CHUNK_SIZE = 8 * 1024 * 1024;
+  private static final String GZIP_SUFFIX = ".gz";
 
   private final AtomicBoolean closed = new AtomicBoolean(false);
   private final Set<Statement> openStatements =
@@ -826,6 +827,10 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
     if (destFileName == null) {
       throw SFSQLException.fromErrorCode(INTERNAL_ERROR, "destination file name is null");
     }
+    if (destFileName.endsWith("/") || destFileName.isEmpty()) {
+      throw SFSQLException.fromErrorCode(
+          INTERNAL_ERROR, "destination file name is empty or ends with '/'");
+    }
     try {
       String destPrefix = config != null ? config.getDestPrefix() : null;
       boolean compressData = config == null || config.isCompressData();
@@ -871,43 +876,78 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
   }
 
   /**
-   * Synthesize a PUT SQL from the structured uploadStream parameters. The stage path is the user's
-   * stage reference with {@code destPrefix} appended (so the file lands at {@code
-   * <stage>/<prefix>/<destFile>}). The local file URI carries only the destination filename — its
-   * basename is what GS uses to identify the stage object. {@code OVERWRITE = TRUE} mirrors the
-   * reference JDBC contract that uploadStream always overwrites. The assembled stage reference is
-   * single-quoted when {@link StageRefQuoting#quoteIfNeeded(String)} requires it. When {@code
-   * destPrefix} is set, {@link StageRefQuoting#unwrapOuterQuotes(String)} removes an outer
-   * single-quote or dollar-quote wrapper before the prefix is appended. A stage name without a
-   * leading {@code @} gets one from {@link StageRefQuoting#withAtPrefix(String)}.
+   * Synthesize a PUT SQL from the structured uploadStream parameters so the object lands at {@code
+   * <stage>/<destPrefix>/<destFileName>}, with {@code destFileName} taken verbatim. The server
+   * names the object after the basename of the file URI, so the directory part of {@code
+   * destFileName} is appended to the stage path together with {@code destPrefix} with its
+   * backslashes doubled, and the basename is written into the URI as a string literal. {@code
+   * OVERWRITE = TRUE} keeps the contract that uploadStream always overwrites. The assembled stage
+   * reference is single-quoted when {@link StageRefQuoting#quoteIfNeeded(String)} requires it. When
+   * a path suffix is appended, {@link StageRefQuoting#unwrapOuterQuotes(String)} first removes an
+   * outer single-quote or dollar-quote wrapper. A stage name without a leading {@code @} gets one
+   * from {@link StageRefQuoting#withAtPrefix(String)}.
    *
-   * <p>{@code compressData} maps to the server-side {@code AUTO_COMPRESS} clause rather than JDBC's
-   * historical client-side gzip: when true (default) the clause is omitted so GS auto-compresses
-   * and the object lands with a {@code .gz} suffix — functionally the same end state as the legacy
-   * driver.
+   * <p>With {@code compressData} the stream is always gzipped and the object name ends in exactly
+   * one {@code .gz}: {@code SOURCE_COMPRESSION = NONE} stops compression detection from the name or
+   * content, and a trailing {@code .gz} is dropped from the basename because the upload appends it.
+   * Without it, {@code AUTO_COMPRESS = FALSE} uploads the bytes as they are.
    */
   static String buildPutSql(
       String stageName, String destFileName, String destPrefix, boolean compressData) {
+    String directory = escapeBackslashes(destinationDirectory(destFileName));
+    String fileName = destinationBaseName(destFileName, compressData);
     String stagePath = StageRefQuoting.withAtPrefix(stageName);
-    if (destPrefix != null && !destPrefix.isEmpty()) {
+    String pathSuffix = joinPath(destPrefix, directory);
+    if (!pathSuffix.isEmpty()) {
       String stage = StageRefQuoting.unwrapOuterQuotes(stagePath);
-      String trimmed = stage.endsWith("/") ? stage : stage + "/";
-      stagePath = trimmed + destPrefix;
+      stagePath = joinPath(stage, pathSuffix);
     }
+    // PUT syntax does not support IDENTIFIER(?) or ? bindings for stage paths or file URIs, so
+    // the caller-controlled stageName and destFileName are escaped into string literals.
+    // quoteIfNeeded single-quotes a stage reference that contains a character outside the unquoted
+    // set and doubles its embedded single quotes; the directory part of destFileName arrives with
+    // backslashes already doubled, so a trailing backslash cannot escape the closing quote.
     StringBuilder sql = new StringBuilder();
-    // PUT syntax does not support IDENTIFIER(?) or ? bindings for stage paths or file
-    // URIs. destFileName and stageName are caller-controlled. quoteIfNeeded single-quotes
-    // a stage reference that contains a character outside the unquoted set and doubles
-    // embedded single quotes.
     sql.append("PUT 'file:///")
-        .append(destFileName)
+        .append(escapeStringLiteral(fileName))
         .append("' ")
         .append(StageRefQuoting.quoteIfNeeded(stagePath));
-    if (!compressData) {
-      sql.append(" AUTO_COMPRESS = FALSE");
-    }
+    sql.append(compressData ? " SOURCE_COMPRESSION = NONE" : " AUTO_COMPRESS = FALSE");
     sql.append(" OVERWRITE = TRUE");
     return sql.toString();
+  }
+
+  private static String destinationDirectory(String destFileName) {
+    int lastSlash = destFileName.lastIndexOf('/');
+    return lastSlash < 0 ? "" : destFileName.substring(0, lastSlash);
+  }
+
+  private static String destinationBaseName(String destFileName, boolean compressData) {
+    String baseName = destFileName.substring(destFileName.lastIndexOf('/') + 1);
+    if (compressData
+        && baseName.length() > GZIP_SUFFIX.length()
+        && baseName.endsWith(GZIP_SUFFIX)) {
+      return baseName.substring(0, baseName.length() - GZIP_SUFFIX.length());
+    }
+    return baseName;
+  }
+
+  private static String escapeBackslashes(String value) {
+    return value.replace("\\", "\\\\");
+  }
+
+  private static String escapeStringLiteral(String value) {
+    return escapeBackslashes(value).replace("'", "''");
+  }
+
+  private static String joinPath(String parent, String child) {
+    if (parent == null || parent.isEmpty()) {
+      return child;
+    }
+    if (child.isEmpty()) {
+      return parent;
+    }
+    return parent.endsWith("/") ? parent + child : parent + "/" + child;
   }
 
   @Override
