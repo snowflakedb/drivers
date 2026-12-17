@@ -186,6 +186,25 @@ public sealed class ColumnConverterFactoryTest
         Assert.Equal(typeof(string), semiStructured.FieldType);
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void FileColumnsGetTheObjectSemiStructuredConverterWithTheResultOptions(bool old, bool arrow)
+    {
+        var options = new ConversionOptions(old, arrow ? ResultShape.Arrow : ResultShape.Json);
+        var column = UnitBatches.Column("C1", "object");
+        column.ExtColTypeName = "FILE";
+
+        var converter = ColumnConverterFactory.Instance.Create(column, options);
+
+        var semiStructured = Assert.IsType<SemiStructuredColumnConverter>(converter);
+        Assert.Equal(options, semiStructured.Options);
+        Assert.Equal("OBJECT", semiStructured.SnowflakeType);
+        Assert.Equal(typeof(string), semiStructured.FieldType);
+    }
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void StructuredObjectColumnsWithFieldsGetTheStub()
     {
