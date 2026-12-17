@@ -6,7 +6,6 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
@@ -31,8 +30,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     private const string UnavailableLoginUser = "wiremock_login_503_always";
     private const string OldDriverOktaRetryCountersAreMocked =
         "The old driver counts Okta retries from response headers that only its test-only MockOktaRestRequester sets; against an HTTP server both counters stay at zero";
-    private const string OldDriverRejectsHostWithPathOnLinux =
-        "On Linux the old driver fails to build the login URI for a host containing a path segment, so the failure is an invalid-URI internal error rather than the HTTP 404";
 
     public SFConnectionAsyncWiremockTest(E2EITFixture fixture, ITestOutputHelper output)
         : base(fixture, output)
@@ -248,14 +245,13 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldFailFastForNonRetried404OnLoginAsync()
     {
-        Skip.When(TestDriver.Current == TestDriver.Kind.Old && RuntimeInformation.IsOSPlatform(OSPlatform.Linux), OldDriverRejectsHostWithPathOnLinux);
-
-        using var conn = CreateConnection(
-            $"host=docs.snowflake.com/404;connection_timeout=0;account=testFailFast;user=testFailFast;password=testFailFast;certRevocationCheckMode=enabled;");
+        var ct = TestContext.Current.CancellationToken;
+        using var wiremock = await E2EWiremock.StartWithMappingsAsync(ct).ConfigureAwait(false);
+        using var conn = CreateConnection(E2EWiremock.BuildHttpConnectionString(wiremock, "connection_timeout=0"));
         Assert.Equal(ConnectionState.Closed, conn.State);
 
         var exception = await Assert.ThrowsAnyAsync<DbException>(
-            () => conn.OpenAsync(TestContext.Current.CancellationToken)).ConfigureAwait(false);
+            () => conn.OpenAsync(ct)).ConfigureAwait(false);
 
         var snowflakeException = AssertSnowflakeDbException(exception);
         if (BehaviorDifference.NewDriverOnly("BD#open-failure-message-not-prefixed"))
