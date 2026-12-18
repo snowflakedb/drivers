@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
-use pyo3::exceptions::PyException;
+use pyo3::exceptions::{PyException, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
 use sf_core::apis::database_driver_v1::DatabaseDriverV1;
@@ -13,7 +13,7 @@ use sf_core::handle_manager::Handle;
 use sf_core::sensitive::SensitiveString;
 
 use crate::BRIDGE;
-use crate::runtime::{CallerThreadJob, RuntimeUnavailable, caller_thread_job_sender, runtime};
+use crate::runtime::{CallerThreadJob, caller_thread_job_sender, runtime};
 
 /// Register `opener` as the connection's browser opener for EXTERNALBROWSER and
 /// OAUTH_AUTHORIZATION_CODE logins, replacing the system browser launch.
@@ -22,16 +22,16 @@ use crate::runtime::{CallerThreadJob, RuntimeUnavailable, caller_thread_job_send
 /// `connection_init`. The return value is ignored; a raised exception fails the
 /// login with the exception text.
 ///
-/// Returns `0` on success, `1` for an unknown connection handle, `2` when
-/// `init` was not called, and `3` when the tokio runtime could not be built.
-/// Raises `ProgrammingError` in a process forked after the core was first used.
+/// Raises `RuntimeError` if `init` was not called, the connection handle is
+/// unknown, or the tokio runtime could not be built, and `ProgrammingError` in
+/// a process forked after the core was first used.
 #[pyfunction]
 pub(crate) fn connection_set_browser_opener(
     py: Python,
     conn_id: i64,
     conn_magic: i64,
     opener: Py<PyAny>,
-) -> PyResult<u32> {
+) -> PyResult<()> {
     let opener: BrowserOpenFn = Arc::new(move |url: &str| {
         Python::attach(|py| {
             opener
@@ -60,9 +60,9 @@ pub(crate) fn connection_set_browser_opener(
 /// exception that is not an `Exception` subclass, such as `KeyboardInterrupt`,
 /// is also raised from `call_proto`.
 ///
-/// Returns `0` on success, `1` for an unknown connection handle, `2` when
-/// `init` was not called, and `3` when the tokio runtime could not be built.
-/// Raises `ProgrammingError` in a process forked after the core was first used.
+/// Raises `RuntimeError` if `init` was not called, the connection handle is
+/// unknown, or the tokio runtime could not be built, and `ProgrammingError` in
+/// a process forked after the core was first used.
 #[pyfunction]
 pub(crate) fn connection_set_redirect_input_provider(
     py: Python,
@@ -70,7 +70,7 @@ pub(crate) fn connection_set_redirect_input_provider(
     conn_magic: i64,
     provider: Py<PyAny>,
     on_calling_thread: bool,
-) -> PyResult<u32> {
+) -> PyResult<()> {
     let provider = Arc::new(provider);
     let provider = if on_calling_thread {
         redirect_input_on_calling_thread(provider, caller_thread_job_sender())
@@ -87,29 +87,22 @@ fn set_connection_hook<F, Fut, E>(
     conn_id: i64,
     conn_magic: i64,
     set: F,
-) -> PyResult<u32>
+) -> PyResult<()>
 where
     F: FnOnce(&'static DatabaseDriverV1, Handle) -> Fut + Send,
     Fut: Future<Output = Result<(), E>>,
+    E: Send,
 {
-    let Some(bridge) = BRIDGE.get() else {
-        return Ok(2);
-    };
-    let runtime = match runtime() {
-        Ok(runtime) => runtime,
-        Err(RuntimeUnavailable::BuildFailed) => return Ok(3),
-        Err(unavailable) => return Err(unavailable.into_py_err(py)),
-    };
+    let bridge = BRIDGE
+        .get()
+        .ok_or_else(|| PyRuntimeError::new_err("the native core was not initialized"))?;
+    let runtime = runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
     let handle = Handle {
         id: conn_id as u64,
         magic: conn_magic as u64,
     };
-    Ok(py.detach(
-        || match runtime.block_on(set(bridge.transport.database_driver(), handle)) {
-            Ok(()) => 0,
-            Err(_) => 1,
-        },
-    ))
+    py.detach(|| runtime.block_on(set(bridge.transport.database_driver(), handle)))
+        .map_err(|_| PyRuntimeError::new_err("the connection handle is not known to the core"))
 }
 
 fn call_redirect_input(

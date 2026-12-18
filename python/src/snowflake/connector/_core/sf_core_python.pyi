@@ -1,17 +1,16 @@
 """Type stubs for the sf_core_python native extension (auto-generated)."""
 
-def init(logger_callback: object) -> tuple[int, bool]:
+def init(logger_callback: object) -> bool:
     """Initialize the core state: logging and transport.
 
     Called by the Python connector at import time, before any proto call. Starts
     no threads: the tokio runtime is built by the first call that needs it.
 
-    Returns `(status, troubleshooting_enabled)` where:
-    - `status`: `0` = success, non-zero = failure
-    - `troubleshooting_enabled`: whether troubleshooting mode is active at init time
+    Returns `troubleshooting_enabled` (whether troubleshooting mode is active at
+    init time). Raises `RuntimeError` if core initialization fails.
 
-    If already initialised, returns success with the current troubleshooting flag
-    without creating another [`Bridge`].
+    If already initialised, returns the current troubleshooting flag without
+    creating another [`Bridge`].
     """
     ...
 
@@ -63,9 +62,11 @@ def call_proto(api: str, method: str, request: bytes) -> tuple[int, bytes]:
     Returns `(status_code, response_bytes)` where status is:
     - `0` — success
     - `1` — application error (response holds the error payload)
-    - `2` — transport error (including panics / missing init caught at this boundary)
+    - `2` — transport error (including panics caught at this boundary)
 
-    Raises `ProgrammingError` in a process forked after the core was first used.
+    Raises `RuntimeError` when `init` has not been called or the tokio runtime
+    could not be built, and `ProgrammingError` in a process forked after the
+    core was first used.
 
     Raises the exception of a Python signal handler that runs during the call
     (`KeyboardInterrupt`, or whatever a `SIGALRM` handler raises). The operation
@@ -82,16 +83,16 @@ async def call_proto_async(api: str, method: str, request: bytes) -> object:
     """Async proto API call. Returns a Python awaitable → `(status_code, response)`.
 
     Same status-code contract as [`call_proto`]: protocol-level failures return
-    `(u32, bytes)`. Raises `ProgrammingError` in a process forked after the core
-    was first used, and `RuntimeError` when the tokio runtime could not be
-    built. Signal handlers are Python's event loop's concern, so no signal
-    exception is raised from here.
+    `(u32, bytes)`. Raises `RuntimeError` when `init` has not been called or the
+    tokio runtime could not be built, and `ProgrammingError` in a process forked
+    after the core was first used. Signal handlers are Python's event loop's
+    concern, so no signal exception is raised from here.
 
     Python cancel drops the awaitable which fires the CancellationToken.
     """
     ...
 
-def connection_set_browser_opener(conn_id: int, conn_magic: int, opener: object) -> int:
+def connection_set_browser_opener(conn_id: int, conn_magic: int, opener: object) -> None:
     """Register `opener` as the connection's browser opener for EXTERNALBROWSER and
     OAUTH_AUTHORIZATION_CODE logins, replacing the system browser launch.
 
@@ -99,13 +100,13 @@ def connection_set_browser_opener(conn_id: int, conn_magic: int, opener: object)
     `connection_init`. The return value is ignored; a raised exception fails the
     login with the exception text.
 
-    Returns `0` on success, `1` for an unknown connection handle, `2` when
-    `init` was not called, and `3` when the tokio runtime could not be built.
-    Raises `ProgrammingError` in a process forked after the core was first used.
+    Raises `RuntimeError` if `init` was not called, the connection handle is
+    unknown, or the tokio runtime could not be built, and `ProgrammingError` in
+    a process forked after the core was first used.
     """
     ...
 
-def connection_set_redirect_input_provider(conn_id: int, conn_magic: int, provider: object, on_calling_thread: bool) -> int:
+def connection_set_redirect_input_provider(conn_id: int, conn_magic: int, provider: object, on_calling_thread: bool) -> None:
     """Register `provider` as the connection's redirect-input provider for
     EXTERNALBROWSER and OAUTH_AUTHORIZATION_CODE logins whose system browser
     cannot be opened.
@@ -121,9 +122,9 @@ def connection_set_redirect_input_provider(conn_id: int, conn_magic: int, provid
     exception that is not an `Exception` subclass, such as `KeyboardInterrupt`,
     is also raised from `call_proto`.
 
-    Returns `0` on success, `1` for an unknown connection handle, `2` when
-    `init` was not called, and `3` when the tokio runtime could not be built.
-    Raises `ProgrammingError` in a process forked after the core was first used.
+    Raises `RuntimeError` if `init` was not called, the connection handle is
+    unknown, or the tokio runtime could not be built, and `ProgrammingError` in
+    a process forked after the core was first used.
     """
     ...
 

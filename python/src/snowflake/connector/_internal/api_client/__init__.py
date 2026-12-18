@@ -74,14 +74,15 @@ def _logger_callback(
 
 def register_default_logger_callback() -> None:
     """Register the default logger callback with the core API."""
-    status, troubleshooting_enabled = sf_core_python.init(_logger_callback)
-    if status != 0:
+    try:
+        troubleshooting_enabled = sf_core_python.init(_logger_callback)
+    except RuntimeError as err:
         raise OperationalError(
             msg=(
-                f"sf_core_python.init failed (status={status}). "
+                f"sf_core_python.init failed ({err}). "
                 "Ensure the package was installed from a pre-built wheel or built locally."
             )
-        )
+        ) from err
     LoggingConfiguration.initialize(troubleshooting_enabled=troubleshooting_enabled)
 
 

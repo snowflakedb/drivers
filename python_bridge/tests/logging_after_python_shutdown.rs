@@ -27,8 +27,7 @@ fn register_recording_logger() -> Arc<Mutex<Vec<String>>> {
         )
         .expect("create Python logger callback");
 
-        let (status, _) = sf_core_python::init(py, callback.into_any().unbind());
-        assert_eq!(status, 0);
+        sf_core_python::init(py, callback.into_any().unbind()).expect("init succeeded");
     });
 
     delivered

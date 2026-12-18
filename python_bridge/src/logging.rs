@@ -38,6 +38,8 @@ pub(crate) fn python_log_callback(logger_callback: &Py<PyAny>, event: Normalized
 /// 0=ERROR, 1=WARN, 2=INFO, 3 or higher=DEBUG.
 ///
 /// Returns `0` on success, `1` when the pipeline is uninitialised, and `2` if the body panics.
+// TODO(SNOW-4778072): replace integer status code with PyO3 return/error;
+// early-import Python logging currently calls this before `init`.
 #[pyfunction]
 pub fn log_event(
     level: u32,

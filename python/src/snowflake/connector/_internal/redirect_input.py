@@ -15,8 +15,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..errors import OperationalError
 from .api_client.bridge import sf_core_python
-from .browser_opener import raise_for_hook_status
 
 
 if TYPE_CHECKING:
@@ -44,7 +44,11 @@ def register_redirect_input_provider(conn_handle: ConnectionHandle, *, on_callin
     With ``on_calling_thread``, ``connection_init`` must be called next from
     this thread through the blocking ``call_proto``.
     """
-    status = sf_core_python.connection_set_redirect_input_provider(
-        conn_handle.id, conn_handle.magic, _ask_for_redirect, on_calling_thread
-    )
-    raise_for_hook_status(status, "the redirect URL prompt")
+    try:
+        sf_core_python.connection_set_redirect_input_provider(
+            conn_handle.id, conn_handle.magic, _ask_for_redirect, on_calling_thread
+        )
+    except RuntimeError as err:
+        raise OperationalError(
+            msg=f"Could not register the redirect URL prompt: {err}. Create a new connection and retry."
+        ) from err

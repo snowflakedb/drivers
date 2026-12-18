@@ -56,22 +56,18 @@ impl Bridge {
 /// Called by the Python connector at import time, before any proto call. Starts
 /// no threads: the tokio runtime is built by the first call that needs it.
 ///
-/// Returns `(status, troubleshooting_enabled)` where:
-/// - `status`: `0` = success, non-zero = failure
-/// - `troubleshooting_enabled`: whether troubleshooting mode is active at init time
+/// Returns `troubleshooting_enabled` (whether troubleshooting mode is active at
+/// init time). Raises `RuntimeError` if core initialization fails.
 ///
-/// If already initialised, returns success with the current troubleshooting flag
-/// without creating another [`Bridge`].
+/// If already initialised, returns the current troubleshooting flag without
+/// creating another [`Bridge`].
 #[pyfunction]
-pub fn init(_py: Python, logger_callback: Py<PyAny>) -> (u32, bool) {
+pub fn init(_py: Python, logger_callback: Py<PyAny>) -> PyResult<bool> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let bridge = BRIDGE.get_or_init(|| Bridge::new(logger_callback));
-        (0, bridge.transport.is_troubleshooting())
+        bridge.transport.is_troubleshooting()
     }))
-    .unwrap_or_else(|_| {
-        eprintln!("Failed to initialize core");
-        (1, false)
-    })
+    .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("Failed to initialize core"))
 }
 
 /// Returns True if perf_timing feature is compiled in.

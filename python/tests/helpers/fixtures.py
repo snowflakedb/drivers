@@ -70,9 +70,8 @@ def redirect_input_registrations(monkeypatch):
 
     calls: list[tuple[int, int, object, bool]] = []
 
-    def set_provider(conn_id: int, conn_magic: int, provider: object, on_calling_thread: bool) -> int:
+    def set_provider(conn_id: int, conn_magic: int, provider: object, on_calling_thread: bool) -> None:
         calls.append((conn_id, conn_magic, provider, on_calling_thread))
-        return 0
 
     monkeypatch.setattr(sf_core_python, "connection_set_redirect_input_provider", set_provider)
     return calls

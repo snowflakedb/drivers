@@ -56,19 +56,21 @@ class TestRegisterRedirectInputProvider:
         assert redirect_input_registrations == [(7, 11, redirect_input._ask_for_redirect, on_calling_thread)]
 
     @pytest.mark.parametrize(
-        ("status", "reason"),
+        "reason",
         [
-            (1, "the connection handle is not known to the core"),
-            (2, "the native core was not initialized"),
-            (3, "the native runtime could not be started"),
-            (9, "status 9"),
+            "the connection handle is not known to the core",
+            "the native core was not initialized",
+            "failed to build the tokio runtime",
         ],
     )
-    def test_failed_registration_raises_operational_error(self, monkeypatch, status, reason):
+    def test_failed_registration_raises_operational_error(self, monkeypatch, reason):
+        def fail(*args):
+            raise RuntimeError(reason)
+
         monkeypatch.setattr(
             redirect_input,
             "sf_core_python",
-            types.SimpleNamespace(connection_set_redirect_input_provider=lambda *args: status),
+            types.SimpleNamespace(connection_set_redirect_input_provider=fail),
         )
         handle = types.SimpleNamespace(id=7, magic=11)
 

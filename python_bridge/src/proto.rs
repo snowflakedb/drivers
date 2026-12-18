@@ -1,12 +1,11 @@
 use futures::FutureExt;
 use proto_utils::{CancellableTransport, ProtoError};
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes};
 use pyo3_async_runtimes::tokio::future_into_py;
 
-use crate::runtime::{
-    BUILD_FAILED, RuntimeUnavailable, await_interruptibly, pending_signal_exception, runtime,
-};
+use crate::runtime::{await_interruptibly, pending_signal_exception, runtime};
 use crate::{BRIDGE, Bridge};
 
 fn spawn_call(
@@ -29,6 +28,8 @@ fn spawn_call(
     })
 }
 
+// TODO(SNOW-4778072): replace `(0 | 1 | 2, bytes)` status tuple with direct
+// PyO3 exceptions once generated Python transport callers are updated.
 fn encode_proto_result(result: Result<Vec<u8>, ProtoError<Vec<u8>>>) -> (u32, Vec<u8>) {
     match result {
         Ok(bytes) => (0, bytes),
@@ -42,9 +43,11 @@ fn encode_proto_result(result: Result<Vec<u8>, ProtoError<Vec<u8>>>) -> (u32, Ve
 /// Returns `(status_code, response_bytes)` where status is:
 /// - `0` — success
 /// - `1` — application error (response holds the error payload)
-/// - `2` — transport error (including panics / missing init caught at this boundary)
+/// - `2` — transport error (including panics caught at this boundary)
 ///
-/// Raises `ProgrammingError` in a process forked after the core was first used.
+/// Raises `RuntimeError` when `init` has not been called or the tokio runtime
+/// could not be built, and `ProgrammingError` in a process forked after the
+/// core was first used.
 ///
 /// Raises the exception of a Python signal handler that runs during the call
 /// (`KeyboardInterrupt`, or whatever a `SIGALRM` handler raises). The operation
@@ -61,16 +64,10 @@ pub(crate) fn call_proto<'py>(
     method: &str,
     request: &[u8],
 ) -> PyResult<(u32, Bound<'py, PyBytes>)> {
-    let Some(bridge) = BRIDGE.get() else {
-        return Ok((2, PyBytes::new(py, b"init was not called")));
-    };
-    let runtime = match runtime() {
-        Ok(runtime) => runtime,
-        Err(RuntimeUnavailable::BuildFailed) => {
-            return Ok((2, PyBytes::new(py, BUILD_FAILED.as_bytes())));
-        }
-        Err(unavailable) => return Err(unavailable.into_py_err(py)),
-    };
+    let bridge = BRIDGE
+        .get()
+        .ok_or_else(|| PyRuntimeError::new_err("init was not called"))?;
+    let runtime = runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
     let api = api.to_owned();
     let method = method.to_owned();
     let request = request.to_vec();
@@ -98,10 +95,10 @@ pub(crate) fn call_proto<'py>(
 /// Async proto API call. Returns a Python awaitable → `(status_code, response)`.
 ///
 /// Same status-code contract as [`call_proto`]: protocol-level failures return
-/// `(u32, bytes)`. Raises `ProgrammingError` in a process forked after the core
-/// was first used, and `RuntimeError` when the tokio runtime could not be
-/// built. Signal handlers are Python's event loop's concern, so no signal
-/// exception is raised from here.
+/// `(u32, bytes)`. Raises `RuntimeError` when `init` has not been called or the
+/// tokio runtime could not be built, and `ProgrammingError` in a process forked
+/// after the core was first used. Signal handlers are Python's event loop's
+/// concern, so no signal exception is raised from here.
 ///
 /// Python cancel drops the awaitable which fires the CancellationToken.
 #[pyfunction]
@@ -111,10 +108,10 @@ pub(crate) fn call_proto_async<'py>(
     method: &str,
     request: &[u8],
 ) -> PyResult<Bound<'py, PyAny>> {
+    let bridge = BRIDGE
+        .get()
+        .ok_or_else(|| PyRuntimeError::new_err("init was not called"))?;
     let runtime = runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
-    let Some(bridge) = BRIDGE.get() else {
-        return future_into_py(py, async { Ok((2, b"init was not called".to_vec())) });
-    };
 
     let api = api.to_owned();
     let method = method.to_owned();
