@@ -8,12 +8,12 @@ use std::io::Read;
 use std::sync::{Arc, RwLock};
 
 use serde_json::Value;
+use sf_core::apis::database_driver_v1::session::HostSession;
 use sf_core::config::rest_parameters::QueryParameters;
 use sf_core::config::rest_parameters::test_fixtures::test_client_info;
 use sf_core::rest::snowflake::SessionTokens;
 use sf_core::sensitive::SensitiveString;
 use sf_core::telemetry::snowflake_exporter::{ExporterSession, SessionRegistry};
-use tokio::sync::RwLock as AsyncRwLock;
 
 /// Session id used by the fixtures below; also the value stamped into
 /// [`make_active_session`]'s token.
@@ -47,11 +47,11 @@ pub fn decompress_gzip_json(body: &[u8]) -> Value {
 }
 
 /// Build an [`ExporterSession`] pointing at `server_url` with the given token.
-pub fn make_session(server_url: &str, token: Option<SessionTokens>) -> Arc<ExporterSession> {
+pub fn make_session(server_url: &str, tokens: SessionTokens) -> Arc<ExporterSession> {
     Arc::new(ExporterSession {
         client: reqwest::Client::new(),
         query_parameters: test_query_parameters(server_url),
-        session_token: Arc::new(AsyncRwLock::new(token)),
+        session: Arc::new(HostSession::new(tokens)),
         session_parameters: Default::default(),
     })
 }
@@ -66,7 +66,7 @@ pub fn make_active_session(server_url: &str) -> Arc<ExporterSession> {
         master_expires_at: None,
         master_validity: None,
     };
-    make_session(server_url, Some(tokens))
+    make_session(server_url, tokens)
 }
 
 /// A registry holding a single `telemetry_id -> session` mapping.

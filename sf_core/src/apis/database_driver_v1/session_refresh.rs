@@ -2,7 +2,7 @@ use snafu::{IntoError, OptionExt, ResultExt};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use tokio::sync::{Mutex, RwLock as AsyncRwLock, RwLockWriteGuard};
+use tokio::sync::{Mutex, RwLockWriteGuard};
 
 use super::connection::{CloseState, Connection};
 use super::error::*;
@@ -112,7 +112,6 @@ enum RefreshState {
 }
 
 pub struct RefreshContext {
-    tokens_lock: Arc<AsyncRwLock<Option<SessionTokens>>>,
     session: Arc<dyn Session>,
     state: RefreshState,
     renewal: Arc<SessionRenewal>,
@@ -152,13 +151,8 @@ impl RefreshContext {
     /// `renewal` is the owning connection's shared state, so a master-token expiry
     /// detected here (for example on the background heartbeat path) is observable
     /// via `Connection::is_expired`.
-    pub(crate) fn from_parts(
-        tokens_lock: Arc<AsyncRwLock<Option<SessionTokens>>>,
-        session: Arc<dyn Session>,
-        renewal: Arc<SessionRenewal>,
-    ) -> Self {
+    pub(crate) fn from_parts(session: Arc<dyn Session>, renewal: Arc<SessionRenewal>) -> Self {
         Self {
-            tokens_lock,
             session,
             state: RefreshState::Initial,
             renewal,
@@ -172,10 +166,8 @@ impl RefreshContext {
     /// must reject creation on a closed connection). The logout path calls
     /// `new` directly because logout itself runs while the state is `Closing`.
     pub fn new(conn: &Connection) -> Result<Self, ApiError> {
-        let host_owns_session = conn.host_owns_session().context(QuerySnafu)?;
         Ok(Self {
-            tokens_lock: conn.tokens.clone(),
-            session: conn.session_for(host_owns_session)?,
+            session: conn.session()?,
             state: RefreshState::Initial,
             renewal: conn.renewal.clone(),
             skip_session_refresh: conn.external_session_id.is_some(),
@@ -249,7 +241,7 @@ impl RefreshContext {
             .context(SessionRefreshSnafu);
         }
         let renewals_before = self.renewal.completed_renewals.load(Ordering::SeqCst);
-        let mut tokens_guard = self.tokens_lock.write().await;
+        let mut tokens_guard = self.session.tokens().write().await;
         if self.renewal.completed_renewals.load(Ordering::SeqCst) != renewals_before
             && let Some(current) = tokens_guard.as_ref()
         {
@@ -374,7 +366,7 @@ impl RefreshContext {
         match &self.state {
             // No token issued yet - read the current session token
             RefreshState::Initial => {
-                let tokens_guard = self.tokens_lock.read().await;
+                let tokens_guard = self.session.tokens().read().await;
                 let token = tokens_guard
                     .as_ref()
                     .map(|t| t.session_token.clone())
@@ -416,7 +408,7 @@ impl RefreshContext {
                     let failed_token = failed_token.clone();
 
                     // Acquire write lock - blocks other readers/writers during refresh
-                    let mut tokens_guard = self.tokens_lock.write().await;
+                    let mut tokens_guard = self.session.tokens().write().await;
 
                     // If another request already refreshed while we waited, use the new token.
                     if let Some(current) = tokens_guard
@@ -450,7 +442,7 @@ impl RefreshContext {
                 }
                 Some(other) => Err(other).context(QuerySnafu),
                 None => {
-                    let tokens_guard = self.tokens_lock.read().await;
+                    let tokens_guard = self.session.tokens().read().await;
                     let token = tokens_guard
                         .as_ref()
                         .map(|t| t.session_token.clone())
@@ -503,7 +495,7 @@ impl RefreshContext {
 impl crate::refresh::Refresher<SensitiveString, ApiError> for RefreshContext {
     fn current(&mut self) -> crate::refresh::RefreshFuture<'_, Result<SensitiveString, ApiError>> {
         Box::pin(async move {
-            let tokens_guard = self.tokens_lock.read().await;
+            let tokens_guard = self.session.tokens().read().await;
             let token = tokens_guard
                 .as_ref()
                 .map(|t| t.session_token.clone())
@@ -588,7 +580,7 @@ impl crate::refresh::Refresher<SensitiveString, ApiError> for RefreshContext {
 
             // Acquire the write lock — blocks other readers/writers during
             // refresh.
-            let mut tokens_guard = self.tokens_lock.write().await;
+            let mut tokens_guard = self.session.tokens().write().await;
 
             // If another request already refreshed while we waited, the
             // current token is fresh — treat as a successful rotation
@@ -645,8 +637,7 @@ mod tests {
             master_validity: None,
         };
         let ctx = RefreshContext::from_parts(
-            Arc::new(AsyncRwLock::new(Some(tokens.clone()))),
-            Arc::new(HostSession),
+            Arc::new(HostSession::new(tokens.clone())),
             Arc::new(SessionRenewal::new()),
         );
         let renewed = ctx
@@ -667,23 +658,20 @@ mod tests {
             None,
             None,
             crate::config::retry::RetryPolicy::default(),
-            Default::default(),
-        ))
-    }
-
-    fn session_gone_context(server_url: &str) -> RefreshContext {
-        RefreshContext::from_parts(
-            Arc::new(AsyncRwLock::new(Some(SessionTokens {
+            SessionTokens {
                 session_token: "session".into(),
                 master_token: "master".into(),
                 session_id: Some(1),
                 session_expires_at: None,
                 master_expires_at: None,
                 master_validity: None,
-            }))),
-            http_session(server_url),
-            Arc::new(SessionRenewal::new()),
-        )
+            },
+            Default::default(),
+        ))
+    }
+
+    fn session_gone_context(server_url: &str) -> RefreshContext {
+        RefreshContext::from_parts(http_session(server_url), Arc::new(SessionRenewal::new()))
     }
 
     fn query_failed_with(code: i32) -> RestError {
@@ -922,7 +910,7 @@ mod tests {
     }
 
     async fn expire_master_token_locally(ctx: &RefreshContext) {
-        let mut tokens_guard = ctx.tokens_lock.write().await;
+        let mut tokens_guard = ctx.session.tokens().write().await;
         tokens_guard
             .as_mut()
             .expect("tokens are set")
@@ -981,20 +969,11 @@ mod tests {
     }
 
     fn two_contexts(server_url: &str) -> (RefreshContext, RefreshContext) {
-        let tokens = Arc::new(AsyncRwLock::new(Some(SessionTokens {
-            session_token: "session".into(),
-            master_token: "master".into(),
-            session_id: Some(1),
-            session_expires_at: None,
-            master_expires_at: None,
-            master_validity: None,
-        })));
+        let session = http_session(server_url);
         let renewal = Arc::new(SessionRenewal::new());
-        let context =
-            |tokens, renewal| RefreshContext::from_parts(tokens, http_session(server_url), renewal);
         (
-            context(tokens.clone(), renewal.clone()),
-            context(tokens, renewal),
+            RefreshContext::from_parts(session.clone(), renewal.clone()),
+            RefreshContext::from_parts(session, renewal),
         )
     }
 

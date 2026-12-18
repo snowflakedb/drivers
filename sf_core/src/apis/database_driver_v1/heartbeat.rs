@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use tokio::sync::RwLock as AsyncRwLock;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
@@ -13,10 +12,7 @@ use url::Url;
 use super::error::ApiError;
 use super::session::{HttpSession, Session};
 use super::session_refresh::{RefreshContext, SessionRenewal};
-use crate::config::rest_parameters::ClientInfo;
-use crate::config::retry::RetryPolicy;
-use crate::http::dpop::DPoPSessionKey;
-use crate::rest::snowflake::{RestError, SessionTokens};
+use crate::rest::snowflake::RestError;
 
 const MAX_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(3600);
 
@@ -84,37 +80,8 @@ pub fn compute_heartbeat_interval(
 /// The task sends periodic `POST /session/heartbeat` requests to keep the
 /// session alive. It automatically refreshes the session token on 401
 /// responses, and exits when cancelled or when the session tokens are cleared.
-///
-/// It sends no `X-Snowflake-Service` header. A connection's keep-alive uses
-/// `spawn_session_heartbeat_task`, which reads the current service name.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_heartbeat_task(
-    tokens: Arc<AsyncRwLock<Option<SessionTokens>>>,
-    http_client: reqwest::Client,
-    server_url: String,
-    client_info: ClientInfo,
-    heartbeat_interval: Duration,
-    renewal: Arc<SessionRenewal>,
-    dpop_key: Option<DPoPSessionKey>,
-    retry_policy: RetryPolicy,
-) -> HeartbeatHandle {
-    let session = HttpSession::new(
-        http_client,
-        server_url,
-        client_info,
-        dpop_key,
-        None,
-        retry_policy,
-        Default::default(),
-    );
-    spawn_session_heartbeat_task(tokens, session, heartbeat_interval, renewal)
-}
-
-/// Spawn the heartbeat background task for `session`, which then sends what
-/// the session sends on every heartbeat, such as its current service name.
-pub(super) fn spawn_session_heartbeat_task(
-    tokens: Arc<AsyncRwLock<Option<SessionTokens>>>,
-    session: HttpSession,
+    session: Arc<HttpSession>,
     heartbeat_interval: Duration,
     renewal: Arc<SessionRenewal>,
 ) -> HeartbeatHandle {
@@ -122,14 +89,7 @@ pub(super) fn spawn_session_heartbeat_task(
     let task_token = cancel_token.clone();
 
     let task_handle = tokio::spawn(
-        heartbeat_loop(
-            tokens,
-            Arc::new(session),
-            heartbeat_interval,
-            task_token,
-            renewal,
-        )
-        .with_current_subscriber(),
+        heartbeat_loop(session, heartbeat_interval, task_token, renewal).with_current_subscriber(),
     );
 
     HeartbeatHandle {
@@ -139,7 +99,6 @@ pub(super) fn spawn_session_heartbeat_task(
 }
 
 async fn heartbeat_loop(
-    tokens: Arc<AsyncRwLock<Option<SessionTokens>>>,
     session: Arc<HttpSession>,
     interval: Duration,
     cancel_token: CancellationToken,
@@ -161,8 +120,7 @@ async fn heartbeat_loop(
             }
         }
 
-        let mut refresh_ctx =
-            RefreshContext::from_parts(tokens.clone(), session.clone(), renewal.clone());
+        let mut refresh_ctx = RefreshContext::from_parts(session.clone(), renewal.clone());
         let mut last_error: Option<RestError> = None;
         loop {
             let token = tokio::select! {
@@ -219,7 +177,8 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use crate::config::rest_parameters::test_fixtures::test_client_info;
-    use crate::rest::snowflake::TokenExpiry;
+    use crate::config::retry::RetryPolicy;
+    use crate::rest::snowflake::{SessionTokens, TokenExpiry};
     use crate::sensitive::SensitiveString;
 
     fn test_tokens(session_token: &str) -> SessionTokens {
@@ -231,6 +190,19 @@ mod tests {
             master_expires_at: Some(TokenExpiry::from_duration(Duration::from_secs(14400))),
             master_validity: Some(Duration::from_secs(14400)),
         }
+    }
+
+    fn http_session(server_url: &str) -> Arc<HttpSession> {
+        Arc::new(HttpSession::new(
+            reqwest::Client::new(),
+            server_url.to_string(),
+            test_client_info(),
+            None,
+            None,
+            RetryPolicy::default(),
+            test_tokens("tok"),
+            Default::default(),
+        ))
     }
 
     #[test]
@@ -287,16 +259,10 @@ mod tests {
             .mount(&server)
             .await;
 
-        let tokens = Arc::new(AsyncRwLock::new(Some(test_tokens("tok"))));
         let mut handle = spawn_heartbeat_task(
-            tokens,
-            reqwest::Client::new(),
-            server.uri(),
-            test_client_info(),
+            http_session(&server.uri()),
             Duration::from_secs(3600),
             Arc::new(SessionRenewal::new()),
-            None,
-            RetryPolicy::default(),
         );
 
         handle.cancel_and_wait().await;
@@ -304,22 +270,14 @@ mod tests {
 
     #[tokio::test]
     async fn task_exits_when_tokens_none() {
-        let tokens: Arc<AsyncRwLock<Option<SessionTokens>>> = Arc::new(AsyncRwLock::new(None));
+        let session = http_session("http://localhost:1");
+        *session.tokens().write().await = None;
 
         let cancel_token = CancellationToken::new();
         let task_token = cancel_token.clone();
 
         let task = tokio::spawn(heartbeat_loop(
-            tokens,
-            Arc::new(HttpSession::new(
-                reqwest::Client::new(),
-                "http://localhost:1".to_string(),
-                test_client_info(),
-                None,
-                None,
-                crate::config::retry::RetryPolicy::default(),
-                Default::default(),
-            )),
+            session,
             Duration::from_millis(10),
             task_token,
             Arc::new(SessionRenewal::new()),
@@ -344,16 +302,10 @@ mod tests {
             .mount(&server)
             .await;
 
-        let tokens = Arc::new(AsyncRwLock::new(Some(test_tokens("tok"))));
         let mut handle = spawn_heartbeat_task(
-            tokens,
-            reqwest::Client::new(),
-            server.uri(),
-            test_client_info(),
+            http_session(&server.uri()),
             Duration::from_millis(50),
             Arc::new(SessionRenewal::new()),
-            None,
-            RetryPolicy::default(),
         );
 
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -386,23 +338,13 @@ mod tests {
             .mount(&server)
             .await;
 
-        let tokens = Arc::new(AsyncRwLock::new(Some(test_tokens("tok"))));
-        let tokens_clone = tokens.clone();
+        let session = http_session(&server.uri());
 
         let cancel_token = CancellationToken::new();
         let task_token = cancel_token.clone();
 
         let task = tokio::spawn(heartbeat_loop(
-            tokens_clone,
-            Arc::new(HttpSession::new(
-                reqwest::Client::new(),
-                server.uri(),
-                test_client_info(),
-                None,
-                None,
-                crate::config::retry::RetryPolicy::default(),
-                Default::default(),
-            )),
+            session.clone(),
             Duration::from_millis(50),
             task_token,
             Arc::new(SessionRenewal::new()),
@@ -410,7 +352,7 @@ mod tests {
 
         // Wait for at least one heartbeat, then clear tokens.
         tokio::time::sleep(Duration::from_millis(100)).await;
-        *tokens.write().await = None;
+        *session.tokens().write().await = None;
 
         tokio::time::timeout(Duration::from_secs(2), task)
             .await
@@ -444,17 +386,11 @@ mod tests {
             .mount(&server)
             .await;
 
-        let tokens = Arc::new(AsyncRwLock::new(Some(test_tokens("tok"))));
         let renewal = Arc::new(SessionRenewal::new());
         let mut handle = spawn_heartbeat_task(
-            tokens,
-            reqwest::Client::new(),
-            server.uri(),
-            test_client_info(),
+            http_session(&server.uri()),
             Duration::from_millis(20),
             renewal.clone(),
-            None,
-            RetryPolicy::default(),
         );
 
         let flagged = tokio::time::timeout(Duration::from_secs(2), async {

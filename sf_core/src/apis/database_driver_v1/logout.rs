@@ -287,6 +287,17 @@ mod tests {
         conn.http_client = Some(reqwest::Client::new());
         conn.server_url = Some("https://example.com".into());
         conn.client_info = Some(ClientInfo::from_settings(&ParamStore::new()).unwrap());
+        super::super::session::test_support::store_http_session(
+            &mut conn,
+            crate::rest::snowflake::SessionTokens {
+                session_token: "session".into(),
+                master_token: "master".into(),
+                session_id: Some(1),
+                session_expires_at: None,
+                master_expires_at: None,
+                master_validity: None,
+            },
+        );
 
         let mut effective_settings = ParamStore::new();
         effective_settings.insert(
@@ -410,8 +421,6 @@ mod tests {
 
     #[tokio::test]
     async fn send_logout_request_skips_http_when_host_backend_active() {
-        use tokio::sync::RwLock as AsyncRwLock;
-
         let tokens = crate::rest::snowflake::SessionTokens {
             session_token: "session".into(),
             master_token: "master".into(),
@@ -421,8 +430,7 @@ mod tests {
             master_validity: None,
         };
         let refresh_ctx = RefreshContext::from_parts(
-            std::sync::Arc::new(AsyncRwLock::new(Some(tokens))),
-            std::sync::Arc::new(super::super::session::HostSession),
+            std::sync::Arc::new(super::super::session::HostSession::new(tokens)),
             std::sync::Arc::new(SessionRenewal::new()),
         );
         let data = LogoutData {

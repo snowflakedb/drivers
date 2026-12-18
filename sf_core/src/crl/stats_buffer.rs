@@ -258,6 +258,7 @@ fn push_post_quantum_hello_retry(
 
 #[cfg(test)]
 pub(crate) fn disconnected_session_telemetry(telemetry_id: u64) -> SessionTelemetry {
+    use crate::apis::database_driver_v1::session::HostSession;
     use crate::config::rest_parameters::QueryParameters;
     use crate::config::rest_parameters::test_fixtures::test_client_info;
     use crate::rest::snowflake::SessionTokens;
@@ -265,7 +266,6 @@ pub(crate) fn disconnected_session_telemetry(telemetry_id: u64) -> SessionTeleme
     use crate::telemetry::snowflake_exporter::ExporterSession;
     use std::collections::HashMap;
     use std::sync::RwLock;
-    use tokio::sync::RwLock as AsyncRwLock;
 
     let tokens = SessionTokens {
         session_token: SensitiveString::from("test_token"),
@@ -288,7 +288,7 @@ pub(crate) fn disconnected_session_telemetry(telemetry_id: u64) -> SessionTeleme
             service_name: None,
             dpop_key: None,
         },
-        session_token: Arc::new(AsyncRwLock::new(Some(tokens))),
+        session: Arc::new(HostSession::new(tokens)),
         session_parameters: Default::default(),
     });
     let mut map = HashMap::new();

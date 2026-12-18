@@ -26,7 +26,7 @@ mod query_submit;
 #[cfg(test)]
 pub(crate) use self::query::test_counting_coordinator;
 pub(crate) mod result_set;
-mod session;
+pub mod session;
 mod session_refresh;
 pub mod spcs_token;
 mod stage_transfer;

@@ -234,9 +234,9 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, RwLock};
     use std::time::UNIX_EPOCH;
-    use tokio::sync::RwLock as AsyncRwLock;
 
     use super::super::snowflake_exporter::ExporterSession;
+    use crate::apis::database_driver_v1::session::HostSession;
 
     fn exporter_session(server_url: &str) -> Arc<ExporterSession> {
         use crate::config::rest_parameters::test_fixtures::test_client_info;
@@ -261,7 +261,7 @@ mod tests {
                 service_name: None,
                 dpop_key: None,
             },
-            session_token: Arc::new(AsyncRwLock::new(Some(tokens))),
+            session: Arc::new(HostSession::new(tokens)),
             session_parameters: Default::default(),
         })
     }

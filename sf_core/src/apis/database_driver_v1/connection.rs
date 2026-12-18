@@ -10,6 +10,7 @@ use super::heartbeat::{HeartbeatHandle, compute_heartbeat_interval};
 use super::query_submit::{
     AbortReport, SubmitDeadline, query_context, run_reporting_abort, submit_query, update_caches,
 };
+use super::session::{HostSession, HttpSession, Session};
 pub use super::session_refresh::{RefreshContext, SessionRenewal, with_valid_session};
 use super::spcs_token::read_spcs_token;
 use super::validation::{
@@ -764,14 +765,30 @@ impl DatabaseDriverV1 {
                 let heartbeat_frequency_secs = merged_params
                     .get_u64(param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY.as_str());
 
+                let session: Arc<dyn Session> = if xp_backend.is_some() {
+                    Arc::new(HostSession::new(login_result.tokens))
+                } else {
+                    let session_parameters = conn_ptr.lock().await.session_parameters.clone();
+                    Arc::new(HttpSession::new(
+                        http_client.clone(),
+                        login_parameters.server_url.clone(),
+                        login_parameters.client_info.clone(),
+                        login_result.dpop_key.clone(),
+                        external_session_id.clone(),
+                        RetryPolicy::http(&resolved_snapshot),
+                        login_result.tokens,
+                        session_parameters,
+                    ))
+                };
+
                 {
                     let logout_config = LogoutConfig::from_settings(&resolved_snapshot)
                         .context(ConfigurationSnafu)?;
                     let mut conn = conn_ptr.lock().await;
 
                     conn.initialize(
-                        login_result.tokens,
                         http_client,
+                        session,
                         host,
                         port,
                         login_parameters.server_url.clone(),
@@ -831,7 +848,7 @@ impl DatabaseDriverV1 {
                         let exporter_session = Arc::new(ExporterSession {
                             client: http_client,
                             query_parameters,
-                            session_token: conn.tokens.clone(),
+                            session: conn.session()?,
                             session_parameters: conn.session_parameters.clone(),
                         });
 
@@ -1390,9 +1407,10 @@ pub struct Connection {
     pub(crate) resolved_connect: Option<ParamStore>,
     /// Typed session overrides set after connect (session scope only).
     pub(crate) session_overrides: ParamStore,
-    /// Session tokens - RwLock allows concurrent reads, exclusive writes for refresh
-    pub tokens: Arc<AsyncRwLock<Option<SessionTokens>>>,
     pub http_client: Option<reqwest::Client>,
+    /// The logged-in session, which owns the session tokens. Set by
+    /// [`Self::initialize`], cleared on close.
+    pub session: Option<Arc<dyn Session>>,
     pub retry_policy: RetryPolicy,
     /// Effective host after layered config resolution.
     pub host: Option<String>,
@@ -1500,8 +1518,8 @@ impl Connection {
             connections_file_path: None,
             resolved_connect: None,
             session_overrides: ParamStore::new(),
-            tokens: Arc::new(AsyncRwLock::new(None)),
             http_client: None,
+            session: None,
             retry_policy: RetryPolicy::default(),
             host: None,
             port: None,
@@ -1532,6 +1550,16 @@ impl Connection {
             connection_crl: None,
             storage_http_client_cache: None,
         }
+    }
+
+    /// The logged-in session. Fails until login has completed.
+    pub(crate) fn session(&self) -> Result<Arc<dyn Session>, ApiError> {
+        self.session.clone().context(ConnectionNotInitializedSnafu)
+    }
+
+    /// A copy of the session's current tokens. `None` before login and after close.
+    pub async fn session_tokens(&self) -> Option<SessionTokens> {
+        self.session.as_ref()?.tokens().read().await.clone()
     }
 
     pub(crate) fn xp_backend_arc(&self) -> Result<Option<Arc<dyn XpHost>>, RestError> {
@@ -1816,8 +1844,8 @@ impl Connection {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn initialize(
         &mut self,
-        tokens: SessionTokens,
         http_client: reqwest::Client,
+        session: Arc<dyn Session>,
         host: Option<String>,
         port: Option<i64>,
         server_url: String,
@@ -1835,8 +1863,8 @@ impl Connection {
     ) {
         self.external_session_id = external_session_id;
         self.dpop_key = dpop_key;
-        *self.tokens.write().await = Some(tokens);
         self.http_client = Some(http_client);
+        self.session = Some(session);
         self.database_seed = database_seed;
         self.retry_policy = RetryPolicy::http(&resolved_connect);
         self.timeout_config = timeout_config;
@@ -1950,18 +1978,17 @@ impl Connection {
         if self.heartbeat_handle.is_some() || self.external_session_id.is_some() {
             return Ok(());
         }
-        let host_owns_session = self.host_owns_session().context(LoginSnafu)?;
-        let session = self.session_for(host_owns_session)?;
+        let session = self.session()?;
         let interval = compute_heartbeat_interval(
-            self.tokens
+            session
+                .tokens()
                 .read()
                 .await
                 .as_ref()
                 .and_then(|t| t.master_validity),
             frequency_secs,
         );
-        self.heartbeat_handle =
-            session.start_keep_alive(self.tokens.clone(), self.renewal.clone(), interval);
+        self.heartbeat_handle = session.start_keep_alive(self.renewal.clone(), interval);
         Ok(())
     }
 }
@@ -2129,8 +2156,7 @@ impl DatabaseDriverV1 {
                     session_token_expires_at_ms,
                     master_token_expires_at_ms,
                 ) = {
-                    let tokens_guard = conn.tokens.read().await;
-                    match tokens_guard.as_ref() {
+                    match conn.session_tokens().await {
                         Some(tokens) => (
                             Some(tokens.session_token.clone()),
                             tokens.session_id,
@@ -2486,11 +2512,13 @@ impl DatabaseDriverV1 {
                     .clone()
                     .context(ConnectionNotInitializedSnafu)?;
 
-                let tokens_guard = conn.tokens.read().await;
-                let tokens = tokens_guard
-                    .as_ref()
-                    .context(ConnectionNotInitializedSnafu)?;
-                let token = tokens.session_token.reveal().to_string();
+                let token = conn
+                    .session_tokens()
+                    .await
+                    .context(ConnectionNotInitializedSnafu)?
+                    .session_token
+                    .reveal()
+                    .to_string();
                 let external_session_id = conn.external_session_id.clone();
                 let dpop_key = conn.dpop_key.clone();
                 let xp_backend = conn.xp_backend_arc().context(QuerySnafu)?;
@@ -2759,14 +2787,13 @@ impl DatabaseDriverV1 {
             let (session, tokens) = {
                 let conn = conn_ptr.lock().await;
 
-                let host_owns_session = conn.host_owns_session().context(TokenRequestSnafu)?;
-                let session = conn.session_for(host_owns_session)?;
-
-                let tokens_guard = conn.tokens.read().await;
-                let tokens = tokens_guard
-                    .as_ref()
-                    .context(ConnectionNotInitializedSnafu)?
-                    .clone();
+                let session = conn.session()?;
+                let tokens = session
+                    .tokens()
+                    .read()
+                    .await
+                    .clone()
+                    .context(ConnectionNotInitializedSnafu)?;
 
                 (session, tokens)
             };
@@ -3189,7 +3216,9 @@ async fn cleanup_connection(conn_ptr: &Arc<Mutex<Connection>>) -> Result<(), Api
     if let Some(mut hb) = conn.heartbeat_handle.take() {
         hb.cancel_and_wait().await;
     }
-    *conn.tokens.write().await = None;
+    if let Some(session) = conn.session.take() {
+        *session.tokens().write().await = None;
+    }
     conn.dpop_key = None;
     conn.http_client = None;
     conn.storage_http_client_cache = None;
@@ -3211,7 +3240,9 @@ async fn cleanup_connection(conn_ptr: &Arc<Mutex<Connection>>) -> Result<(), Api
 mod tests {
     use super::*;
     use crate::apis::database_driver_v1::global_state::DriverProviders;
-    use crate::apis::database_driver_v1::session::HttpSession;
+    use crate::apis::database_driver_v1::session::test_support::{
+        store_host_session, store_http_session,
+    };
     use crate::apis::database_driver_v1::validation::collect_unknown_settings;
     use crate::config::ParamStore;
     use crate::config::param_registry::param_names;
@@ -4909,6 +4940,8 @@ mod tests {
                     .unwrap(),
             );
             conn.server_url = Some("https://192.0.2.1:9".into());
+            conn.client_info =
+                Some(crate::config::rest_parameters::test_fixtures::test_client_info());
             let tokens = SessionTokens {
                 session_token: "test-session-token".into(),
                 master_token: "test-master-token".into(),
@@ -4917,7 +4950,7 @@ mod tests {
                 master_expires_at: None,
                 master_validity: None,
             };
-            *conn.tokens.write().await = Some(tokens);
+            store_http_session(&mut conn, tokens);
         }
         handle
     }
@@ -5116,7 +5149,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_session_dpop_key_reaches_queries_and_refresh() {
+    async fn the_session_dpop_key_reaches_queries() {
         let ds = DatabaseDriverV1::new();
         let handle = setup_connection_for_http_tests(&ds).await;
         let conn = ds.connections.get_obj(handle).unwrap();
@@ -5130,13 +5163,6 @@ mod tests {
                 .is_none()
         );
 
-        assert!(
-            HttpSession::from_connection(&conn)
-                .unwrap()
-                .dpop_key()
-                .is_none()
-        );
-
         let key = dpop::test_fixtures::session_key();
         let jkt = jwk_thumbprint(key.key()).unwrap();
         conn.dpop_key = Some(key);
@@ -5144,11 +5170,6 @@ mod tests {
         let params = conn.query_transport_parameters().await.unwrap();
         assert_eq!(
             jwk_thumbprint(params.dpop_key.as_ref().expect("query key").key()).unwrap(),
-            jkt
-        );
-        let session = HttpSession::from_connection(&conn).unwrap();
-        assert_eq!(
-            jwk_thumbprint(session.dpop_key().expect("session key").key()).unwrap(),
             jkt
         );
     }
@@ -5261,14 +5282,17 @@ mod tests {
             conn.client_info =
                 Some(crate::config::rest_parameters::test_fixtures::test_client_info());
             conn.external_session_id = Some("ext-session-1".into());
-            *conn.tokens.write().await = Some(SessionTokens {
-                session_token: "pat-token".into(),
-                master_token: SensitiveString::from(""),
-                session_id: None,
-                session_expires_at: None,
-                master_expires_at: None,
-                master_validity: None,
-            });
+            store_http_session(
+                &mut conn,
+                SessionTokens {
+                    session_token: "pat-token".into(),
+                    master_token: SensitiveString::from(""),
+                    session_id: None,
+                    session_expires_at: None,
+                    master_expires_at: None,
+                    master_validity: None,
+                },
+            );
         }
 
         assert!(ds.connection_heartbeat(None, handle).await.unwrap());
@@ -5298,14 +5322,17 @@ mod tests {
             conn.client_info =
                 Some(crate::config::rest_parameters::test_fixtures::test_client_info());
             conn.external_session_id = Some("ext-session-1".into());
-            *conn.tokens.write().await = Some(SessionTokens {
-                session_token: "pat-token".into(),
-                master_token: SensitiveString::from(""),
-                session_id: None,
-                session_expires_at: None,
-                master_expires_at: None,
-                master_validity: None,
-            });
+            store_http_session(
+                &mut conn,
+                SessionTokens {
+                    session_token: "pat-token".into(),
+                    master_token: SensitiveString::from(""),
+                    session_id: None,
+                    session_expires_at: None,
+                    master_expires_at: None,
+                    master_validity: None,
+                },
+            );
         }
 
         assert!(!ds.connection_heartbeat(None, handle).await.unwrap());
@@ -5328,14 +5355,17 @@ mod tests {
             conn.client_info =
                 Some(crate::config::rest_parameters::test_fixtures::test_client_info());
             conn.external_session_id = Some("ext-session-1".into());
-            *conn.tokens.write().await = Some(SessionTokens {
-                session_token: "pat-token".into(),
-                master_token: SensitiveString::from(""),
-                session_id: None,
-                session_expires_at: None,
-                master_expires_at: None,
-                master_validity: None,
-            });
+            store_http_session(
+                &mut conn,
+                SessionTokens {
+                    session_token: "pat-token".into(),
+                    master_token: SensitiveString::from(""),
+                    session_id: None,
+                    session_expires_at: None,
+                    master_expires_at: None,
+                    master_validity: None,
+                },
+            );
         }
 
         let err = ds
@@ -5409,7 +5439,8 @@ mod tests {
         assert_eq!(result.validity_in_seconds, Some(3600));
         let conn_ptr = ds.connections.get_obj(handle).unwrap();
         let conn = conn_ptr.lock().await;
-        let tokens_guard = conn.tokens.read().await;
+        let session = conn.session().unwrap();
+        let tokens_guard = session.tokens().read().await;
         let stored = tokens_guard.as_ref().expect("tokens stay set after RENEW");
         assert_eq!(stored.session_token.reveal(), "renewed-session-token");
         assert_eq!(stored.master_token.reveal(), "renewed-master-token");
@@ -5451,7 +5482,8 @@ mod tests {
         assert_eq!(result.session_token.reveal(), "issued-session-token");
         let conn_ptr = ds.connections.get_obj(handle).unwrap();
         let conn = conn_ptr.lock().await;
-        let tokens_guard = conn.tokens.read().await;
+        let session = conn.session().unwrap();
+        let tokens_guard = session.tokens().read().await;
         let stored = tokens_guard.as_ref().expect("tokens stay set after ISSUE");
         assert_eq!(stored.session_token.reveal(), "test-session-token");
         assert_eq!(stored.master_token.reveal(), "test-master-token");
@@ -5527,7 +5559,8 @@ mod tests {
         {
             let conn_ptr = ds.connections.get_obj(handle).unwrap();
             let conn = conn_ptr.lock().await;
-            let mut tokens_guard = conn.tokens.write().await;
+            let session = conn.session().unwrap();
+            let mut tokens_guard = session.tokens().write().await;
             let tokens = tokens_guard.as_mut().expect("tokens are set");
             tokens.master_expires_at = Some(TokenExpiry {
                 monotonic: std::time::Instant::now() - std::time::Duration::from_secs(1),
@@ -5615,7 +5648,8 @@ mod tests {
             "expected ConnectionClosed, got {err:?}"
         );
         let conn = conn_ptr.lock().await;
-        let tokens_guard = conn.tokens.read().await;
+        let session = conn.session().unwrap();
+        let tokens_guard = session.tokens().read().await;
         let stored = tokens_guard.as_ref().expect("tokens stay set");
         assert_eq!(stored.session_token.reveal(), "test-session-token");
         drop(tokens_guard);
@@ -5707,7 +5741,7 @@ mod tests {
                 )),
                 master_validity: Some(std::time::Duration::from_secs(14400)),
             };
-            *conn.tokens.write().await = Some(tokens);
+            store_http_session(&mut conn, tokens);
         }
         handle
     }
@@ -5817,7 +5851,8 @@ mod tests {
         let conn_ptr = ds.connections.get_obj(handle).unwrap();
         {
             let mut conn = conn_ptr.lock().await;
-            if let Some(tokens) = conn.tokens.write().await.as_mut() {
+            let session = conn.session().unwrap();
+            if let Some(tokens) = session.tokens().write().await.as_mut() {
                 tokens.master_validity = Some(Duration::from_millis(800));
             }
             conn.start_heartbeat(None).await.unwrap();
@@ -5993,6 +6028,8 @@ mod tests {
                 true,
                 Some(Arc::new(crate::xp_backend::TestBackend)),
             ));
+            let tokens = conn.session_tokens().await.expect("tokens are set");
+            store_host_session(&mut conn, tokens);
         }
     }
 

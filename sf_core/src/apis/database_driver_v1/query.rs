@@ -1490,14 +1490,17 @@ mod tests {
             conn.client_info = Some(context.query_parameters.client_info.clone());
             conn.connection_seed
                 .insert("retry_max_attempts".into(), Setting::Int(1));
-            *conn.tokens.write().await = Some(SessionTokens {
-                session_token: "session".into(),
-                master_token: "master".into(),
-                session_id: Some(1),
-                session_expires_at: None,
-                master_expires_at: None,
-                master_validity: None,
-            });
+            super::super::session::test_support::store_http_session(
+                &mut conn,
+                SessionTokens {
+                    session_token: "session".into(),
+                    master_token: "master".into(),
+                    session_id: Some(1),
+                    session_expires_at: None,
+                    master_expires_at: None,
+                    master_validity: None,
+                },
+            );
         }
         let result =
             tokio::time::timeout(Duration::from_millis(500), fetch_fresh_stage_info(&context))

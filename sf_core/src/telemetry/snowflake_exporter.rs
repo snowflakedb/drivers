@@ -6,10 +6,10 @@ use opentelemetry::KeyValue;
 use opentelemetry_sdk::error::OTelSdkResult;
 use tokio::sync::RwLock as AsyncRwLock;
 
+use crate::apis::database_driver_v1::session::Session;
 use crate::config::rest_parameters::QueryParameters;
 use crate::config::settings::Setting;
 use crate::log_foreign_error;
-use crate::rest::snowflake::SessionTokens;
 use crate::rest::snowflake::query_response::current_service_name;
 use crate::rest::snowflake::telemetry as rest;
 
@@ -26,7 +26,7 @@ pub type SessionRegistry = Arc<RwLock<HashMap<u64, Arc<ExporterSession>>>>;
 pub struct ExporterSession {
     pub client: reqwest::Client,
     pub query_parameters: QueryParameters,
-    pub session_token: Arc<AsyncRwLock<Option<SessionTokens>>>,
+    pub session: Arc<dyn Session>,
     pub session_parameters: Arc<AsyncRwLock<HashMap<String, Setting>>>,
 }
 
@@ -34,7 +34,8 @@ impl ExporterSession {
     /// The session id from the connection's current tokens. `None` for a
     /// connection that adopted session tokens without learning one.
     pub(crate) async fn session_id(&self) -> Option<i64> {
-        self.session_token
+        self.session
+            .tokens()
             .read()
             .await
             .as_ref()
@@ -59,7 +60,7 @@ pub(crate) async fn send_with_token(
     payload: &serde_json::Value,
 ) -> OTelSdkResult {
     let token = {
-        let guard = session.session_token.read().await;
+        let guard = session.session.tokens().read().await;
         match guard.as_ref() {
             Some(tokens) => tokens.session_token.clone(),
             None => {
@@ -127,7 +128,9 @@ mod tests {
 
     #[tokio::test]
     async fn send_with_token_sends_the_current_service_name() {
+        use crate::apis::database_driver_v1::session::HostSession;
         use crate::config::rest_parameters::test_fixtures::test_client_info;
+        use crate::rest::snowflake::SessionTokens;
         use crate::sensitive::SensitiveString;
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -153,14 +156,14 @@ mod tests {
                 service_name: Some("cluster-at-connect".into()),
                 dpop_key: None,
             },
-            session_token: Arc::new(AsyncRwLock::new(Some(SessionTokens {
+            session: Arc::new(HostSession::new(SessionTokens {
                 session_token: SensitiveString::from("session-token"),
                 master_token: SensitiveString::from("master-token"),
                 session_id: Some(1),
                 session_expires_at: None,
                 master_expires_at: None,
                 master_validity: None,
-            }))),
+            })),
             session_parameters: Arc::new(AsyncRwLock::new(HashMap::from([(
                 "SERVICE_NAME".to_owned(),
                 Setting::String("cluster-now".into()),

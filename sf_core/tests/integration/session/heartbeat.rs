@@ -7,12 +7,12 @@ use std::time::Duration;
 use serde_json::json;
 use sf_core::apis::database_driver_v1::connection::SessionRenewal;
 use sf_core::apis::database_driver_v1::heartbeat::spawn_heartbeat_task;
+use sf_core::apis::database_driver_v1::session::{HttpSession, Session};
 use sf_core::config::rest_parameters::test_fixtures::test_client_info;
 use sf_core::config::retry::RetryPolicy;
 use sf_core::protobuf::apis::database_driver_v1::{DriverProviders, WrapperPresets};
 use sf_core::rest::snowflake::{SessionTokens, TokenExpiry};
 use sf_core::sensitive::SensitiveString;
-use tokio::sync::RwLock as AsyncRwLock;
 use wiremock::matchers::{body_partial_json, method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -33,16 +33,10 @@ async fn heartbeat_sends_periodic_requests() {
         .await;
 
     // Given a heartbeat task spawned with a 50ms interval
-    let tokens = Arc::new(AsyncRwLock::new(Some(test_tokens("tok1"))));
     let mut handle = spawn_heartbeat_task(
-        tokens,
-        reqwest::Client::new(),
-        server.uri(),
-        test_client_info(),
+        http_session(server.uri(), test_tokens("tok1")),
         Duration::from_millis(50),
         Arc::new(SessionRenewal::new()),
-        None,
-        RetryPolicy::default(),
     );
 
     // When enough time passes for multiple heartbeat intervals
@@ -90,17 +84,12 @@ async fn heartbeat_refreshes_on_401_then_retries() {
         .await;
 
     // Given a heartbeat task started with an old session token
-    let tokens = Arc::new(AsyncRwLock::new(Some(test_tokens("old_tok"))));
-    let tokens_clone = tokens.clone();
+    let session = http_session(server.uri(), test_tokens("old_tok"));
+    let tokens = session.tokens().clone();
     let mut handle = spawn_heartbeat_task(
-        tokens_clone,
-        reqwest::Client::new(),
-        server.uri(),
-        test_client_info(),
+        session,
         Duration::from_millis(50),
         Arc::new(SessionRenewal::new()),
-        None,
-        RetryPolicy::default(),
     );
 
     // When the heartbeat task runs and encounters the 401
@@ -146,16 +135,10 @@ async fn heartbeat_stops_on_cancellation() {
         .await;
 
     // Given a running heartbeat task
-    let tokens = Arc::new(AsyncRwLock::new(Some(test_tokens("tok1"))));
     let mut handle = spawn_heartbeat_task(
-        tokens,
-        reqwest::Client::new(),
-        server.uri(),
-        test_client_info(),
+        http_session(server.uri(), test_tokens("tok1")),
         Duration::from_millis(50),
         Arc::new(SessionRenewal::new()),
-        None,
-        RetryPolicy::default(),
     );
     // Win32 CI can miss the first tick in 100ms (interval 50ms + HTTP). Wait
     // until the mock has seen at least one request, with a hard deadline.
@@ -198,17 +181,12 @@ async fn heartbeat_exits_when_tokens_cleared() {
         .await;
 
     // Given a running heartbeat task with shared token state
-    let tokens = Arc::new(AsyncRwLock::new(Some(test_tokens("tok1"))));
-    let tokens_clone = tokens.clone();
+    let session = http_session(server.uri(), test_tokens("tok1"));
+    let tokens = session.tokens().clone();
     let mut handle = spawn_heartbeat_task(
-        tokens_clone,
-        reqwest::Client::new(),
-        server.uri(),
-        test_client_info(),
+        session,
         Duration::from_millis(50),
         Arc::new(SessionRenewal::new()),
-        None,
-        RetryPolicy::default(),
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
 
@@ -249,14 +227,9 @@ async fn heartbeat_exits_when_the_session_is_gone() {
         .await;
 
     let mut handle = spawn_heartbeat_task(
-        Arc::new(AsyncRwLock::new(Some(test_tokens("tok1")))),
-        reqwest::Client::new(),
-        server.uri(),
-        test_client_info(),
+        http_session(server.uri(), test_tokens("tok1")),
         Duration::from_millis(50),
         Arc::new(SessionRenewal::new()),
-        None,
-        RetryPolicy::default(),
     );
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -333,16 +306,10 @@ async fn heartbeat_fires_repeatedly_at_configured_interval() {
         .await;
 
     // Given a heartbeat task spawned with a 100ms interval (bypassing clamp for testing)
-    let tokens = Arc::new(AsyncRwLock::new(Some(test_tokens("tok1"))));
     let mut handle = spawn_heartbeat_task(
-        tokens,
-        reqwest::Client::new(),
-        server.uri(),
-        test_client_info(),
+        http_session(server.uri(), test_tokens("tok1")),
         Duration::from_millis(100),
         Arc::new(SessionRenewal::new()),
-        None,
-        RetryPolicy::default(),
     );
 
     // When 550ms elapse (enough for ~4-5 heartbeats at 100ms)
@@ -375,17 +342,11 @@ async fn heartbeat_drop_cancels_task() {
         .await;
 
     // Given a heartbeat task that has sent at least one request
-    let tokens = Arc::new(AsyncRwLock::new(Some(test_tokens("tok1"))));
     {
         let _handle = spawn_heartbeat_task(
-            tokens,
-            reqwest::Client::new(),
-            server.uri(),
-            test_client_info(),
+            http_session(server.uri(), test_tokens("tok1")),
             Duration::from_millis(50),
             Arc::new(SessionRenewal::new()),
-            None,
-            RetryPolicy::default(),
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
 
@@ -805,6 +766,19 @@ async fn close_connection(client: SnowflakeTestClient) {
         .await
         .expect("close task panicked");
     assert!(result.is_ok(), "close should succeed: {result:?}");
+}
+
+fn http_session(server_url: String, tokens: SessionTokens) -> Arc<HttpSession> {
+    Arc::new(HttpSession::new(
+        reqwest::Client::new(),
+        server_url,
+        test_client_info(),
+        None,
+        None,
+        RetryPolicy::default(),
+        tokens,
+        Default::default(),
+    ))
 }
 
 fn test_tokens(session_token: &str) -> SessionTokens {

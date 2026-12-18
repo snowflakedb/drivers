@@ -7,12 +7,12 @@ use opentelemetry::trace::{
 use opentelemetry::{InstrumentationScope, KeyValue};
 use opentelemetry_sdk::trace::SpanData;
 use serde_json::json;
+use sf_core::apis::database_driver_v1::session::HostSession;
 use sf_core::rest::snowflake::SessionTokens;
 use sf_core::sensitive::SensitiveString;
 use sf_core::telemetry::session_telemetry::SessionTelemetry;
 use sf_core::telemetry::snowflake_exporter::ExporterSession;
 use sf_core::telemetry::{SESSION_ID_FIELD, TELEMETRY_ID_FIELD};
-use tokio::sync::RwLock as AsyncRwLock;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -194,14 +194,13 @@ async fn telemetry_handles_token_revoked_between_flushes() {
         master_expires_at: None,
         master_validity: None,
     };
-    let token_store = Arc::new(AsyncRwLock::new(Some(tokens)));
-
     let session = Arc::new(ExporterSession {
         client: reqwest::Client::new(),
         query_parameters: test_query_parameters(&server.uri()),
-        session_token: token_store.clone(),
+        session: Arc::new(HostSession::new(tokens)),
         session_parameters: Default::default(),
     });
+    let token_store = session.session.tokens().clone();
     let telemetry = SessionTelemetry::new(make_registry(TELEMETRY_ID, session));
 
     Mock::given(method("POST"))
@@ -233,14 +232,13 @@ async fn telemetry_uses_refreshed_token() {
         master_expires_at: None,
         master_validity: None,
     };
-    let token_store = Arc::new(AsyncRwLock::new(Some(initial_tokens)));
-
     let session = Arc::new(ExporterSession {
         client: reqwest::Client::new(),
         query_parameters: test_query_parameters(&server.uri()),
-        session_token: token_store.clone(),
+        session: Arc::new(HostSession::new(initial_tokens)),
         session_parameters: Default::default(),
     });
+    let token_store = session.session.tokens().clone();
     let telemetry = SessionTelemetry::new(make_registry(TELEMETRY_ID, session));
 
     Mock::given(method("POST"))
@@ -271,20 +269,20 @@ async fn telemetry_uses_refreshed_token() {
 #[tokio::test]
 async fn telemetry_stamps_the_session_id_known_at_send_time() {
     let server = MockServer::start().await;
-    let token_store = Arc::new(AsyncRwLock::new(Some(SessionTokens {
-        session_token: SensitiveString::from("adopted_token"),
-        master_token: SensitiveString::from("master"),
-        session_id: None,
-        session_expires_at: None,
-        master_expires_at: None,
-        master_validity: None,
-    })));
     let session = Arc::new(ExporterSession {
         client: reqwest::Client::new(),
         query_parameters: test_query_parameters(&server.uri()),
-        session_token: token_store.clone(),
+        session: Arc::new(HostSession::new(SessionTokens {
+            session_token: SensitiveString::from("adopted_token"),
+            master_token: SensitiveString::from("master"),
+            session_id: None,
+            session_expires_at: None,
+            master_expires_at: None,
+            master_validity: None,
+        })),
         session_parameters: Default::default(),
     });
+    let token_store = session.session.tokens().clone();
     let telemetry = SessionTelemetry::new(make_registry(TELEMETRY_ID, session));
 
     Mock::given(method("POST"))

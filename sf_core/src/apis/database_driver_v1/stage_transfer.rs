@@ -1464,7 +1464,10 @@ mod tests {
             master_validity: None,
         };
         let conn_arc = driver.connections.get_obj(conn).expect("connection");
-        *conn_arc.lock().await.tokens.write().await = Some(tokens);
+        super::super::session::test_support::store_host_session(
+            &mut *conn_arc.lock().await,
+            tokens,
+        );
         let stmt = driver.statement_new(conn).expect("statement handle");
         driver
             .statement_set_sql_query(stmt, sql.to_string())
