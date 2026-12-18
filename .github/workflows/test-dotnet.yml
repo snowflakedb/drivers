@@ -86,6 +86,7 @@ jobs:
       - id: split
         env:
           RUN_UBUNTU: ${{ inputs.run_dotnet_ubuntu }}
+          SNOWFLAKE_SKIP_CELLS: ${{ inputs.skip_cells }}
         run: |
           FULL='${{ steps.matrix.outputs.matrix }}'
           FULL=$(jq -c --argjson ubuntu "$RUN_UBUNTU" '[.[] | select($ubuntu or ((.os | startswith("ubuntu")) and (.mode == "unit" or .mode == "e2e") | not))]' <<< "$FULL")
