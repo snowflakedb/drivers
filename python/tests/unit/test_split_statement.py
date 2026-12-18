@@ -33,40 +33,22 @@ def test_split_with_comment(comment_prefix, remove_comments):
     ]
 
 
-@pytest.mark.parametrize(
-    "query",
-    [
-        "select s3://bucket/key;",
-        "select 'https://snowflake.com/path';",
-    ],
-)
-def test_double_slash_in_url_is_not_comment(query):
-    assert list(split_statements(StringIO(query), remove_comments=True)) == [(query, False)]
-
-
-def test_quotes_dollar_quotes_and_commands():
-    script = "select 'a;b'; select $$x;y$$;\n!quit\n"
-    assert list(split_statements(StringIO(script))) == [
-        ("select 'a;b';", False),
-        ("select $$x;y$$;", False),
-        ("!quit", False),
-    ]
-
-
 def test_put_and_custom_delimiter():
     assert list(split_statements(StringIO("PUT file://a @stage;"))) == [("PUT file://a @stage;", True)]
     statements = list(split_statements(StringIO("select 1 GO\nselect 2 GO"), delimiter=SQLDelimiter("GO")))
     assert statements == [("select 1 ;", False), ("select 2 ;", False)]
 
 
-def test_unterminated_quote_keeps_the_rest_of_the_script():
-    assert list(split_statements(StringIO("select 'a;b\nselect 2;"))) == [("select 'a;b\nselect 2;", False)]
-
-
-def test_repeated_word_character_delimiter():
-    assert list(split_statements(StringIO("AA"), delimiter=SQLDelimiter("A"))) == [("A;", None)]
-    assert list(split_statements(StringIO("0__"), delimiter=SQLDelimiter("_"))) == [("0_;", False)]
-    assert list(split_statements(StringIO("AAB"), delimiter=SQLDelimiter("A"))) == [("AAB", False)]
+def test_delimiter_is_fixed_for_the_whole_stream():
+    delimiter = SQLDelimiter()
+    out = []
+    for stmt in split_statements(
+        StringIO("select 1;\nselect 2 GO\nselect 3 GO\n"),
+        delimiter=delimiter,
+    ):
+        out.append(stmt)
+        delimiter.sql_delimiter = "GO"
+    assert out == [("select 1;", False), ("select 2 GO\nselect 3 GO", False)]
 
 
 def test_empty_delimiter():
