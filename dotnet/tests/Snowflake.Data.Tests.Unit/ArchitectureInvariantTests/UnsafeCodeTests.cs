@@ -31,7 +31,11 @@ public sealed class UnsafeCodeTest
     {
         Dictionary<AssemblyMetadata, string[]> exceptionsMap = new()
         {
-            [AssembliesMetadata.RootAssembly] = [$"Interop/{nameof(SfCoreTransport)}.cs"],
+            [AssembliesMetadata.RootAssembly] =
+            [
+                $"Interop/{nameof(SfCoreTransport)}.cs",
+                $"Interop/{nameof(SfCoreTokenCacheBridge)}.cs",
+            ],
             [AssembliesMetadata.TestsCommonsAssembly] = [$"Utilities/{nameof(ArrowStreamExporter)}.cs"],
             [AssembliesMetadata.TestsAssembly] =
             [
@@ -60,7 +64,13 @@ public sealed class UnsafeCodeTest
                 $"Interop/{nameof(IInteropStringHelper)}.cs",
                 $"Interop/Callback/{nameof(ProtoAsyncCallbackProvider)}.cs",
                 $"Interop/Callback/{nameof(LogCallbackProvider)}.cs",
-                $"Interop/Callback/{nameof(SfCoreAsyncCallData)}.cs"
+                $"Interop/Callback/{nameof(SfCoreAsyncCallData)}.cs",
+                $"Interop/Callback/{nameof(TokenCacheCallbackProvider)}.cs",
+                $"Interop/{nameof(SfCoreTokenCacheCallbacks)}.cs",
+            ],
+            [AssembliesMetadata.InteropTestsAssembly] =
+            [
+                "TokenCacheStub.cs",
             ],
             [AssembliesMetadata.TestsCommonsAssembly] = ["Compatibility/CdeclArrowArrayStream.cs"],
             [AssembliesMetadata.TestsAssembly] =
@@ -69,6 +79,7 @@ public sealed class UnsafeCodeTest
                 $"Logging/{nameof(CustomLoggerTest)}.cs",
                 $"Core/{nameof(InteropStringHelperTest)}.cs",
                 $"Core/{nameof(CountingArrowCallbacks)}.cs",
+                $"Core/{nameof(TokenCacheCallbackProviderTest)}.cs",
                 $"Compatibility/{nameof(Compatibility.ArrowReleaseDelegateTypes)}.cs",
             ],
         };

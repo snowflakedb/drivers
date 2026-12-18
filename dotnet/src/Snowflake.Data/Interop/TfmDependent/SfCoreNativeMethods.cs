@@ -25,6 +25,9 @@ internal unsafe partial class SfCoreNativeMethods : ISfCoreInterop
     public uint LogEvent(uint level, string message, string loggerName) =>
         sf_core_log_event(level, message, "", 0, "", loggerName);
 
+    public TokenCacheStatus ConfigureTokenCache(TokenCacheKind kind, SfCoreTokenCacheCallbacks* callbacks) =>
+        (TokenCacheStatus)sf_core_token_cache_configure((uint)kind, callbacks);
+
     [LibraryImport(LibName, EntryPoint = "sf_core_init_dotnet")]
     private static partial SfCoreInitResult sf_core_init_dotnet(delegate* unmanaged[Cdecl]<uint, byte*, byte*, uint, byte*, byte*, uint> callback);
 
@@ -42,6 +45,10 @@ internal unsafe partial class SfCoreNativeMethods : ISfCoreInterop
 
     [LibraryImport(LibName, EntryPoint = "sf_core_log_event", StringMarshalling = StringMarshalling.Utf8)]
     private static partial uint sf_core_log_event(uint level, string message, string file, uint line, string function, string loggerName);
+
+    [LibraryImport(LibName, EntryPoint = "sf_core_token_cache_configure")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial uint sf_core_token_cache_configure(uint kind, SfCoreTokenCacheCallbacks* callbacks);
 
     private static bool Initialize(ISfCoreLibraryLoader loader)
     {

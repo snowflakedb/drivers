@@ -86,5 +86,12 @@ internal unsafe class SfCoreNativeMethods : ISfCoreInterop
 
     public uint LogEvent(uint level, string message, string loggerName) =>
         sf_core_log_event(level, message, "", 0, "", loggerName);
+
+    public TokenCacheStatus ConfigureTokenCache(TokenCacheKind kind, SfCoreTokenCacheCallbacks* callbacks) =>
+        (TokenCacheStatus)sf_core_token_cache_configure((uint)kind, (void*)callbacks);
+
+    [DllImport(LibName, EntryPoint = "sf_core_token_cache_configure", CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories | DllImportSearchPath.AssemblyDirectory)]
+    private static extern uint sf_core_token_cache_configure(uint kind, void* callbacks);
 }
 #endif
