@@ -320,7 +320,7 @@ impl ReadODBC for SnowflakeBinary {
 
 /// Hex-encode a byte slice as a lowercase string (e.g. `[0xDE, 0xAD]` → `"dead"`).
 pub(crate) fn hex_encode_lowercase(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+    sf_core::bindings::encode_binary(bytes)
 }
 
 impl WriteWire for SnowflakeBinary {

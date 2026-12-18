@@ -55,11 +55,6 @@ fn format_date_parts_ascii(year: i32, month: u32, day: u32, buf: &mut [u8; 32]) 
 /// the C-buffer / wire writers below.
 pub(crate) use sf_types::SnowflakeDate;
 
-const UNIX_EPOCH: NaiveDate = match NaiveDate::from_ymd_opt(1970, 1, 1) {
-    Some(d) => d,
-    None => unreachable!(),
-};
-
 impl SnowflakeType for SnowflakeDate {
     type Representation<'a> = NaiveDate;
 
@@ -301,8 +296,7 @@ impl ReadODBC for SnowflakeDate {
 
 impl WriteWire for SnowflakeDate {
     fn write_wire(&self, value: Self::Representation<'_>) -> Result<String, BindingError> {
-        let millis = (value - UNIX_EPOCH).num_days() * 86_400_000;
-        Ok(millis.to_string())
+        Ok(sf_core::bindings::encode_date(value))
     }
 
     fn sf_type(&self) -> SnowflakeLogicalType {
@@ -430,6 +424,11 @@ mod format_date_ascii_tests {
 mod read_arrow_type_tests {
     use super::*;
     use arrow::array::PrimitiveArray;
+
+    const UNIX_EPOCH: NaiveDate = match NaiveDate::from_ymd_opt(1970, 1, 1) {
+        Some(d) => d,
+        None => unreachable!(),
+    };
 
     fn days_since_epoch(year: i32, month: u32, day: u32) -> i32 {
         let target = NaiveDate::from_ymd_opt(year, month, day).unwrap();
