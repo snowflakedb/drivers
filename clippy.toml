@@ -43,12 +43,20 @@ future-size-threshold = 40000
 # context types coexist, has the collision this guards against.
 disallowed-names = ["..", "ctx"]
 
-# These park the calling thread on async work or an async lock.
-# They cause panics on a Tokio worker. Freeze the event loop on the Node.js main thread!
+# Guard *blocking calls* and raw runtime entry points that can:
+#  - panic on a Tokio worker,
+#  - freeze an event loop (e.g. on the Node.js main thread),
+#  - swallow Python signals, 
+#  - skip fork-safety checks.
 # Always try to use a brief `std::sync` lock or an async path.
+# Each sync-boundary call has to be justified with `#[expect(clippy::disallowed_methods, reason = "...")]`.
 disallowed-methods = [
     { path = "tokio::sync::Mutex::blocking_lock", reason = "parks the thread on an async lock; use a brief std::sync::Mutex instead" },
     { path = "tokio::sync::RwLock::blocking_read", reason = "parks the thread on an async lock; use a brief std::sync::RwLock instead" },
     { path = "tokio::sync::RwLock::blocking_write", reason = "parks the thread on an async lock; use a brief std::sync::RwLock instead" },
     { path = "napi::bindgen_prelude::block_on", reason = "blocks the Node.js event loop on the JS thread and panics on a Tokio worker" },
+    { path = "tokio::runtime::Handle::block_on", reason = "blocks the calling thread, panics on a Tokio worker, and swallows Python signals" },
+    { path = "futures::executor::block_on", reason = "blocks the calling thread and can deadlock if nested on an async executor" },
+    { path = "pyo3_async_runtimes::tokio::get_runtime", reason = "skips the fork check and panics on build failure; use Bridge::runtime(py)" },
+    { path = "pyo3_async_runtimes::tokio::future_into_py", reason = "skips the fork check; use Bridge::future_into_py(py, future)" },
 ]

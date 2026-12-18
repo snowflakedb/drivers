@@ -284,6 +284,10 @@ mod tests {
             let request = http::Request::post(format!("http://{address}/v1/traces"))
                 .body(opentelemetry_http::Bytes::from_static(b"payload"))
                 .unwrap();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "test checks otlp_http_client on a plain OS thread with no Tokio runtime"
+            )]
             futures::executor::block_on(client.send_bytes(request))
         })
         .join()

@@ -99,8 +99,12 @@ where
         id: conn_id as u64,
         magic: conn_magic as u64,
     };
-    py.detach(|| runtime.block_on(set(bridge.transport.database_driver(), handle)))
-        .map_err(|_| PyRuntimeError::new_err("the connection handle is not known to the core"))
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "sync Python API; sf_core only locks an in-memory mutex with no I/O, and the GIL is released"
+    )]
+    let result = py.detach(|| runtime.block_on(set(bridge.transport.database_driver(), handle)));
+    result.map_err(|_| PyRuntimeError::new_err("the connection handle is not known to the core"))
 }
 
 fn call_redirect_input(
@@ -306,7 +310,12 @@ mod tests {
         let cancel_token = tokio_util::sync::CancellationToken::new();
         let (joined, interrupt) = Python::attach(|py| {
             py.detach(|| {
-                await_interruptibly(&runtime, task, &cancel_token, pending_signal_exception)
+                await_interruptibly(
+                    runtime.handle(),
+                    task,
+                    &cancel_token,
+                    pending_signal_exception,
+                )
             })
         });
         let answer = joined.map(|joined| {

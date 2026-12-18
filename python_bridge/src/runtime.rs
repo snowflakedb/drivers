@@ -7,7 +7,7 @@ use std::time::Duration;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use tokio_util::sync::CancellationToken;
 
 use crate::Bridge;
@@ -15,10 +15,17 @@ use crate::Bridge;
 const BUILD_FAILED: &str = "failed to build the tokio runtime";
 
 impl Bridge {
-    pub(crate) fn runtime(&self, py: Python<'_>) -> PyResult<&'static Runtime> {
+    pub(crate) fn runtime(&self, py: Python<'_>) -> PyResult<&'static Handle> {
         claim_for(&self.runtime_owner_pid, std::process::id())
             .map_err(|forked| programming_error(py, forked.to_string()))?;
-        std::panic::catch_unwind(get_runtime).map_err(|_| PyRuntimeError::new_err(BUILD_FAILED))
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one place that checks fork-safety and catches runtime build panics"
+        )]
+        let result = std::panic::catch_unwind(get_runtime);
+        result
+            .map(Runtime::handle)
+            .map_err(|_| PyRuntimeError::new_err(BUILD_FAILED))
     }
 
     pub(crate) fn future_into_py<'py, F, T>(
@@ -31,6 +38,10 @@ impl Bridge {
         T: for<'a> IntoPyObject<'a> + Send + 'static,
     {
         let _ = self.runtime(py)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "self.runtime(py) above already verified fork-safety"
+        )]
         pyo3_async_runtimes::tokio::future_into_py(py, future)
     }
 }
@@ -123,7 +134,7 @@ pub(crate) fn pending_signal_exception() -> Option<PyErr> {
 /// reaching [`CANCEL_WAIT`], abandons the task and returns `None` in place of
 /// its result. An abandoned task keeps running detached.
 pub(crate) fn await_interruptibly<T>(
-    runtime: &Runtime,
+    runtime: &Handle,
     mut task: tokio::task::JoinHandle<T>,
     cancel_token: &CancellationToken,
     mut check: impl FnMut() -> Option<PyErr>,
@@ -131,6 +142,11 @@ pub(crate) fn await_interruptibly<T>(
     let mut interrupt = None;
     let mut waited_since_cancel = Duration::ZERO;
     loop {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "blocks only for SIGNAL_CHECK_INTERVAL with the GIL released, then polls \
+                      Python signals and caller-thread jobs"
+        )]
         let waited = runtime
             .block_on(async { tokio::time::timeout(SIGNAL_CHECK_INTERVAL, &mut task).await });
         if let Ok(joined) = waited {
@@ -222,7 +238,8 @@ mod tests {
             42
         });
 
-        let (joined, interrupt) = await_interruptibly(&runtime, task, &cancel_token, || None);
+        let (joined, interrupt) =
+            await_interruptibly(runtime.handle(), task, &cancel_token, || None);
 
         assert_eq!(joined.expect("not abandoned").expect("joined"), 42);
         assert!(interrupt.is_none());
@@ -242,7 +259,7 @@ mod tests {
         let mut pending = Some(interrupt("first"));
 
         let (joined, interrupt) =
-            await_interruptibly(&runtime, task, &cancel_token, || pending.take());
+            await_interruptibly(runtime.handle(), task, &cancel_token, || pending.take());
 
         assert_eq!(
             joined.expect("not abandoned").expect("joined"),
@@ -260,10 +277,11 @@ mod tests {
         let task = runtime.spawn(std::future::pending::<()>());
         let mut count = 0;
 
-        let (joined, interrupt) = await_interruptibly(&runtime, task, &cancel_token, || {
-            count += 1;
-            Some(interrupt(&format!("signal {count}")))
-        });
+        let (joined, interrupt) =
+            await_interruptibly(runtime.handle(), task, &cancel_token, || {
+                count += 1;
+                Some(interrupt(&format!("signal {count}")))
+            });
 
         assert!(joined.is_none());
         assert!(cancel_token.is_cancelled());
@@ -280,7 +298,7 @@ mod tests {
         let started = runtime.block_on(async { tokio::time::Instant::now() });
 
         let (joined, interrupt) =
-            await_interruptibly(&runtime, task, &cancel_token, || pending.take());
+            await_interruptibly(runtime.handle(), task, &cancel_token, || pending.take());
 
         let waited = runtime.block_on(async { started.elapsed() });
         assert!(joined.is_none());
@@ -301,7 +319,7 @@ mod tests {
         let task = runtime.spawn(std::future::pending::<()>());
         let mut inside_runtime = None;
 
-        let _ = await_interruptibly(&runtime, task, &cancel_token, || {
+        let _ = await_interruptibly(runtime.handle(), task, &cancel_token, || {
             inside_runtime = Some(tokio::runtime::Handle::try_current().is_ok());
             Some(interrupt("stop"))
         });

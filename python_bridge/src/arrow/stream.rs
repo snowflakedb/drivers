@@ -51,6 +51,10 @@ impl RowStream {
         };
         // TODO(SNOW-4438601): map the ApiError to a typed driver error instead of RuntimeError.
         let driver = bridge.transport.database_driver();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "sync Python API; sf_core only locks an in-memory mutex with no I/O, and the GIL is released"
+        )]
         let reader = py
             .detach(|| {
                 runtime.block_on(driver.result_set_get_stream_without_nullable_metadata(handle))

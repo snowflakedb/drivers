@@ -7,7 +7,7 @@ use crate::Bridge;
 use crate::runtime::{await_interruptibly, pending_signal_exception};
 
 fn spawn_call(
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
     bridge: &'static Bridge,
     api: String,
     method: String,
