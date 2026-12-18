@@ -12,6 +12,7 @@ use super::result_set::ResultSet;
 use super::statement::Statement;
 use super::stream_transfer::{DownloadStream, UploadStreamSession};
 use crate::config::ParamStore;
+use crate::config::connection_config::DefaultAuthenticator;
 use crate::config::param_registry::{DEFAULT_CHUNK_DOWNLOAD_READ_TIMEOUT_SECS, Wrapper};
 use crate::crl::CrlManager;
 use crate::fs_adapter::{FsAdapter, RealFs};
@@ -126,6 +127,9 @@ pub struct WrapperPresets {
     /// inactivity timer and `retry_timeout` does not apply to them.
     pub chunk_download_read_timeout_default: Option<Duration>,
     pub log_in_without_unavailable_token_cache: bool,
+    /// Login method when the caller leaves `authenticator` unset, matching the precedence
+    /// the wrapper's old driver gives a password over a private key.
+    pub default_authenticator: DefaultAuthenticator,
 }
 
 impl Default for WrapperPresets {
@@ -155,6 +159,7 @@ impl Default for WrapperPresets {
             use_proxy_env_default: false,
             chunk_download_read_timeout_default: None,
             log_in_without_unavailable_token_cache: false,
+            default_authenticator: DefaultAuthenticator::PreferKeyPair,
         }
     }
 }
@@ -193,6 +198,7 @@ impl WrapperPresets {
                 DEFAULT_CHUNK_DOWNLOAD_READ_TIMEOUT_SECS,
             )),
             log_in_without_unavailable_token_cache: false,
+            default_authenticator: DefaultAuthenticator::PreferPassword,
         }
     }
 
@@ -224,6 +230,7 @@ impl WrapperPresets {
                 DEFAULT_CHUNK_DOWNLOAD_READ_TIMEOUT_SECS,
             )),
             log_in_without_unavailable_token_cache: true,
+            default_authenticator: DefaultAuthenticator::PreferPassword,
             ..Self::default()
         }
     }
@@ -234,6 +241,7 @@ impl WrapperPresets {
             configuration_flavor: Wrapper::DotNet,
             put_get_resultset_flavor: PutGetResultsetFlavor::DotNet,
             legacy_empty_get_on_missing: true,
+            default_authenticator: DefaultAuthenticator::PreferPassword,
             ..Self::default()
         }
     }
@@ -847,6 +855,29 @@ mod tests {
         assert_eq!(WrapperPresets::jdbc().put_compress_level_default, 6);
         assert_eq!(WrapperPresets::nodejs().put_compress_level_default, 6);
         assert_eq!(WrapperPresets::default().put_compress_level_default, 9);
+    }
+
+    #[test]
+    fn default_authenticator_follows_wrapper() {
+        use DefaultAuthenticator::{PreferKeyPair, PreferPassword};
+        assert_eq!(
+            WrapperPresets::default().default_authenticator,
+            PreferKeyPair
+        );
+        assert_eq!(
+            WrapperPresets::python().default_authenticator,
+            PreferKeyPair
+        );
+        assert_eq!(WrapperPresets::jdbc().default_authenticator, PreferKeyPair);
+        assert_eq!(
+            WrapperPresets::nodejs().default_authenticator,
+            PreferPassword
+        );
+        assert_eq!(WrapperPresets::odbc().default_authenticator, PreferPassword);
+        assert_eq!(
+            WrapperPresets::dotnet().default_authenticator,
+            PreferPassword
+        );
     }
 
     #[test]

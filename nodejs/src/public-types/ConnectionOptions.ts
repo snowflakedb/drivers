@@ -55,7 +55,8 @@ export type ConnectionOptions = {
    * * `WORKLOAD_IDENTITY` - Workload identity authentication
    * * `https://<okta_account_name>.okta.com` - Native SSO authentication through Okta
    *
-   * When omitted, the driver uses `SNOWFLAKE_JWT` if {@link privateKey} or {@link privateKeyPath}
+   * When omitted, the driver uses `SNOWFLAKE` if {@link password} is set. Without a
+   * password, it uses `SNOWFLAKE_JWT` if {@link privateKey} or {@link privateKeyPath}
    * is set, and `SNOWFLAKE` otherwise.
    */
   authenticator?: string;
@@ -84,7 +85,8 @@ export type ConnectionOptions = {
    * When authenticator=SNOWFLAKE_JWT, specifies the private key, either as a PEM string or as a
    * base64-encoded DER key.
    *
-   * When {@link authenticator} is omitted, setting this option selects `SNOWFLAKE_JWT`.
+   * When {@link authenticator} and {@link password} are omitted, setting this option
+   * selects `SNOWFLAKE_JWT`.
    *
    * If the key is encrypted, use {@link privateKeyPass} to provide the passphrase.
    */
@@ -94,7 +96,8 @@ export type ConnectionOptions = {
    * When authenticator=SNOWFLAKE_JWT, specifies the local path to the private key file (in PEM
    * format).
    *
-   * When {@link authenticator} is omitted, setting this option selects `SNOWFLAKE_JWT`.
+   * When {@link authenticator} and {@link password} are omitted, setting this option
+   * selects `SNOWFLAKE_JWT`.
    *
    * If the key is encrypted, use {@link privateKeyPass} to provide the passphrase.
    */

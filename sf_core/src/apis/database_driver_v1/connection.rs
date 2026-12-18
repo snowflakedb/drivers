@@ -413,7 +413,11 @@ impl DatabaseDriverV1 {
                         self.wrapper_presets.use_proxy_env_default,
                     );
                     self.start_platform_detection_with(&resolved);
-                    let config = ConnectionConfig::build(&resolved).context(ConfigurationSnafu)?;
+                    let config = ConnectionConfig::build_with_default_authenticator(
+                        &resolved,
+                        self.wrapper_presets.default_authenticator,
+                    )
+                    .context(ConfigurationSnafu)?;
                     let host = resolved.get_string(param_names::HOST);
                     let port = resolved.get_int(param_names::PORT);
                     let mut client_info =
@@ -1040,9 +1044,12 @@ impl DatabaseDriverV1 {
                 // resolve/validate after releasing the lock, since layered config resolution may
                 // perform synchronous file I/O.
                 let resolved = conn.resolved_settings().context(ConfigurationSnafu)?;
-                Ok(crate::config::connection_config::validate_settings(
-                    &resolved,
-                ))
+                Ok(
+                    crate::config::connection_config::validate_settings_with_default_authenticator(
+                        &resolved,
+                        self.wrapper_presets.default_authenticator,
+                    ),
+                )
             }
             None => InvalidArgumentSnafu {
                 argument: "Connection handle not found".to_string(),

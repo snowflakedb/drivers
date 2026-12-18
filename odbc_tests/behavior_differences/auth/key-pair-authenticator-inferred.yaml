@@ -1,0 +1,15 @@
+name: "A private key without AUTHENTICATOR or PWD selects key-pair login"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  Without `AUTHENTICATOR`, the old driver uses password login and ignores `PRIV_KEY_FILE` and
+  `PRIV_KEY_BASE64`. A connection string with `UID` and a private key but no `PWD` fails to
+  connect with SQLSTATE 28000 "Required setting 'PWD' is not present". With `PWD` as well, it
+  logs in with the password.
+new_driver_behavior: |
+  Without `AUTHENTICATOR`, a connection string with `PWD` logs in with the password and ignores
+  the private key, as the old driver does. Without `PWD`, a `PRIV_KEY_FILE` or `PRIV_KEY_BASE64`
+  selects SNOWFLAKE_JWT key-pair login.

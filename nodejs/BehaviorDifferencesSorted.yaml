@@ -61,30 +61,26 @@ behavior_differences:
       The difference is valid. Further investigation is tracked in SNOW-4756287.
 
   78:
-    name: 'privateKey or privateKeyPath without authenticator infers SNOWFLAKE_JWT'
+    name: 'privateKey or privateKeyPath without authenticator or password infers SNOWFLAKE_JWT'
     status: unknown
     type: enhancement
     reviewed: false
     is_breaking_change: false
     impact: low
     old_driver_behavior: |
-      Omitting authenticator while supplying privateKey or privateKeyPath still
-      treats the connection as password auth. createConnection throws
-      `A password must be specified.`
+      Omitting authenticator selects password auth. With a password, login uses the
+      password and privateKey or privateKeyPath is ignored. Without a password,
+      createConnection throws `A password must be specified.`
     new_driver_behavior: |
-      The same options set AUTHENTICATOR to SNOWFLAKE_JWT. Login succeeds when
-      the key is valid.
+      With a password, the same as the old driver: login uses the password and the key
+      is ignored. Without a password, privateKey or privateKeyPath sets AUTHENTICATOR to
+      SNOWFLAKE_JWT, and login succeeds when the key is valid.
     description: |
-      Issue: there is no way to keep password login while a key is set.
-      - With a `password` and a key but no authenticator, the old driver logs in with the
-        password and ignores the key. The new driver logs in with the key.
-      - Setting `authenticator: 'SNOWFLAKE'` does not help. sf_core rejects the basic
-        authenticator together with `private_key` or `private_key_file`: "Cannot specify basic
-        authenticator together with private key parameters; use 'SNOWFLAKE_JWT' or remove the
-        private key parameters".
-      - So code that sets `authenticator: 'SNOWFLAKE'`, a `password` and a key connects with
-        the old driver and fails at connect with the new one. The only way to keep password
-        login is to remove the key options.
+      Code that sets `authenticator: 'SNOWFLAKE'` together with a `password` and a key still
+      differs. The old driver logs in with the password and ignores the key. The new driver
+      fails at connect with "Cannot specify basic authenticator together with private key
+      parameters; use 'SNOWFLAKE_JWT' or remove the private key parameters". Leaving
+      authenticator unset keeps password login.
     status_rationale: |
       The difference is valid. Further investigation is tracked in SNOW-4756288.
 

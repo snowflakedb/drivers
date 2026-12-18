@@ -110,4 +110,20 @@ public sealed class AuthenticationOptionsWiremockTest
         var login = await E2EWiremock.GetSingleLoginRequestDataAsync(wiremock, ct).ConfigureAwait(false);
         Assert.Equal("test_user", login.GetProperty("LOGIN_NAME").GetString());
     }
+
+    [SnowflakeFact]
+    public async Task ShouldLogInWithPasswordWhenAuthenticatorIsUnsetAndPrivateKeyIsSetAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var wiremock = await E2EWiremock.StartWithMappingsAsync(ct, "auth/login_success_any.json").ConfigureAwait(false);
+        using var connection = CreateConnection(
+            _output,
+            E2EWiremock.BuildHttpConnectionString(wiremock, "private_key=not-a-key", "poolingEnabled=false"));
+
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+
+        var login = await E2EWiremock.GetSingleLoginRequestDataAsync(wiremock, ct).ConfigureAwait(false);
+        Assert.Equal("test_password", login.GetProperty("PASSWORD").GetString());
+        Assert.False(login.TryGetProperty("TOKEN", out _));
+    }
 }

@@ -291,7 +291,48 @@ fn parse_authentication_timeout(settings: &ParamStore) -> u64 {
         .unwrap_or(DEFAULT_AUTHENTICATION_TIMEOUT_SECS)
 }
 
-fn build_auth_config(settings: &ParamStore) -> Result<AuthConfig, ConfigError> {
+/// Login method chosen when `authenticator` is unset or empty.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DefaultAuthenticator {
+    /// `SNOWFLAKE_JWT` when `private_key` or `private_key_file` is set, otherwise `SNOWFLAKE`.
+    #[default]
+    PreferKeyPair,
+    /// `SNOWFLAKE` when `password` is set. Otherwise `SNOWFLAKE_JWT` when `private_key` or
+    /// `private_key_file` is set, and `SNOWFLAKE` when neither is.
+    ///
+    /// Used by wrappers whose old driver logs in with the password and ignores a private key
+    /// when `authenticator` is unset, so existing connection settings keep their login method.
+    /// Wrappers without that history use `PreferKeyPair`.
+    PreferPassword,
+}
+
+impl DefaultAuthenticator {
+    fn infer(self, settings: &ParamStore) -> &'static str {
+        let key_pair = has_private_key_params(settings)
+            && match self {
+                Self::PreferKeyPair => true,
+                Self::PreferPassword => non_empty_string(settings, PASSWORD).is_none(),
+            };
+        if key_pair {
+            "SNOWFLAKE_JWT"
+        } else {
+            "SNOWFLAKE"
+        }
+    }
+}
+
+fn effective_authenticator(
+    settings: &ParamStore,
+    default_authenticator: DefaultAuthenticator,
+) -> String {
+    non_empty_string(settings, AUTHENTICATOR)
+        .unwrap_or_else(|| default_authenticator.infer(settings).to_owned())
+}
+
+fn build_auth_config(
+    settings: &ParamStore,
+    default_authenticator: DefaultAuthenticator,
+) -> Result<AuthConfig, ConfigError> {
     // Session token auth takes precedence over all other authenticators.
     if let Some(session_token) = non_empty_string(settings, SESSION_TOKEN) {
         let master_token =
@@ -305,13 +346,10 @@ fn build_auth_config(settings: &ParamStore) -> Result<AuthConfig, ConfigError> {
         });
     }
 
-    let authenticator = settings.get_string(AUTHENTICATOR).unwrap_or_default();
+    let authenticator = effective_authenticator(settings, default_authenticator);
     let auth_upper = authenticator.to_ascii_uppercase();
 
-    let use_jwt = auth_upper == "SNOWFLAKE_JWT"
-        || (authenticator.is_empty() && has_private_key_params(settings));
-
-    if use_jwt {
+    if auth_upper == "SNOWFLAKE_JWT" {
         let jwt_timeout_secs = jwt_timeout_secs(settings)?;
         let config = AuthConfig::Jwt {
             user: non_empty_string(settings, USER).context(MissingParameterSnafu {
@@ -326,7 +364,7 @@ fn build_auth_config(settings: &ParamStore) -> Result<AuthConfig, ConfigError> {
     }
 
     match auth_upper.as_str() {
-        "SNOWFLAKE" | "SNOWFLAKE_PASSWORD" | "" => Ok(AuthConfig::Password {
+        "SNOWFLAKE" | "SNOWFLAKE_PASSWORD" => Ok(AuthConfig::Password {
             user: non_empty_string(settings, USER).context(MissingParameterSnafu {
                 parameter: String::from(USER),
             })?,
@@ -454,7 +492,17 @@ impl ConnectionConfig {
     /// Runtime errors that go beyond static validation (e.g. base64
     /// decoding failures, file I/O) are still returned individually.
     pub fn build(settings: &ParamStore) -> Result<Self, ConfigError> {
-        let (errors, warnings): (Vec<_>, Vec<_>) = validate_settings(settings)
+        Self::build_with_default_authenticator(settings, DefaultAuthenticator::default())
+    }
+
+    /// [`Self::build`] with `default_authenticator` choosing the login method when
+    /// `authenticator` is unset.
+    pub fn build_with_default_authenticator(
+        settings: &ParamStore,
+        default_authenticator: DefaultAuthenticator,
+    ) -> Result<Self, ConfigError> {
+        let issues = validate_settings_with_default_authenticator(settings, default_authenticator);
+        let (errors, warnings): (Vec<_>, Vec<_>) = issues
             .into_iter()
             .partition(|i| i.severity == ValidationSeverity::Error);
         for ignored in warnings
@@ -471,7 +519,7 @@ impl ConnectionConfig {
             parameter: String::from(ACCOUNT),
         })?;
         let server_url = derive_server_url(settings)?;
-        let auth = build_auth_config(settings)?;
+        let auth = build_auth_config(settings, default_authenticator)?;
         let tls = build_tls_config(settings)?;
         let proxy = build_proxy_config(settings);
 
@@ -697,6 +745,15 @@ fn push_invalid_url_issue(
 /// Validate settings without building the full config.
 /// Returns a list of all issues found (errors and warnings).
 pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
+    validate_settings_with_default_authenticator(settings, DefaultAuthenticator::default())
+}
+
+/// [`validate_settings`] with `default_authenticator` choosing the login method when
+/// `authenticator` is unset.
+pub fn validate_settings_with_default_authenticator(
+    settings: &ParamStore,
+    default_authenticator: DefaultAuthenticator,
+) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
 
     // TODO(sfc-gh-boler): Preserve the current compatibility-first coercion
@@ -755,7 +812,8 @@ pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
     }
 
     // --- Auth-specific checks based on authenticator ---
-    let authenticator = settings.get_string(AUTHENTICATOR).unwrap_or_default();
+    let authenticator_supplied = non_empty_string(settings, AUTHENTICATOR).is_some();
+    let authenticator = effective_authenticator(settings, default_authenticator);
     let auth_upper = authenticator.to_ascii_uppercase();
 
     // Session token auth is detected by the presence of `session_token` rather than
@@ -791,10 +849,9 @@ pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
         _ if has_session_token => {
             // Session token auth: user/password not required; build_auth_config handles it.
         }
-        "" if has_private_key_params(settings) => {
-            // Empty authenticator + private key params → auto-JWT, no password needed
-        }
-        "SNOWFLAKE" | "SNOWFLAKE_PASSWORD" if has_private_key_params(settings) => {
+        "SNOWFLAKE" | "SNOWFLAKE_PASSWORD"
+            if authenticator_supplied && has_private_key_params(settings) =>
+        {
             issues.push(ValidationIssue {
                 severity: ValidationSeverity::Error,
                 parameter: AUTHENTICATOR.into(),
@@ -805,7 +862,7 @@ pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
                 code: ValidationCode::ConflictingParameters,
             });
         }
-        "SNOWFLAKE" | "SNOWFLAKE_PASSWORD" | "" => {
+        "SNOWFLAKE" | "SNOWFLAKE_PASSWORD" => {
             if settings.get_string(PASSWORD).is_none_or(|s| s.is_empty()) {
                 issues.push(ValidationIssue {
                     severity: ValidationSeverity::Error,
@@ -1119,12 +1176,8 @@ pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
     }
 
     // --- ConflictingParameters: enable_dpop_bound_session + authenticator ---
-    let binds_to_dpop_key = !has_session_token
-        && match auth_upper.as_str() {
-            "SNOWFLAKE_JWT" | "WORKLOAD_IDENTITY" => true,
-            "" => has_private_key_params(settings),
-            _ => false,
-        };
+    let binds_to_dpop_key =
+        !has_session_token && matches!(auth_upper.as_str(), "SNOWFLAKE_JWT" | "WORKLOAD_IDENTITY");
     if settings
         .get_bool(ENABLE_DPOP_BOUND_SESSION)
         .unwrap_or(false)
@@ -1397,7 +1450,7 @@ mod tests {
                 ("authenticator", Setting::String(value.clone())),
             ]);
 
-            match build_auth_config(&settings) {
+            match build_auth_config(&settings, DefaultAuthenticator::default()) {
                 Ok(_) => {}
                 Err(ConfigError::InvalidParameterValue {
                     ref parameter,
@@ -2232,7 +2285,7 @@ mod tests {
             }),
             "expected invalid external_session_id, got {issues:?}"
         );
-        let err = build_auth_config(&settings).unwrap_err();
+        let err = build_auth_config(&settings, DefaultAuthenticator::default()).unwrap_err();
         match &err {
             ConfigError::InvalidParameterValue {
                 parameter, value, ..
@@ -2911,6 +2964,92 @@ mod tests {
                     && i.parameter == "authenticator"),
             "Expected ConflictingParameters for SNOWFLAKE_PASSWORD + private_key, got: {issues:?}"
         );
+    }
+
+    fn private_key_settings(password: Option<&str>) -> ParamStore {
+        let mut settings = settings_from(&[
+            ("account", Setting::String("acct".into())),
+            ("user", Setting::String("u".into())),
+            (
+                "private_key",
+                Setting::String(
+                    "-----BEGIN PRIVATE KEY-----\nMIIFake\n-----END PRIVATE KEY-----\n".into(),
+                ),
+            ),
+            ("host", Setting::String("h.com".into())),
+        ]);
+        if let Some(password) = password {
+            settings.insert("password".into(), Setting::String(password.into()));
+        }
+        settings
+    }
+
+    #[test]
+    fn unset_authenticator_follows_default_authenticator() {
+        use DefaultAuthenticator::{PreferKeyPair, PreferPassword};
+        let cases = [
+            (PreferKeyPair, Some("p"), "SNOWFLAKE_JWT"),
+            (PreferKeyPair, None, "SNOWFLAKE_JWT"),
+            (PreferPassword, Some("p"), "SNOWFLAKE"),
+            (PreferPassword, Some(""), "SNOWFLAKE_JWT"),
+            (PreferPassword, None, "SNOWFLAKE_JWT"),
+        ];
+        for (default_authenticator, password, expected) in cases {
+            let config = ConnectionConfig::build_with_default_authenticator(
+                &private_key_settings(password),
+                default_authenticator,
+            )
+            .unwrap();
+            let actual = match config.auth {
+                AuthConfig::Jwt { .. } => "SNOWFLAKE_JWT",
+                AuthConfig::Password { .. } => "SNOWFLAKE",
+                ref other => panic!("unexpected auth config {other:?}"),
+            };
+            assert_eq!(
+                actual, expected,
+                "{default_authenticator:?} with password {password:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unset_authenticator_without_key_or_password_requires_password() {
+        let settings = settings_from(&[
+            ("account", Setting::String("acct".into())),
+            ("user", Setting::String("u".into())),
+            ("host", Setting::String("h.com".into())),
+        ]);
+        for default_authenticator in [
+            DefaultAuthenticator::PreferKeyPair,
+            DefaultAuthenticator::PreferPassword,
+        ] {
+            let issues =
+                validate_settings_with_default_authenticator(&settings, default_authenticator);
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| i.parameter == "password" && i.code == ValidationCode::MissingRequired),
+                "{default_authenticator:?}: expected missing password, got {issues:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_password_authenticator_with_private_key_conflicts_for_every_default() {
+        let mut settings = private_key_settings(Some("p"));
+        settings.insert("authenticator".into(), Setting::String("SNOWFLAKE".into()));
+        for default_authenticator in [
+            DefaultAuthenticator::PreferKeyPair,
+            DefaultAuthenticator::PreferPassword,
+        ] {
+            let issues =
+                validate_settings_with_default_authenticator(&settings, default_authenticator);
+            assert!(
+                issues.iter().any(|i| i.parameter == "authenticator"
+                    && i.code == ValidationCode::ConflictingParameters),
+                "{default_authenticator:?}: expected conflict, got {issues:?}"
+            );
+        }
     }
 
     #[test]

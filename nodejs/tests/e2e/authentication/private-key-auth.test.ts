@@ -320,6 +320,23 @@ describe('SNOWFLAKE_JWT authentication', () => {
           );
         }
       });
+
+      it('should log in with the password when authenticator is omitted and a private key is also set', async () => {
+        const connection = snowflake.createConnection({
+          ...baseConnectionOptions,
+          account: 'testaccount',
+          username: 'alice',
+          password: 'test-password',
+          privateKey: UNENCRYPTED_PRIVATE_KEY_CONTENTS,
+          ...wiremock.connectionOptions,
+        });
+        await connection.connectAsync();
+        destroyConnectionAfterTest(connection);
+        const [loginRequest] = await wiremock.findRequests('/session/v1/login-request.*');
+        const { data } = JSON.parse(loginRequest.body) as { data: Record<string, unknown> };
+        expect(data.PASSWORD).toBe('test-password');
+        expect(data).not.toHaveProperty('TOKEN');
+      });
     });
 
     it('should authenticate using an inline encrypted private key', async () => {

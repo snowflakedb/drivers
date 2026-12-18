@@ -1,6 +1,7 @@
 # E2E tests
 
 # authentication
+add_odbc_test(e2e_authentication_default_authenticator authentication/default_authenticator.cpp)
 add_odbc_test(e2e_authentication_native_okta authentication/native_okta.cpp)
 add_odbc_test(e2e_authentication_oauth authentication/oauth.cpp)
 add_odbc_test(e2e_authentication_pat authentication/pat.cpp)
