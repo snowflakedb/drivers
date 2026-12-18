@@ -191,11 +191,10 @@ class TestTokenCacheBackend:
         # When the client logs in again
         _mfa_connect(int_test_connection_factory, wiremock, user=user)
 
-        # Then the rejected token is deleted from the backend and replaced by the new one
+        # Then the rejected token is deleted, the retry does not read the backend again, and the new token is stored
         assert backend.calls == [
             ("get", service, username),
             ("delete", service, username),
-            ("get", service, username),
             ("set", service, username),
         ]
         assert backend.store == {(service, username): "mock_mfa_token_from_server"}

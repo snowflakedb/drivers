@@ -242,6 +242,7 @@ impl WrapperPresets {
             put_get_resultset_flavor: PutGetResultsetFlavor::DotNet,
             legacy_empty_get_on_missing: true,
             default_authenticator: DefaultAuthenticator::PreferPassword,
+            log_in_without_unavailable_token_cache: true,
             ..Self::default()
         }
     }
@@ -285,6 +286,8 @@ pub struct DriverProviders {
     /// Inject a token cache so a wrapper can store tokens outside the default
     /// keyring. Production code uses `None` and lazily constructs
     /// [`KeyringTokenCache`] on first [`DatabaseDriverV1::token_cache`] call.
+    /// The protobuf C API selects a replacement through
+    /// [`DatabaseDriverV1::set_token_cache_override`].
     pub token_cache: Option<Arc<dyn TokenCache>>,
     /// Inject a [`Governor`] so tests can use a private capacity and assert
     /// cross-driver sharing. Production (`None`) uses [`process_governor`].
@@ -518,8 +521,14 @@ impl DatabaseDriverV1 {
             .map(Arc::clone)
     }
 
-    pub fn set_token_cache_override(&self, cache: Option<Arc<dyn TokenCache>>) {
-        let _previous = std::mem::replace(&mut *self.token_cache_override.write_recover(), cache);
+    pub fn set_token_cache_override(
+        &self,
+        cache: Option<Arc<dyn TokenCache>>,
+    ) -> Option<Arc<dyn TokenCache>> {
+        let mut guard = self.token_cache_override.write_recover();
+        let previous = std::mem::replace(&mut *guard, cache);
+        drop(guard);
+        previous
     }
 
     pub fn fs_adapter(&self) -> Arc<dyn FsAdapter> {
@@ -1168,12 +1177,12 @@ mod tests {
     }
 
     #[test]
-    fn should_log_in_without_unavailable_token_cache_only_for_nodejs() {
+    fn should_log_in_without_unavailable_token_cache_for_nodejs_and_dotnet() {
         assert!(WrapperPresets::nodejs().log_in_without_unavailable_token_cache);
+        assert!(WrapperPresets::dotnet().log_in_without_unavailable_token_cache);
         assert!(!WrapperPresets::python().log_in_without_unavailable_token_cache);
         assert!(!WrapperPresets::default().log_in_without_unavailable_token_cache);
         assert!(!WrapperPresets::odbc().log_in_without_unavailable_token_cache);
         assert!(!WrapperPresets::jdbc().log_in_without_unavailable_token_cache);
-        assert!(!WrapperPresets::dotnet().log_in_without_unavailable_token_cache);
     }
 }

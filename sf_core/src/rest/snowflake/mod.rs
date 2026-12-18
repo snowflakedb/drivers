@@ -1734,7 +1734,7 @@ pub async fn snowflake_login_with_client(
         login_request_data.dpop_key = Some(DPoPKey::generate().context(DPoPBindingSnafu)?);
     }
     tracing::Span::current().record("login_name", &login_request_data.login_name);
-    let login_request = AuthRequest {
+    let mut login_request = AuthRequest {
         data: login_request_data,
         in_flight_ctx: None,
     };
@@ -1799,19 +1799,19 @@ pub async fn snowflake_login_with_client(
                     clients,
                     login_parameters,
                     session_parameters,
-                    token_cache.clone(),
+                    None,
                     prompt_locks,
                     retry_policy,
                 )
                 .await?;
-                let retry_request = AuthRequest {
+                login_request = AuthRequest {
                     data: retry_data,
                     in_flight_ctx: None,
                 };
                 let retry_response = send_login_request(
                     client,
                     login_parameters,
-                    &retry_request,
+                    &login_request,
                     retry_policy,
                     LoginHttpOptions::standard(),
                 )
@@ -1819,7 +1819,7 @@ pub async fn snowflake_login_with_client(
                 auth_response = complete_duo_challenge(
                     client,
                     login_parameters,
-                    &retry_request,
+                    &login_request,
                     retry_response,
                     retry_policy,
                     login_deadline,
@@ -1891,14 +1891,14 @@ pub async fn snowflake_login_with_client(
                     &mut oauth_attempt,
                 )
                 .await?;
-                let retry_request = AuthRequest {
+                login_request = AuthRequest {
                     data: retry_data,
                     in_flight_ctx: None,
                 };
                 let retry_response = send_login_request(
                     client,
                     login_parameters,
-                    &retry_request,
+                    &login_request,
                     retry_policy,
                     LoginHttpOptions::standard(),
                 )
@@ -1906,7 +1906,7 @@ pub async fn snowflake_login_with_client(
                 auth_response = complete_duo_challenge(
                     client,
                     login_parameters,
-                    &retry_request,
+                    &login_request,
                     retry_response,
                     retry_policy,
                     login_deadline,
@@ -6261,6 +6261,419 @@ mod tests {
             assert_eq!(
                 result.tokens.session_token.reveal().as_str(),
                 "session-token"
+            );
+        }
+
+        struct StickyRejectedCache {
+            token: Mutex<String>,
+            gets: AtomicUsize,
+            removes: AtomicUsize,
+            saved: Mutex<Vec<String>>,
+        }
+
+        impl TokenCache for StickyRejectedCache {
+            fn add_token(&self, _key: &CacheKey, token_value: &str) -> Result<(), TokenCacheError> {
+                self.saved
+                    .lock()
+                    .expect("saved")
+                    .push(token_value.to_string());
+                Ok(())
+            }
+
+            fn remove_token(&self, _key: &CacheKey) -> Result<(), TokenCacheError> {
+                self.removes.fetch_add(1, Ordering::SeqCst);
+                Err(TokenCacheError::TokenRemoval {
+                    source: std::io::Error::other("remove failed").into(),
+                    location: snafu::location!(),
+                })
+            }
+
+            fn get_token(&self, _key: &CacheKey) -> Result<Option<String>, TokenCacheError> {
+                self.gets.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(self.token.lock().expect("token").clone()))
+            }
+        }
+
+        #[tokio::test]
+        async fn rejected_cached_mfa_token_retry_skips_reread_when_remove_fails() {
+            let server = MockServer::start().await;
+            let bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+            let bodies_for_mock = Arc::clone(&bodies);
+            Mock::given(method("POST"))
+                .and(path_regex(r"/session/v1/login-request"))
+                .respond_with(move |req: &Request| {
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&req.body).expect("login body is JSON");
+                    let n = {
+                        let mut recorded = bodies_for_mock.lock().expect("bodies");
+                        recorded.push(body);
+                        recorded.len()
+                    };
+                    if n == 1 {
+                        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                            "success": false,
+                            "code": "390120",
+                            "message": "Authentication denied by external provider"
+                        }))
+                    } else {
+                        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                            "success": true,
+                            "data": {
+                                "token": "session-token",
+                                "masterToken": "master-token",
+                                "sessionId": 42,
+                                "mfaToken": "fresh-mfa-token"
+                            }
+                        }))
+                    }
+                })
+                .expect(2)
+                .mount(&server)
+                .await;
+
+            let cache = Arc::new(StickyRejectedCache {
+                token: Mutex::new("rejected-mfa-token".to_string()),
+                gets: AtomicUsize::new(0),
+                removes: AtomicUsize::new(0),
+                saved: Mutex::new(Vec::new()),
+            });
+            let params = LoginParameters {
+                server_url: server.uri(),
+                login_method: LoginMethod::UserPasswordMfa {
+                    username: "alice".to_string(),
+                    password: "testpass".into(),
+                    passcode_in_password: false,
+                    passcode: None,
+                    client_store_temporary_credential: true,
+                },
+                ..test_login_params()
+            };
+            let result = snowflake_login_with_client(
+                &LoginClients::new(&reqwest::Client::new()),
+                &params,
+                None,
+                Some(Arc::clone(&cache) as Arc<dyn TokenCache>),
+                None,
+                &RetryPolicy::default(),
+                None,
+                None,
+            )
+            .await
+            .expect("retry login");
+
+            assert_eq!(
+                result.tokens.session_token.reveal().as_str(),
+                "session-token"
+            );
+            let recorded = bodies.lock().expect("bodies").clone();
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[0]["data"]["TOKEN"], "rejected-mfa-token");
+            assert!(recorded[0]["data"]["EXT_AUTHN_DUO_METHOD"].is_null());
+            assert!(
+                recorded[0]["data"]["SESSION_PARAMETERS"]["CLIENT_REQUEST_MFA_TOKEN"].is_null()
+            );
+            assert!(recorded[1]["data"]["TOKEN"].is_null());
+            assert_eq!(recorded[1]["data"]["EXT_AUTHN_DUO_METHOD"], "push");
+            assert_eq!(
+                recorded[1]["data"]["SESSION_PARAMETERS"]["CLIENT_REQUEST_MFA_TOKEN"],
+                true
+            );
+            assert_eq!(
+                recorded[1]["data"]["SESSION_PARAMETERS"]["CLIENT_STORE_TEMPORARY_CREDENTIAL"],
+                true
+            );
+            assert_eq!(cache.gets.load(Ordering::SeqCst), 1);
+            assert_eq!(cache.removes.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                cache
+                    .get_token(&CacheKey {
+                        token_type: TokenType::MfaToken,
+                        idp: String::new(),
+                        snowflake: normalize_url(&server.uri()),
+                        username: normalize_identifier("alice"),
+                        role: String::new(),
+                    })
+                    .expect("get")
+                    .as_deref(),
+                Some("rejected-mfa-token")
+            );
+            assert_eq!(
+                cache.saved.lock().expect("saved").as_slice(),
+                ["fresh-mfa-token"]
+            );
+        }
+
+        #[tokio::test]
+        async fn rejected_cached_id_token_retry_skips_reread_when_remove_fails() {
+            use std::io::{Read, Write};
+
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path_regex(r"/session/authenticator-request"))
+                .respond_with(|req: &Request| {
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&req.body).expect("authenticator body is JSON");
+                    let port = body["data"]["BROWSER_MODE_REDIRECT_PORT"]
+                        .as_str()
+                        .expect("BROWSER_MODE_REDIRECT_PORT")
+                        .to_string();
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "success": true,
+                        "data": {
+                            "ssoUrl": format!(
+                                "https://idp.snowflake.com/sso?browser_mode_redirect_port={port}"
+                            ),
+                            "proofKey": "proof"
+                        }
+                    }))
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            let bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+            let bodies_for_mock = Arc::clone(&bodies);
+            Mock::given(method("POST"))
+                .and(path_regex(r"/session/v1/login-request"))
+                .respond_with(move |req: &Request| {
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&req.body).expect("login body is JSON");
+                    let n = {
+                        let mut recorded = bodies_for_mock.lock().expect("bodies");
+                        recorded.push(body);
+                        recorded.len()
+                    };
+                    if n == 1 {
+                        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                            "success": false,
+                            "code": "390195",
+                            "message": "The provided ID Token is invalid"
+                        }))
+                    } else {
+                        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                            "success": true,
+                            "data": {
+                                "token": "session-token",
+                                "masterToken": "master-token",
+                                "sessionId": 42,
+                                "idToken": "fresh-id-token"
+                            }
+                        }))
+                    }
+                })
+                .expect(2)
+                .mount(&server)
+                .await;
+
+            let opener: crate::config::rest_parameters::BrowserOpenFn = Arc::new(|url: &str| {
+                let port: u16 = url::Url::parse(url)
+                    .expect("sso url")
+                    .query_pairs()
+                    .find(|(k, _)| k == "browser_mode_redirect_port")
+                    .expect("port query")
+                    .1
+                    .parse()
+                    .expect("port");
+                let mut stream =
+                    std::net::TcpStream::connect(("127.0.0.1", port)).expect("loopback connect");
+                stream
+                    .write_all(b"GET /?token=sso-token HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    .expect("write token");
+                let mut buf = Vec::new();
+                let _ = stream.read_to_end(&mut buf);
+                Ok(())
+            });
+            let cache = Arc::new(StickyRejectedCache {
+                token: Mutex::new("rejected-id-token".to_string()),
+                gets: AtomicUsize::new(0),
+                removes: AtomicUsize::new(0),
+                saved: Mutex::new(Vec::new()),
+            });
+            let params = LoginParameters {
+                server_url: server.uri(),
+                login_method: LoginMethod::ExternalBrowser {
+                    username: "alice".to_string(),
+                    authentication_timeout_secs: 30,
+                    client_store_temporary_credential: true,
+                    browser_redirect_port: 0,
+                },
+                disable_parallel_user_prompt: true,
+                browser_hooks: crate::config::rest_parameters::BrowserHooks {
+                    opener: Some(opener),
+                    ..Default::default()
+                },
+                ..test_login_params()
+            };
+            let result = snowflake_login_with_client(
+                &LoginClients::new(&reqwest::Client::new()),
+                &params,
+                None,
+                Some(Arc::clone(&cache) as Arc<dyn TokenCache>),
+                None,
+                &RetryPolicy::default(),
+                None,
+                None,
+            )
+            .await
+            .expect("retry login");
+
+            assert_eq!(
+                result.tokens.session_token.reveal().as_str(),
+                "session-token"
+            );
+            let recorded = bodies.lock().expect("bodies").clone();
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[0]["data"]["AUTHENTICATOR"], "ID_TOKEN");
+            assert_eq!(recorded[0]["data"]["TOKEN"], "rejected-id-token");
+            assert_eq!(recorded[1]["data"]["AUTHENTICATOR"], "EXTERNALBROWSER");
+            assert_eq!(recorded[1]["data"]["TOKEN"], "sso-token");
+            assert_eq!(recorded[1]["data"]["PROOF_KEY"], "proof");
+            assert_eq!(
+                recorded[1]["data"]["SESSION_PARAMETERS"]["CLIENT_STORE_TEMPORARY_CREDENTIAL"],
+                true
+            );
+            assert_eq!(cache.gets.load(Ordering::SeqCst), 1);
+            assert_eq!(cache.removes.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                cache.saved.lock().expect("saved").as_slice(),
+                ["fresh-id-token"]
+            );
+        }
+
+        #[tokio::test]
+        async fn rejected_cached_id_token_retry_skips_cache_write_when_browser_denies_consent() {
+            use std::io::{Read, Write};
+
+            let server = MockServer::start().await;
+            let origin = server.uri();
+            Mock::given(method("POST"))
+                .and(path_regex(r"/session/authenticator-request"))
+                .respond_with(|req: &Request| {
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&req.body).expect("authenticator body is JSON");
+                    let port = body["data"]["BROWSER_MODE_REDIRECT_PORT"]
+                        .as_str()
+                        .expect("BROWSER_MODE_REDIRECT_PORT")
+                        .to_string();
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "success": true,
+                        "data": {
+                            "ssoUrl": format!(
+                                "https://idp.snowflake.com/sso?browser_mode_redirect_port={port}"
+                            ),
+                            "proofKey": "proof"
+                        }
+                    }))
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            let bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+            let bodies_for_mock = Arc::clone(&bodies);
+            Mock::given(method("POST"))
+                .and(path_regex(r"/session/v1/login-request"))
+                .respond_with(move |req: &Request| {
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&req.body).expect("login body is JSON");
+                    let n = {
+                        let mut recorded = bodies_for_mock.lock().expect("bodies");
+                        recorded.push(body);
+                        recorded.len()
+                    };
+                    if n == 1 {
+                        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                            "success": false,
+                            "code": "390195",
+                            "message": "The provided ID Token is invalid"
+                        }))
+                    } else {
+                        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                            "success": true,
+                            "data": {
+                                "token": "session-token",
+                                "masterToken": "master-token",
+                                "sessionId": 42,
+                                "idToken": "fresh-id-token"
+                            }
+                        }))
+                    }
+                })
+                .expect(2)
+                .mount(&server)
+                .await;
+
+            let opener: crate::config::rest_parameters::BrowserOpenFn = Arc::new(
+                move |url: &str| {
+                    let port: u16 = url::Url::parse(url)
+                        .expect("sso url")
+                        .query_pairs()
+                        .find(|(k, _)| k == "browser_mode_redirect_port")
+                        .expect("port query")
+                        .1
+                        .parse()
+                        .expect("port");
+                    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+                        .expect("loopback connect");
+                    let body = r#"{"token":"sso-token","consent":false}"#;
+                    let request = format!(
+                        "POST / HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(request.as_bytes()).expect("write token");
+                    let mut buf = Vec::new();
+                    let _ = stream.read_to_end(&mut buf);
+                    Ok(())
+                },
+            );
+            let cache = Arc::new(StickyRejectedCache {
+                token: Mutex::new("rejected-id-token".to_string()),
+                gets: AtomicUsize::new(0),
+                removes: AtomicUsize::new(0),
+                saved: Mutex::new(Vec::new()),
+            });
+            let params = LoginParameters {
+                server_url: server.uri(),
+                login_method: LoginMethod::ExternalBrowser {
+                    username: "alice".to_string(),
+                    authentication_timeout_secs: 30,
+                    client_store_temporary_credential: true,
+                    browser_redirect_port: 0,
+                },
+                disable_parallel_user_prompt: true,
+                browser_hooks: crate::config::rest_parameters::BrowserHooks {
+                    opener: Some(opener),
+                    ..Default::default()
+                },
+                ..test_login_params()
+            };
+            let result = snowflake_login_with_client(
+                &LoginClients::new(&reqwest::Client::new()),
+                &params,
+                None,
+                Some(Arc::clone(&cache) as Arc<dyn TokenCache>),
+                None,
+                &RetryPolicy::default(),
+                None,
+                None,
+            )
+            .await
+            .expect("retry login");
+
+            assert_eq!(
+                result.tokens.session_token.reveal().as_str(),
+                "session-token"
+            );
+            let recorded = bodies.lock().expect("bodies").clone();
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[0]["data"]["AUTHENTICATOR"], "ID_TOKEN");
+            assert_eq!(recorded[0]["data"]["TOKEN"], "rejected-id-token");
+            assert_eq!(recorded[1]["data"]["AUTHENTICATOR"], "EXTERNALBROWSER");
+            assert_eq!(recorded[1]["data"]["TOKEN"], "sso-token");
+            assert_eq!(recorded[1]["data"]["PROOF_KEY"], "proof");
+            assert_eq!(cache.gets.load(Ordering::SeqCst), 1);
+            assert_eq!(cache.removes.load(Ordering::SeqCst), 1);
+            assert!(
+                cache.saved.lock().expect("saved").is_empty(),
+                "denied consent must not store the fresh ID token"
             );
         }
     }

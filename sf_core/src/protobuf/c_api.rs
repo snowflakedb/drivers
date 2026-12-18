@@ -1,9 +1,12 @@
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::apis::database_driver_v1::{DriverProviders, WrapperPresets};
 use crate::logging::LogManager;
 use crate::protobuf::apis::RustTransport;
+use crate::token_cache::TokenCache;
+#[cfg(test)]
+use crate::token_cache::TokenCacheError;
 use futures::FutureExt;
 use proto_utils::{CancellableTransport, ProtoError, Transport};
 
@@ -25,9 +28,18 @@ type ResponseCallback = unsafe extern "C" fn(*mut c_void, usize, *const u8, usiz
 struct UserData(*mut c_void);
 unsafe impl Send for UserData {}
 
-struct CApiState {
+pub(crate) struct CApiState {
     runtime: tokio::runtime::Runtime,
     transport: RustTransport,
+}
+
+impl CApiState {
+    pub(crate) fn swap_token_cache(
+        &self,
+        cache: Option<Arc<dyn TokenCache>>,
+    ) -> Option<Arc<dyn TokenCache>> {
+        self.transport.set_token_cache_override(cache)
+    }
 }
 
 static STATE: OnceLock<CApiState> = OnceLock::new();
@@ -51,6 +63,22 @@ pub(crate) fn init_core_state(lm: LogManager, wrapper_presets: WrapperPresets) {
             transport: RustTransport::new_with(providers),
         }
     });
+}
+
+pub(crate) fn with_core_state<T>(f: impl FnOnce(&CApiState) -> T) -> Option<T> {
+    STATE.get().map(f)
+}
+
+#[cfg(test)]
+pub(crate) fn core_state_initialized() -> bool {
+    STATE.get().is_some()
+}
+
+#[cfg(test)]
+pub(crate) fn current_token_cache() -> Option<Result<Arc<dyn TokenCache>, TokenCacheError>> {
+    STATE
+        .get()
+        .map(|state| state.transport.database_driver().token_cache())
 }
 
 fn write_buffer(vec: Vec<u8>, buffer: *mut *const u8, len: *mut usize) {

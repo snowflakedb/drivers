@@ -7,7 +7,7 @@ use crate::token_cache::file_cache::FileTokenCache;
 
 use super::{
     CacheKey, KeystoreAccessSnafu, TokenCache, TokenCacheError, TokenRemovalSnafu,
-    TokenRetrievalSnafu, TokenStorageSnafu, build_cache_key, validate_key_components,
+    TokenRetrievalSnafu, TokenStorageSnafu, build_cache_key, build_validated_cache_key,
 };
 
 pub const KEYRING_SERVICE_NAME: &str = "snowflake_credential_cache";
@@ -71,9 +71,8 @@ impl KeyringTokenCache {
     /// Validates the key and uses the output of [`build_cache_key`] verbatim
     /// as the credential name in the OS store.
     fn create_entry(&self, key: &CacheKey) -> Result<keyring::Entry, TokenCacheError> {
-        validate_key_components(key)?;
+        let built_key = build_validated_cache_key(key)?;
         debug!("Creating secret for {:?}", key.token_type);
-        let built_key = build_cache_key(key);
         self.cache
             .build(None, KEYRING_SERVICE_NAME, &built_key)
             .map(Entry::new_with_credential)

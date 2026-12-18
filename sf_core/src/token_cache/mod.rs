@@ -25,8 +25,23 @@
 //! system keystore — should set `CLIENT_STORE_TEMPORARY_CREDENTIALS = false`
 //! to disable token caching entirely.
 //!
+//! `sf_core_token_cache_configure` (protobuf builds) selects that process-wide
+//! store through `DatabaseDriverV1::set_token_cache_override`. Kind 0 clears
+//! the override so the next read uses `KeyringTokenCache`. Kind 1 installs
+//! `FileTokenCache` on macOS and Linux and returns invalid-argument on Windows.
+//! Kind 2 installs host callbacks on `BackendTokenCache`. Those callbacks run
+//! on the calling thread, which for login is the tokio blocking thread, and
+//! they have no timeout. A callback that does not return blocks that login and
+//! any MFA or SSO login for the same user and host waiting on the prompt lock.
+//! `disable_parallel_user_prompt` defaults to true, the lock is taken before
+//! the cache read, and the wait has no timeout. Other logins are unaffected.
+//! Calling configure before the core is initialized returns an error and does
+//! not take ownership of the callback state. The host owns at-rest
+//! confidentiality of the values it stores.
+//!
 //! See also: `docs/design/token-cache-platform-security.md`.
 mod backend;
+pub mod c_api;
 pub(crate) mod file_cache;
 mod keyring_cache;
 
@@ -35,6 +50,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub use backend::{BackendCallError, BackendTokenCache, TokenCacheBackend};
+pub use file_cache::FileTokenCache;
 pub use keyring_cache::{KEYRING_SERVICE_NAME, KeyringTokenCache};
 use snafu::{Location, Snafu};
 
@@ -211,6 +227,11 @@ pub trait TokenCache: Send + Sync {
     /// * `Ok(None)` if the token does not exist
     /// * `Err(TokenCacheError)` if the operation failed
     fn get_token(&self, key: &CacheKey) -> Result<Option<String>, TokenCacheError>;
+}
+
+pub(super) fn build_validated_cache_key(key: &CacheKey) -> Result<String, TokenCacheError> {
+    validate_key_components(key)?;
+    Ok(build_cache_key(key))
 }
 
 /// Constructs a versioned, uniformly-hashed cache key from a [`CacheKey`].

@@ -4,11 +4,12 @@ use crate::protobuf::apis::database_driver_v1::{DatabaseDriverImpl, DriverProvid
 use crate::protobuf::generated::database_driver_v1::{
     DatabaseDriverServer, DriverException, ErrorKind, observes_cancellation,
 };
+use crate::token_cache::TokenCache;
 use crate::utils::sync::MutexRecoverExt;
 use proto_utils::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
 pub mod database_driver_v1;
@@ -43,6 +44,13 @@ impl RustTransport {
 
     pub fn database_driver(&self) -> &DatabaseDriverV1 {
         self.driver.driver()
+    }
+
+    pub(crate) fn set_token_cache_override(
+        &self,
+        cache: Option<Arc<dyn TokenCache>>,
+    ) -> Option<Arc<dyn TokenCache>> {
+        self.database_driver().set_token_cache_override(cache)
     }
 
     /// Route a decoded RPC to its service. Shared by both [`Transport`] entry

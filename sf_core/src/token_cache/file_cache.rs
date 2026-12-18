@@ -17,8 +17,8 @@ use crate::log_foreign_error;
 use crate::sensitive::SensitiveString;
 
 use super::{
-    CacheDirectoryResolutionSnafu, LockAcquisitionSnafu, LockExhaustedSnafu, TokenCacheError,
-    TokenRetrievalSnafu, TokenStorageSnafu,
+    CacheDirectoryResolutionSnafu, CacheKey, LockAcquisitionSnafu, LockExhaustedSnafu, TokenCache,
+    TokenCacheError, TokenRetrievalSnafu, TokenStorageSnafu, build_validated_cache_key,
 };
 #[cfg(unix)]
 use super::{FileNotOwnedByCurrentUserSnafu, InsufficientPermissionsSnafu, IrregularFileTypeSnafu};
@@ -315,18 +315,13 @@ struct CacheFileHandle {
 
 /// A file-based credential store for environments where the OS keyring is unavailable.
 ///
-/// Secrets are stored in a JSON file keyed verbatim by the credential name
-/// passed to each operation. Callers are responsible for supplying an already-
-/// normalized key (e.g., the output of [`build_cache_key`]); no additional
-/// hashing is applied here. The file is protected with mode 0o600 on Unix.
-///
-/// This struct provides low-level file operations (`set_secret`, `get_secret`,
-/// `delete_credential`) that mirror the keyring `CredentialApi` verbs, and is
-/// used as the backing store for [`FileTokenCacheEntry`] credentials.
-///
-/// [`build_cache_key`]: super::build_cache_key
+/// The `TokenCache` implementation validates the key and hashes it once through
+/// `build_validated_cache_key`. `set_secret`, `get_secret`, and
+/// `delete_credential` store that string verbatim and do not hash again. The
+/// file is protected with mode 0o600 on Unix. Windows has no ownership or mode
+/// enforcement on this file.
 #[derive(Clone, Debug)]
-pub(super) struct FileTokenCache {
+pub struct FileTokenCache {
     cache_file_path: PathBuf,
     retry_count: u32,
     retry_delay: Duration,
@@ -347,7 +342,7 @@ impl FileTokenCache {
 
     /// Creates a file-based credential store using an explicit directory.
     #[allow(dead_code)]
-    pub fn with_directory(cache_dir: PathBuf) -> Self {
+    pub(crate) fn with_directory(cache_dir: PathBuf) -> Self {
         let file_name = resolve_cache_file_name();
         Self {
             cache_file_path: cache_dir.join(file_name),
@@ -357,13 +352,13 @@ impl FileTokenCache {
     }
 
     #[allow(dead_code)]
-    pub fn retry_count(mut self, count: u32) -> Self {
+    pub(crate) fn retry_count(mut self, count: u32) -> Self {
         self.retry_count = count;
         self
     }
 
     #[allow(dead_code)]
-    pub fn retry_delay(mut self, delay: Duration) -> Self {
+    pub(crate) fn retry_delay(mut self, delay: Duration) -> Self {
         self.retry_delay = delay;
         self
     }
@@ -470,7 +465,7 @@ impl FileTokenCache {
     }
 
     /// Stores a secret under the given key verbatim. The secret bytes must be valid UTF-8.
-    pub fn set_secret(&self, key: &str, secret: &[u8]) -> Result<(), TokenCacheError> {
+    pub(crate) fn set_secret(&self, key: &str, secret: &[u8]) -> Result<(), TokenCacheError> {
         let value = String::from_utf8(secret.to_vec())
             .boxed()
             .context(TokenStorageSnafu)?;
@@ -486,7 +481,7 @@ impl FileTokenCache {
     }
 
     /// Retrieves a secret by key. Returns `None` if the key does not exist.
-    pub fn get_secret(&self, key: &str) -> Result<Option<Vec<u8>>, TokenCacheError> {
+    pub(crate) fn get_secret(&self, key: &str) -> Result<Option<Vec<u8>>, TokenCacheError> {
         let _lock = self.acquire_lock()?;
         let cache = match self.read_cache()? {
             Some(c) => c,
@@ -499,7 +494,7 @@ impl FileTokenCache {
     }
 
     /// Deletes a credential by key. Returns `true` if the key existed.
-    pub fn delete_credential(&self, key: &str) -> Result<bool, TokenCacheError> {
+    pub(crate) fn delete_credential(&self, key: &str) -> Result<bool, TokenCacheError> {
         let _lock = self.acquire_lock()?;
         let (mut handle, mut cache) = match self.open_existing_cache()? {
             Some(hc) => hc,
@@ -514,6 +509,41 @@ impl FileTokenCache {
 
     fn acquire_lock(&self) -> Result<FileLock, TokenCacheError> {
         FileLock::acquire(&self.cache_file_path, self.retry_count, self.retry_delay)
+    }
+}
+
+impl TokenCache for FileTokenCache {
+    fn add_token(&self, key: &CacheKey, token_value: &str) -> Result<(), TokenCacheError> {
+        tracing::info!("Saving secret for {:?}", key.token_type);
+        let cache_key = build_validated_cache_key(key)?;
+        self.set_secret(&cache_key, token_value.as_bytes())
+    }
+
+    fn remove_token(&self, key: &CacheKey) -> Result<(), TokenCacheError> {
+        tracing::debug!("Removing secret for {:?}", key.token_type);
+        let cache_key = build_validated_cache_key(key)?;
+        self.delete_credential(&cache_key)?;
+        Ok(())
+    }
+
+    fn get_token(&self, key: &CacheKey) -> Result<Option<String>, TokenCacheError> {
+        tracing::debug!("Retrieving secret for {:?}", key.token_type);
+        let cache_key = build_validated_cache_key(key)?;
+        match self.get_secret(&cache_key)? {
+            None => Ok(None),
+            Some(bytes) => {
+                let token = String::from_utf8(bytes)
+                    .map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "cached token is not valid UTF-8",
+                        )
+                    })
+                    .boxed()
+                    .context(TokenRetrievalSnafu)?;
+                Ok(Some(token))
+            }
+        }
     }
 }
 
@@ -907,6 +937,119 @@ mod tests {
                 .open_existing_cache()
                 .expect("open_existing_cache must not error for an existing file");
             assert!(result.is_some(), "existing cache file must return Some");
+        }
+    }
+
+    mod token_cache_trait_tests {
+        use super::*;
+        use crate::token_cache::{CacheKey, TokenCache, TokenType, build_cache_key};
+
+        fn create_temp_cache() -> (tempfile::TempDir, FileTokenCache) {
+            let dir = tempfile::tempdir().expect("Failed to create temp dir");
+            let cache = FileTokenCache::with_directory(dir.path().to_path_buf());
+            (dir, cache)
+        }
+
+        fn mfa_key(snowflake: &str, username: &str) -> CacheKey {
+            CacheKey {
+                token_type: TokenType::MfaToken,
+                idp: String::new(),
+                snowflake: snowflake.to_string(),
+                username: username.to_string(),
+                role: String::new(),
+            }
+        }
+
+        fn oauth_key() -> CacheKey {
+            CacheKey {
+                token_type: TokenType::OAuthAccessToken,
+                idp: "idp.example.com/token".to_string(),
+                snowflake: "acct.example.com".to_string(),
+                username: "alice".to_string(),
+                role: "analyst".to_string(),
+            }
+        }
+
+        #[test]
+        fn add_get_overwrite_remove_and_missing() {
+            let (_dir, cache) = create_temp_cache();
+            let key = mfa_key("host.example.com", "user");
+
+            assert_eq!(cache.get_token(&key).expect("get missing"), None);
+
+            cache.add_token(&key, "first").expect("add");
+            assert_eq!(
+                cache.get_token(&key).expect("get").as_deref(),
+                Some("first")
+            );
+
+            cache.add_token(&key, "second").expect("overwrite");
+            assert_eq!(
+                cache.get_token(&key).expect("get overwritten").as_deref(),
+                Some("second")
+            );
+
+            cache.remove_token(&key).expect("remove");
+            assert_eq!(cache.get_token(&key).expect("get after remove"), None);
+            cache.remove_token(&key).expect("remove missing");
+        }
+
+        #[test]
+        fn stores_build_cache_key_once() {
+            let (_dir, cache) = create_temp_cache();
+            let key = oauth_key();
+            let built = build_cache_key(&key);
+
+            cache.add_token(&key, "secret-value").expect("add");
+
+            let content = fs::read_to_string(&cache.cache_file_path).expect("read cache file");
+            let parsed: CacheFileContent =
+                serde_json::from_str(&content).expect("cache file must be valid JSON");
+            assert_eq!(parsed.tokens.len(), 1);
+            assert_eq!(
+                parsed
+                    .tokens
+                    .get(&built)
+                    .map(|value| value.reveal().as_str()),
+                Some("secret-value")
+            );
+            assert_eq!(
+                cache.get_token(&key).expect("get").as_deref(),
+                Some("secret-value")
+            );
+        }
+
+        #[test]
+        fn rejects_empty_key_components() {
+            let (_dir, cache) = create_temp_cache();
+            let empty_user = CacheKey {
+                username: String::new(),
+                ..mfa_key("host.example.com", "user")
+            };
+            let empty_host = CacheKey {
+                snowflake: String::new(),
+                ..mfa_key("host.example.com", "user")
+            };
+            let empty_idp = CacheKey {
+                idp: String::new(),
+                ..oauth_key()
+            };
+
+            for key in [&empty_user, &empty_host, &empty_idp] {
+                assert!(matches!(
+                    cache.add_token(key, "token"),
+                    Err(TokenCacheError::InvalidKeyFormat { .. })
+                ));
+                assert!(matches!(
+                    cache.get_token(key),
+                    Err(TokenCacheError::InvalidKeyFormat { .. })
+                ));
+                assert!(matches!(
+                    cache.remove_token(key),
+                    Err(TokenCacheError::InvalidKeyFormat { .. })
+                ));
+            }
+            assert!(!cache.cache_file_path.exists());
         }
     }
 
