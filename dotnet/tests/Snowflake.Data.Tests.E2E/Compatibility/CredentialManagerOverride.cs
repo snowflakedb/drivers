@@ -4,7 +4,7 @@ using System.Reflection;
 using Snowflake.Data.Tests.Compatibility;
 using Xunit.Sdk;
 using NewISnowflakeCredentialManager = Snowflake.Data.Client.ISnowflakeCredentialManager;
-using NewSnowflakeCredentialManagerFactory = Snowflake.Data.SnowflakeCredentialManagerFactory;
+using NewSnowflakeCredentialManagerFactory = Snowflake.Data.Client.SnowflakeCredentialManagerFactory;
 using OldISnowflakeCredentialManager = OldDriver::Snowflake.Data.Client.ISnowflakeCredentialManager;
 using OldSnowflakeCredentialManagerFactory = OldDriver::Snowflake.Data.Client.SnowflakeCredentialManagerFactory;
 

@@ -9,6 +9,7 @@ using Snowflake.Data.Interop.TfmDependent;
 using Snowflake.Data.Tests.ArchitectureInvariantTests.Metadata;
 using Snowflake.Data.Tests.ArchitectureInvariantTests.Utils;
 using Snowflake.Data.Tests.Core;
+using Snowflake.Data.Tests.Core.CredentialManager;
 using Snowflake.Data.Tests.Logging;
 using Snowflake.Data.Tests.Utilities;
 using AssemblyMetadata = Snowflake.Data.Tests.ArchitectureInvariantTests.Metadata.AssemblyMetadata;
@@ -78,6 +79,7 @@ public sealed class UnsafeCodeTest
                 "ArchitectureInvariantTests/Dummies/ClassesDummy.cs",
                 $"Logging/{nameof(CustomLoggerTest)}.cs",
                 $"Core/{nameof(InteropStringHelperTest)}.cs",
+                $"Core/CredentialManager/{nameof(RecordingTokenCacheInterop)}.cs",
                 $"Core/{nameof(CountingArrowCallbacks)}.cs",
                 $"Core/{nameof(TokenCacheCallbackProviderTest)}.cs",
                 $"Compatibility/{nameof(Compatibility.ArrowReleaseDelegateTypes)}.cs",
