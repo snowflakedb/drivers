@@ -267,6 +267,7 @@ const-oid = "0.9"
 dirs = "5.0"
 dunce = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
+lru = "0.18.5"
 chrono = { version = "0.4", features = ["serde"] }
 url = "2.5"
 html-escape = "0.2"
