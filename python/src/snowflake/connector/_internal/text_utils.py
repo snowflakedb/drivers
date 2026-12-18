@@ -58,11 +58,11 @@ def extract_values_clause(sql: str) -> str | None:
         elif in_single_quote:
             if t == "'":
                 in_single_quote = False
-            # t == "''" → escaped quote, stay in string (fall through, do nothing)
+            # t == "''" is an escaped quote; remain in the string.
         elif in_double_quote:
             if t == '"':
                 in_double_quote = False
-            # t == '""' → escaped quote, stay in string (fall through, do nothing)
+            # t == '""' is an escaped quote; remain in the identifier.
         else:
             if t == "(":
                 depth += 1
@@ -97,11 +97,13 @@ def split_statements(
 ) -> Iterator[tuple[str, bool | None]]:
     """Yield SQL statements and ``!`` commands from ``buf``.
 
-    A delimiter inside a quote, ``$$`` body, or comment does not end a statement.
-    An unterminated quote, block comment, or dollar quote stays open through the
-    rest of the script. Each statement's delimiter is rewritten as ``;``. The
-    second item is ``True`` for ``PUT`` and ``GET``, ``False`` for other
-    statements and commands, and ``None`` when the text is empty or comment-only.
+    Delimiters inside quotes, comments, dollar-quoted bodies, or Snowflake
+    Scripting ``BEGIN...END`` blocks do not end a statement. Unclosed quotes,
+    comments, and dollar-quoted bodies retain the rest of the script; unclosed
+    scripting blocks fall back to ordinary splitting. Each statement's delimiter
+    is rewritten as ``;``. The second item is ``True`` for ``PUT`` and ``GET``,
+    ``False`` for other statements and commands, and ``None`` when the text is
+    empty or comment-only.
     """
     if delimiter is None:
         delimiter = SQLDelimiter()
