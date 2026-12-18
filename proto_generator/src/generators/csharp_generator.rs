@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use crate::generator::*;
 use crate::generators::helpers::{
-    camel_to_snake_case, has_limited_cancellation, run_protoc, snake_to_pascal_case,
+    camel_to_snake_case, collect_generated_files, has_limited_cancellation, run_protoc,
+    snake_to_pascal_case,
 };
 use log::*;
 use snafu::{Whatever, prelude::*};
@@ -48,27 +49,7 @@ impl CSharpGenerator {
             );
         }
 
-        let mut result = GenerationResult::new();
-
-        // Walk the temp directory to find all generated C# files
-        for entry in walkdir::WalkDir::new(&temp_dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-            if path.is_file() && path.extension().is_some_and(|ext| ext == "cs") {
-                let content =
-                    std::fs::read_to_string(path).whatever_context("Failed to read file")?;
-
-                let relative_path = path
-                    .strip_prefix(&temp_dir)
-                    .whatever_context("Failed to strip prefix")?;
-
-                result.add_file(relative_path.to_path_buf(), GeneratedFile::new(content));
-            }
-        }
-
-        Ok(result)
+        collect_generated_files(temp_dir.path(), "cs")
     }
 
     fn generate_service_code(

@@ -1,6 +1,9 @@
+use std::path::Path;
+
 use prost::Message;
 use snafu::{Whatever, prelude::*};
 
+use crate::generator::{GeneratedFile, GenerationResult};
 use crate::protobuf::{FileDescriptorSet, MethodDescriptorProto};
 
 pub(super) fn to_rust_message_name(package: &String, name: &str) -> String {
@@ -92,6 +95,27 @@ pub(super) fn run_protoc(context: &crate::GeneratorContext) -> Result<FileDescri
     validate_method_options(&descriptor_set)?;
 
     Ok(descriptor_set)
+}
+
+pub(super) fn collect_generated_files(
+    dir: &Path,
+    extension: &str,
+) -> Result<GenerationResult, Whatever> {
+    let mut result = GenerationResult::new();
+    for entry in walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        let path = entry.path();
+        if path.is_file() && path.extension().is_some_and(|ext| ext == extension) {
+            let content = std::fs::read_to_string(path).whatever_context("Failed to read file")?;
+            let relative_path = path
+                .strip_prefix(dir)
+                .whatever_context("Failed to strip prefix")?;
+            result.add_file(relative_path.to_path_buf(), GeneratedFile::new(content));
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn has_limited_cancellation(method: &MethodDescriptorProto) -> bool {

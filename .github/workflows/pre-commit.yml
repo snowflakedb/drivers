@@ -354,8 +354,8 @@ jobs:
         if: steps.mirror-preview.outputs.no_changes != 'true'
         # Skip regenerate-and-git-add hooks in CI: they `git add` on an
         # ephemeral runner. The Verify ConnectionConfig, Verify dotnet.json,
-        # Verify sf_core_python.pyi, and Verify sf_core_providers.h steps below
-        # replace them with drift checks.
+        # Verify sf_core_python.pyi, Verify sf_core_providers.h, and Verify
+        # gosnowflake/internal/corepb steps below replace them with drift checks.
         # pull_request and merge_group pass only the files this change touches,
         # so each hook's `files` / `types` filter skips unrelated checks.
         # The checkout is a merge with the current base branch, which can
@@ -373,7 +373,7 @@ jobs:
         # A Buildkite dispatch checks out the PR head itself, so it diffs the
         # merge base against that head. A manual dispatch checks the tree.
         env:
-          SKIP: generate-connection-config,generate-dotnet-param-defs,generate-xp-providers-header,generate-python-stubs
+          SKIP: generate-connection-config,generate-dotnet-param-defs,generate-xp-providers-header,generate-python-stubs,generate-go-protobuf
           CHANGELOG_STRICT_LINKS: "1"
           CHANGELOG_PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number }}
           ADDED_LINES_BASE: ${{ env.BD_BASE_SHA }}
@@ -474,6 +474,17 @@ jobs:
       - name: Verify sf_core_providers.h is up to date
         if: steps.mirror-preview.outputs.no_changes != 'true'
         run: scripts/generate_providers_header.sh --check
+
+      - name: Set up Go
+        if: steps.mirror-preview.outputs.no_changes != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: gosnowflake/go.sum
+
+      - name: Verify gosnowflake/internal/corepb is up to date
+        if: steps.mirror-preview.outputs.no_changes != 'true'
+        run: scripts/generate_go_protobuf.sh --check
 
       - name: Save Rust cache
         if: always() && steps.mirror-preview.outputs.no_changes != 'true'

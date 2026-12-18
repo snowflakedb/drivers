@@ -2,7 +2,7 @@
 
 A Rust tool for generating protobuf interface files in the language of choice.
 
-Available generators: `rust`, `python`, `java`, `json`.
+Available generators: `rust`, `python`, `java`, `json`, `csharp`, `go`.
 
 ## Usage
 
@@ -46,6 +46,23 @@ cargo run --bin proto_generator -- --generator java \
 cargo run --bin proto_generator -- --generator json \
   --input protobuf/database_driver_v1.proto \
   --output <output_dir>
+```
+
+### Go
+
+The output in `gosnowflake/internal/corepb/` is committed: a Go module cannot
+generate code when an application builds it. `scripts/generate_go_protobuf.sh`
+builds `protoc-gen-go` at the version `gosnowflake/go.mod` pins, runs the
+generator, and formats the result with `gofmt`. The `generate-go-protobuf`
+pre-commit hook runs it, and the pre-commit workflow runs it with `--check`.
+Hand-written `*_test.go` files in the package are kept and are not compared.
+To run the generator by hand:
+
+```
+cargo run --bin proto_generator -- --generator go \
+  --input protobuf/database_driver_v1.proto \
+  --output gosnowflake/internal/corepb/ \
+  --option protoc_gen_go=<path to protoc-gen-go>
 ```
 
 ### dotnet

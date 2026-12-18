@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::generators::helpers::{run_protoc, snake_to_pascal_case};
+use crate::generators::helpers::{collect_generated_files, run_protoc, snake_to_pascal_case};
 use crate::{generator::*, helpers::camel_to_snake_case};
 use log::*;
 use snafu::{Whatever, prelude::*};
@@ -35,28 +35,7 @@ impl JavaGenerator {
             snafu::whatever!("protoc failed with status: {}", status);
         }
 
-        let mut result = GenerationResult::new();
-
-        // Walk the temp directory to find all generated Java files
-        for entry in walkdir::WalkDir::new(&temp_dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-            if path.is_file() && path.extension().is_some_and(|ext| ext == "java") {
-                let content =
-                    std::fs::read_to_string(path).whatever_context("Failed to read file")?;
-
-                // Get relative path from temp_dir
-                let relative_path = path
-                    .strip_prefix(&temp_dir)
-                    .whatever_context("Failed to strip prefix")?;
-
-                result.add_file(relative_path.to_path_buf(), GeneratedFile::new(content))
-            }
-        }
-
-        Ok(result)
+        collect_generated_files(temp_dir.path(), "java")
     }
 
     fn generate_service_code(

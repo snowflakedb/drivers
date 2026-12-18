@@ -74,6 +74,16 @@ repos:
         pass_filenames: false
         files: ^(sf_core/src/xp_backend/ffi\.rs|sf_core/cbindgen-xp-providers\.toml|sf_core/include/sf_core_providers\.h|scripts/generate_providers_header\.sh)$
         language: system
+    -   id: generate-go-protobuf
+        name: Generate gosnowflake/internal/corepb from the protobuf definitions
+        description: >
+          Regenerate the committed Go protobuf code when the proto file, the
+          generator, the script, or the protoc-gen-go version pinned in
+          gosnowflake/go.mod changes. Go must be on PATH.
+        entry: bash -c 'set -euo pipefail; scripts/generate_go_protobuf.sh && git add gosnowflake/internal/corepb'
+        pass_filenames: false
+        files: ^(protobuf/database_driver_v1\.proto|proto_generator/src/.*\.rs|scripts/generate_go_protobuf\.sh|gosnowflake/go\.mod|gosnowflake/internal/corepb/.*)$
+        language: system
     -   id: generate-connection-config
         name: Generate ConnectionConfig from Rust PARAM_DEFS
         description: Regenerate connection_config.py when the sf_params_spec registry or the generator changes

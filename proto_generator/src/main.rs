@@ -1,6 +1,6 @@
 use clap::{Arg, ArgMatches, Command};
 use proto_generator::{
-    CSharpGenerator, JavaGenerator, JsonGenerator, PythonGenerator, RustGenerator,
+    CSharpGenerator, GoGenerator, JavaGenerator, JsonGenerator, PythonGenerator, RustGenerator,
 };
 use proto_generator::{CodeGenerator, GenerationResult, GeneratorContext};
 use snafu::Whatever;
@@ -14,6 +14,7 @@ static GENERATORS: LazyLock<Vec<Box<dyn CodeGenerator + Sync + Send>>> = LazyLoc
         Box::new(PythonGenerator::new()),
         Box::new(JavaGenerator::new()),
         Box::new(CSharpGenerator::new()),
+        Box::new(GoGenerator::new()),
     ]
 });
 
