@@ -1695,7 +1695,9 @@ static PARAM_DEFS: &[ParamDef] = &[
         .default(DefaultValue::Bool(false))
         .sensitive(false)
         .auth(true)
-        .description("Enable RFC 9449 DPoP proof-of-possession (JDBC-compatible)")
+        .description(
+            "Ask the OAuth identity provider for an access token bound to a DPoP key (RFC 9449) and prove that key at login (OAUTH_AUTHORIZATION_CODE and OAUTH_CLIENT_CREDENTIALS only, JDBC-compatible). On accounts where DPoP-bound sessions are enabled, Snowflake binds the session to that key",
+        )
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .build(),

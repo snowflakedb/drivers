@@ -238,7 +238,12 @@ class ConnectionConfig(ConnectionConfigMixin):
     """Disable PKCE S256 challenge for OAUTH_AUTHORIZATION_CODE (Python-compatible escape hatch). Default: False"""
 
     oauth_enable_dpop: bool | None = False
-    """Enable RFC 9449 DPoP proof-of-possession (JDBC-compatible). Default: False"""
+    """Ask the OAuth identity provider for an access token bound to a DPoP key (RFC 9449) and prove that key at login
+    (OAUTH_AUTHORIZATION_CODE and OAUTH_CLIENT_CREDENTIALS only, JDBC-compatible). On accounts where DPoP-bound sessions
+    are enabled, Snowflake binds the session to that key.
+
+    Default: False
+    """
 
     oauth_enable_single_use_refresh_tokens: bool | None = False
     """Request single-use refresh-token rotation (Snowflake-IdP only). Default: False"""

@@ -2087,7 +2087,13 @@ pub async fn snowflake_login_with_client(
     if login_parameters.enable_dpop_bound_session && auth_response.data.dpop_bound != Some(true) {
         return DPoPSessionNotBoundSnafu.fail();
     }
-    let session_dpop_key = if login_parameters.enable_dpop_bound_session {
+    let session_dpop_key = if auth_response.data.dpop_bound == Some(true) {
+        if login_request.data.dpop_key.is_none() {
+            tracing::warn!(
+                "Snowflake bound the session to a DPoP key, but the login sent no DPoP proof; \
+                 requests on this session will be rejected"
+            );
+        }
         login_request.data.dpop_key.clone()
     } else {
         None
@@ -6833,6 +6839,80 @@ mod tests {
                 header_jkt(&decode_jwt(&token_request_proof).0),
                 "the login must prove with the key the token is bound to"
             );
+        }
+
+        fn proof_jkt(proof: &Arc<Mutex<Option<String>>>) -> String {
+            let proof = proof.lock().unwrap().clone().expect("DPoP header");
+            header_jkt(&decode_jwt(&proof).0)
+        }
+
+        fn session_jkt(result: &LoginResult) -> String {
+            let key = result.dpop_key.as_ref().expect("the session keeps a key");
+            crate::crypto::dpop::jwk_thumbprint(key.key()).unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_session_bound_at_an_oauth_login_keeps_the_idp_key() {
+            let server = MockServer::start().await;
+            let token_request_proof = mount_idp_token(&server).await;
+            mount_login(&server, Some(true)).await;
+
+            let result = login(&oauth_client_credentials_params(server.uri()))
+                .await
+                .expect("OAuth login");
+
+            assert_eq!(session_jkt(&result), proof_jkt(&token_request_proof));
+        }
+
+        #[tokio::test]
+        async fn a_session_the_server_did_not_bind_keeps_no_key() {
+            let server = MockServer::start().await;
+            mount_idp_token(&server).await;
+            mount_login(&server, None).await;
+
+            let result = login(&oauth_client_credentials_params(server.uri()))
+                .await
+                .expect("OAuth login");
+
+            assert!(result.dpop_key.is_none());
+        }
+
+        #[tokio::test]
+        async fn a_retried_oauth_login_keeps_the_key_of_the_new_token() {
+            let server = MockServer::start().await;
+            let token_request_proof = mount_idp_token(&server).await;
+            Mock::given(method("POST"))
+                .and(path("/session/v1/login-request"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "success": false,
+                    "code": "390303",
+                    "message": "Invalid OAuth access token."
+                })))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            let login_proof = Arc::new(Mutex::new(None));
+            let seen_by_login = login_proof.clone();
+            Mock::given(method("POST"))
+                .and(path("/session/v1/login-request"))
+                .respond_with(move |req: &Request| {
+                    *seen_by_login.lock().unwrap() = req
+                        .headers
+                        .get("DPoP")
+                        .map(|v| v.to_str().unwrap().to_string());
+                    login_response(Some(true))
+                })
+                .with_priority(2)
+                .mount(&server)
+                .await;
+
+            let result = login(&oauth_client_credentials_params(server.uri()))
+                .await
+                .expect("retried OAuth login");
+
+            assert_eq!(session_jkt(&result), proof_jkt(&login_proof));
+            assert_eq!(session_jkt(&result), proof_jkt(&token_request_proof));
         }
 
         #[tokio::test]
