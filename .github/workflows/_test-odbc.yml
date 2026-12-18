@@ -706,6 +706,10 @@ jobs:
           mode: save
           slim-mode: aggressive
           shared-key: odbc
+          # macOS target/ lands at ~6.2 GB after slimming, just above the
+          # 6144 MB default, which skipped the save on most cells. Leave ~1 GB
+          # of headroom.
+          max-target-size-mb: '7168'
           registry-cache-hit: ${{ steps.rust-cache.outputs.registry-cache-hit }}
           target-cache-hit: ${{ steps.rust-cache.outputs.target-cache-hit }}
 

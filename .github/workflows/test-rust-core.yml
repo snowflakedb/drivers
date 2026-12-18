@@ -373,6 +373,13 @@ jobs:
           mode: save
           shared-key: ${{ matrix.cache_key }}
           slim-mode: aggressive
+          # The FIPS target/ is ~7.7 GB after slimming on macOS (aws-lc-fips-sys
+          # plus both the dev and test profiles). The 6144 MB default cap made
+          # every macOS save a no-op, so the restored cache was the Oct 2026
+          # one and each run recompiled ~250 crates (x64: ~60 min). The build
+          # already holds this much on disk during the job, so the cap is not
+          # protecting extra headroom here.
+          max-target-size-mb: ${{ startsWith(matrix.name, 'macos-') && '9216' || '6144' }}
           registry-cache-hit: ${{ steps.rust-cache.outputs.registry-cache-hit }}
           target-cache-hit: ${{ steps.rust-cache.outputs.target-cache-hit }}
 
