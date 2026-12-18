@@ -105,8 +105,9 @@ public static class E2EWiremock
     {
         try
         {
-            await wiremock.StartAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-            await RemovePreloadedMappingsAsync(wiremock, cancellationToken).ConfigureAwait(false);
+            var startup = await TestContext.Current.GetFixture<WiremockStartupFixture>().ConfigureAwait(false)
+                ?? throw new InvalidOperationException($"{nameof(WiremockStartupFixture)} is not registered as an assembly fixture.");
+            await startup.StartAsync(wiremock, RemovePreloadedMappingsAsync, cancellationToken).ConfigureAwait(false);
             await wiremock.AddMappingAsync(LegacyFacadeResultFormatMapping, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             foreach (var mapping in mappingRelativePaths)

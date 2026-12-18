@@ -10,10 +10,12 @@ public sealed class TlsVersionTest : IClassFixture<ITFixture>
 
     private readonly ITestOutputHelper _output;
     private readonly ITFixture _fixture;
+    private readonly WiremockStartupFixture _startup;
 
-    public TlsVersionTest(ITFixture fixture, ITestOutputHelper output)
+    public TlsVersionTest(ITFixture fixture, WiremockStartupFixture startup, ITestOutputHelper output)
     {
         _fixture = fixture;
+        _startup = startup;
         _output = output;
     }
 
@@ -30,7 +32,7 @@ public sealed class TlsVersionTest : IClassFixture<ITFixture>
 
         // Given a TLS server that offers only TLS 1.3
         using var wiremock = new WiremockClient("tls13");
-        await wiremock.StartAsync().ConfigureAwait(false);
+        await _startup.StartAsync(wiremock).ConfigureAwait(false);
         await wiremock.AddMappingAsync("auth/login_success_any.json").ConfigureAwait(false);
         // And a client configured with min_tls_version tls12 and max_tls_version tls13
         var connectionString = BuildHttpsConnectionString(wiremock,
@@ -51,7 +53,7 @@ public sealed class TlsVersionTest : IClassFixture<ITFixture>
 
         // Given a TLS server that offers only TLS 1.2
         using var wiremock = new WiremockClient("tls12");
-        await wiremock.StartAsync().ConfigureAwait(false);
+        await _startup.StartAsync(wiremock).ConfigureAwait(false);
         await wiremock.AddMappingAsync("auth/login_success_any.json").ConfigureAwait(false);
         // And a client configured with min_tls_version tls13
         var connectionString = BuildHttpsConnectionString(wiremock,
