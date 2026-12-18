@@ -2299,9 +2299,8 @@ async fn cancelling_send_http_while_reading_the_body_reports_cancelled() {
 /// blaming the caller.
 ///
 /// This is the same orphan a cancelled submission would leave, reached without any
-/// cancellation: `with_cleanup_opt`'s cleanup is armed against the operation token
-/// and is already disarmed by the time the submit future returns `Ok`, so nothing
-/// covers a 200 that yields no id. Without the explicit abort the query keeps
+/// cancellation: the submission's abort is disarmed once the submit future returns
+/// `Ok`, so nothing covers a 200 that yields no id. Without the explicit abort the query keeps
 /// running and the caller has no id to stop it with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_async_submission_without_a_query_id_aborts_the_query_it_cannot_name() {

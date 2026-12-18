@@ -357,22 +357,20 @@ impl DatabaseDriverV1 {
         operation_ctx: Option<&OperationCtx>,
         upload_handle: Handle,
     ) -> Result<ResultSetInfo, ApiError> {
-        let report = AbortReport::default();
         run_reporting_abort(
             operation_ctx,
             "connection_upload_stream_finish",
-            &report,
-            Box::pin(self.finish_upload_stream(
-                operation_ctx.map(|operation_ctx| (operation_ctx, &report)),
-                upload_handle,
-            )),
+            async |report| {
+                Box::pin(self.finish_upload_stream(operation_ctx, report, upload_handle)).await
+            },
         )
         .await
     }
 
     async fn finish_upload_stream(
         &self,
-        cancellation: Option<(&OperationCtx, &AbortReport)>,
+        operation_ctx: Option<&OperationCtx>,
+        report: &AbortReport,
         upload_handle: Handle,
     ) -> Result<ResultSetInfo, ApiError> {
         let session = self
@@ -399,7 +397,8 @@ impl DatabaseDriverV1 {
         let result = match &session.target {
             UploadStreamTarget::Sql { sql, query_tag } => {
                 self.run_put_stream_via_gs(
-                    cancellation,
+                    operation_ctx,
+                    report,
                     session.conn_handle,
                     sql.clone(),
                     query_tag.as_deref(),
@@ -408,7 +407,7 @@ impl DatabaseDriverV1 {
                 .await
             }
             UploadStreamTarget::Xp(upload) => {
-                self.run_xp_stream_upload(session.conn_handle, upload.clone(), source)
+                self.run_xp_stream_upload(report, session.conn_handle, upload.clone(), source)
                     .await
             }
         };
@@ -439,7 +438,8 @@ impl DatabaseDriverV1 {
     /// `connection_upload_stream_finish`.
     pub(super) async fn run_put_stream_via_gs(
         &self,
-        cancellation: Option<(&OperationCtx, &AbortReport)>,
+        operation_ctx: Option<&OperationCtx>,
+        report: &AbortReport,
         conn_handle: Handle,
         sql: String,
         query_tag: Option<&str>,
@@ -461,12 +461,13 @@ impl DatabaseDriverV1 {
                 .fail();
             }
 
-            let _session_guard = self.lock_session_if_needed(&conn_ptr).await;
+            self.lock_session_until_settled(report, &conn_ptr).await;
 
             let query_transport = query_context(&conn_ptr).await?;
 
             let response = run_sql_against_gs(
-                cancellation,
+                operation_ctx,
+                report,
                 &conn_ptr,
                 &query_transport,
                 sql.clone(),
@@ -515,7 +516,7 @@ impl DatabaseDriverV1 {
             }
 
             let rowset_data = build_and_upload_stream(
-                cancellation.map(|(operation_ctx, _)| {
+                operation_ctx.map(|operation_ctx| {
                     operation_ctx.bind_cleanup_scope(query_transport.cleanup_wait)
                 }),
                 &gs_data,
@@ -568,25 +569,28 @@ impl DatabaseDriverV1 {
         source_filename: String,
         decompress: bool,
     ) -> Result<(Handle, Option<i64>), ApiError> {
-        let report = AbortReport::default();
         run_reporting_abort(
             operation_ctx,
             "connection_download_stream_begin",
-            &report,
-            Box::pin(self.open_download_stream(
-                operation_ctx.map(|operation_ctx| (operation_ctx, &report)),
-                conn_handle,
-                stage_name,
-                source_filename,
-                decompress,
-            )),
+            async |report| {
+                Box::pin(self.open_download_stream(
+                    operation_ctx,
+                    report,
+                    conn_handle,
+                    stage_name,
+                    source_filename,
+                    decompress,
+                ))
+                .await
+            },
         )
         .await
     }
 
     async fn open_download_stream(
         &self,
-        cancellation: Option<(&OperationCtx, &AbortReport)>,
+        operation_ctx: Option<&OperationCtx>,
+        report: &AbortReport,
         conn_handle: Handle,
         stage_name: String,
         source_filename: String,
@@ -601,7 +605,7 @@ impl DatabaseDriverV1 {
                     argument: "Connection handle not found",
                 })?;
 
-            let _session_guard = self.lock_session_if_needed(&conn_ptr).await;
+            self.lock_session_until_settled(report, &conn_ptr).await;
 
             let query_transport = query_context(&conn_ptr).await?;
 
@@ -636,7 +640,8 @@ impl DatabaseDriverV1 {
             drop(tmp_dir);
 
             let response = run_sql_against_gs(
-                cancellation,
+                operation_ctx,
+                report,
                 &conn_ptr,
                 &query_transport,
                 get_sql.clone(),
@@ -843,11 +848,11 @@ impl DatabaseDriverV1 {
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-/// Submit `sql` with no client-side deadline. `cancellation` arms an
-/// abort-request if the submit is dropped; `None` when the caller cannot be
-/// cancelled.
+/// Submit `sql` with no client-side deadline, as one request of `report`'s
+/// operation, whose context is `operation_ctx`.
 async fn run_sql_against_gs(
-    cancellation: Option<(&OperationCtx, &AbortReport)>,
+    operation_ctx: Option<&OperationCtx>,
+    report: &AbortReport,
     conn_ptr: &Arc<Mutex<Connection>>,
     transport: &QueryTransport,
     sql: String,
@@ -861,7 +866,8 @@ async fn run_sql_against_gs(
         )])
     });
     submit_query(
-        cancellation,
+        operation_ctx,
+        report,
         conn_ptr,
         transport,
         input,

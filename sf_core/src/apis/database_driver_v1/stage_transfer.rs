@@ -21,11 +21,12 @@ use super::query::{
     download_files_via_xp_backend, list_stage_files_via_xp_backend, remote_file_not_found,
     upload_files_via_xp_backend, upload_stream_via_xp_backend,
 };
+use super::query_submit::AbortReport;
 use super::result_set::{
     ExecuteQueryResult, ResultSetInfo, resolve_reader_ctx, response_to_descriptor,
 };
 use super::stream_transfer::UploadStreamTarget;
-use super::xp_stage_listing::XpStageBackend;
+use super::xp_stage_listing::{XpStageBackend, XpStageListing};
 use crate::apis::operation_ctx::OperationCtx;
 use crate::config::retry::{CleanupWait, RetryPolicy};
 use crate::file_manager::{self, ByteSource, MultipartParams, SourceCompressionParam, StageInfo};
@@ -655,7 +656,7 @@ impl DatabaseDriverV1 {
             self.xp_stage_upload(
                 operation_ctx,
                 &conn,
-                &xp,
+                &xp.listing(None),
                 &local_file_name,
                 &stage_location,
                 &options,
@@ -675,7 +676,7 @@ impl DatabaseDriverV1 {
         &self,
         operation_ctx: Option<&OperationCtx>,
         conn: &Arc<Mutex<Connection>>,
-        xp: &XpStageBackend,
+        xp: &XpStageListing<'_>,
         local_file_name: &str,
         stage_location: &str,
         options: &StageTransferOptions,
@@ -751,7 +752,7 @@ impl DatabaseDriverV1 {
             self.xp_stage_download(
                 operation_ctx,
                 &conn,
-                &xp,
+                &xp.listing(None),
                 &stage_location,
                 &target_directory,
                 &options,
@@ -771,7 +772,7 @@ impl DatabaseDriverV1 {
         &self,
         operation_ctx: Option<&OperationCtx>,
         conn: &Arc<Mutex<Connection>>,
-        xp: &XpStageBackend,
+        xp: &XpStageListing<'_>,
         stage_location: &str,
         target_directory: &str,
         options: &StageTransferOptions,
@@ -828,7 +829,7 @@ impl DatabaseDriverV1 {
     /// file transfer for a stored procedure, so the SQL is never submitted.
     /// Returns `None` without an XP backend, and the SQL takes the GS path.
     /// The caller holds the session lock if the connection serializes session
-    /// operations.
+    /// operations. Any stage listing runs as a request of `report`'s operation.
     ///
     /// Only stored procedures register an XP backend, and this path does not
     /// apply the statement's `CWD`, `PUT_FASTFAIL`, `GET_FASTFAIL`,
@@ -839,6 +840,7 @@ impl DatabaseDriverV1 {
     pub(super) async fn try_xp_sql_stage_transfer(
         &self,
         operation_ctx: Option<&OperationCtx>,
+        report: &AbortReport,
         conn: &Arc<Mutex<Connection>>,
         sql: &str,
     ) -> Result<Option<ResultSetInfo>, ApiError> {
@@ -854,7 +856,7 @@ impl DatabaseDriverV1 {
                 self.xp_stage_upload(
                     operation_ctx,
                     conn,
-                    &xp,
+                    &xp.listing(Some(report)),
                     &local_file_name,
                     &stage_location,
                     &options,
@@ -869,7 +871,7 @@ impl DatabaseDriverV1 {
                 self.xp_stage_download(
                     operation_ctx,
                     conn,
-                    &xp,
+                    &xp.listing(Some(report)),
                     &stage_location,
                     &target_directory,
                     &options,
@@ -903,9 +905,12 @@ impl DatabaseDriverV1 {
         }))
     }
 
-    /// Runs an XP chunked stage upload whose bytes are in `source`.
+    /// Runs an XP chunked stage upload whose bytes are in `source`. Any stage
+    /// listing runs as a request of `report`'s operation, and a serialized
+    /// session stays locked until that operation is settled.
     pub(super) async fn run_xp_stream_upload(
         &self,
+        report: &AbortReport,
         conn_handle: Handle,
         upload: XpStreamUpload,
         source: ByteSource,
@@ -916,7 +921,7 @@ impl DatabaseDriverV1 {
             .context(InvalidArgumentSnafu {
                 argument: "Connection handle not found",
             })?;
-        let _session_guard = self.lock_session_if_needed(&conn).await;
+        self.lock_session_until_settled(report, &conn).await;
         let settings = self.xp_transfer_settings(&conn).await;
         let single = file_manager::SingleUploadData {
             source: ByteSource::Bytes(bytes::Bytes::new()),
@@ -939,10 +944,14 @@ impl DatabaseDriverV1 {
             put_tempdir: settings.put_tempdir,
             transfer: settings.transport.transfer.clone(),
         };
-        let rowset_data =
-            upload_stream_via_xp_backend(source, single, &settings.retry_policy, &upload.xp)
-                .await
-                .context(QueryResponseProcessSnafu)?;
+        let rowset_data = upload_stream_via_xp_backend(
+            source,
+            single,
+            &settings.retry_policy,
+            &upload.xp.listing(Some(report)),
+        )
+        .await
+        .context(QueryResponseProcessSnafu)?;
         self.xp_transfer_result(&conn, TransferDirection::Upload, rowset_data)
             .await
     }
@@ -974,6 +983,8 @@ impl DatabaseDriverV1 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::apis::database_driver_v1::ErrorKind;
     use crate::apis::database_driver_v1::global_state::WrapperPresets;
@@ -1446,14 +1457,9 @@ mod tests {
         assert_eq!(err.kind(), ErrorKind::RemoteFileNotFound);
     }
 
-    /// Runs `sql` as a statement on an XP connection. Returns the outcome and
-    /// the SQL the host received through `execute_query`.
-    async fn execute_sql_statement(
-        sql: &str,
-        describe_only: Option<bool>,
-    ) -> (Result<ExecuteQueryResult, ApiError>, Vec<String>) {
-        let backend = Arc::new(StageBackend::new("[]", b""));
-        let (driver, conn) = xp_stage_driver(WrapperPresets::python(), Arc::clone(&backend));
+    /// An XP connection served by `backend`, with a session token to send.
+    async fn xp_connection(backend: &Arc<StageBackend>) -> (DatabaseDriverV1, Handle) {
+        let (driver, conn) = xp_stage_driver(WrapperPresets::python(), Arc::clone(backend));
         // A query reaches the host only with a session token to send.
         let tokens = crate::rest::snowflake::SessionTokens {
             session_token: "session-token".into(),
@@ -1468,15 +1474,190 @@ mod tests {
             &mut *conn_arc.lock().await,
             tokens,
         );
+        (driver, conn)
+    }
+
+    /// A statement running `sql` on an XP connection served by `backend`.
+    async fn xp_statement(sql: &str, backend: &Arc<StageBackend>) -> (DatabaseDriverV1, Handle) {
+        let (driver, conn) = xp_connection(backend).await;
         let stmt = driver.statement_new(conn).expect("statement handle");
         driver
             .statement_set_sql_query(stmt, sql.to_string())
             .await
             .expect("statement SQL");
+        (driver, stmt)
+    }
+
+    /// Runs `sql` as a statement on an XP connection. Returns the outcome and
+    /// the SQL the host received through `execute_query`.
+    async fn execute_sql_statement(
+        sql: &str,
+        describe_only: Option<bool>,
+    ) -> (Result<ExecuteQueryResult, ApiError>, Vec<String>) {
+        let backend = Arc::new(StageBackend::new("[]", b""));
+        let (driver, stmt) = xp_statement(sql, &backend).await;
         let result = driver
             .statement_execute_query(None, stmt, None, None, None, describe_only)
             .await;
         (result, backend.queries())
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_xp_get_aborts_its_stage_listing_as_part_of_the_statement() {
+        let backend = Arc::new(StageBackend {
+            hang_queries: true,
+            lists_with_ls: true,
+            ..StageBackend::new("[]", b"")
+        });
+        let target = tempfile::tempdir().expect("tempdir");
+        let sql = format!("GET @st/dir file://{}/", target.path().display());
+        let (driver, stmt) = xp_statement(&sql, &backend).await;
+        let operation_ctx = OperationCtx::with_own_token();
+
+        let (result, ()) = tokio::join!(
+            driver.statement_execute_query(Some(&operation_ctx), stmt, None, None, None, None),
+            async {
+                backend.query_received.notified().await;
+                operation_ctx.token().cancel();
+            },
+        );
+
+        match result {
+            Err(ApiError::Cancelled { abort, .. }) => {
+                assert_eq!(abort, Some(CancellationAbortResult::Aborted));
+            }
+            Err(other) => panic!("expected Cancelled, got {other:?}"),
+            Ok(_) => panic!("expected Cancelled, got a result"),
+        }
+        assert_eq!(backend.queries(), ["ls '@st/dir'"]);
+        assert_eq!(backend.cancels(), ["ls '@st/dir'"]);
+    }
+
+    async fn set_request_timeout(driver: &DatabaseDriverV1, stmt: Handle, secs: i64) {
+        let stmt = driver.statements.get_obj(stmt).expect("statement");
+        let conn = Arc::clone(&stmt.lock().await.conn);
+        conn.lock().await.connection_seed.insert(
+            "request_timeout".to_string(),
+            crate::config::settings::Setting::Int(secs),
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_xp_stage_listing_waits_for_its_abort_before_the_get_fails() {
+        let backend = Arc::new(StageBackend {
+            hang_queries: true,
+            lists_with_ls: true,
+            cancel_delay: Duration::from_secs(2),
+            ..StageBackend::new("[]", b"")
+        });
+        let target = tempfile::tempdir().expect("tempdir");
+        let sql = format!("GET @st/dir file://{}/", target.path().display());
+        let (driver, stmt) = xp_statement(&sql, &backend).await;
+        set_request_timeout(&driver, stmt, 1).await;
+        let started = tokio::time::Instant::now();
+
+        let result = driver
+            .statement_execute_query(None, stmt, None, None, None, None)
+            .await;
+
+        let Err(err) = result else {
+            panic!("a timed-out listing must fail the GET");
+        };
+        assert!(
+            format!("{err:?}").contains("listing the stage failed: Query timed out after 1s"),
+            "unexpected: {err:?}"
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(3));
+        assert_eq!(backend.cancels(), ["ls '@st/dir'"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_an_xp_get_after_its_desc_stage_timed_out_reports_the_cancellation() {
+        let backend = Arc::new(StageBackend {
+            hang_queries: true,
+            ls_names: Some(&["st/dir/a.csv"]),
+            lists_with_ls: true,
+            hang_downloads: true,
+            ..StageBackend::new("[]", b"")
+        });
+        let target = tempfile::tempdir().expect("tempdir");
+        let sql = format!("GET @st/dir file://{}/", target.path().display());
+        let (driver, stmt) = xp_statement(&sql, &backend).await;
+        set_request_timeout(&driver, stmt, 1).await;
+        let operation_ctx = OperationCtx::with_own_token();
+
+        let (result, ()) = tokio::join!(
+            driver.statement_execute_query(Some(&operation_ctx), stmt, None, None, None, None),
+            async {
+                backend.download_received.notified().await;
+                operation_ctx.token().cancel();
+            },
+        );
+
+        match result {
+            Err(ApiError::Cancelled { abort, .. }) => assert_eq!(abort, None),
+            Err(other) => panic!("expected Cancelled, got {other:?}"),
+            Ok(_) => panic!("expected Cancelled, got a result"),
+        }
+        assert_eq!(backend.queries(), ["ls '@st/dir'", "desc stage st"]);
+        assert_eq!(backend.cancels(), ["desc stage st"]);
+        assert_eq!(backend.download_sources(), ["@st/dir/a.csv"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_xp_upload_stream_holds_a_serialized_session_until_its_abort_settles() {
+        let backend = Arc::new(StageBackend {
+            hang_queries: true,
+            lists_with_ls: true,
+            cancel_delay: Duration::from_secs(3),
+            ..StageBackend::new("[]", b"")
+        });
+        let (driver, conn) = xp_connection(&backend).await;
+        let conn_arc = driver.connections.get_obj(conn).expect("connection");
+        conn_arc.lock().await.connection_seed.insert(
+            crate::config::param_registry::param_names::SERIALIZE_SESSION_OPERATIONS.to_string(),
+            crate::config::settings::Setting::Bool(true),
+        );
+        let upload = driver
+            .connection_stage_upload_stream_begin(
+                conn,
+                "@st/dir/a.csv".to_string(),
+                options(&[("OVERWRITE", "FALSE")]),
+            )
+            .await
+            .expect("upload stream");
+        let operation_ctx = OperationCtx::with_own_token();
+
+        let (finished_at, session_free_at) = tokio::join!(
+            async {
+                let result = driver
+                    .connection_upload_stream_finish(Some(&operation_ctx), upload)
+                    .await;
+                match result {
+                    Err(ApiError::Cancelled { abort, .. }) => {
+                        assert_eq!(abort, Some(CancellationAbortResult::Aborted));
+                    }
+                    Err(other) => panic!("expected Cancelled, got {other:?}"),
+                    Ok(_) => panic!("expected Cancelled, got a result"),
+                }
+                tokio::time::Instant::now()
+            },
+            async {
+                backend.query_received.notified().await;
+                operation_ctx.token().cancel();
+                let session = driver.lock_session_if_needed(&conn_arc).await;
+                assert!(session.is_some(), "the session is serialized");
+                tokio::time::Instant::now()
+            },
+        );
+
+        assert!(
+            session_free_at >= finished_at,
+            "the next operation entered the session {:?} before the upload settled",
+            finished_at - session_free_at
+        );
+        assert_eq!(backend.queries(), ["ls '@st/dir/a.csv.gz'"]);
+        assert_eq!(backend.cancels(), ["ls '@st/dir/a.csv.gz'"]);
     }
 
     #[tokio::test]

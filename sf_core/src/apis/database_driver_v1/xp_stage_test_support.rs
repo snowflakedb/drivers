@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::Mutex;
@@ -21,13 +22,25 @@ use crate::xp_backend::{
 /// Answers `list_stage_files` with `listing` and `download_stream` with
 /// `body`, recording each download source. With `hang_downloads`,
 /// `download_stream` never returns. `execute_query` records the SQL it is
-/// given and fails, so a test can tell whether a statement reached the host.
+/// given and fails, so a test can tell whether a statement reached the host;
+/// with `hang_queries` it never returns instead. With `ls_names`, an `ls` is
+/// answered with those names instead. With `lists_with_ls` the host has no
+/// stage listing, so the driver lists with `ls`. `cancel_query` records the
+/// SQL of the request it cancels after `cancel_delay` and reports it
+/// cancelled.
 pub(super) struct StageBackend {
     pub(super) listing: &'static str,
     pub(super) body: &'static [u8],
     pub(super) hang_downloads: bool,
+    pub(super) hang_queries: bool,
+    pub(super) ls_names: Option<&'static [&'static str]>,
+    pub(super) lists_with_ls: bool,
+    pub(super) cancel_delay: Duration,
     pub(super) download_sources: std::sync::Mutex<Vec<String>>,
+    pub(super) download_received: tokio::sync::Notify,
     pub(super) queries: std::sync::Mutex<Vec<String>>,
+    pub(super) query_received: tokio::sync::Notify,
+    pub(super) cancels: std::sync::Mutex<Vec<String>>,
 }
 
 impl StageBackend {
@@ -36,8 +49,15 @@ impl StageBackend {
             listing,
             body,
             hang_downloads: false,
+            hang_queries: false,
+            ls_names: None,
+            lists_with_ls: false,
+            cancel_delay: Duration::ZERO,
             download_sources: std::sync::Mutex::new(Vec::new()),
+            download_received: tokio::sync::Notify::new(),
             queries: std::sync::Mutex::new(Vec::new()),
+            query_received: tokio::sync::Notify::new(),
+            cancels: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -48,6 +68,11 @@ impl StageBackend {
     /// The SQL statements the host received through `execute_query`.
     pub(super) fn queries(&self) -> Vec<String> {
         self.queries.lock_recover().clone()
+    }
+
+    /// The SQL of each request the host was asked to cancel.
+    pub(super) fn cancels(&self) -> Vec<String> {
+        self.cancels.lock_recover().clone()
     }
 }
 
@@ -68,6 +93,15 @@ impl XpHost for StageBackend {
         _options: XpHostQueryOptions,
     ) -> XpHostResult<query_response::Response> {
         self.queries.lock_recover().push(input.sql.clone());
+        self.query_received.notify_one();
+        if let Some(names) = self.ls_names
+            && input.sql.starts_with("ls ")
+        {
+            return Ok(ls_response(names));
+        }
+        if self.hang_queries {
+            std::future::pending::<()>().await;
+        }
         Err(XpHostError::new(
             error_codes::UNSUPPORTED,
             "execute_query is not served by the stage test backend",
@@ -84,9 +118,14 @@ impl XpHost for StageBackend {
 
     async fn cancel_query(
         &self,
-        _target: BackendCancelTarget<'_>,
+        target: BackendCancelTarget<'_>,
     ) -> XpHostResult<BackendCancelOutcome> {
-        unimplemented!()
+        let BackendCancelTarget::RequestId { sql_text, .. } = target else {
+            unimplemented!()
+        };
+        tokio::time::sleep(self.cancel_delay).await;
+        self.cancels.lock_recover().push(sql_text.to_string());
+        Ok(BackendCancelOutcome::Cancelled)
     }
 
     async fn get_session_parameters(&self) -> XpHostResult<HashMap<String, String>> {
@@ -97,6 +136,7 @@ impl XpHost for StageBackend {
         self.download_sources
             .lock_recover()
             .push(source.to_string());
+        self.download_received.notify_one();
         if self.hang_downloads {
             std::future::pending::<()>().await;
         }
@@ -112,8 +152,40 @@ impl XpHost for StageBackend {
     }
 
     fn has_stage_listing(&self) -> bool {
-        true
+        !self.lists_with_ls
     }
+}
+
+/// A successful `ls` response listing `names`.
+fn ls_response(names: &[&str]) -> query_response::Response {
+    let rows: Vec<serde_json::Value> = names
+        .iter()
+        .map(|name| serde_json::json!([name, "3", "md5", "Thu, 1 Jan 2026 00:00:00 GMT"]))
+        .collect();
+    let text_column = |name: &str| {
+        serde_json::json!({
+            "name": name, "type": "text", "length": 1024, "scale": null,
+            "precision": null, "nullable": false
+        })
+    };
+    serde_json::from_value(serde_json::json!({
+        "data": {
+            "rowtype": [
+                text_column("name"),
+                text_column("size"),
+                text_column("md5"),
+                text_column("last_modified"),
+            ],
+            "rowset": rows,
+            "total": names.len(),
+            "queryId": "01b2c3d4-0000-0000-0000-000000000101",
+            "queryResultFormat": "json"
+        },
+        "code": null,
+        "message": null,
+        "success": true
+    }))
+    .expect("ls response")
 }
 
 /// A driver with `presets` whose single connection is served by `backend`

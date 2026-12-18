@@ -25,6 +25,7 @@ use arrow::array::{
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{DataType, Field, Fields, Schema, SchemaRef};
+use futures::future::Either;
 use futures::{StreamExt, TryStreamExt};
 use snafu::{OptionExt, ResultExt};
 use tokio::sync::Mutex;
@@ -34,11 +35,11 @@ use super::error::*;
 use super::global_state::DatabaseDriverV1;
 use super::like_pattern;
 use super::query_submit::{
-    AbortReport, PollRefresh, RequestAbort, TimedOut, abort_after_timeout, poll_until_complete,
-    run_reporting_abort, wait_until,
+    AbortReport, ClientDeadline, PollRefresh, RequestAbort, poll_until_complete,
+    run_reporting_abort,
 };
 use super::session_refresh::with_valid_session;
-use crate::apis::operation_ctx::{CleanupScope, CleanupWait, OperationCtx};
+use crate::apis::operation_ctx::OperationCtx;
 use crate::config::retry::RetryPolicy;
 use crate::config::settings::Settings;
 use crate::handle_manager::Handle;
@@ -213,10 +214,6 @@ fn escape_show_like(pattern: &str) -> String {
 // Main entry point
 // ---------------------------------------------------------------------------
 
-/// A cancellable `SHOW`: the scope the abort cleanup registers on, and the
-/// report that cleanup writes. `None` when this call cannot be cancelled.
-type ShowCancel = Option<(CleanupScope, AbortReport)>;
-
 impl DatabaseDriverV1 {
     /// Cancelling aborts each in-flight `SHOW` by the request id it was submitted
     /// with, and stops a chunk drain that is still reading a result.
@@ -226,41 +223,34 @@ impl DatabaseDriverV1 {
         operation_ctx: Option<&OperationCtx>,
         req: GetObjectsRequest,
     ) -> Result<super::result_set::ResultSetInfo, ApiError> {
-        let report = AbortReport::default();
-        let show_report = report.clone();
-        let fetch = async move {
+        let fetch = async move |show_report: &AbortReport| {
             let conn_ptr =
                 self.connections
                     .get_obj(req.conn_handle)
                     .context(InvalidArgumentSnafu {
                         argument: "Connection handle not found".to_string(),
                     })?;
-            let _session_guard = self.lock_session_if_needed(&conn_ptr).await;
+            self.lock_session_until_settled(show_report, &conn_ptr)
+                .await;
 
-            let (catalog_filter, schema_filter, cleanup_wait) = {
+            let (catalog_filter, schema_filter) = {
                 let conn = conn_ptr.lock().await;
                 apply_connection_context(&conn, req.catalog, req.db_schema).await
             };
-            let show_cancel = operation_ctx.map(|operation| {
-                (
-                    operation.bind_cleanup_scope(cleanup_wait).clone(),
-                    show_report,
-                )
-            });
 
             // `depth` arrives as a raw proto i32. Dispatch only the implemented depths
             // explicitly; reject COLUMNS (deferred) and unknown values rather than
             // letting them fall through to a TABLES catch-all.
             let batch = match req.depth {
                 DEPTH_CATALOGS => {
-                    fetch_catalogs(&conn_ptr, catalog_filter.as_deref(), show_cancel).await?
+                    fetch_catalogs(&conn_ptr, catalog_filter.as_deref(), show_report).await?
                 }
                 DEPTH_DB_SCHEMAS => {
                     fetch_schemas(
                         &conn_ptr,
                         catalog_filter.as_deref(),
                         schema_filter.as_deref(),
-                        show_cancel,
+                        show_report,
                     )
                     .await?
                 }
@@ -272,7 +262,7 @@ impl DatabaseDriverV1 {
                         schema_filter.as_deref(),
                         req.table_name.as_deref(),
                         &table_types,
-                        show_cancel,
+                        show_report,
                     )
                     .await?
                 }
@@ -283,7 +273,7 @@ impl DatabaseDriverV1 {
                         schema_filter.as_deref(),
                         req.table_name.as_deref(),
                         req.column_name.as_deref(),
-                        show_cancel,
+                        show_report,
                     )
                     .await?
                 }
@@ -307,8 +297,7 @@ impl DatabaseDriverV1 {
         run_reporting_abort(
             operation_ctx,
             "connection_get_objects",
-            &report,
-            Box::pin(fetch),
+            async move |report: &AbortReport| Box::pin(fetch(report)).await,
         )
         .await
     }
@@ -322,16 +311,14 @@ async fn apply_connection_context(
     conn: &Connection,
     catalog: Option<String>,
     schema: Option<String>,
-) -> (Option<String>, Option<String>, CleanupWait) {
+) -> (Option<String>, Option<String>) {
     let use_ctx = {
         let cache = conn.session_parameters.read().await;
         cache.get_bool_or("CLIENT_METADATA_REQUEST_USE_CONNECTION_CTX", false)
     };
 
-    let cleanup_wait = conn.timeout_config.cleanup_wait;
-
     if !use_ctx {
-        return (catalog, schema, cleanup_wait);
+        return (catalog, schema);
     }
 
     let final_names = conn.final_session_names.read().ok();
@@ -340,7 +327,7 @@ async fn apply_connection_context(
         catalog.or_else(|| final_names.as_ref().and_then(|n| n.database.clone()));
     let resolved_schema = schema.or_else(|| final_names.as_ref().and_then(|n| n.schema.clone()));
 
-    (resolved_catalog, resolved_schema, cleanup_wait)
+    (resolved_catalog, resolved_schema)
 }
 
 // ---------------------------------------------------------------------------
@@ -350,18 +337,18 @@ async fn apply_connection_context(
 async fn fetch_catalogs(
     conn_ptr: &Arc<Mutex<Connection>>,
     catalog_filter: Option<&str>,
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<RecordBatch, ApiError> {
-    let names = fetch_catalog_names(conn_ptr, catalog_filter, show_cancel).await?;
+    let names = fetch_catalog_names(conn_ptr, catalog_filter, report).await?;
     build_catalogs_batch(names)
 }
 
 async fn fetch_catalog_names(
     conn_ptr: &Arc<Mutex<Connection>>,
     catalog_filter: Option<&str>,
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<Vec<String>, ApiError> {
-    let rows = execute_show(conn_ptr, "SHOW DATABASES IN ACCOUNT", show_cancel).await?;
+    let rows = execute_show(conn_ptr, "SHOW DATABASES IN ACCOUNT", report).await?;
     Ok(rows
         .iter()
         .filter_map(|row| {
@@ -379,11 +366,11 @@ async fn fetch_catalog_names(
 async fn resolve_catalog_pattern(
     conn_ptr: &Arc<Mutex<Connection>>,
     catalog_filter: Option<&str>,
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<Option<Vec<String>>, ApiError> {
     match catalog_filter {
         Some(pattern) if like_pattern::is_exact(pattern).is_none() => {
-            fetch_catalog_names(conn_ptr, Some(pattern), show_cancel)
+            fetch_catalog_names(conn_ptr, Some(pattern), report)
                 .await
                 .map(Some)
         }
@@ -399,15 +386,15 @@ async fn fetch_schemas(
     conn_ptr: &Arc<Mutex<Connection>>,
     catalog_filter: Option<&str>,
     schema_filter: Option<&str>,
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<RecordBatch, ApiError> {
-    let catalogs = resolve_catalog_pattern(conn_ptr, catalog_filter, show_cancel.clone()).await?;
+    let catalogs = resolve_catalog_pattern(conn_ptr, catalog_filter, report).await?;
     let schemas = fetch_schema_names(
         conn_ptr,
         catalog_filter,
         schema_filter,
         catalogs.as_deref(),
-        show_cancel,
+        report,
     )
     .await?;
     build_schemas_batch(schemas)
@@ -435,10 +422,10 @@ async fn fetch_schema_names(
     catalog_filter: Option<&str>,
     schema_filter: Option<&str>,
     resolved_catalogs: Option<&[String]>,
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<BTreeMap<String, Vec<String>>, ApiError> {
     let scopes = schema_lookup_scopes(catalog_filter, resolved_catalogs);
-    let rows = execute_scoped_show(conn_ptr, "SHOW SCHEMAS", "", &scopes, show_cancel).await?;
+    let rows = execute_scoped_show(conn_ptr, "SHOW SCHEMAS", "", &scopes, report).await?;
     Ok(schema_names_from_rows(&rows, catalog_filter, schema_filter))
 }
 
@@ -530,21 +517,20 @@ async fn object_show_scopes(
     catalog_filter: Option<&str>,
     schema_filter: Option<&str>,
     exact_table: Option<&str>,
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<Vec<String>, ApiError> {
     let exact_catalog = catalog_filter.and_then(like_pattern::is_exact);
     let exact_schema = schema_filter.and_then(like_pattern::is_exact);
     if (catalog_filter.is_some() && exact_catalog.is_none())
         || (schema_filter.is_some() && exact_schema.is_none())
     {
-        let catalogs =
-            resolve_catalog_pattern(conn_ptr, catalog_filter, show_cancel.clone()).await?;
+        let catalogs = resolve_catalog_pattern(conn_ptr, catalog_filter, report).await?;
         let schemas = fetch_schema_names(
             conn_ptr,
             catalog_filter,
             schema_filter,
             catalogs.as_deref(),
-            show_cancel,
+            report,
         )
         .await?;
         return Ok(scopes_for_schemas(&schemas, exact_table));
@@ -595,7 +581,7 @@ async fn fetch_tables(
     schema_filter: Option<&str>,
     table_name_filter: Option<&str>,
     table_types: &TableTypeFilter,
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<RecordBatch, ApiError> {
     if matches!(table_types, TableTypeFilter::Unsupported) {
         return build_tables_batch(BTreeMap::new());
@@ -605,22 +591,14 @@ async fn fetch_tables(
         return build_tables_batch(BTreeMap::new());
     }
 
-    let scopes = object_show_scopes(
-        conn_ptr,
-        catalog_filter,
-        schema_filter,
-        None,
-        show_cancel.clone(),
-    )
-    .await?;
+    let scopes = object_show_scopes(conn_ptr, catalog_filter, schema_filter, None, report).await?;
     // Always issue `SHOW OBJECTS`: it lists both tables and views with a
     // reliable `kind` column. `SHOW VIEWS` omits `kind` on some Snowflake
     // versions, so switching commands per requested type leaves the row
     // loop unable to tell tables and views apart. The TABLE/VIEW distinction
     // is applied client-side via the `kind`-derived `normalized_type` below.
     let like_clause = build_like_clause(table_name_filter);
-    let rows =
-        execute_scoped_show(conn_ptr, "SHOW OBJECTS", &like_clause, &scopes, show_cancel).await?;
+    let rows = execute_scoped_show(conn_ptr, "SHOW OBJECTS", &like_clause, &scopes, report).await?;
 
     let mut by_cat_sch: BTreeMap<String, BTreeMap<String, Vec<(String, String)>>> = BTreeMap::new();
 
@@ -696,28 +674,34 @@ fn format_show_sql(show_cmd: &str, like_clause: &str, scope: &str) -> String {
         format!("{show_cmd} {like_clause} {scope}")
     }
 }
-/// `buffered` limits in-flight requests while preserving scope order (including
-/// each table's column ordinals). `execute_show` skips not-found scopes; other
-/// errors still fail the whole GetObjects call.
+/// `buffer_unordered` limits in-flight requests and fails the call with the
+/// first error any scope returns, whatever its position. The rows are then
+/// put back in scope order (including each table's column ordinals).
+/// `execute_show` skips not-found scopes; other errors still fail the whole
+/// GetObjects call.
 async fn execute_scoped_show(
     conn_ptr: &Arc<Mutex<Connection>>,
     show_cmd: &str,
     like_clause: &str,
     scopes: &[String],
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<Vec<Vec<(String, String)>>, ApiError> {
     let conn_ptr = Arc::clone(conn_ptr);
-    let results: Vec<_> = futures::stream::iter(scopes.iter().cloned())
-        .map(|scope| {
-            let sql = format_show_sql(show_cmd, like_clause, &scope);
-            let conn_ptr = Arc::clone(&conn_ptr);
-            let show_cancel = show_cancel.clone();
-            async move { execute_show(&conn_ptr, &sql, show_cancel).await }
-        })
-        .buffered(MAX_CONCURRENT_METADATA_SHOWS)
-        .try_collect()
-        .await?;
-    Ok(results.into_iter().flatten().collect())
+    let mut results: Vec<(usize, Vec<_>)> =
+        futures::stream::iter(scopes.iter().cloned().enumerate())
+            .map(|(index, scope)| {
+                let sql = format_show_sql(show_cmd, like_clause, &scope);
+                let conn_ptr = Arc::clone(&conn_ptr);
+                async move {
+                    let rows = execute_show(&conn_ptr, &sql, report).await?;
+                    Ok::<_, ApiError>((index, rows))
+                }
+            })
+            .buffer_unordered(MAX_CONCURRENT_METADATA_SHOWS)
+            .try_collect()
+            .await?;
+    results.sort_unstable_by_key(|(index, _)| *index);
+    Ok(results.into_iter().flat_map(|(_, rows)| rows).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -758,9 +742,9 @@ fn map_execute_show_error(
 async fn execute_show(
     conn_ptr: &Arc<Mutex<Connection>>,
     sql: &str,
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<Vec<Vec<(String, String)>>, ApiError> {
-    match execute_rows(conn_ptr, sql, show_cancel).await {
+    match execute_rows(conn_ptr, sql, report).await {
         Err(err) => {
             let log_query_text = conn_ptr
                 .lock()
@@ -776,18 +760,34 @@ async fn execute_show(
 
 /// Executes `sql` and returns rows as `Vec<Vec<(column_name, value)>>`, with
 /// every failure propagated. For driver-internal statements such as the `ls`
-/// behind XP-mode PUT/GET.
-pub(crate) async fn execute_sql_rows(
+/// behind XP-mode PUT/GET. With `report`, `sql` runs as a request of
+/// `report`'s operation, and its `QueryTimeout` is settled and retired from
+/// `report` (see [`AbortReport::retire_timeout`]) before the caller sees it;
+/// without, `sql` runs as an operation of its own.
+pub(super) async fn execute_sql_rows(
     conn_ptr: &Arc<Mutex<Connection>>,
     sql: &str,
+    report: Option<&AbortReport>,
 ) -> Result<Vec<Vec<(String, String)>>, ApiError> {
-    execute_rows(conn_ptr, sql, None).await
+    match report {
+        Some(report) => {
+            report
+                .retire_timeout(execute_rows(conn_ptr, sql, report).await)
+                .await
+        }
+        None => {
+            run_reporting_abort(None, "execute_sql_rows", async |report| {
+                execute_rows(conn_ptr, sql, report).await
+            })
+            .await
+        }
+    }
 }
 
 async fn execute_rows(
     conn_ptr: &Arc<Mutex<Connection>>,
     sql: &str,
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<Vec<Vec<(String, String)>>, ApiError> {
     let (
         query_parameters,
@@ -828,81 +828,52 @@ async fn execute_rows(
         sql_owned.clone(),
         "metadata SHOW",
     );
-    let cancellation = show_cancel.as_ref().map(|(scope, report)| (scope, report));
 
-    let submit = Box::pin(async {
+    let post = Box::pin(with_valid_session(conn_ptr, |token| {
         let http_client = http_client.clone();
         let query_parameters = query_parameters.clone();
         let query_input = query_input.clone();
         let retry_policy = retry_policy.clone();
         let xp_backend = xp_backend.clone();
-        let post = with_valid_session(conn_ptr, |token| {
-            let http_client = http_client.clone();
-            let query_parameters = query_parameters.clone();
-            let query_input = query_input.clone();
-            let retry_policy = retry_policy.clone();
-            let xp_backend = xp_backend.clone();
-            async move {
-                match snowflake_query_with_client_detachable(
-                    &http_client,
-                    &query_parameters,
-                    token.reveal(),
-                    query_input,
-                    QueryOptions {
-                        retry_policy,
-                        request_id: Some(request_id),
-                        ..Default::default()
-                    },
-                    xp_backend.as_deref(),
-                )
-                .await
-                {
-                    DetachableQueryOutcome::Completed(result) => result.map(Ok),
-                    DetachableQueryOutcome::Detached(detached_ctx) => Ok(Err(*detached_ctx)),
-                }
+        async move {
+            match snowflake_query_with_client_detachable(
+                &http_client,
+                &query_parameters,
+                token.reveal(),
+                query_input,
+                QueryOptions {
+                    retry_policy,
+                    request_id: Some(request_id),
+                    ..Default::default()
+                },
+                xp_backend.as_deref(),
+            )
+            .await
+            {
+                DetachableQueryOutcome::Completed(result) => result.map(Ok),
+                DetachableQueryOutcome::Detached(detached_ctx) => Ok(Err(*detached_ctx)),
             }
-        });
-        let posted = match request_budget
-            .and_then(|budget| Some((budget, tokio::time::Instant::now().checked_add(budget)?)))
-        {
-            Some((budget, expires)) => match tokio::time::timeout_at(expires, post).await {
-                Ok(result) => result,
-                Err(_elapsed) => {
-                    return Err(abort_after_timeout(
-                        cancellation,
-                        &abort,
-                        wait_until(expires, cleanup_wait),
-                        TimedOut {
-                            budget,
-                            statement_timeout: None,
-                            request_id,
-                        },
-                    )
-                    .await);
-                }
-            },
-            None => post.await,
-        };
-        match posted {
-            Ok(Ok(response)) => Ok(response),
-            Ok(Err(detached_ctx)) => {
-                poll_until_complete(
+        }
+    }));
+    let response = report
+        .run_request_with_submit_deadline(
+            abort,
+            cleanup_wait,
+            request_budget.map(ClientDeadline::request),
+            post,
+            |posted| match posted {
+                Ok(response) => Either::Left(std::future::ready(Ok(response))),
+                Err(detached_ctx) => Either::Right(Box::pin(poll_until_complete(
                     conn_ptr,
                     &http_client,
                     &query_parameters,
                     &poll_retry_policy,
                     detached_ctx,
                     PollRefresh::ValidSession,
-                )
-                .await
-            }
-            Err(error) => Err(error),
-        }
-    });
-    let response = match cancellation {
-        Some((scope, report)) => scope.with_cleanup(abort.on_cancel(report), submit).await,
-        None => submit.await,
-    }?;
+                ))),
+            },
+        )
+        .await?;
 
     // Reuse the canonical reader, which downloads and concatenates external
     // result chunks for every rowset shape (JSON/Arrow, single/multi-chunk).
@@ -1401,7 +1372,7 @@ async fn fetch_columns(
     schema_filter: Option<&str>,
     table_name_filter: Option<&str>,
     column_name_filter: Option<&str>,
-    show_cancel: ShowCancel,
+    report: &AbortReport,
 ) -> Result<RecordBatch, ApiError> {
     // Empty string means "match nothing".
     if matches!(table_name_filter, Some("")) || matches!(column_name_filter, Some("")) {
@@ -1416,19 +1387,13 @@ async fn fetch_columns(
         catalog_filter,
         schema_filter,
         exact_table.as_deref(),
-        show_cancel.clone(),
+        report,
     )
     .await?;
     // Coarse column-name pushdown; build_like_clause handles None/"" → no LIKE.
     let col_like_clause = build_like_clause(column_name_filter);
-    let rows = execute_scoped_show(
-        conn_ptr,
-        "SHOW COLUMNS",
-        &col_like_clause,
-        &scopes,
-        show_cancel,
-    )
-    .await?;
+    let rows =
+        execute_scoped_show(conn_ptr, "SHOW COLUMNS", &col_like_clause, &scopes, report).await?;
 
     // Group columns by (catalog, schema, table), preserving SHOW row order for
     // ordinal_position assignment. BTreeMap gives deterministic lexicographic sort.

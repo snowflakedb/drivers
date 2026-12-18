@@ -28,6 +28,17 @@ pub trait MutexRecoverExt<T: ?Sized> {
     /// poisoned it logs at ERROR (with the call site) and returns the inner
     /// guard via [`std::sync::PoisonError::into_inner`] instead of panicking.
     fn lock_recover(&self) -> MutexGuard<'_, T>;
+
+    /// Consumes the mutex and returns its data, recovering it if the lock is
+    /// poisoned.
+    ///
+    /// On the happy path this is exactly `mutex.into_inner()`. If the lock is
+    /// poisoned it logs at ERROR (with the call site) and returns the data via
+    /// [`std::sync::PoisonError::into_inner`] instead of panicking.
+    fn into_inner_recover(self) -> T
+    where
+        Self: Sized,
+        T: Sized;
 }
 
 impl<T: ?Sized> MutexRecoverExt<T> for Mutex<T> {
@@ -40,6 +51,24 @@ impl<T: ?Sized> MutexRecoverExt<T> for Mutex<T> {
                 caller = %caller,
                 "recovered a poisoned Mutex (a thread previously panicked while \
                  holding it); continuing with possibly-inconsistent data",
+            );
+            poisoned.into_inner()
+        })
+    }
+
+    #[track_caller]
+    fn into_inner_recover(self) -> T
+    where
+        Self: Sized,
+        T: Sized,
+    {
+        let caller = Location::caller();
+        self.into_inner().unwrap_or_else(|poisoned| {
+            tracing::error!(
+                target: POISON_TARGET,
+                caller = %caller,
+                "recovered a poisoned Mutex on into_inner (a thread previously \
+                 panicked while holding it); continuing with possibly-inconsistent data",
             );
             poisoned.into_inner()
         })
@@ -123,6 +152,22 @@ mod tests {
         // Recovery returns the guard (not a panic) with the data intact.
         let guard = lock.lock_recover();
         assert_eq!(*guard, 42);
+    }
+
+    #[test]
+    fn into_inner_recover_returns_data_from_healthy_mutex() {
+        let lock = Mutex::new(7);
+        assert_eq!(lock.into_inner_recover(), 7);
+    }
+
+    #[test]
+    fn into_inner_recover_recovers_data_from_poisoned_mutex() {
+        let lock = Arc::new(Mutex::new(42));
+        poison_mutex(&lock);
+        let lock = Arc::into_inner(lock).expect("the poisoning thread has exited");
+        assert!(lock.is_poisoned(), "precondition: lock is poisoned");
+
+        assert_eq!(lock.into_inner_recover(), 42);
     }
 
     #[test]

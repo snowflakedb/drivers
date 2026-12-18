@@ -5,7 +5,7 @@ use serde_json::json;
 use sf_core::protobuf::apis::database_driver_v1::{DatabaseDriverClient, WrapperPresets};
 use sf_core::protobuf::generated::database_driver_v1::*;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -546,14 +546,9 @@ async fn should_send_one_abort_when_a_cancel_lands_before_the_expired_deadline_i
         .respond_with(silent())
         .mount(&server)
         .await;
-    let aborted = Arc::new(Notify::new());
-    let abort_seen = aborted.clone();
     Mock::given(method("POST"))
         .and(path("/queries/v1/abort-request"))
-        .respond_with(move |_: &wiremock::Request| {
-            abort_seen.notify_one();
-            abort_acknowledged()
-        })
+        .respond_with(abort_acknowledged())
         .expect(1)
         .mount(&server)
         .await;
@@ -596,7 +591,6 @@ async fn should_send_one_abort_when_a_cancel_lands_before_the_expired_deadline_i
                 result = &mut execute => panic!("the query ended before its deadline: {result:?}"),
             }
             client.cancel_operation(operation);
-            aborted.notified().await;
             execute.await
         },
         60,
@@ -636,40 +630,91 @@ async fn submit_request_id_of(server: &MockServer, sql: &str) -> String {
         .unwrap_or_else(|| panic!("no submit carried a requestId for {sql}"))
 }
 
-#[tokio::test]
-async fn should_report_a_metadata_timeout_by_its_cutoff_when_a_late_cancel_aborts_a_sibling_show() {
-    const TIMED_OUT_SHOW: &str = "SHOW SCHEMAS IN DATABASE \"TIMED_OUT\"";
-    const POLLING_SHOW: &str = "SHOW SCHEMAS IN DATABASE \"POLLING\"";
-    const POLLING_RESULT: &str = "/queries/polling-show/result";
-    let server = MockServer::start().await;
-    for (sql, response) in [
-        (
-            "SHOW DATABASES IN ACCOUNT",
-            ResponseTemplate::new(200)
-                .set_body_json(show_rows(&["name"], json!([["TIMED_OUT"], ["POLLING"]]))),
-        ),
-        (TIMED_OUT_SHOW, silent()),
-        (
-            POLLING_SHOW,
-            ResponseTemplate::new(200).set_body_json(json!({
-                "success": true, "code": "333334",
-                "data": {"queryId": "polling-show", "getResultUrl": POLLING_RESULT}
+#[derive(Clone, Copy)]
+enum SchemaShow {
+    Polling,
+    Silent,
+    Failing,
+}
+
+fn schema_show(database: &str) -> String {
+    format!("SHOW SCHEMAS IN DATABASE \"{database}\"")
+}
+
+fn schemas_of_every_database(conn: ConnectionHandle) -> ConnectionGetObjectsRequest {
+    ConnectionGetObjectsRequest {
+        conn_handle: Some(conn),
+        depth: 2,
+        catalog: Some("%".to_owned()),
+        ..Default::default()
+    }
+}
+
+/// Mounts the `SHOW SCHEMAS` of each database, listed by `SHOW DATABASES` in
+/// the given order. A `Polling` SHOW is accepted and its result polls never
+/// answer; a `Silent` SHOW's submission never answers; a `Failing` SHOW fails
+/// with a SQL compilation error once the submission of every other SHOW has
+/// reached the server, and answers 503 before, which the driver retries, so
+/// the failure always leaves the other SHOWs running on the server.
+async fn mount_schema_shows(server: &MockServer, databases: &[(&str, SchemaShow)]) {
+    let names: Vec<_> = databases.iter().map(|(name, _)| json!([name])).collect();
+    Mock::given(method("POST"))
+        .and(path(SUBMIT))
+        .and(body_partial_json(
+            json!({"sqlText": "SHOW DATABASES IN ACCOUNT"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(show_rows(&["name"], json!(names))))
+        .mount(server)
+        .await;
+    let submitted: Arc<Vec<AtomicBool>> =
+        Arc::new(databases.iter().map(|_| AtomicBool::new(false)).collect());
+    for (index, (database, show)) in databases.iter().enumerate() {
+        let response = match show {
+            SchemaShow::Polling => {
+                let result_url = format!("/queries/{database}/result");
+                Mock::given(method("GET"))
+                    .and(path(result_url.as_str()))
+                    .respond_with(silent())
+                    .mount(server)
+                    .await;
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "success": true, "code": "333334",
+                    "data": {"queryId": database, "getResultUrl": result_url}
+                }))
+            }
+            SchemaShow::Silent => silent(),
+            SchemaShow::Failing => ResponseTemplate::new(200).set_body_json(json!({
+                "success": false, "code": "001003", "message": "SQL compilation error",
+                "data": {"sqlState": "42000", "queryId": database}
             })),
-        ),
-    ] {
+        };
+        let gated = matches!(show, SchemaShow::Failing);
+        let submitted = Arc::clone(&submitted);
         Mock::given(method("POST"))
             .and(path(SUBMIT))
-            .and(body_partial_json(json!({"sqlText": sql})))
-            .respond_with(response)
-            .mount(&server)
+            .and(body_partial_json(json!({"sqlText": schema_show(database)})))
+            .respond_with(move |_: &wiremock::Request| {
+                submitted[index].store(true, Ordering::SeqCst);
+                if gated && !submitted.iter().all(|show| show.load(Ordering::SeqCst)) {
+                    return ResponseTemplate::new(503);
+                }
+                response.clone()
+            })
+            .mount(server)
             .await;
     }
-    Mock::given(method("GET"))
-        .and(path(POLLING_RESULT))
-        .respond_with(silent())
-        .mount(&server)
-        .await;
-    let (aborts_tx, mut aborts) = tokio::sync::mpsc::unbounded_channel();
+}
+
+/// Mounts the abort endpoint, expecting `expected` aborts. Aborts of the
+/// `acknowledged` statements are acknowledged; the others never answer. Yields
+/// the request id of each abort as it arrives.
+async fn mount_aborts_by_sql(
+    server: &MockServer,
+    acknowledged: &[String],
+    expected: u64,
+) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+    let (aborts_tx, aborts) = tokio::sync::mpsc::unbounded_channel();
+    let acknowledged = acknowledged.to_vec();
     Mock::given(method("POST"))
         .and(path("/queries/v1/abort-request"))
         .respond_with(move |request: &wiremock::Request| {
@@ -677,11 +722,47 @@ async fn should_report_a_metadata_timeout_by_its_cutoff_when_a_late_cancel_abort
             aborts_tx
                 .send(body["requestId"].as_str().unwrap().to_owned())
                 .unwrap();
-            silent()
+            if acknowledged
+                .iter()
+                .any(|sql| body["sqlText"] == sql.as_str())
+            {
+                abort_acknowledged()
+            } else {
+                silent()
+            }
         })
-        .expect(2)
-        .mount(&server)
+        .expect(expected)
+        .mount(server)
         .await;
+    aborts
+}
+
+fn sorted(mut request_ids: Vec<String>) -> Vec<String> {
+    request_ids.sort();
+    request_ids
+}
+
+async fn submit_request_ids_of(server: &MockServer, databases: &[&str]) -> Vec<String> {
+    let mut request_ids = Vec::new();
+    for database in databases {
+        request_ids.push(submit_request_id_of(server, &schema_show(database)).await);
+    }
+    sorted(request_ids)
+}
+
+#[tokio::test]
+async fn should_report_the_first_metadata_timeout_by_its_cutoff_when_a_cancel_arrives_during_its_abort_wait()
+ {
+    let server = MockServer::start().await;
+    mount_schema_shows(
+        &server,
+        &[
+            ("TIMED_OUT", SchemaShow::Silent),
+            ("POLLING", SchemaShow::Polling),
+        ],
+    )
+    .await;
+    let mut aborts = mount_aborts_by_sql(&server, &[], 2).await;
     let cleanup_wait = Duration::from_secs(10);
     let (client, conn, _) =
         connect_with_options(&server, &[("request_timeout", "8"), ("cleanup_wait", "10")]).await;
@@ -689,15 +770,8 @@ async fn should_report_a_metadata_timeout_by_its_cutoff_when_a_late_cancel_abort
 
     let (result, first_abort, finished, aborted) = run_with_virtual_time(
         async move {
-            let execute = client.connection_get_objects_cancellable(
-                operation,
-                ConnectionGetObjectsRequest {
-                    conn_handle: Some(conn),
-                    depth: 2,
-                    catalog: Some("%".to_owned()),
-                    ..Default::default()
-                },
-            );
+            let execute = client
+                .connection_get_objects_cancellable(operation, schemas_of_every_database(conn));
             let cancel = async {
                 let first = aborts.recv().await.unwrap();
                 let first_abort = Instant::now();
@@ -708,7 +782,7 @@ async fn should_report_a_metadata_timeout_by_its_cutoff_when_a_late_cancel_abort
             let (result, (first, first_abort)) = tokio::join!(execute, cancel);
             let finished = Instant::now();
             let second = aborts.recv().await.unwrap();
-            (result, first_abort, finished, [first, second])
+            (result, first_abort, finished, vec![first, second])
         },
         60,
     )
@@ -727,94 +801,420 @@ async fn should_report_a_metadata_timeout_by_its_cutoff_when_a_late_cancel_abort
     let waited = finished.duration_since(first_abort);
     assert!(
         waited <= cleanup_wait,
-        "a sibling's abort must not hold the timeout past its deadline plus cleanup_wait: {waited:?}"
+        "a cancel during the abort wait must not hold the timeout past its deadline plus cleanup_wait: {waited:?}"
+    );
+    assert_eq!(
+        sorted(aborted),
+        submit_request_ids_of(&server, &["TIMED_OUT", "POLLING"]).await
+    );
+    server.verify().await;
+}
+
+#[test_case::test_case(
+    "TIMED_OUT", CancellationAbortOutcome::Aborted; "its_own_abort_acknowledged"
+)]
+#[test_case::test_case(
+    "POLLING", CancellationAbortOutcome::NotConfirmed; "only_the_sibling_abort_acknowledged"
+)]
+#[tokio::test]
+async fn should_report_a_metadata_timeout_listed_after_a_polling_show_with_its_own_abort_outcome_when_a_cancel_follows(
+    acknowledged: &str,
+    outcome: CancellationAbortOutcome,
+) {
+    let server = MockServer::start().await;
+    mount_schema_shows(
+        &server,
+        &[
+            ("POLLING", SchemaShow::Polling),
+            ("TIMED_OUT", SchemaShow::Silent),
+        ],
+    )
+    .await;
+    let mut aborts = mount_aborts_by_sql(&server, &[schema_show(acknowledged)], 2).await;
+    let (client, conn, _) =
+        connect_with_options(&server, &[("request_timeout", "8"), ("cleanup_wait", "10")]).await;
+    let operation = client.register_operation();
+
+    let (result, waited, aborted) = run_with_virtual_time(
+        async move {
+            let execute = client
+                .connection_get_objects_cancellable(operation, schemas_of_every_database(conn));
+            let cancel = async {
+                let first = aborts.recv().await.unwrap();
+                let first_abort = Instant::now();
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                client.cancel_operation(operation);
+                (first, first_abort)
+            };
+            let (result, (first, first_abort)) = tokio::join!(execute, cancel);
+            let waited = first_abort.elapsed();
+            let second = aborts.recv().await.unwrap();
+            (result, waited, vec![first, second])
+        },
+        60,
+    )
+    .await;
+
+    let Err(ProtoError::Application(error)) = result else {
+        panic!("expected query timeout, got {result:?}");
+    };
+    assert_eq!(error.kind, ErrorKind::Timeout as i32);
+    assert_eq!(error.sql_state.as_deref(), Some("HYT00"));
+    assert_eq!(error.message, "Query timed out after 8s");
+    assert_eq!(error.cancellation_abort_outcome, Some(outcome as i32));
+    assert!(
+        waited <= Duration::from_secs(10),
+        "the timeout must return by its deadline plus cleanup_wait: {waited:?}"
+    );
+    assert_eq!(
+        sorted(aborted),
+        submit_request_ids_of(&server, &["POLLING", "TIMED_OUT"]).await
+    );
+    server.verify().await;
+}
+
+async fn get_objects(
+    client: &DatabaseDriverClient,
+    cancellable: bool,
+    request: ConnectionGetObjectsRequest,
+) -> Result<(), ProtoError<DriverException>> {
+    if cancellable {
+        let operation = client.register_operation();
+        client
+            .connection_get_objects_cancellable(operation, request)
+            .await
+            .map(drop)
+    } else {
+        client.connection_get_objects(request).await.map(drop)
+    }
+}
+
+#[test_case::test_matrix(["10", "0"], [false, true])]
+#[tokio::test]
+async fn should_return_a_failed_metadata_show_at_once_and_abort_the_sibling_it_leaves_running(
+    cleanup_wait: &str,
+    cancellable: bool,
+) {
+    let server = MockServer::start().await;
+    mount_schema_shows(
+        &server,
+        &[
+            ("FAILING", SchemaShow::Failing),
+            ("RUNNING", SchemaShow::Polling),
+        ],
+    )
+    .await;
+    let mut aborts = mount_aborts_by_sql(&server, &[schema_show("RUNNING")], 1).await;
+    let (client, conn, _) = connect_with_options(&server, &[("cleanup_wait", cleanup_wait)]).await;
+
+    let (result, elapsed, aborted) = run_with_virtual_time(
+        async move {
+            let started = Instant::now();
+            let result = get_objects(&client, cancellable, schemas_of_every_database(conn)).await;
+            let elapsed = started.elapsed();
+            let aborted = tokio::time::timeout(Duration::from_secs(5), aborts.recv())
+                .await
+                .expect("the sibling left running must be aborted at once");
+            (result, elapsed, aborted)
+        },
+        30,
+    )
+    .await;
+
+    let Err(ProtoError::Application(error)) = result else {
+        panic!("expected the failed SHOW's error, got {result:?}");
+    };
+    assert_eq!(error.vendor_code, Some(1003));
+    assert_eq!(error.sql_state.as_deref(), Some("42000"));
+    assert_eq!(error.cancellation_abort_outcome, None);
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the error must not wait for the sibling's abort: {elapsed:?}"
     );
     assert_eq!(
         aborted,
-        [
-            submit_request_id_of(&server, TIMED_OUT_SHOW).await,
-            submit_request_id_of(&server, POLLING_SHOW).await,
-        ]
+        Some(submit_request_id_of(&server, &schema_show("RUNNING")).await)
+    );
+    server.verify().await;
+}
+
+#[test_case::test_matrix(["10", "0"], [false, true])]
+#[tokio::test]
+async fn should_return_a_failed_metadata_show_at_once_when_a_slower_show_is_listed_before_it(
+    cleanup_wait: &str,
+    cancellable: bool,
+) {
+    let server = MockServer::start().await;
+    mount_schema_shows(
+        &server,
+        &[
+            ("SLOW", SchemaShow::Polling),
+            ("FAILING", SchemaShow::Failing),
+        ],
+    )
+    .await;
+    let mut aborts = mount_aborts_by_sql(&server, &[], 1).await;
+    let (client, conn, _) = connect_with_options(
+        &server,
+        &[("request_timeout", "20"), ("cleanup_wait", cleanup_wait)],
+    )
+    .await;
+
+    let (result, elapsed, aborted) = run_with_virtual_time(
+        async move {
+            let started = Instant::now();
+            let result = get_objects(&client, cancellable, schemas_of_every_database(conn)).await;
+            let elapsed = started.elapsed();
+            let aborted = tokio::time::timeout(Duration::from_secs(5), aborts.recv())
+                .await
+                .expect("the slower SHOW left running must be aborted at once");
+            (result, elapsed, aborted)
+        },
+        60,
+    )
+    .await;
+
+    let Err(ProtoError::Application(error)) = result else {
+        panic!("expected the failed SHOW's error, got {result:?}");
+    };
+    assert_eq!(error.vendor_code, Some(1003), "unexpected error: {error:?}");
+    assert_eq!(error.sql_state.as_deref(), Some("42000"));
+    assert_eq!(error.cancellation_abort_outcome, None);
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the error must not wait for the SHOW listed before it: {elapsed:?}"
+    );
+    assert_eq!(
+        aborted,
+        Some(submit_request_id_of(&server, &schema_show("SLOW")).await)
     );
     server.verify().await;
 }
 
 #[tokio::test]
-async fn should_keep_a_buffered_metadata_timeouts_abort_outcome_when_a_late_cancel_arrives() {
-    const POLLING_SHOW: &str = "SHOW SCHEMAS IN DATABASE \"POLLING\"";
-    const TIMED_OUT_SHOW: &str = "SHOW SCHEMAS IN DATABASE \"TIMED_OUT\"";
-    const POLLING_RESULT: &str = "/queries/polling-show/result";
+async fn should_keep_a_serialized_session_until_a_timed_out_commit_settles_its_abort() {
     let server = MockServer::start().await;
-    for (sql, response) in [
-        (
-            "SHOW DATABASES IN ACCOUNT",
-            ResponseTemplate::new(200)
-                .set_body_json(show_rows(&["name"], json!([["POLLING"], ["TIMED_OUT"]]))),
-        ),
-        (
-            POLLING_SHOW,
-            ResponseTemplate::new(200).set_body_json(json!({
-                "success": true, "code": "333334",
-                "data": {"queryId": "polling-show", "getResultUrl": POLLING_RESULT}
-            })),
-        ),
-        (TIMED_OUT_SHOW, silent()),
-    ] {
-        Mock::given(method("POST"))
-            .and(path(SUBMIT))
-            .and(body_partial_json(json!({"sqlText": sql})))
-            .respond_with(response)
-            .mount(&server)
-            .await;
-    }
-    Mock::given(method("GET"))
-        .and(path(POLLING_RESULT))
-        .respond_with(silent())
-        .mount(&server)
-        .await;
-    let (aborts_tx, mut aborts) = tokio::sync::mpsc::unbounded_channel();
-    let abort_count = AtomicUsize::new(0);
+    let commit_submitted = Arc::new(Notify::new());
+    let submitted = commit_submitted.clone();
     Mock::given(method("POST"))
-        .and(path("/queries/v1/abort-request"))
-        .respond_with(move |request: &wiremock::Request| {
-            let body: serde_json::Value = request.body_json().unwrap();
-            aborts_tx
-                .send(body["requestId"].as_str().unwrap().to_owned())
-                .unwrap();
-            match abort_count.fetch_add(1, Ordering::SeqCst) {
-                0 => abort_acknowledged(),
-                _ => silent(),
-            }
+        .and(path(SUBMIT))
+        .and(body_partial_json(json!({"sqlText": "COMMIT"})))
+        .respond_with(move |_: &wiremock::Request| {
+            submitted.notify_one();
+            silent()
         })
-        .expect(2)
+        .expect(1)
         .mount(&server)
         .await;
-    let (client, conn, _) =
-        connect_with_options(&server, &[("request_timeout", "8"), ("cleanup_wait", "10")]).await;
-    let operation = client.register_operation();
+    Mock::given(method("POST"))
+        .and(path(SUBMIT))
+        .and(body_partial_json(json!({"sqlText": SQL})))
+        .respond_with(result())
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut aborts = mount_aborts_by_sql(&server, &[], 1).await;
+    let (client, conn, _) = connect_with_presets(
+        &server,
+        &[("request_timeout", "8"), ("cleanup_wait", "10")],
+        WrapperPresets {
+            serialize_session_operations: true,
+            ..WrapperPresets::default()
+        },
+    )
+    .await;
+    let request = new_statement(&client, conn, None, false).await;
 
-    let (result, aborted) = run_with_virtual_time(
+    let ((committed, commit_settled), (selected, select_settled)) = run_with_virtual_time(
         async move {
-            let execute = client.connection_get_objects_cancellable(
-                operation,
-                ConnectionGetObjectsRequest {
-                    conn_handle: Some(conn),
-                    depth: 2,
-                    catalog: Some("%".to_owned()),
-                    ..Default::default()
-                },
-            );
-            let cancel = async {
-                let first = aborts.recv().await.unwrap();
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                client.cancel_operation(operation);
-                first
+            let started = Instant::now();
+            let commit = async {
+                let result = client
+                    .connection_commit(ConnectionCommitRequest {
+                        conn_handle: Some(conn),
+                    })
+                    .await;
+                (result, started.elapsed())
             };
-            let (result, first) = tokio::join!(execute, cancel);
-            let second = aborts.recv().await.unwrap();
-            (result, [first, second])
+            let select = async {
+                commit_submitted.notified().await;
+                let result = client.statement_execute_query(request).await;
+                (result, started.elapsed())
+            };
+            tokio::join!(commit, select)
         },
         60,
+    )
+    .await;
+
+    let Err(ProtoError::Application(error)) = committed else {
+        panic!("expected the COMMIT to time out, got {committed:?}");
+    };
+    assert_eq!(error.kind, ErrorKind::Timeout as i32, "{error:?}");
+    assert_eq!(
+        error.cancellation_abort_outcome,
+        Some(CancellationAbortOutcome::NotConfirmed as i32)
+    );
+    assert!(
+        commit_settled >= Duration::from_secs(18),
+        "the COMMIT must wait for its abort: {commit_settled:?}"
+    );
+    selected.expect("the queued statement must run once the COMMIT settles");
+    assert!(
+        select_settled >= commit_settled,
+        "the queued statement must not run before the COMMIT settles: \
+         statement at {select_settled:?}, COMMIT at {commit_settled:?}"
+    );
+    assert!(aborts.try_recv().is_ok());
+    server.verify().await;
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MetadataEnd {
+    FailedShow,
+    Timeout,
+}
+
+#[test_case::test_case(MetadataEnd::FailedShow; "failed_show")]
+#[test_case::test_case(MetadataEnd::Timeout; "timeout")]
+#[tokio::test]
+async fn should_keep_a_serialized_session_until_the_abort_of_a_show_the_metadata_call_dropped_reaches_its_cutoff(
+    end: MetadataEnd,
+) {
+    let server = MockServer::start().await;
+    let (ending, expected_aborts, returns_by) = match end {
+        MetadataEnd::FailedShow => (SchemaShow::Failing, 1, Duration::from_secs(5)),
+        MetadataEnd::Timeout => (SchemaShow::Silent, 2, Duration::from_secs(13)),
+    };
+    mount_schema_shows(
+        &server,
+        &[("ENDING", ending), ("RUNNING", SchemaShow::Polling)],
+    )
+    .await;
+    let mut aborts = mount_aborts_by_sql(&server, &[schema_show("ENDING")], expected_aborts).await;
+    let statement_submitted = Arc::new(Notify::new());
+    let submitted = statement_submitted.clone();
+    Mock::given(method("POST"))
+        .and(path(SUBMIT))
+        .and(body_partial_json(json!({"sqlText": SQL})))
+        .respond_with(move |_: &wiremock::Request| {
+            submitted.notify_one();
+            result()
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cleanup_wait = Duration::from_secs(10);
+    let (client, conn, _) = connect_with_presets(
+        &server,
+        &[("request_timeout", "8"), ("cleanup_wait", "10")],
+        WrapperPresets {
+            serialize_session_operations: true,
+            ..WrapperPresets::default()
+        },
+    )
+    .await;
+    let request = new_statement(&client, conn, None, false).await;
+
+    let (objects, returned, selected, statement_posted) = run_with_virtual_time(
+        async move {
+            let started = Instant::now();
+            let operations = async {
+                let objects = client
+                    .connection_get_objects(schemas_of_every_database(conn))
+                    .await;
+                let returned = started.elapsed();
+                let selected = client.statement_execute_query(request).await;
+                (objects, returned, selected)
+            };
+            let posted = async {
+                statement_submitted.notified().await;
+                started.elapsed()
+            };
+            let ((objects, returned, selected), posted) = tokio::join!(operations, posted);
+            (objects, returned, selected, posted)
+        },
+        60,
+    )
+    .await;
+
+    let Err(ProtoError::Application(error)) = objects else {
+        panic!("expected the metadata call to fail, got {objects:?}");
+    };
+    match end {
+        MetadataEnd::FailedShow => assert_eq!(error.vendor_code, Some(1003), "{error:?}"),
+        MetadataEnd::Timeout => {
+            assert_eq!(error.kind, ErrorKind::Timeout as i32, "{error:?}");
+            assert_eq!(
+                error.cancellation_abort_outcome,
+                Some(CancellationAbortOutcome::Aborted as i32)
+            );
+        }
+    }
+    assert!(
+        returned < returns_by,
+        "the metadata call must not wait for the abort of the SHOW it dropped: {returned:?}"
+    );
+    selected.expect("the queued statement must run once the dropped SHOW's abort is settled");
+    let queued = statement_posted.saturating_sub(returned);
+    assert!(
+        queued >= cleanup_wait - Duration::from_secs(1),
+        "the queued statement must not reach the server before the dropped SHOW's abort \
+         reaches its cutoff: posted {queued:?} after the metadata call returned"
+    );
+    assert!(
+        queued < cleanup_wait + Duration::from_secs(3),
+        "the session must be released at the abort's cutoff: posted {queued:?} after the \
+         metadata call returned"
+    );
+    let mut aborted = Vec::new();
+    while let Ok(request_id) = aborts.try_recv() {
+        aborted.push(request_id);
+    }
+    assert!(
+        aborted.contains(&submit_request_id_of(&server, &schema_show("RUNNING")).await),
+        "the SHOW left running must be aborted: {aborted:?}"
+    );
+    server.verify().await;
+}
+
+#[test_case::test_matrix(["10", "0"], [false, true])]
+#[tokio::test]
+async fn should_return_a_metadata_timeout_once_its_abort_answers_and_abort_every_show_it_started(
+    cleanup_wait: &str,
+    cancellable: bool,
+) {
+    let server = MockServer::start().await;
+    mount_schema_shows(
+        &server,
+        &[
+            ("TIMED_OUT", SchemaShow::Silent),
+            ("RUNNING", SchemaShow::Polling),
+        ],
+    )
+    .await;
+    let mut aborts = mount_aborts_by_sql(
+        &server,
+        &[schema_show("TIMED_OUT"), schema_show("RUNNING")],
+        2,
+    )
+    .await;
+    let (client, conn, _) = connect_with_options(
+        &server,
+        &[("request_timeout", "8"), ("cleanup_wait", cleanup_wait)],
+    )
+    .await;
+
+    let (result, elapsed, aborted) = run_with_virtual_time(
+        async move {
+            let started = Instant::now();
+            let result = get_objects(&client, cancellable, schemas_of_every_database(conn)).await;
+            let elapsed = started.elapsed();
+            let first = aborts.recv().await.unwrap();
+            let second = aborts.recv().await.unwrap();
+            (result, elapsed, vec![first, second])
+        },
+        30,
     )
     .await;
 
@@ -828,12 +1228,13 @@ async fn should_keep_a_buffered_metadata_timeouts_abort_outcome_when_a_late_canc
         error.cancellation_abort_outcome,
         Some(CancellationAbortOutcome::Aborted as i32)
     );
+    assert!(
+        elapsed < Duration::from_secs(13),
+        "the timeout must return once its abort answers: {elapsed:?}"
+    );
     assert_eq!(
-        aborted,
-        [
-            submit_request_id_of(&server, TIMED_OUT_SHOW).await,
-            submit_request_id_of(&server, POLLING_SHOW).await,
-        ]
+        sorted(aborted),
+        submit_request_ids_of(&server, &["TIMED_OUT", "RUNNING"]).await
     );
     server.verify().await;
 }

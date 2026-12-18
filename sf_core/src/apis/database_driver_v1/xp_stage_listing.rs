@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 use super::connection::Connection;
 use super::error::ApiError;
 use super::get_objects::execute_sql_rows;
+use super::query_submit::AbortReport;
 use crate::rest::snowflake::RestError;
 use crate::xp_backend::stage_listing::{
     StageType, describable_stage_name, normalize_stage_path, original_file_name,
@@ -32,8 +33,23 @@ impl XpStageBackend {
         Self { backend, conn }
     }
 
+    /// This backend's stage listing. With `report`, each `ls` and `desc stage`
+    /// it runs is a request of `report`'s operation; without, each is an
+    /// operation of its own.
+    pub(super) fn listing<'a>(&'a self, report: Option<&'a AbortReport>) -> XpStageListing<'a> {
+        XpStageListing { xp: self, report }
+    }
+}
+
+/// The stage listing of an [`XpStageBackend`], for one transfer.
+pub(super) struct XpStageListing<'a> {
+    xp: &'a XpStageBackend,
+    report: Option<&'a AbortReport>,
+}
+
+impl XpStageListing<'_> {
     pub(super) fn backend(&self) -> &dyn XpHost {
-        self.backend.as_ref()
+        self.xp.backend.as_ref()
     }
 
     async fn list_with_ls(
@@ -47,9 +63,13 @@ impl XpStageBackend {
         let identifier_length =
             stage_identifier_length(&stage_name.chars().skip(1).collect::<String>());
 
-        let rows = execute_sql_rows(&self.conn, &ls_statement(stage_location, pattern))
-            .await
-            .map_err(listing_error)?;
+        let rows = execute_sql_rows(
+            &self.xp.conn,
+            &ls_statement(stage_location, pattern),
+            self.report,
+        )
+        .await
+        .map_err(listing_error)?;
         let stage_url = self.external_stage_url(&stage_name, stage_type).await;
 
         let mut entries = Vec::new();
@@ -79,7 +99,13 @@ impl XpStageBackend {
         let described = describable_stage_name(stage_name, stage_type)?;
         // DESC STAGE takes the stage as an identifier, which cannot be bound;
         // `describable_stage_name` only returns a qualified identifier.
-        match execute_sql_rows(&self.conn, &format!("desc stage {described}")).await {
+        match execute_sql_rows(
+            &self.xp.conn,
+            &format!("desc stage {described}"),
+            self.report,
+        )
+        .await
+        {
             Ok(rows) => url_from_describe_rows(&rows),
             Err(err) => {
                 tracing::debug!("desc stage failed, listing the stage as internal: {err}");
@@ -90,14 +116,15 @@ impl XpStageBackend {
 }
 
 #[async_trait]
-impl StageLister for XpStageBackend {
+impl StageLister for XpStageListing<'_> {
     async fn list_stage_files(
         &self,
         stage_location: &str,
         is_exact_match: bool,
     ) -> XpHostResult<String> {
-        if self.backend.has_stage_listing() {
+        if self.xp.backend.has_stage_listing() {
             return self
+                .xp
                 .backend
                 .list_stage_files(stage_location, is_exact_match)
                 .await;
@@ -220,6 +247,7 @@ mod tests {
         );
 
         let err = xp
+            .listing(None)
             .list_stage_files("@st/dir", false)
             .await
             .expect_err("the host's error must be returned");

@@ -3,7 +3,7 @@ use super::connection::Connection;
 use super::error::{ApiError, QueryResponseProcessSnafu};
 use super::global_state::{PutGetResultsetFlavor, WrapperPresets};
 use super::session_refresh::RefreshContext;
-use super::xp_stage_listing::XpStageBackend;
+use super::xp_stage_listing::XpStageListing;
 use crate::apis::operation_ctx::CleanupScope;
 use crate::arrow_utils::ArrowUtilsError;
 use crate::arrow_utils::{boxed_arrow_reader, create_schema};
@@ -267,7 +267,7 @@ pub(super) async fn build_and_upload_stream(
 pub(super) async fn upload_files_via_xp_backend(
     upload_data: &file_manager::UploadData,
     retry_policy: &RetryPolicy,
-    xp: &XpStageBackend,
+    xp: &XpStageListing<'_>,
     cleanup: Option<&CleanupScope>,
 ) -> Result<RowsetData, QueryResponseProcessingError> {
     let transfer_ctx =
@@ -283,7 +283,7 @@ pub(super) async fn upload_files_via_xp_backend(
 pub(super) async fn list_stage_files_via_xp_backend(
     stage_location: &str,
     pattern: Option<&str>,
-    xp: &XpStageBackend,
+    xp: &XpStageListing<'_>,
 ) -> Result<Vec<String>, QueryResponseProcessingError> {
     file_manager::list_xp_backend_stage_files(xp, stage_location, pattern)
         .await
@@ -294,7 +294,7 @@ pub(super) async fn list_stage_files_via_xp_backend(
 pub(super) async fn download_files_via_xp_backend(
     download_data: file_manager::DownloadData,
     retry_policy: &RetryPolicy,
-    xp: &XpStageBackend,
+    xp: &XpStageListing<'_>,
     cleanup: Option<&CleanupScope>,
 ) -> Result<RowsetData, QueryResponseProcessingError> {
     let transfer_ctx =
@@ -321,7 +321,7 @@ pub(super) async fn upload_stream_via_xp_backend(
     source: ByteSource,
     single: SingleUploadData,
     retry_policy: &RetryPolicy,
-    xp: &XpStageBackend,
+    xp: &XpStageListing<'_>,
 ) -> Result<RowsetData, QueryResponseProcessingError> {
     let transfer_ctx = file_manager::TransferCtx::default().with_xp_backend(xp.backend(), xp);
     let result = upload_prepared_source(source, single, retry_policy, transfer_ctx)

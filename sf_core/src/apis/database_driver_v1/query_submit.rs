@@ -1,20 +1,20 @@
 use futures::FutureExt as _;
-use futures::future::{BoxFuture, Shared};
+use futures::future::BoxFuture;
 use snafu::{OptionExt, ResultExt};
 use std::future::Future;
-use std::sync::{Arc, OnceLock, atomic::Ordering};
+use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
 use crate::rest::snowflake::async_exec::{
     INLINE_SHORT_POLL_DELAYS, next_poll_delay_ms, poll_detached_once,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::Instant;
 
 use super::connection::{CloseState, Connection, FinalSessionNames};
 use super::error::*;
 use super::session_refresh::{with_session_refresh, with_valid_session};
-use crate::apis::operation_ctx::{CleanupScope, OperationCtx, run_opt};
+use crate::apis::operation_ctx::{OperationCtx, run_opt};
 use crate::config::rest_parameters::QueryParameters;
 use crate::config::retry::{CleanupWait, RetryPolicy};
 use crate::rest::snowflake::query_response::Response;
@@ -45,37 +45,43 @@ pub(super) enum SubmitDeadline {
     Statement {
         query_timeout: Option<Duration>,
         statement_timeout: Option<Duration>,
+        /// A cancel can end the operation while the statement still polls.
+        cancellable: bool,
     },
     Request(Option<Duration>),
 }
 
-/// Slot the abort-cleanup writes so `Cancelled` can carry the acknowledgement,
-/// and where a fired client deadline is recorded so a later cancellation still
-/// reports it. The cleanup is spawned by `OperationCtx::with_cleanup` and
-/// outlives the execute future, so its return value is unreadable.
-/// `std::sync::Mutex` because the read must not `.await`.
-#[derive(Clone, Debug, Default)]
-pub(super) struct AbortReport(Arc<std::sync::Mutex<Aborts>>);
-
-#[derive(Debug, Default)]
-struct Aborts {
-    on_cancel: Vec<(uuid::Uuid, CancellationAbortResult)>,
-    timed_out: Option<(TimedOut, CancellationAbortResult)>,
+/// A client-side bound on one server-side request: its submission, every
+/// result poll, and every session refresh in between. A metadata `SHOW`
+/// bounds only its submission (see
+/// [`AbortReport::run_request_with_submit_deadline`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ClientDeadline {
+    pub(super) budget: Duration,
+    /// The statement timeout `budget` was derived from, if it was.
+    pub(super) statement_timeout: Option<Duration>,
 }
 
-/// A client-side deadline that fired for `request_id`.
+impl ClientDeadline {
+    pub(super) fn request(budget: Duration) -> Self {
+        Self {
+            budget,
+            statement_timeout: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
-pub(super) struct TimedOut {
-    pub(super) budget: Duration,
-    pub(super) statement_timeout: Option<Duration>,
-    pub(super) request_id: uuid::Uuid,
+struct TimedOut {
+    deadline: ClientDeadline,
+    request_id: uuid::Uuid,
 }
 
 impl TimedOut {
     fn error(self, abort: CancellationAbortResult) -> ApiError {
         QueryTimeoutSnafu {
-            budget: self.budget,
-            statement_timeout: self.statement_timeout,
+            budget: self.deadline.budget,
+            statement_timeout: self.deadline.statement_timeout,
             request_id: self.request_id,
             abort,
         }
@@ -83,147 +89,360 @@ impl TimedOut {
     }
 }
 
-/// One in-flight abort inside an [`AbortReport`]. Replacing this slot leaves
-/// every sibling abort's outcome intact.
-struct AbortSlot {
-    report: AbortReport,
-    index: usize,
+/// Every abort one operation started for its server-side requests.
+///
+/// [`run_reporting_abort`] creates the report and lends it to the
+/// operation's body. Each request runs through [`Self::run_request`], which
+/// starts the request's abort when its client deadline fires or when it is
+/// dropped unanswered. A request that returns, `Ok` or `Err`, is answered and
+/// never aborted: after an error such as exhausted retries or a failed poll,
+/// the server may still run the query, which stays recoverable by its
+/// `requestId`. Only a request that hits its client deadline, or is dropped
+/// while it runs locally, is aborted, including a sibling dropped because
+/// another request failed. The operation's result then goes through
+/// [`Self::settle`], which waits for the aborts it reports; the timeout of a
+/// request whose error the operation handles itself is waited for by
+/// [`Self::retire_timeout`] instead. A request is aborted at most once, and
+/// each started abort is read by one of those two at most once.
+/// `std::sync::Mutex` because no lock is held across an `.await`.
+pub(super) struct AbortReport(std::sync::Mutex<Aborts>);
+
+#[derive(Default)]
+struct Aborts {
+    abandoned: Vec<PendingAbort>,
+    timed_out: Vec<(TimedOut, PendingAbort)>,
+    session: Option<OwnedMutexGuard<()>>,
+}
+
+impl Drop for Aborts {
+    /// Keeps the held session, past the operation's return, until every
+    /// abort not yet read has answered or reached its cutoff. Never panics:
+    /// outside a Tokio runtime the session is released at once, and a
+    /// runtime that shuts down drops the wait, releasing the session.
+    fn drop(&mut self) {
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        let pending: Vec<PendingAbort> = self
+            .abandoned
+            .drain(..)
+            .chain(self.timed_out.drain(..).map(|(_, abort)| abort))
+            .filter(|abort| abort.task.is_some())
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!("no runtime to hold the session on until its aborts settle");
+            return;
+        };
+        runtime.spawn(async move {
+            futures::future::join_all(
+                pending
+                    .into_iter()
+                    .map(|mut abort| async move { abort.outcome().await }),
+            )
+            .await;
+            drop(session);
+        });
+    }
+}
+
+/// A started abort and the instant until which the caller waits for it.
+/// `None` waits without a bound.
+struct PendingAbort {
+    task: AbortTask,
+    cutoff: Option<Instant>,
+}
+
+impl PendingAbort {
+    /// What the abort achieved by its cutoff. Dropped before it ends, the
+    /// abort stays pending and can be read again.
+    async fn outcome(&mut self) -> CancellationAbortResult {
+        abort_outcome_by(self.cutoff, &mut self.task).await
+    }
+}
+
+/// A timeout taken out of its report while its abort is awaited. Dropped
+/// before the wait ends, the timeout goes back where it was, so the
+/// operation's settlement still reports it.
+struct RetiringTimeout<'a> {
+    report: &'a AbortReport,
+    position: usize,
+    timed_out: TimedOut,
+    abort: Option<PendingAbort>,
+}
+
+impl RetiringTimeout<'_> {
+    async fn settle(mut self) -> ApiError {
+        let outcome = match self.abort.as_mut() {
+            Some(abort) => abort.outcome().await,
+            None => CancellationAbortResult::NotConfirmed,
+        };
+        self.abort = None;
+        self.timed_out.error(outcome)
+    }
+}
+
+impl Drop for RetiringTimeout<'_> {
+    fn drop(&mut self) {
+        if let Some(abort) = self.abort.take() {
+            let mut aborts = self.report.0.lock_recover();
+            let position = self.position.min(aborts.timed_out.len());
+            aborts.timed_out.insert(position, (self.timed_out, abort));
+        }
+    }
 }
 
 impl AbortReport {
-    /// Record that an abort has been issued and is not yet confirmed.
+    /// Hold `session` until the operation is settled and every abort it
+    /// started has answered or reached its cutoff, so the next operation on a
+    /// serialized session cannot start beside a request this one may still be
+    /// running. The operation's result does not wait for the aborts it does
+    /// not report.
+    pub(super) fn hold_session(&self, session: Option<OwnedMutexGuard<()>>) {
+        self.0.lock_recover().session = session;
+    }
+
+    /// Run `request`, one server-side request identified by `abort`, within
+    /// `deadline`.
     ///
-    /// Called from the cleanup task, not when the cleanup is armed: a query
-    /// that finishes disarms its cleanup, and that must stay "no abort was
-    /// issued".
-    fn begin(&self, request_id: uuid::Uuid) -> AbortSlot {
-        let mut aborts = self.0.lock_recover();
-        let index = aborts.on_cancel.len();
-        aborts
-            .on_cancel
-            .push((request_id, CancellationAbortResult::NotConfirmed));
-        AbortSlot {
-            report: self.clone(),
-            index,
+    /// When the deadline fires, the request's abort starts and this returns
+    /// `QueryTimeout` at once; [`Self::settle`] waits for that abort until the
+    /// deadline plus `cleanup_wait`. When this future is dropped before
+    /// `request` finishes, the abort starts at the drop, and a cancellation
+    /// waits for it until the drop plus `cleanup_wait`.
+    pub(super) async fn run_request<T, F>(
+        &self,
+        abort: RequestAbort,
+        cleanup_wait: CleanupWait,
+        deadline: Option<ClientDeadline>,
+        request: F,
+    ) -> Result<T, ApiError>
+    where
+        F: Future<Output = Result<T, ApiError>>,
+    {
+        let mut in_flight = self.in_flight(abort, cleanup_wait);
+        let result = in_flight.within(deadline, request).await;
+        in_flight.answered();
+        result
+    }
+
+    /// Run one server-side request, identified by `abort`, whose `submit`
+    /// runs within `deadline` and whose `complete` runs without a client
+    /// deadline, on its own retry budgets.
+    ///
+    /// A deadline that fires during `submit` starts the abort as in
+    /// [`Self::run_request`]. The request stays guarded until `complete`
+    /// ends, so dropping it while `complete` runs starts the abort.
+    pub(super) async fn run_request_with_submit_deadline<S, T, F, C>(
+        &self,
+        abort: RequestAbort,
+        cleanup_wait: CleanupWait,
+        deadline: Option<ClientDeadline>,
+        submit: impl Future<Output = Result<S, ApiError>>,
+        complete: C,
+    ) -> Result<T, ApiError>
+    where
+        C: FnOnce(S) -> F,
+        F: Future<Output = Result<T, ApiError>>,
+    {
+        let mut in_flight = self.in_flight(abort, cleanup_wait);
+        let result = match in_flight.within(deadline, submit).await {
+            Ok(submitted) => complete(submitted).await,
+            Err(error) => Err(error),
+        };
+        in_flight.answered();
+        result
+    }
+
+    fn in_flight(&self, abort: RequestAbort, cleanup_wait: CleanupWait) -> InFlight<'_> {
+        InFlight {
+            report: self,
+            cleanup_wait,
+            request_id: abort.request_id,
+            abort: Some(abort),
         }
     }
 
-    /// Record that a client deadline fired. The first request to time out is
-    /// the one reported.
-    fn record_timeout(&self, timed_out: TimedOut) {
-        self.0
-            .lock_recover()
-            .timed_out
-            .get_or_insert((timed_out, CancellationAbortResult::NotConfirmed));
-    }
-
-    /// Record what the timeout's own wait saw of `request_id`'s abort. A
-    /// buffered timeout error disarms the request's cancel cleanup, so a later
-    /// cancellation finds no cleanup record for it.
-    fn record_timeout_abort(&self, request_id: uuid::Uuid, outcome: CancellationAbortResult) {
-        if let Some((timed_out, recorded)) = self.0.lock_recover().timed_out.as_mut()
-            && timed_out.request_id == request_id
-        {
-            *recorded = outcome;
-        }
-    }
-
-    /// Attach the combined abort outcome to a `Cancelled` error; leave every
-    /// other error as-is. Several aborts (a metadata call with concurrent
-    /// `SHOW`s) collapse to one acknowledgement: all aborted, all not running,
-    /// or not confirmed when the results disagree or any of them is unknown.
+    /// Settle the operation's `result` once it has ended.
     ///
-    /// A cancellation that arrives once a client deadline has fired reports
-    /// that deadline's `QueryTimeout` instead. Its outcome is the confirmed
-    /// one that either the cancel cleanup or the timeout's own wait recorded
-    /// for that request's abort, or not confirmed if neither saw it answer.
-    pub(super) fn attach(&self, error: ApiError) -> ApiError {
+    /// * A `QueryTimeout` carries what its request's abort achieved by the
+    ///   deadline plus `cleanup_wait`.
+    /// * A cancellation after a client deadline fired reports the first
+    ///   deadline, the same way.
+    /// * Any other cancellation carries the combined outcome of the aborts it
+    ///   started: all aborted, all not running, or not confirmed when they
+    ///   disagree or one did not answer in time. It carries none when no
+    ///   request was in flight.
+    /// * Success and every other error return at once. An abort started for
+    ///   a request the operation dropped keeps running detached.
+    ///
+    /// The session held through [`Self::hold_session`] is released once the
+    /// result is settled and the aborts it does not report have answered or
+    /// reached their cutoffs.
+    async fn settle<T>(self, result: Result<T, ApiError>) -> Result<T, ApiError> {
+        let error = match result {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let mut aborts = self.0.into_inner_recover();
+        let timeout = match &error {
+            ApiError::QueryTimeout { request_id, .. } => aborts
+                .timed_out
+                .iter_mut()
+                .find(|(timed_out, _)| timed_out.request_id.to_string() == *request_id),
+            ApiError::Cancelled { .. } => aborts.timed_out.first_mut(),
+            _ => return Err(error),
+        };
+        if let Some((timed_out, abort)) = timeout {
+            return Err(timed_out.error(abort.outcome().await));
+        }
         match error {
             ApiError::Cancelled { location, .. } => {
-                let aborts = self.0.lock_recover();
-                match aborts.timed_out {
-                    Some((timed_out, waited)) => timed_out.error(
-                        aborts
-                            .on_cancel
-                            .iter()
-                            .filter(|(request_id, _)| *request_id == timed_out.request_id)
-                            .map(|(_, outcome)| *outcome)
-                            .chain([waited])
-                            .find(|outcome| *outcome != CancellationAbortResult::NotConfirmed)
-                            .unwrap_or(CancellationAbortResult::NotConfirmed),
-                    ),
-                    None => ApiError::Cancelled {
-                        abort: aborts.outcome(),
-                        location,
-                    },
-                }
+                let outcomes = futures::future::join_all(
+                    aborts.abandoned.iter_mut().map(PendingAbort::outcome),
+                )
+                .await;
+                Err(ApiError::Cancelled {
+                    abort: combined(&outcomes),
+                    location,
+                })
             }
-            other => other,
+            other => Err(other),
+        }
+    }
+
+    /// Settle `result` the way [`Self::settle`] settles a `QueryTimeout`, when
+    /// it is the timeout of one of this report's requests, and retire that
+    /// timeout from the report, so neither a later cancellation nor the
+    /// operation's settlement reports it. For a request whose error the
+    /// operation translates or handles itself. Dropped before the abort wait
+    /// ends, the timeout stays in the report. Requests the operation dropped
+    /// stay in the report either way.
+    pub(super) async fn retire_timeout<T>(
+        &self,
+        result: Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let Err(ApiError::QueryTimeout { request_id, .. }) = &result else {
+            return result;
+        };
+        let retiring = {
+            let mut aborts = self.0.lock_recover();
+            aborts
+                .timed_out
+                .iter()
+                .position(|(timed_out, _)| timed_out.request_id.to_string() == *request_id)
+                .map(|position| {
+                    let (timed_out, abort) = aborts.timed_out.remove(position);
+                    RetiringTimeout {
+                        report: self,
+                        position,
+                        timed_out,
+                        abort: Some(abort),
+                    }
+                })
+        };
+        match retiring {
+            Some(retiring) => Err(retiring.settle().await),
+            None => result,
         }
     }
 }
 
-impl Aborts {
-    fn outcome(&self) -> Option<CancellationAbortResult> {
-        let slots = &self.on_cancel;
-        if slots.is_empty() {
-            return None;
+fn combined(outcomes: &[CancellationAbortResult]) -> Option<CancellationAbortResult> {
+    let first = *outcomes.first()?;
+    Some(if outcomes.iter().all(|outcome| *outcome == first) {
+        first
+    } else {
+        CancellationAbortResult::NotConfirmed
+    })
+}
+
+/// A request that may still be running on the server. Dropping it before it
+/// returns, `Ok` or `Err`, or times out starts its abort.
+struct InFlight<'a> {
+    report: &'a AbortReport,
+    cleanup_wait: CleanupWait,
+    request_id: uuid::Uuid,
+    abort: Option<RequestAbort>,
+}
+
+impl InFlight<'_> {
+    fn answered(mut self) {
+        self.abort = None;
+    }
+
+    async fn within<T>(
+        &mut self,
+        deadline: Option<ClientDeadline>,
+        request: impl Future<Output = Result<T, ApiError>>,
+    ) -> Result<T, ApiError> {
+        let Some((deadline, expires)) = deadline
+            .and_then(|deadline| Some((deadline, Instant::now().checked_add(deadline.budget)?)))
+        else {
+            return request.await;
+        };
+        match tokio::time::timeout_at(expires, request).await {
+            Ok(result) => result,
+            Err(_elapsed) => Err(self.timed_out(deadline, expires)),
         }
-        if slots
-            .iter()
-            .all(|(_, outcome)| *outcome == CancellationAbortResult::Aborted)
-        {
-            return Some(CancellationAbortResult::Aborted);
+    }
+
+    fn timed_out(&mut self, deadline: ClientDeadline, expires: Instant) -> ApiError {
+        let timed_out = TimedOut {
+            deadline,
+            request_id: self.request_id,
+        };
+        if let Some(abort) = self.abort.take() {
+            let pending = PendingAbort {
+                task: abort.start("client-side timeout"),
+                cutoff: wait_until(expires, self.cleanup_wait),
+            };
+            self.report
+                .0
+                .lock_recover()
+                .timed_out
+                .push((timed_out, pending));
         }
-        if slots
-            .iter()
-            .all(|(_, outcome)| *outcome == CancellationAbortResult::NotRunning)
-        {
-            return Some(CancellationAbortResult::NotRunning);
-        }
-        Some(CancellationAbortResult::NotConfirmed)
+        timed_out.error(CancellationAbortResult::NotConfirmed)
     }
 }
 
-impl AbortSlot {
-    fn set(&self, outcome: CancellationAbortResult) {
-        let mut aborts = self.report.0.lock_recover();
-        if let Some((_, slot)) = aborts.on_cancel.get_mut(self.index) {
-            *slot = outcome;
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Some(abort) = self.abort.take() {
+            let pending = PendingAbort {
+                task: abort.start("abandonment"),
+                cutoff: wait_until(Instant::now(), self.cleanup_wait),
+            };
+            self.report.0.lock_recover().abandoned.push(pending);
         }
     }
 }
 
-/// Run a query-submitting operation under `operation_ctx`, attaching to a
-/// resulting cancellation whatever its abort-cleanup reported.
+/// Run a query-submitting operation under `operation_ctx`, then
+/// [`AbortReport::settle`] its result.
 ///
-/// `OperationCtx::run` awaits registered cleanup before reporting, so in the
-/// healthy case the report is already final by the time this reads it.
-pub(super) async fn run_reporting_abort<T, F>(
+/// `body` runs each of the operation's server-side requests as a request of
+/// the [`AbortReport`] it is lent. Settling consumes that report, so an
+/// operation settles once.
+pub(super) async fn run_reporting_abort<T>(
     operation_ctx: Option<&OperationCtx>,
     method: &str,
-    report: &AbortReport,
-    fut: F,
-) -> Result<T, ApiError>
-where
-    F: Future<Output = Result<T, ApiError>>,
-{
-    run_opt(operation_ctx, method, fut)
-        .await
-        .map_err(|error| report.attach(error))
+    body: impl AsyncFnOnce(&AbortReport) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let report = AbortReport(std::sync::Mutex::default());
+    let result = run_opt(operation_ctx, method, body(&report)).await;
+    report.settle(result).await
 }
 
-/// The server-side abort of one request. It is started at most once, by
-/// whichever of the request's cancel cleanup and its client-side timeout comes
-/// first, and both await that same abort. Owns its inputs because the cleanup
-/// task outlives the future that arms it.
-#[derive(Clone)]
+/// The not yet sent abort-request for one server-side request. Starting it
+/// consumes it, so a request is aborted at most once.
 pub(super) struct RequestAbort {
-    conn_arc: Arc<Mutex<Connection>>,
     request_id: uuid::Uuid,
-    sql: String,
     what: &'static str,
-    started: Arc<OnceLock<SharedAbort>>,
+    send: BoxFuture<'static, Result<AbortOutcome, ApiError>>,
 }
 
 impl RequestAbort {
@@ -234,48 +453,37 @@ impl RequestAbort {
         what: &'static str,
     ) -> Self {
         Self {
-            conn_arc,
             request_id,
-            sql,
             what,
-            started: Arc::default(),
+            send: async move {
+                abort_query_by_request_id(&conn_arc, request_id.to_string(), sql).await
+            }
+            .boxed(),
         }
     }
 
-    fn start(&self, trigger: &'static str) -> SharedAbort {
-        self.started
-            .get_or_init(|| {
-                let conn_arc = self.conn_arc.clone();
-                let request_id = self.request_id.to_string();
-                let sql = self.sql.clone();
-                let what = self.what;
-                spawn_abort(async move {
-                    let outcome = abort_query_by_request_id(&conn_arc, request_id, sql).await;
-                    match &outcome {
-                        Ok(outcome) => tracing::debug!(?outcome, "aborted {what} after {trigger}"),
-                        Err(error) => {
-                            tracing::warn!(%error, "failed to abort {what} after {trigger}")
-                        }
-                    }
-                    outcome
-                })
-            })
-            .clone()
+    #[cfg(test)]
+    fn scripted(
+        request_id: uuid::Uuid,
+        send: impl Future<Output = Result<AbortOutcome, ApiError>> + Send + 'static,
+    ) -> Self {
+        Self {
+            request_id,
+            what: "scripted request",
+            send: send.boxed(),
+        }
     }
 
-    /// Cleanup to arm for this request: on cancellation it awaits this abort,
-    /// starting it unless the client-side timeout already did, and records the
-    /// outcome in `report`.
-    pub(super) fn on_cancel(
-        &self,
-        report: &AbortReport,
-    ) -> impl Future<Output = ()> + Send + 'static {
-        let abort = self.clone();
-        let report = report.clone();
-        async move {
-            let slot = report.begin(abort.request_id);
-            slot.set(abort.start("cancellation").await);
-        }
+    fn start(self, trigger: &'static str) -> AbortTask {
+        let Self { what, send, .. } = self;
+        spawn_abort(async move {
+            let outcome = send.await;
+            match &outcome {
+                Ok(outcome) => tracing::debug!(?outcome, "aborted {what} after {trigger}"),
+                Err(error) => tracing::warn!(%error, "failed to abort {what} after {trigger}"),
+            }
+            outcome
+        })
     }
 }
 
@@ -286,13 +494,15 @@ fn abort_result(outcome: AbortOutcome) -> CancellationAbortResult {
     }
 }
 
-/// Submit `query_input` with session refresh. Cancellation and client-side
-/// timeout abort the query server-side. `cancellation` is `None` when the
-/// caller cannot be cancelled. `request_id` is minted by the caller so submit
-/// and abort share one identity. The client deadline spans submission,
-/// result polling, and session refresh.
+/// Submit `query_input` with session refresh, as one request of `report`'s
+/// operation (see [`AbortReport::run_request`]). `request_id` is minted by the
+/// caller so submit and abort share one identity. `operation_ctx` is the
+/// operation's context, which gets the query ID once the server accepts the
+/// query for polling.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn submit_query(
-    cancellation: Option<(&OperationCtx, &AbortReport)>,
+    operation_ctx: Option<&OperationCtx>,
+    report: &AbortReport,
     conn_arc: &Arc<Mutex<Connection>>,
     transport: &QueryTransport,
     query_input: QueryInput<'_>,
@@ -306,69 +516,41 @@ pub(super) async fn submit_query(
         query_input.sql.clone(),
         "query",
     );
-    let (budget, statement_timeout, retry_polls_until_stopped) = match deadline {
+    let (deadline, retry_polls_until_stopped) = match deadline {
         SubmitDeadline::Statement {
             query_timeout,
             statement_timeout,
+            cancellable,
         } => {
             if let Some(timeout) = statement_timeout
                 && query_timeout.is_none_or(|deadline| timeout + STATEMENT_TIMEOUT_GRACE < deadline)
             {
-                (Some(timeout + STATEMENT_TIMEOUT_GRACE), Some(timeout), true)
+                let deadline = ClientDeadline {
+                    budget: timeout + STATEMENT_TIMEOUT_GRACE,
+                    statement_timeout: Some(timeout),
+                };
+                (Some(deadline), true)
             } else {
                 (
-                    query_timeout,
-                    None,
-                    query_timeout.is_some() || cancellation.is_some(),
+                    query_timeout.map(ClientDeadline::request),
+                    query_timeout.is_some() || cancellable,
                 )
             }
         }
-        SubmitDeadline::Request(budget) => (budget, None, false),
+        SubmitDeadline::Request(budget) => (budget.map(ClientDeadline::request), false),
     };
-
-    let operation_ctx = cancellation.map(|(operation_ctx, _)| operation_ctx);
-    let cancellation = cancellation.map(|(operation_ctx, report)| {
-        (
-            operation_ctx.bind_cleanup_scope(transport.cleanup_wait),
-            report,
-        )
-    });
-    let submit = Box::pin(async {
-        let attempt = post_then_poll(
-            conn_arc,
-            transport,
-            query_input,
-            execution_mode,
-            request_id,
-            retry_polls_until_stopped,
-            operation_ctx,
-        );
-        let Some((budget, expires)) =
-            budget.and_then(|budget| Some((budget, Instant::now().checked_add(budget)?)))
-        else {
-            return attempt.await;
-        };
-        match tokio::time::timeout_at(expires, attempt).await {
-            Ok(result) => result,
-            Err(_elapsed) => Err(abort_after_timeout(
-                cancellation,
-                &abort,
-                wait_until(expires, transport.cleanup_wait),
-                TimedOut {
-                    budget,
-                    statement_timeout,
-                    request_id,
-                },
-            )
-            .await),
-        }
-    });
-
-    match cancellation {
-        // Armed here so a cancel during bind-stage upload issues no abort.
-        Some((scope, report)) => scope.with_cleanup(abort.on_cancel(report), submit).await,
-        None => submit.await,
-    }
+    let request = Box::pin(post_then_poll(
+        conn_arc,
+        transport,
+        query_input,
+        execution_mode,
+        request_id,
+        retry_polls_until_stopped,
+        operation_ctx,
+    ));
+    report
+        .run_request(abort, transport.cleanup_wait, deadline, request)
+        .await
 }
 
 enum Posted {
@@ -544,49 +726,29 @@ async fn post_then_poll(
     result
 }
 
-/// Abort the request whose client-side deadline fired and build its
-/// `QueryTimeout`, waiting for the abort until `cutoff` (the deadline plus
-/// `cleanup_wait`, `None` for no bound) as a cancelled caller does. The abort
-/// keeps running detached past `cutoff`.
-///
-/// Callers run this with the request's [`RequestAbort::on_cancel`] cleanup
-/// still armed. A cancel during the wait fires that cleanup, which awaits this
-/// same abort, so the request is aborted once; `report` turns the resulting
-/// `Cancelled` back into this timeout, and the scope's cleanup wait is capped
-/// at `cutoff` so that a sibling abort started by the cancel cannot hold the
-/// caller past it.
-pub(super) async fn abort_after_timeout(
-    cancellation: Option<(&CleanupScope, &AbortReport)>,
-    abort: &RequestAbort,
-    cutoff: Option<Instant>,
-    timed_out: TimedOut,
-) -> ApiError {
-    if let Some((scope, report)) = cancellation {
-        report.record_timeout(timed_out);
-        if let Some(cutoff) = cutoff {
-            scope.cap_cleanup_wait(cutoff);
-        }
-    }
-    let outcome = abort_outcome_by(cutoff, abort.start("client-side timeout")).await;
-    if let Some((_, report)) = cancellation {
-        report.record_timeout_abort(timed_out.request_id, outcome);
-    }
-    timed_out.error(outcome)
-}
+/// A started abort's task, which yields its outcome and the instant it
+/// finished. `None` once the outcome is read, or when no runtime was there to
+/// send the abort on.
+type AbortTask = Option<tokio::task::JoinHandle<(CancellationAbortResult, Instant)>>;
 
-type SharedAbort = Shared<BoxFuture<'static, CancellationAbortResult>>;
-
-fn spawn_abort<F>(abort: F) -> SharedAbort
+/// Spawn `abort` so it runs to its end whether or not anyone awaits it.
+/// Never panics, so it is safe to call from `Drop`: outside a Tokio runtime
+/// the abort is not sent and reports not confirmed.
+fn spawn_abort<F>(abort: F) -> AbortTask
 where
     F: Future<Output = Result<AbortOutcome, ApiError>> + Send + 'static,
 {
-    tokio::spawn(abort)
-        .map(|finished| match finished {
-            Ok(Ok(outcome)) => abort_result(outcome),
-            Ok(Err(_)) | Err(_) => CancellationAbortResult::NotConfirmed,
-        })
-        .boxed()
-        .shared()
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        tracing::warn!("no runtime to send the abort-request on");
+        return None;
+    };
+    Some(runtime.spawn(async move {
+        let outcome = match abort.await {
+            Ok(outcome) => abort_result(outcome),
+            Err(_) => CancellationAbortResult::NotConfirmed,
+        };
+        (outcome, Instant::now())
+    }))
 }
 
 /// When a `wait` that starts at `from` ends. `None` waits without a bound,
@@ -598,12 +760,26 @@ pub(super) fn wait_until(from: Instant, wait: CleanupWait) -> Option<Instant> {
     }
 }
 
-async fn abort_outcome_by(until: Option<Instant>, abort: SharedAbort) -> CancellationAbortResult {
-    match until {
-        Some(until) => tokio::time::timeout_at(until, abort)
-            .await
-            .unwrap_or(CancellationAbortResult::NotConfirmed),
-        None => abort.await,
+/// What `abort` achieved by `until`, however late this is awaited: an abort
+/// that finished after `until` is not confirmed. `None` waits without a bound.
+async fn abort_outcome_by(
+    until: Option<Instant>,
+    abort: &mut AbortTask,
+) -> CancellationAbortResult {
+    let Some(task) = abort.as_mut() else {
+        return CancellationAbortResult::NotConfirmed;
+    };
+    let finished = match until {
+        None => task.await,
+        Some(until) => match tokio::time::timeout_at(until, task).await {
+            Ok(finished) => finished,
+            Err(_elapsed) => return CancellationAbortResult::NotConfirmed,
+        },
+    };
+    *abort = None;
+    match finished {
+        Ok((outcome, finished)) if until.is_none_or(|until| finished <= until) => outcome,
+        Ok(_) | Err(_) => CancellationAbortResult::NotConfirmed,
     }
 }
 
@@ -719,6 +895,7 @@ mod tests {
     use crate::apis::database_driver_v1::global_state::WrapperPresets;
     use crate::config::ParamStore;
     use crate::rest::snowflake::query_response::{Data, QueryContext, QueryContextEntry};
+    use futures::{StreamExt as _, TryStreamExt as _};
 
     fn never_answers() -> impl Future<Output = Result<AbortOutcome, ApiError>> {
         std::future::pending()
@@ -728,122 +905,827 @@ mod tests {
     where
         F: Future<Output = Result<AbortOutcome, ApiError>> + Send + 'static,
     {
-        abort_outcome_by(wait_until(Instant::now(), wait), spawn_abort(abort)).await
+        abort_outcome_by(wait_until(Instant::now(), wait), &mut spawn_abort(abort)).await
     }
 
-    fn timed_out(request_id: uuid::Uuid) -> TimedOut {
-        TimedOut {
-            budget: Duration::from_secs(8),
-            statement_timeout: None,
-            request_id,
-        }
+    const CLEANUP_WAIT: CleanupWait = CleanupWait::Bounded(Duration::from_secs(5));
+
+    type AbortStarts = Arc<std::sync::Mutex<Vec<(usize, Instant)>>>;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Answer {
+        Aborted,
+        NotRunning,
+        Fails,
+        Never,
     }
 
-    fn cancelled() -> ApiError {
-        ApiError::Cancelled {
-            abort: None,
-            location: snafu::location!(),
-        }
+    fn secs(secs: u64) -> Duration {
+        Duration::from_secs(secs)
     }
 
-    #[test]
-    fn a_cancellation_after_a_client_deadline_reports_the_first_timeout() {
-        let report = AbortReport::default();
-        let first = uuid::Uuid::new_v4();
-        let second = uuid::Uuid::new_v4();
-        report.record_timeout(timed_out(first));
-        report
-            .begin(second)
-            .set(CancellationAbortResult::NotRunning);
-        report.record_timeout(timed_out(second));
-        report.begin(first).set(CancellationAbortResult::Aborted);
+    fn deadline(budget: u64) -> Option<ClientDeadline> {
+        Some(ClientDeadline::request(secs(budget)))
+    }
 
-        match report.attach(cancelled()) {
-            ApiError::QueryTimeout {
-                budget,
-                request_id,
-                abort,
-                ..
-            } => {
-                assert_eq!(budget, Duration::from_secs(8));
-                assert_eq!(request_id, first.to_string());
-                assert_eq!(abort, CancellationAbortResult::Aborted);
+    fn scripted_abort(
+        request: usize,
+        answer: Answer,
+        after: Duration,
+        starts: &AbortStarts,
+    ) -> RequestAbort {
+        let starts = Arc::clone(starts);
+        RequestAbort::scripted(uuid::Uuid::new_v4(), async move {
+            starts.lock_recover().push((request, Instant::now()));
+            match answer {
+                Answer::Never => std::future::pending::<()>().await,
+                _ => tokio::time::sleep(after).await,
             }
-            other => panic!("expected QueryTimeout, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_cancellation_after_a_client_deadline_without_an_abort_record_is_not_confirmed() {
-        let report = AbortReport::default();
-        report.record_timeout(timed_out(uuid::Uuid::new_v4()));
-        report
-            .begin(uuid::Uuid::new_v4())
-            .set(CancellationAbortResult::Aborted);
-
-        match report.attach(cancelled()) {
-            ApiError::QueryTimeout { abort, .. } => {
-                assert_eq!(abort, CancellationAbortResult::NotConfirmed);
+            match answer {
+                Answer::Aborted => Ok(AbortOutcome::Aborted),
+                Answer::NotRunning => Ok(AbortOutcome::NotRunning),
+                Answer::Fails | Answer::Never => Err(ConnectionClosedSnafu {}.build()),
             }
-            other => panic!("expected QueryTimeout, got {other:?}"),
-        }
+        })
     }
 
-    #[test]
-    fn a_cancellation_after_a_client_deadline_reports_the_abort_outcome_its_own_wait_saw() {
-        let report = AbortReport::default();
-        let timed_out_request = uuid::Uuid::new_v4();
-        report.record_timeout(timed_out(timed_out_request));
-        report.record_timeout_abort(timed_out_request, CancellationAbortResult::Aborted);
-        report
-            .begin(uuid::Uuid::new_v4())
-            .set(CancellationAbortResult::NotConfirmed);
-
-        match report.attach(cancelled()) {
-            ApiError::QueryTimeout {
-                request_id, abort, ..
-            } => {
-                assert_eq!(request_id, timed_out_request.to_string());
-                assert_eq!(abort, CancellationAbortResult::Aborted);
-            }
-            other => panic!("expected QueryTimeout, got {other:?}"),
-        }
+    async fn answers_after(after: Duration) -> Result<u8, ApiError> {
+        tokio::time::sleep(after).await;
+        Ok(7)
     }
 
-    #[test]
-    fn a_later_timeout_wait_does_not_replace_the_first_timeouts_abort_outcome() {
-        let report = AbortReport::default();
-        let first = uuid::Uuid::new_v4();
-        let second = uuid::Uuid::new_v4();
-        report.record_timeout(timed_out(first));
-        report.record_timeout_abort(first, CancellationAbortResult::NotRunning);
-        report.record_timeout(timed_out(second));
-        report.record_timeout_abort(second, CancellationAbortResult::Aborted);
-
-        match report.attach(cancelled()) {
-            ApiError::QueryTimeout {
-                request_id, abort, ..
-            } => {
-                assert_eq!(request_id, first.to_string());
-                assert_eq!(abort, CancellationAbortResult::NotRunning);
-            }
-            other => panic!("expected QueryTimeout, got {other:?}"),
-        }
+    fn cancel_after(operation_ctx: &OperationCtx, after: Duration) {
+        let token = operation_ctx.token().clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            token.cancel();
+        });
     }
 
-    #[test]
-    fn a_cancellation_without_a_client_deadline_stays_cancelled() {
-        let report = AbortReport::default();
-        report
-            .begin(uuid::Uuid::new_v4())
-            .set(CancellationAbortResult::Aborted);
+    fn started_aborts(starts: &AbortStarts) -> Vec<(usize, Instant)> {
+        let mut started = starts.lock_recover().clone();
+        started.sort_by_key(|(request, _)| *request);
+        started
+    }
 
-        match report.attach(cancelled()) {
-            ApiError::Cancelled { abort, .. } => {
+    async fn let_detached_aborts_run() {
+        tokio::time::sleep(secs(3600)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_answers_in_time_starts_no_abort() {
+        let starts = AbortStarts::default();
+        let abort = scripted_abort(0, Answer::Aborted, secs(1), &starts);
+
+        let result = run_reporting_abort(None, "test", async |report| {
+            report
+                .run_request(abort, CLEANUP_WAIT, deadline(10), answers_after(secs(5)))
+                .await
+        })
+        .await;
+
+        assert!(matches!(result, Ok(7)), "unexpected: {result:?}");
+        let_detached_aborts_run().await;
+        assert!(started_aborts(&starts).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_submit_deadline_does_not_bound_what_follows_the_submission() {
+        let started = Instant::now();
+        let starts = AbortStarts::default();
+        let abort = scripted_abort(0, Answer::Aborted, secs(1), &starts);
+
+        let result = run_reporting_abort(None, "test", async |report| {
+            report
+                .run_request_with_submit_deadline(
+                    abort,
+                    CLEANUP_WAIT,
+                    deadline(10),
+                    answers_after(secs(5)),
+                    |_| answers_after(secs(30)),
+                )
+                .await
+        })
+        .await;
+
+        assert!(matches!(result, Ok(7)), "unexpected: {result:?}");
+        assert_eq!(started.elapsed(), secs(35));
+        let_detached_aborts_run().await;
+        assert!(started_aborts(&starts).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_dropped_after_its_timed_submission_is_aborted_at_the_drop() {
+        let started = Instant::now();
+        let starts = AbortStarts::default();
+        let operation_ctx = OperationCtx::with_own_token();
+        cancel_after(&operation_ctx, secs(20));
+        let abort = scripted_abort(0, Answer::Aborted, secs(1), &starts);
+
+        let result = run_reporting_abort(Some(&operation_ctx), "test", async |report| {
+            report
+                .run_request_with_submit_deadline(
+                    abort,
+                    CLEANUP_WAIT,
+                    deadline(10),
+                    answers_after(secs(5)),
+                    |_| answers_after(secs(60)),
+                )
+                .await
+        })
+        .await;
+
+        match result {
+            Err(ApiError::Cancelled { abort, .. }) => {
                 assert_eq!(abort, Some(CancellationAbortResult::Aborted));
             }
             other => panic!("expected Cancelled, got {other:?}"),
         }
+        assert_eq!(started_aborts(&starts), [(0, started + secs(20))]);
+    }
+
+    #[test_case::test_case(Answer::Aborted, CancellationAbortResult::Aborted, 12; "aborted")]
+    #[test_case::test_case(
+        Answer::NotRunning, CancellationAbortResult::NotRunning, 12; "not_running"
+    )]
+    #[test_case::test_case(Answer::Fails, CancellationAbortResult::NotConfirmed, 12; "failed")]
+    #[test_case::test_case(
+        Answer::Never, CancellationAbortResult::NotConfirmed, 15; "never_answers"
+    )]
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_request_reports_its_abort_outcome_by_the_deadline_plus_cleanup_wait(
+        answer: Answer,
+        expected: CancellationAbortResult,
+        returns_at: u64,
+    ) {
+        let started = Instant::now();
+        let starts = AbortStarts::default();
+        let abort = scripted_abort(0, answer, secs(2), &starts);
+
+        let result = run_reporting_abort(None, "test", async |report| {
+            report
+                .run_request(abort, CLEANUP_WAIT, deadline(10), answers_after(secs(60)))
+                .await
+        })
+        .await;
+
+        assert_eq!(started.elapsed(), secs(returns_at));
+        match result {
+            Err(ApiError::QueryTimeout { budget, abort, .. }) => {
+                assert_eq!(budget, secs(10));
+                assert_eq!(abort, expected);
+            }
+            other => panic!("expected QueryTimeout, got {other:?}"),
+        }
+        assert_eq!(started_aborts(&starts), [(0, started + secs(10))]);
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum LateRead {
+        TheTimeoutReturnsLate,
+        ACancelFollowsTheDeadline,
+    }
+
+    #[test_case::test_matrix(
+        [(4, CancellationAbortResult::Aborted), (6, CancellationAbortResult::NotConfirmed)],
+        [LateRead::TheTimeoutReturnsLate, LateRead::ACancelFollowsTheDeadline]
+    )]
+    #[tokio::test(start_paused = true)]
+    async fn an_abort_read_after_its_cutoff_counts_only_if_it_answered_by_the_cutoff(
+        (acknowledged_after, expected): (u64, CancellationAbortResult),
+        read: LateRead,
+    ) {
+        let started = Instant::now();
+        let starts = AbortStarts::default();
+        let operation_ctx = OperationCtx::with_own_token();
+        cancel_after(&operation_ctx, secs(17));
+        let abort = scripted_abort(0, Answer::Aborted, secs(acknowledged_after), &starts);
+
+        let result = run_reporting_abort(Some(&operation_ctx), "test", async |report| {
+            let timed_out = report
+                .run_request(abort, CLEANUP_WAIT, deadline(10), answers_after(secs(60)))
+                .await;
+            match read {
+                LateRead::TheTimeoutReturnsLate => {
+                    tokio::time::sleep(secs(7)).await;
+                    timed_out
+                }
+                LateRead::ACancelFollowsTheDeadline => std::future::pending().await,
+            }
+        })
+        .await;
+
+        assert_eq!(started.elapsed(), secs(17));
+        match result {
+            Err(ApiError::QueryTimeout { abort, .. }) => assert_eq!(abort, expected),
+            other => panic!("expected QueryTimeout, got {other:?}"),
+        }
+        assert_eq!(started_aborts(&starts), [(0, started + secs(10))]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancellation_after_a_client_deadline_reports_the_first_timeout() {
+        let started = Instant::now();
+        let starts = AbortStarts::default();
+        let operation_ctx = OperationCtx::with_own_token();
+        cancel_after(&operation_ctx, secs(12));
+        let first = scripted_abort(0, Answer::NotRunning, secs(1), &starts);
+        let first_id = first.request_id;
+        let second = scripted_abort(1, Answer::Aborted, secs(1), &starts);
+
+        let result = run_reporting_abort(Some(&operation_ctx), "test", async |report| {
+            let _timeouts = futures::join!(
+                report.run_request(first, CLEANUP_WAIT, deadline(8), answers_after(secs(60))),
+                report.run_request(second, CLEANUP_WAIT, deadline(10), answers_after(secs(60))),
+            );
+            std::future::pending::<Result<u8, ApiError>>().await
+        })
+        .await;
+
+        assert_eq!(started.elapsed(), secs(12));
+        match result {
+            Err(ApiError::QueryTimeout {
+                budget,
+                request_id,
+                abort,
+                ..
+            }) => {
+                assert_eq!(budget, secs(8));
+                assert_eq!(request_id, first_id.to_string());
+                assert_eq!(abort, CancellationAbortResult::NotRunning);
+            }
+            other => panic!("expected QueryTimeout, got {other:?}"),
+        }
+        assert_eq!(
+            started_aborts(&starts),
+            [(0, started + secs(8)), (1, started + secs(10))]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retired_timeout_is_settled_at_once_and_not_reported_by_a_later_cancellation() {
+        let started = Instant::now();
+        let starts = AbortStarts::default();
+        let operation_ctx = OperationCtx::with_own_token();
+        cancel_after(&operation_ctx, secs(20));
+        let abort = scripted_abort(0, Answer::Aborted, secs(2), &starts);
+
+        let result = run_reporting_abort(Some(&operation_ctx), "test", async |report| {
+            let timed_out = report
+                .run_request(abort, CLEANUP_WAIT, deadline(10), answers_after(secs(60)))
+                .await;
+            let retired = report.retire_timeout(timed_out).await;
+            assert_eq!(started.elapsed(), secs(12));
+            match retired {
+                Err(ApiError::QueryTimeout { abort, .. }) => {
+                    assert_eq!(abort, CancellationAbortResult::Aborted);
+                }
+                other => panic!("expected QueryTimeout, got {other:?}"),
+            }
+            std::future::pending::<Result<u8, ApiError>>().await
+        })
+        .await;
+
+        assert_eq!(started.elapsed(), secs(20));
+        match result {
+            Err(ApiError::Cancelled { abort, .. }) => assert_eq!(abort, None),
+            other => panic!("expected Cancelled, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancellation_while_a_timeout_is_retired_reports_that_timeout() {
+        let started = Instant::now();
+        let starts = AbortStarts::default();
+        let operation_ctx = OperationCtx::with_own_token();
+        cancel_after(&operation_ctx, secs(12));
+        let abort = scripted_abort(0, Answer::Aborted, secs(4), &starts);
+
+        let result = run_reporting_abort(Some(&operation_ctx), "test", async |report| {
+            let timed_out = report
+                .run_request(abort, CLEANUP_WAIT, deadline(10), answers_after(secs(60)))
+                .await;
+            report.retire_timeout(timed_out).await
+        })
+        .await;
+
+        assert_eq!(started.elapsed(), secs(14));
+        match result {
+            Err(ApiError::QueryTimeout { budget, abort, .. }) => {
+                assert_eq!(budget, secs(10));
+                assert_eq!(abort, CancellationAbortResult::Aborted);
+            }
+            other => panic!("expected QueryTimeout, got {other:?}"),
+        }
+    }
+
+    #[test_case::test_case(
+        [Answer::Aborted, Answer::Aborted], Some(CancellationAbortResult::Aborted), 7;
+        "all_aborted"
+    )]
+    #[test_case::test_case(
+        [Answer::NotRunning, Answer::NotRunning], Some(CancellationAbortResult::NotRunning), 7;
+        "all_not_running"
+    )]
+    #[test_case::test_case(
+        [Answer::Aborted, Answer::NotRunning], Some(CancellationAbortResult::NotConfirmed), 7;
+        "disagreeing"
+    )]
+    #[test_case::test_case(
+        [Answer::Aborted, Answer::Never], Some(CancellationAbortResult::NotConfirmed), 10;
+        "one_never_answers"
+    )]
+    #[tokio::test(start_paused = true)]
+    async fn a_cancellation_reports_the_combined_outcome_of_the_aborts_it_started(
+        answers: [Answer; 2],
+        expected: Option<CancellationAbortResult>,
+        returns_at: u64,
+    ) {
+        let started = Instant::now();
+        let starts = AbortStarts::default();
+        let operation_ctx = OperationCtx::with_own_token();
+        cancel_after(&operation_ctx, secs(5));
+        let [first, second] = answers;
+        let first = scripted_abort(0, first, secs(2), &starts);
+        let second = scripted_abort(1, second, secs(2), &starts);
+
+        let result = run_reporting_abort(Some(&operation_ctx), "test", async |report| {
+            futures::try_join!(
+                report.run_request(first, CLEANUP_WAIT, None, answers_after(secs(60))),
+                report.run_request(second, CLEANUP_WAIT, None, answers_after(secs(60))),
+            )
+        })
+        .await;
+
+        assert_eq!(started.elapsed(), secs(returns_at));
+        match result {
+            Err(ApiError::Cancelled { abort, .. }) => assert_eq!(abort, expected),
+            other => panic!("expected Cancelled, got {other:?}"),
+        }
+        assert_eq!(
+            started_aborts(&starts),
+            [(0, started + secs(5)), (1, started + secs(5))]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancellation_with_no_request_in_flight_carries_no_abort_outcome() {
+        let started = Instant::now();
+        let operation_ctx = OperationCtx::with_own_token();
+        cancel_after(&operation_ctx, secs(5));
+
+        let result: Result<u8, ApiError> =
+            run_reporting_abort(Some(&operation_ctx), "test", async |_| {
+                std::future::pending().await
+            })
+            .await;
+
+        assert_eq!(started.elapsed(), secs(5));
+        match result {
+            Err(ApiError::Cancelled { abort, .. }) => assert_eq!(abort, None),
+            other => panic!("expected Cancelled, got {other:?}"),
+        }
+    }
+
+    #[test_case::test_case(CleanupWait::Bounded(Duration::from_secs(5)); "bounded_wait")]
+    #[test_case::test_case(CleanupWait::Unbounded; "unbounded_wait")]
+    #[tokio::test(start_paused = true)]
+    async fn an_error_returns_at_once_while_the_abort_of_a_dropped_sibling_continues(
+        cleanup_wait: CleanupWait,
+    ) {
+        let started = Instant::now();
+        let starts = AbortStarts::default();
+        let operation_ctx = OperationCtx::with_own_token();
+        let failing = scripted_abort(0, Answer::Aborted, secs(1), &starts);
+        let running = scripted_abort(1, Answer::Never, secs(1), &starts);
+
+        let result = run_reporting_abort(Some(&operation_ctx), "test", async |report| {
+            futures::try_join!(
+                report.run_request(failing, cleanup_wait, None, async {
+                    tokio::time::sleep(secs(3)).await;
+                    Err::<u8, _>(ConnectionClosedSnafu {}.build())
+                }),
+                report.run_request(running, cleanup_wait, None, answers_after(secs(60))),
+            )
+        })
+        .await;
+
+        assert_eq!(started.elapsed(), secs(3));
+        assert!(
+            matches!(result, Err(ApiError::ConnectionClosed { .. })),
+            "unexpected: {result:?}"
+        );
+        let_detached_aborts_run().await;
+        assert_eq!(started_aborts(&starts), [(1, started + secs(3))]);
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Shape {
+        Alone,
+        BesideARunningSibling,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum ServerAnswer {
+        Succeeds,
+        Fails,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Deadline {
+        None,
+        BeforeTheAnswer,
+        AtTheAnswer,
+        AfterTheAnswer,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Cancel {
+        Never,
+        BeforeTheDeadline,
+        AtTheDeadline,
+        DuringTheAbortWait,
+        AfterTheAbortAnswered,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum AbortScript {
+        Acknowledged,
+        AnswersAfterTheCutoff,
+        NeverAnswers,
+        Fails,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Wait {
+        Bounded,
+        Unbounded,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Interleaving {
+        shape: Shape,
+        answer: ServerAnswer,
+        deadline: Deadline,
+        cancel: Cancel,
+        abort: AbortScript,
+        wait: Wait,
+    }
+
+    const DEADLINE_SECS: u64 = 10;
+    const WAIT_SECS: u64 = 5;
+    const SIBLING_ANSWER_SECS: u64 = 30;
+
+    impl Interleaving {
+        fn requests(self) -> Vec<(u64, bool)> {
+            let answer_at = match self.deadline {
+                Deadline::None | Deadline::BeforeTheAnswer => 2 * DEADLINE_SECS,
+                Deadline::AtTheAnswer => DEADLINE_SECS,
+                Deadline::AfterTheAnswer => DEADLINE_SECS / 2,
+            };
+            let first = (answer_at, matches!(self.answer, ServerAnswer::Succeeds));
+            match self.shape {
+                Shape::Alone => vec![first],
+                Shape::BesideARunningSibling => vec![first, (SIBLING_ANSWER_SECS, true)],
+            }
+        }
+
+        fn deadline(self) -> Option<u64> {
+            match self.deadline {
+                Deadline::None => None,
+                _ => Some(DEADLINE_SECS),
+            }
+        }
+
+        fn cancel(self) -> Option<u64> {
+            match self.cancel {
+                Cancel::Never => None,
+                Cancel::BeforeTheDeadline => Some(7),
+                Cancel::AtTheDeadline => Some(DEADLINE_SECS),
+                Cancel::DuringTheAbortWait => Some(12),
+                Cancel::AfterTheAbortAnswered => Some(16),
+            }
+        }
+
+        fn cleanup_wait(self) -> CleanupWait {
+            match self.wait {
+                Wait::Bounded => CleanupWait::Bounded(secs(WAIT_SECS)),
+                Wait::Unbounded => CleanupWait::Unbounded,
+            }
+        }
+
+        fn abort_script(self) -> (Answer, Duration) {
+            match self.abort {
+                AbortScript::Acknowledged => (Answer::Aborted, secs(4)),
+                AbortScript::AnswersAfterTheCutoff => (Answer::Aborted, secs(30)),
+                AbortScript::NeverAnswers => (Answer::Never, secs(0)),
+                AbortScript::Fails => (Answer::Fails, secs(4)),
+            }
+        }
+
+        /// What the caller sees of an abort started at `started`: when it
+        /// stops waiting, and the outcome it reports. `None` waits forever.
+        fn awaited(self, started: u64) -> Option<(u64, CancellationAbortResult)> {
+            let cutoff = match self.wait {
+                Wait::Bounded => Some(started + WAIT_SECS),
+                Wait::Unbounded => None,
+            };
+            let (answer, after) = self.abort_script();
+            let answered = match answer {
+                Answer::Aborted => {
+                    Some((started + after.as_secs(), CancellationAbortResult::Aborted))
+                }
+                Answer::NotRunning => Some((
+                    started + after.as_secs(),
+                    CancellationAbortResult::NotRunning,
+                )),
+                Answer::Fails => Some((
+                    started + after.as_secs(),
+                    CancellationAbortResult::NotConfirmed,
+                )),
+                Answer::Never => None,
+            };
+            match (answered, cutoff) {
+                (Some((at, outcome)), Some(cutoff)) if at <= cutoff => Some((at, outcome)),
+                (_, Some(cutoff)) => Some((cutoff, CancellationAbortResult::NotConfirmed)),
+                (answered, None) => answered,
+            }
+        }
+
+        /// The model: each request ends when it answers or, strictly earlier,
+        /// when the deadline fires. The operation ends when the first request
+        /// fails, or when the last one succeeds, unless a cancel strictly
+        /// before that drops every request still in flight. A request is
+        /// aborted once if it timed out or was dropped in flight.
+        fn expected(self) -> Expected {
+            let deadline = self.deadline();
+            let ends: Vec<(u64, Option<bool>)> = self
+                .requests()
+                .into_iter()
+                .map(|(at, succeeds)| match deadline {
+                    Some(deadline) if deadline < at => (deadline, None),
+                    _ => (at, Some(succeeds)),
+                })
+                .collect();
+            let failure = (0..ends.len())
+                .filter(|&request| ends[request].1 != Some(true))
+                .min_by_key(|&request| (ends[request].0, request));
+            let decided = match failure {
+                Some(request) => ends[request].0,
+                None => ends.iter().map(|&(at, _)| at).max().unwrap_or(0),
+            };
+            let in_flight_at = |instant: u64| -> Vec<(usize, u64)> {
+                (0..ends.len())
+                    .filter(|&request| ends[request].0 > instant)
+                    .map(|request| (request, instant))
+                    .collect()
+            };
+
+            if let Some(cancel) = self.cancel().filter(|&cancel| cancel < decided) {
+                let aborts = in_flight_at(cancel);
+                let (settled, returns_at) = if aborts.is_empty() {
+                    (Settled::Cancelled(None), Some(cancel))
+                } else {
+                    match self.awaited(cancel) {
+                        Some((at, abort)) => (Settled::Cancelled(Some(abort)), Some(at)),
+                        None => (Settled::Hangs, None),
+                    }
+                };
+                return Expected {
+                    settled,
+                    returns_at,
+                    aborts,
+                };
+            }
+
+            let mut aborts: Vec<(usize, u64)> = (0..ends.len())
+                .filter(|&request| ends[request].1.is_none() && ends[request].0 <= decided)
+                .map(|request| (request, ends[request].0))
+                .collect();
+            aborts.extend(in_flight_at(decided));
+            aborts.sort_unstable();
+            let (settled, returns_at) = match failure {
+                None => (Settled::Succeeded, Some(decided)),
+                Some(request) if ends[request].1.is_some() => (Settled::Failed, Some(decided)),
+                Some(request) => match self.awaited(ends[request].0) {
+                    Some((at, abort)) => {
+                        (Settled::TimedOut { request, abort }, Some(at.max(decided)))
+                    }
+                    None => (Settled::Hangs, None),
+                },
+            };
+            Expected {
+                settled,
+                returns_at,
+                aborts,
+            }
+        }
+
+        /// The session the operation holds is released once it returns and
+        /// every abort it started has answered or reached its cutoff. `None`
+        /// holds it forever.
+        fn session_released_at(self, expected: &Expected) -> Option<u64> {
+            expected
+                .aborts
+                .iter()
+                .try_fold(expected.returns_at?, |released, &(_, started)| {
+                    Some(released.max(self.awaited(started)?.0))
+                })
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Settled {
+        Succeeded,
+        Failed,
+        TimedOut {
+            request: usize,
+            abort: CancellationAbortResult,
+        },
+        Cancelled(Option<CancellationAbortResult>),
+        Hangs,
+    }
+
+    #[derive(Debug)]
+    struct Expected {
+        settled: Settled,
+        returns_at: Option<u64>,
+        aborts: Vec<(usize, u64)>,
+    }
+
+    #[test_case::test_matrix(
+        [Shape::Alone, Shape::BesideARunningSibling],
+        [ServerAnswer::Succeeds, ServerAnswer::Fails],
+        [Deadline::None, Deadline::BeforeTheAnswer, Deadline::AtTheAnswer, Deadline::AfterTheAnswer],
+        [
+            Cancel::Never,
+            Cancel::BeforeTheDeadline,
+            Cancel::AtTheDeadline,
+            Cancel::DuringTheAbortWait,
+            Cancel::AfterTheAbortAnswered
+        ],
+        [
+            AbortScript::Acknowledged,
+            AbortScript::AnswersAfterTheCutoff,
+            AbortScript::NeverAnswers,
+            AbortScript::Fails
+        ],
+        [Wait::Bounded, Wait::Unbounded]
+    )]
+    #[tokio::test(start_paused = true)]
+    async fn every_interleaving_settles_as_the_model_predicts(
+        shape: Shape,
+        answer: ServerAnswer,
+        deadline: Deadline,
+        cancel: Cancel,
+        abort: AbortScript,
+        wait: Wait,
+    ) {
+        let case = Interleaving {
+            shape,
+            answer,
+            deadline,
+            cancel,
+            abort,
+            wait,
+        };
+        let expected = case.expected();
+        let started = Instant::now();
+        let starts = AbortStarts::default();
+        let operation_ctx = OperationCtx::with_own_token();
+        if let Some(at) = case.cancel() {
+            cancel_after(&operation_ctx, secs(at));
+        }
+        let (abort_answer, abort_after) = case.abort_script();
+        let requests: Vec<_> = case
+            .requests()
+            .into_iter()
+            .enumerate()
+            .map(|(request, answer)| {
+                (
+                    scripted_abort(request, abort_answer, abort_after, &starts),
+                    answer,
+                )
+            })
+            .collect();
+        let request_ids: Vec<_> = requests.iter().map(|(abort, _)| abort.request_id).collect();
+        let deadline = case
+            .deadline()
+            .map(|budget| ClientDeadline::request(secs(budget)));
+        let session = Arc::new(Mutex::new(()));
+        let held = Arc::clone(&session).lock_owned().await;
+        let next_operation = tokio::spawn(async move {
+            let _session = session.lock().await;
+            Instant::now()
+        });
+        let body = async |report: &AbortReport| {
+            report.hold_session(Some(held));
+            futures::stream::iter(requests)
+                .map(|(abort, (answer_at, succeeds))| {
+                    report.run_request(abort, case.cleanup_wait(), deadline, async move {
+                        tokio::time::sleep(secs(answer_at)).await;
+                        if succeeds {
+                            Ok(())
+                        } else {
+                            ConnectionClosedSnafu {}.fail()
+                        }
+                    })
+                })
+                .buffer_unordered(4)
+                .try_collect::<Vec<()>>()
+                .await
+        };
+
+        let settled = tokio::time::timeout(
+            secs(3600),
+            run_reporting_abort(Some(&operation_ctx), "interleaving", body),
+        )
+        .await;
+        let returned_after = started.elapsed();
+        let_detached_aborts_run().await;
+
+        match (&expected.settled, &settled) {
+            (Settled::Hangs, Err(_still_waiting)) => {}
+            (Settled::Succeeded, Ok(Ok(_))) => {}
+            (Settled::Failed, Ok(Err(ApiError::ConnectionClosed { .. }))) => {}
+            (
+                Settled::TimedOut { request, abort },
+                Ok(Err(ApiError::QueryTimeout {
+                    request_id,
+                    abort: reported,
+                    ..
+                })),
+            ) => {
+                assert_eq!(*request_id, request_ids[*request].to_string());
+                assert_eq!(reported, abort, "{case:?}");
+            }
+            (
+                Settled::Cancelled(abort),
+                Ok(Err(ApiError::Cancelled {
+                    abort: reported, ..
+                })),
+            ) => {
+                assert_eq!(reported, abort, "{case:?}");
+            }
+            (expected, settled) => panic!("{case:?}: expected {expected:?}, got {settled:?}"),
+        }
+        if let Some(returns_at) = expected.returns_at {
+            assert_eq!(returned_after, secs(returns_at), "{case:?}");
+        }
+        let aborts: Vec<_> = started_aborts(&starts)
+            .into_iter()
+            .map(|(request, at)| (request, at.duration_since(started).as_secs()))
+            .collect();
+        assert_eq!(aborts, expected.aborts, "{case:?}");
+        let released = futures::FutureExt::now_or_never(next_operation)
+            .map(|entered| entered.unwrap().duration_since(started).as_secs());
+        assert_eq!(
+            released,
+            case.session_released_at(&expected),
+            "session release in {case:?}"
+        );
+    }
+
+    async fn report_holding_beside_a_pending_abort(session: &Arc<Mutex<()>>) -> AbortReport {
+        let report = AbortReport(std::sync::Mutex::default());
+        report.hold_session(Some(Arc::clone(session).lock_owned().await));
+        let abort = scripted_abort(0, Answer::Never, secs(0), &AbortStarts::default());
+        drop(report.in_flight(abort, CLEANUP_WAIT));
+        report
+    }
+
+    fn current_thread_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_report_dropped_outside_a_runtime_releases_its_session_at_once() {
+        let session = Arc::new(Mutex::new(()));
+        let runtime = current_thread_runtime();
+        let report = runtime.block_on(report_holding_beside_a_pending_abort(&session));
+
+        drop(report);
+
+        assert!(session.try_lock().is_ok());
+    }
+
+    #[test]
+    fn a_session_held_for_a_pending_abort_is_released_when_its_runtime_shuts_down() {
+        let session = Arc::new(Mutex::new(()));
+        let runtime = current_thread_runtime();
+        runtime.block_on(async { drop(report_holding_beside_a_pending_abort(&session).await) });
+        assert!(
+            session.try_lock().is_err(),
+            "the pending abort holds the session"
+        );
+
+        drop(runtime);
+
+        assert!(session.try_lock().is_ok());
     }
 
     #[tokio::test(start_paused = true)]

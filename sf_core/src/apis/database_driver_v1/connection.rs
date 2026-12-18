@@ -70,13 +70,9 @@ impl DatabaseDriverV1 {
         conn_handle: Handle,
         autocommit: bool,
     ) -> Result<(), ApiError> {
-        let report = AbortReport::default();
-        run_reporting_abort(
-            operation_ctx,
-            "connection_set_autocommit",
-            &report,
-            Box::pin(self.set_autocommit(operation_ctx, &report, conn_handle, autocommit)),
-        )
+        run_reporting_abort(operation_ctx, "connection_set_autocommit", async |report| {
+            Box::pin(self.set_autocommit(operation_ctx, report, conn_handle, autocommit)).await
+        })
         .await
     }
 
@@ -89,7 +85,7 @@ impl DatabaseDriverV1 {
     ) -> Result<(), ApiError> {
         match self.connections.get_obj(conn_handle) {
             Some(conn_ptr) => {
-                let _session_guard = self.lock_session_if_needed(&conn_ptr).await;
+                self.lock_session_until_settled(report, &conn_ptr).await;
                 let is_post_connect = {
                     let conn = conn_ptr.lock().await;
                     conn.is_post_connect()
@@ -101,12 +97,8 @@ impl DatabaseDriverV1 {
                     } else {
                         "ALTER SESSION SET AUTOCOMMIT = FALSE"
                     };
-                    self.execute_session_sql(
-                        operation_ctx.map(|operation_ctx| (operation_ctx, report)),
-                        &conn_ptr,
-                        sql,
-                    )
-                    .await
+                    self.execute_session_sql(operation_ctx, report, &conn_ptr, sql)
+                        .await
                 } else {
                     let mut conn = conn_ptr.lock().await;
                     conn.init_session_parameters
@@ -133,13 +125,9 @@ impl DatabaseDriverV1 {
         conn_handle: Handle,
         database: &str,
     ) -> Result<(), ApiError> {
-        let report = AbortReport::default();
-        run_reporting_abort(
-            operation_ctx,
-            "connection_use_database",
-            &report,
-            Box::pin(self.use_database(operation_ctx, &report, conn_handle, database)),
-        )
+        run_reporting_abort(operation_ctx, "connection_use_database", async |report| {
+            Box::pin(self.use_database(operation_ctx, report, conn_handle, database)).await
+        })
         .await
     }
 
@@ -162,7 +150,7 @@ impl DatabaseDriverV1 {
 
         match self.connections.get_obj(conn_handle) {
             Some(conn_ptr) => {
-                let _session_guard = self.lock_session_if_needed(&conn_ptr).await;
+                self.lock_session_until_settled(report, &conn_ptr).await;
                 {
                     let conn = conn_ptr.lock().await;
                     if !conn.is_post_connect() {
@@ -173,12 +161,8 @@ impl DatabaseDriverV1 {
                         .fail();
                     }
                 }
-                self.execute_session_sql(
-                    operation_ctx.map(|operation_ctx| (operation_ctx, report)),
-                    &conn_ptr,
-                    &sql,
-                )
-                .await
+                self.execute_session_sql(operation_ctx, report, &conn_ptr, &sql)
+                    .await
             }
             None => InvalidArgumentSnafu {
                 argument: "Connection handle not found".to_string(),
@@ -197,18 +181,10 @@ impl DatabaseDriverV1 {
         operation_ctx: Option<&OperationCtx>,
         conn_handle: Handle,
     ) -> Result<(), ApiError> {
-        let report = AbortReport::default();
-        run_reporting_abort(
-            operation_ctx,
-            "connection_commit",
-            &report,
-            Box::pin(self.execute_transaction_control(
-                operation_ctx,
-                &report,
-                conn_handle,
-                "COMMIT",
-            )),
-        )
+        run_reporting_abort(operation_ctx, "connection_commit", async |report| {
+            Box::pin(self.execute_transaction_control(operation_ctx, report, conn_handle, "COMMIT"))
+                .await
+        })
         .await
     }
 
@@ -222,18 +198,15 @@ impl DatabaseDriverV1 {
         operation_ctx: Option<&OperationCtx>,
         conn_handle: Handle,
     ) -> Result<(), ApiError> {
-        let report = AbortReport::default();
-        run_reporting_abort(
-            operation_ctx,
-            "connection_rollback",
-            &report,
+        run_reporting_abort(operation_ctx, "connection_rollback", async |report| {
             Box::pin(self.execute_transaction_control(
                 operation_ctx,
-                &report,
+                report,
                 conn_handle,
                 "ROLLBACK",
-            )),
-        )
+            ))
+            .await
+        })
         .await
     }
 
@@ -248,7 +221,7 @@ impl DatabaseDriverV1 {
     ) -> Result<(), ApiError> {
         match self.connections.get_obj(conn_handle) {
             Some(conn_ptr) => {
-                let _session_guard = self.lock_session_if_needed(&conn_ptr).await;
+                self.lock_session_until_settled(report, &conn_ptr).await;
                 {
                     let conn = conn_ptr.lock().await;
                     if !conn.is_post_connect() {
@@ -258,12 +231,8 @@ impl DatabaseDriverV1 {
                         .fail();
                     }
                 }
-                self.execute_session_sql(
-                    operation_ctx.map(|operation_ctx| (operation_ctx, report)),
-                    &conn_ptr,
-                    sql,
-                )
-                .await
+                self.execute_session_sql(operation_ctx, report, &conn_ptr, sql)
+                    .await
             }
             None => InvalidArgumentSnafu {
                 argument: "Connection handle not found".to_string(),
@@ -285,13 +254,9 @@ impl DatabaseDriverV1 {
         database: Option<&str>,
         schema: &str,
     ) -> Result<(), ApiError> {
-        let report = AbortReport::default();
-        run_reporting_abort(
-            operation_ctx,
-            "connection_use_schema",
-            &report,
-            Box::pin(self.use_schema(operation_ctx, &report, conn_handle, database, schema)),
-        )
+        run_reporting_abort(operation_ctx, "connection_use_schema", async |report| {
+            Box::pin(self.use_schema(operation_ctx, report, conn_handle, database, schema)).await
+        })
         .await
     }
 
@@ -313,7 +278,7 @@ impl DatabaseDriverV1 {
 
         match self.connections.get_obj(conn_handle) {
             Some(conn_ptr) => {
-                let _session_guard = self.lock_session_if_needed(&conn_ptr).await;
+                self.lock_session_until_settled(report, &conn_ptr).await;
                 let sql = {
                     let conn = conn_ptr.lock().await;
                     if !conn.is_post_connect() {
@@ -329,12 +294,8 @@ impl DatabaseDriverV1 {
                     };
                     build_use_schema_sql(database.as_deref(), schema)
                 };
-                self.execute_session_sql(
-                    operation_ctx.map(|operation_ctx| (operation_ctx, report)),
-                    &conn_ptr,
-                    &sql,
-                )
-                .await
+                self.execute_session_sql(operation_ctx, report, &conn_ptr, &sql)
+                    .await
             }
             None => InvalidArgumentSnafu {
                 argument: "Connection handle not found".to_string(),
@@ -345,12 +306,13 @@ impl DatabaseDriverV1 {
 
     /// Execute a session-scoped SQL command without creating a statement.
     ///
-    /// `cancellation` arms an abort-request if the submit is dropped. Callers
-    /// that are not cancellable pass `None`. The session cache is updated only
+    /// The statement runs as one request of `report`'s operation, bounded by
+    /// the connection's request timeout. The session cache is updated only
     /// after a response comes back.
     async fn execute_session_sql(
         &self,
-        cancellation: Option<(&OperationCtx, &AbortReport)>,
+        operation_ctx: Option<&OperationCtx>,
+        report: &AbortReport,
         conn_ptr: &Arc<Mutex<Connection>>,
         sql: &str,
     ) -> Result<(), ApiError> {
@@ -361,7 +323,8 @@ impl DatabaseDriverV1 {
         };
 
         let response = submit_query(
-            cancellation,
+            operation_ctx,
+            report,
             conn_ptr,
             &transport,
             QueryInput::new(sql),
@@ -3071,6 +3034,16 @@ impl DatabaseDriverV1 {
             attempt.settle(conn_ptr, CloseState::Open).await;
         }
         returned
+    }
+
+    /// [`Self::lock_session_if_needed`], held by `report` until its
+    /// operation is settled.
+    pub(super) async fn lock_session_until_settled(
+        &self,
+        report: &AbortReport,
+        conn: &Arc<Mutex<Connection>>,
+    ) {
+        report.hold_session(self.lock_session_if_needed(conn).await);
     }
 
     pub(super) async fn lock_session_if_needed(

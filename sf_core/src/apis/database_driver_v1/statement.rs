@@ -20,7 +20,7 @@ use super::validation::{
     ValidationIssue, ValidationSeverity, canonicalize_setting_key, is_unregistered_param,
     resolve_options, validate_statement_option_write,
 };
-use crate::apis::operation_ctx::{OperationCtx, run_opt, with_cleanup_opt};
+use crate::apis::operation_ctx::{OperationCtx, run_opt};
 use crate::config::ParamStore;
 use crate::config::param_registry::{self, param_names};
 use crate::config::settings::Setting;
@@ -229,66 +229,68 @@ impl DatabaseDriverV1 {
         let mut stmt = stmt_ptr.lock().await;
 
         let telemetry_id = stmt.conn.lock().await.telemetry_id;
-        let report = AbortReport::default();
-        let prepare = Box::pin(async {
-            let query = stmt.query.clone().unwrap_or_default();
+        let prepare = async |report: &AbortReport| {
+            Box::pin(async {
+                let query = stmt.query.clone().unwrap_or_default();
 
-            // PUT/GET are client-side file transfers GS cannot describe, so
-            // skipping the describe saves a round trip that would fail with
-            // `GS_CODE_STATEMENT_NOT_PREPARABLE` and land in the arm below.
-            // That arm covers every other statement GS refuses, so this check
-            // stays at the two verbs that are always file transfers rather than
-            // growing into a list of the statements GS declines to describe.
-            if is_file_transfer(&query) {
-                return Ok(describe_skipped_prepare_result(query));
-            }
-
-            let executed = self
-                .execute_query_internal(
-                    operation_ctx,
-                    &report,
-                    &mut stmt,
-                    bindings,
-                    Some(true),
-                    None,
-                    None,
-                )
-                .await;
-
-            let executed = match executed {
-                Ok(value) => value,
-                Err(e) => return prepare_result_for_describe_error(e, query),
-            };
-
-            // Multi-statement query prepare is not supported. `request_id` is
-            // always `Some` here — `execute_query_internal` mints one on every
-            // path — so binding `Some` keeps `PrepareResult.request_id`
-            // non-optional without inventing a fallback value.
-            let ExecuteQueryResult::Single {
-                info: rs_info,
-                request_id: Some(request_id),
-            } = executed
-            else {
-                return InvalidArgumentSnafu {
-                    argument: "Multi-statement queries cannot be prepared".to_string(),
+                // PUT/GET are client-side file transfers GS cannot describe, so
+                // skipping the describe saves a round trip that would fail with
+                // `GS_CODE_STATEMENT_NOT_PREPARABLE` and land in the arm below.
+                // That arm covers every other statement GS refuses, so this check
+                // stays at the two verbs that are always file transfers rather than
+                // growing into a list of the statements GS declines to describe.
+                if is_file_transfer(&query) {
+                    return Ok(describe_skipped_prepare_result(query));
                 }
-                .fail();
-            };
-            let stream = self.result_set_take_stream(rs_info.handle).await?;
 
-            Ok(PrepareResult {
-                stream,
-                query_id: rs_info.descriptor.query_id,
-                columns: rs_info.descriptor.columns,
-                number_of_binds: rs_info.descriptor.number_of_binds,
-                query,
-                sql_state: rs_info.descriptor.sql_state,
-                array_bind_supported: rs_info.descriptor.array_bind_supported,
-                binds: rs_info.descriptor.binds,
-                request_id,
+                let executed = self
+                    .execute_query_internal(
+                        operation_ctx,
+                        report,
+                        &mut stmt,
+                        bindings,
+                        Some(true),
+                        None,
+                        None,
+                    )
+                    .await;
+
+                let executed = match executed {
+                    Ok(value) => value,
+                    Err(e) => return prepare_result_for_describe_error(e, query),
+                };
+
+                // Multi-statement query prepare is not supported. `request_id` is
+                // always `Some` here — `execute_query_internal` mints one on every
+                // path — so binding `Some` keeps `PrepareResult.request_id`
+                // non-optional without inventing a fallback value.
+                let ExecuteQueryResult::Single {
+                    info: rs_info,
+                    request_id: Some(request_id),
+                } = executed
+                else {
+                    return InvalidArgumentSnafu {
+                        argument: "Multi-statement queries cannot be prepared".to_string(),
+                    }
+                    .fail();
+                };
+                let stream = self.result_set_take_stream(rs_info.handle).await?;
+
+                Ok(PrepareResult {
+                    stream,
+                    query_id: rs_info.descriptor.query_id,
+                    columns: rs_info.descriptor.columns,
+                    number_of_binds: rs_info.descriptor.number_of_binds,
+                    query,
+                    sql_state: rs_info.descriptor.sql_state,
+                    array_bind_supported: rs_info.descriptor.array_bind_supported,
+                    binds: rs_info.descriptor.binds,
+                    request_id,
+                })
             })
-        });
-        run_reporting_abort(operation_ctx, "statement_prepare", &report, prepare)
+            .await
+        };
+        run_reporting_abort(operation_ctx, "statement_prepare", prepare)
             .instrument(crate::snowflake_op_span!("statement_prepare", telemetry_id))
             .await
     }
@@ -312,21 +314,18 @@ impl DatabaseDriverV1 {
         let mut stmt = stmt_ptr.lock().await;
 
         let telemetry_id = stmt.conn.lock().await.telemetry_id;
-        let report = AbortReport::default();
-        run_reporting_abort(
-            operation_ctx,
-            "statement_execute_query",
-            &report,
+        run_reporting_abort(operation_ctx, "statement_execute_query", async |report| {
             Box::pin(self.execute_query_internal(
                 operation_ctx,
-                &report,
+                report,
                 &mut stmt,
                 bindings,
                 describe_only,
                 timeout_seconds,
                 request_id,
-            )),
-        )
+            ))
+            .await
+        })
         .instrument(crate::snowflake_op_span!(
             "statement_execute_query",
             telemetry_id
@@ -429,7 +428,7 @@ impl DatabaseDriverV1 {
         request_id: Option<uuid::Uuid>,
     ) -> Result<ExecuteQueryResult, ApiError> {
         let query = extract_query(stmt)?;
-        let _session_guard = self.lock_session_if_needed(&stmt.conn).await;
+        self.lock_session_until_settled(report, &stmt.conn).await;
 
         self.ensure_file_transfer_allowed(&query, &stmt.conn)
             .await?;
@@ -437,7 +436,7 @@ impl DatabaseDriverV1 {
         if describe_only != Some(true)
             && is_file_transfer(&query)
             && let Some(info) = self
-                .try_xp_sql_stage_transfer(operation_ctx, &stmt.conn, &query)
+                .try_xp_sql_stage_transfer(operation_ctx, report, &stmt.conn, &query)
                 .await?
         {
             stmt.state = StatementState::Executed;
@@ -504,7 +503,8 @@ impl DatabaseDriverV1 {
         };
 
         let response = submit_query(
-            operation_ctx.map(|operation_ctx| (operation_ctx, report)),
+            operation_ctx,
+            report,
             &conn_arc,
             &transport,
             query_input,
@@ -513,6 +513,7 @@ impl DatabaseDriverV1 {
             SubmitDeadline::Statement {
                 query_timeout,
                 statement_timeout,
+                cancellable: operation_ctx.is_some(),
             },
         )
         .await?;
@@ -689,150 +690,151 @@ impl DatabaseDriverV1 {
         request_id: Option<uuid::Uuid>,
         describe_only: Option<bool>,
     ) -> Result<AsyncExecuteResult, ApiError> {
-        let report = AbortReport::default();
         let telemetry_id = match self.statements.get_obj(stmt_handle) {
             Some(stmt_ptr) => stmt_ptr.lock().await.conn.lock().await.telemetry_id,
             None => None,
         };
-        // `async move`, so `bindings` is owned by this future rather than borrowed
-        // from the frame: `BindingType` wraps a raw pointer and is `Send` but not
-        // `Sync`, and the generated server trait requires a `Send` future — which a
-        // borrow of a non-`Sync` value would not satisfy.
-        let cleanup_report = report.clone();
-        let submit = Box::pin(async move {
-            let stmt_ptr =
-                self.statements
-                    .get_obj(stmt_handle)
-                    .with_context(|| InvalidArgumentSnafu {
-                        argument: "Statement handle not found".to_string(),
-                    })?;
+        // `async move`, so `bindings` is owned by this closure and its future rather
+        // than borrowed from the frame: `BindingType` wraps a raw pointer and is
+        // `Send` but not `Sync`, and the generated server trait requires a `Send`
+        // future — which a borrow of a non-`Sync` value would not satisfy.
+        let submit = async move |request_report: &AbortReport| {
+            Box::pin(async move {
+                let stmt_ptr =
+                    self.statements
+                        .get_obj(stmt_handle)
+                        .with_context(|| InvalidArgumentSnafu {
+                            argument: "Statement handle not found".to_string(),
+                        })?;
 
-            let mut stmt = stmt_ptr.lock().await;
+                let mut stmt = stmt_ptr.lock().await;
 
-            let query = extract_query(&stmt)?;
-            let _session_guard = self.lock_session_if_needed(&stmt.conn).await;
+                let query = extract_query(&stmt)?;
+                self.lock_session_until_settled(request_report, &stmt.conn)
+                    .await;
 
-            self.ensure_file_transfer_allowed(&query, &stmt.conn)
-                .await?;
-
-            let transport = query_context(&stmt.conn).await?;
-            let mut query_parameter_map = build_query_parameters(&stmt.settings);
-            let conn_arc = stmt.conn.clone();
-
-            let (query_bindings, csv_bytes) = split_bindings(&bindings)?;
-
-            let bind_stage_path = if let Some(bytes) = csv_bytes {
-                let path = self
-                    .upload_csv_bindings_to_stage(
-                        operation_ctx,
-                        &conn_arc,
-                        &transport.http_client,
-                        &transport.query_parameters,
-                        &transport.retry_policy,
-                        bytes,
-                    )
+                self.ensure_file_transfer_allowed(&query, &stmt.conn)
                     .await?;
-                inject_timestamp_input_format_auto(&mut query_parameter_map);
-                Some(path)
-            } else {
-                None
-            };
 
-            let (query_context, transport) = {
-                let conn = stmt.conn.lock().await;
-                let qctx = conn.query_context_cache.get_query_context_snapshot().await;
-                let transport = QueryTransport {
-                    retry_policy: RetryPolicy::statement_submission(
-                        &conn.effective_settings(),
-                        false,
-                    ),
-                    ..transport
-                };
-                (qctx, transport)
-            };
-            let query_input = QueryInput {
-                sql: query.clone(),
-                bindings: query_bindings,
-                bind_stage: bind_stage_path,
-                describe_only,
-                query_parameters: query_parameter_map,
-                query_context,
-            };
-            let request_id = request_id.unwrap_or_else(uuid::Uuid::new_v4);
+                let transport = query_context(&stmt.conn).await?;
+                let mut query_parameter_map = build_query_parameters(&stmt.settings);
+                let conn_arc = stmt.conn.clone();
 
-            let abort_cleanup = RequestAbort::new(
-                conn_arc.clone(),
-                request_id,
-                query.clone(),
-                "async submission",
-            )
-            .on_cancel(&cleanup_report);
+                let (query_bindings, csv_bytes) = split_bindings(&bindings)?;
 
-            let result = with_cleanup_opt(
-                operation_ctx,
-                transport.cleanup_wait,
-                abort_cleanup,
-                Box::pin(with_session_refresh(&conn_arc, |token| {
-                    let transport = &transport;
-                    let query_input = &query_input;
-                    async move {
-                        submit_statement_async(
+                let bind_stage_path = if let Some(bytes) = csv_bytes {
+                    let path = self
+                        .upload_csv_bindings_to_stage(
+                            operation_ctx,
+                            &conn_arc,
                             &transport.http_client,
                             &transport.query_parameters,
-                            token.reveal(),
-                            query_input,
-                            request_id,
                             &transport.retry_policy,
-                            transport.xp_backend.as_deref(),
+                            bytes,
                         )
-                        .await
-                    }
-                })),
-            )
-            .await?;
+                        .await?;
+                    inject_timestamp_input_format_auto(&mut query_parameter_map);
+                    Some(path)
+                } else {
+                    None
+                };
 
-            // A 200 that carries no usable id means GS accepted the submission but
-            // the caller cannot name the query it created. `with_cleanup_opt`'s
-            // cleanup covers cancellation only and is already disarmed by the time
-            // the submit future returns, so the abort has to be fired here or the
-            // query is orphaned — the same leak a cancelled submit would cause,
-            // reached without any cancellation.
-            //
-            // `filter` rather than a bare `None` check: an empty string is not a
-            // usable id either, and would otherwise be handed back as a valid one.
-            let query_id = match result.query_id.clone().filter(|id| !id.is_empty()) {
-                Some(id) => id,
-                None => {
-                    abort_unnameable_submission(&conn_arc, request_id, &query).await;
-                    return MissingQueryIdSnafu {
-                        ids: QueryIds {
-                            request_id: Some(request_id),
-                            query_id: result.query_id,
-                        },
-                    }
-                    .fail()
-                    .context(QuerySnafu);
-                }
-            };
+                let (query_context, transport) = {
+                    let conn = stmt.conn.lock().await;
+                    let qctx = conn.query_context_cache.get_query_context_snapshot().await;
+                    let transport = QueryTransport {
+                        retry_policy: RetryPolicy::statement_submission(
+                            &conn.effective_settings(),
+                            false,
+                        ),
+                        ..transport
+                    };
+                    (qctx, transport)
+                };
+                let query_input = QueryInput {
+                    sql: query.clone(),
+                    bindings: query_bindings,
+                    bind_stage: bind_stage_path,
+                    describe_only,
+                    query_parameters: query_parameter_map,
+                    query_context,
+                };
+                let request_id = request_id.unwrap_or_else(uuid::Uuid::new_v4);
 
-            {
-                let mut conn = stmt.conn.lock().await;
-                conn.query_context_cache
-                    .update_query_context_cache(
-                        result.response.data.query_context.as_ref(),
-                        result.response.data.parameters.as_ref(),
+                let abort = RequestAbort::new(
+                    conn_arc.clone(),
+                    request_id,
+                    query.clone(),
+                    "async submission",
+                );
+
+                let result = request_report
+                    .run_request(
+                        abort,
+                        transport.cleanup_wait,
+                        None,
+                        Box::pin(with_session_refresh(&conn_arc, |token| {
+                            let transport = &transport;
+                            let query_input = &query_input;
+                            async move {
+                                submit_statement_async(
+                                    &transport.http_client,
+                                    &transport.query_parameters,
+                                    token.reveal(),
+                                    query_input,
+                                    request_id,
+                                    &transport.retry_policy,
+                                    transport.xp_backend.as_deref(),
+                                )
+                                .await
+                            }
+                        })),
                     )
-                    .await;
-            }
+                    .await?;
 
-            stmt.state = StatementState::Executed;
+                // A 200 that carries no usable id means GS accepted the submission but
+                // the caller cannot name the query it created. The submission's abort
+                // is disarmed once it answers, so the abort has to be fired here or the
+                // query is orphaned — the same leak a cancelled submit would cause,
+                // reached without any cancellation.
+                //
+                // `filter` rather than a bare `None` check: an empty string is not a
+                // usable id either, and would otherwise be handed back as a valid one.
+                let query_id = match result.query_id.clone().filter(|id| !id.is_empty()) {
+                    Some(id) => id,
+                    None => {
+                        abort_unnameable_submission(&conn_arc, request_id, &query).await;
+                        return MissingQueryIdSnafu {
+                            ids: QueryIds {
+                                request_id: Some(request_id),
+                                query_id: result.query_id,
+                            },
+                        }
+                        .fail()
+                        .context(QuerySnafu);
+                    }
+                };
 
-            Ok(AsyncExecuteResult {
-                query_id,
-                request_id,
+                {
+                    let mut conn = stmt.conn.lock().await;
+                    conn.query_context_cache
+                        .update_query_context_cache(
+                            result.response.data.query_context.as_ref(),
+                            result.response.data.parameters.as_ref(),
+                        )
+                        .await;
+                }
+
+                stmt.state = StatementState::Executed;
+
+                Ok(AsyncExecuteResult {
+                    query_id,
+                    request_id,
+                })
             })
-        });
-        run_reporting_abort(operation_ctx, "statement_execute_async", &report, submit)
+            .await
+        };
+        run_reporting_abort(operation_ctx, "statement_execute_async", submit)
             .instrument(crate::snowflake_op_span!(
                 "statement_execute_async",
                 telemetry_id
