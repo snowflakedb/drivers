@@ -5,12 +5,11 @@ use arrow::record_batch::RecordBatch;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyType};
-use pyo3_async_runtimes::tokio::future_into_py;
 use sf_core::apis::database_driver_v1::AsyncArrowBatchFetcher;
 use sf_core::handle_manager::Handle;
 use tokio::sync::Mutex;
 
-use crate::BRIDGE;
+use crate::Bridge;
 use crate::arrow::batch_converter::BatchConverter;
 use crate::arrow::converters::ConversionContext;
 use crate::arrow::error::{wrap_row_conversion, wrap_rows_conversion};
@@ -72,11 +71,8 @@ impl AsyncArrowStreamIterator {
         use_dict_result: bool,
         use_numpy: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        crate::runtime::runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
-        future_into_py(py, async move {
-            let Some(bridge) = BRIDGE.get() else {
-                return Err(PyRuntimeError::new_err("init was not called"));
-            };
+        let bridge = Bridge::get()?;
+        bridge.future_into_py(py, async move {
             let handle = Handle {
                 id: handle_id as u64,
                 magic: handle_magic as u64,
@@ -97,9 +93,8 @@ impl AsyncArrowStreamIterator {
     /// Downloads the next non-empty batch into the buffer. Returns `False` at
     /// end of stream. This is the only method that performs I/O.
     fn next_batch<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        crate::runtime::runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
         let inner = Arc::clone(&self.inner);
-        future_into_py(py, async move { inner.lock().await.refill().await })
+        Bridge::get()?.future_into_py(py, async move { inner.lock().await.refill().await })
     }
 
     #[pyo3(signature = (default=None))]

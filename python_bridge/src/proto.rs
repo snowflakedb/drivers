@@ -1,12 +1,10 @@
 use futures::FutureExt;
 use proto_utils::{CancellableTransport, ProtoError};
-use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes};
-use pyo3_async_runtimes::tokio::future_into_py;
 
-use crate::runtime::{await_interruptibly, pending_signal_exception, runtime};
-use crate::{BRIDGE, Bridge};
+use crate::Bridge;
+use crate::runtime::{await_interruptibly, pending_signal_exception};
 
 fn spawn_call(
     runtime: &tokio::runtime::Runtime,
@@ -64,10 +62,8 @@ pub(crate) fn call_proto<'py>(
     method: &str,
     request: &[u8],
 ) -> PyResult<(u32, Bound<'py, PyBytes>)> {
-    let bridge = BRIDGE
-        .get()
-        .ok_or_else(|| PyRuntimeError::new_err("init was not called"))?;
-    let runtime = runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
+    let bridge = Bridge::get()?;
+    let runtime = bridge.runtime(py)?;
     let api = api.to_owned();
     let method = method.to_owned();
     let request = request.to_vec();
@@ -108,10 +104,8 @@ pub(crate) fn call_proto_async<'py>(
     method: &str,
     request: &[u8],
 ) -> PyResult<Bound<'py, PyAny>> {
-    let bridge = BRIDGE
-        .get()
-        .ok_or_else(|| PyRuntimeError::new_err("init was not called"))?;
-    let runtime = runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
+    let bridge = Bridge::get()?;
+    let runtime = bridge.runtime(py)?;
 
     let api = api.to_owned();
     let method = method.to_owned();
@@ -120,7 +114,7 @@ pub(crate) fn call_proto_async<'py>(
     let (handle, cancel_token) = bridge.transport.register();
     let join_handle = spawn_call(runtime, bridge, api, method, request, handle);
 
-    future_into_py(py, async move {
+    bridge.future_into_py(py, async move {
         let _cancel_guard = cancel_token.drop_guard();
         let result = join_handle
             .await

@@ -1,7 +1,7 @@
 use pyo3::prelude::*;
 use sf_core::logging::NormalizedEvent;
 
-use crate::BRIDGE;
+use crate::Bridge;
 
 /// Forwards a core tracing event to the Python logger callable from [`crate::init`].
 ///
@@ -50,7 +50,7 @@ pub fn log_event(
     logger_name: &str,
 ) -> u32 {
     std::panic::catch_unwind(|| {
-        if BRIDGE.get().is_none() {
+        if Bridge::get().is_err() {
             return 1;
         }
         sf_core::wrapper_event!(

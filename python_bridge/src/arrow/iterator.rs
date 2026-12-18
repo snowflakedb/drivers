@@ -217,7 +217,7 @@ fn iterator_debug_enabled(py: Python<'_>) -> bool {
 }
 
 fn log_iterator_debug(message: &str) {
-    if crate::BRIDGE.get().is_none() {
+    if crate::Bridge::get().is_err() {
         return;
     }
     sf_core::wrapper_event!(

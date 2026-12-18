@@ -7,7 +7,7 @@ use pyo3::prelude::*;
 use sf_core::handle_manager::Handle;
 use snafu::{ResultExt, ensure};
 
-use crate::BRIDGE;
+use crate::Bridge;
 
 use crate::arrow::error::{
     BatchReadSnafu, NullStreamPointerSnafu, ReaderCreateSnafu, StreamError, StreamNotReleasedSnafu,
@@ -43,16 +43,13 @@ impl RowStream {
         handle_id: i64,
         handle_magic: i64,
     ) -> PyResult<Self> {
-        let bridge = BRIDGE
-            .get()
-            .ok_or_else(|| PyRuntimeError::new_err("init was not called"))?;
+        let bridge = Bridge::get()?;
+        let runtime = bridge.runtime(py)?;
         let handle = Handle {
             id: handle_id as u64,
             magic: handle_magic as u64,
         };
         // TODO(SNOW-4438601): map the ApiError to a typed driver error instead of RuntimeError.
-        let runtime =
-            crate::runtime::runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
         let driver = bridge.transport.database_driver();
         let reader = py
             .detach(|| {

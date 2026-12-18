@@ -6,7 +6,7 @@ mod proto;
 mod runtime;
 mod token_cache;
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU32, AtomicUsize};
 use std::sync::{Arc, OnceLock};
 
 use pyo3::prelude::*;
@@ -22,14 +22,21 @@ use crate::arrow::{ArrowStreamIterator, ArrowStreamTableIterator, AsyncArrowStre
 
 pub use logging::log_event;
 
-pub(crate) static BRIDGE: OnceLock<Bridge> = OnceLock::new();
+static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 
 pub(crate) struct Bridge {
     pub(crate) transport: RustTransport,
     pub(crate) token_cache_calls_in_flight: Arc<AtomicUsize>,
+    pub(crate) runtime_owner_pid: AtomicU32,
 }
 
 impl Bridge {
+    pub(crate) fn get() -> PyResult<&'static Self> {
+        BRIDGE.get().ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err("the native core was not initialized")
+        })
+    }
+
     fn new(logger_callback: Py<PyAny>) -> Self {
         let layer =
             CallbackLayer::new(move |event| logging::python_log_callback(&logger_callback, event));
@@ -47,6 +54,7 @@ impl Bridge {
         Self {
             transport: RustTransport::new_with(providers),
             token_cache_calls_in_flight: Arc::new(AtomicUsize::new(0)),
+            runtime_owner_pid: AtomicU32::new(0),
         }
     }
 }

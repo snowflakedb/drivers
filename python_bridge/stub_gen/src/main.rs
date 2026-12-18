@@ -8,8 +8,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use syn::{
-    Expr, ExprCall, FnArg, ItemFn, Pat, ReturnType, Type, TypePath, TypeReference, TypeSlice,
-    TypeTuple,
+    Expr, ExprCall, ExprMethodCall, FnArg, ItemFn, Pat, ReturnType, Type, TypePath, TypeReference,
+    TypeSlice, TypeTuple,
 };
 
 fn main() {
@@ -178,16 +178,19 @@ fn expr_returns_future_into_py(expr: &Expr) -> bool {
 }
 
 fn is_future_into_py_call(expr: &Expr) -> bool {
-    let Expr::Call(ExprCall { func, .. }) = expr else {
-        return false;
-    };
-    let Expr::Path(path) = func.as_ref() else {
-        return false;
-    };
-    path.path
-        .segments
-        .last()
-        .is_some_and(|s| s.ident == "future_into_py")
+    match expr {
+        Expr::Call(ExprCall { func, .. }) => {
+            let Expr::Path(path) = func.as_ref() else {
+                return false;
+            };
+            path.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "future_into_py")
+        }
+        Expr::MethodCall(ExprMethodCall { method, .. }) => method == "future_into_py",
+        _ => false,
+    }
 }
 
 fn rust_type_to_python(ty: &Type) -> String {

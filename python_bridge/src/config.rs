@@ -12,8 +12,8 @@ use sf_core::config::toml_loader::FilePermissionCheck;
 use sf_core::handle_manager::Handle;
 use sf_core::sensitive::SensitiveString;
 
-use crate::BRIDGE;
-use crate::runtime::{CallerThreadJob, caller_thread_job_sender, runtime};
+use crate::Bridge;
+use crate::runtime::{CallerThreadJob, caller_thread_job_sender};
 
 /// Register `opener` as the connection's browser opener for EXTERNALBROWSER and
 /// OAUTH_AUTHORIZATION_CODE logins, replacing the system browser launch.
@@ -93,10 +93,8 @@ where
     Fut: Future<Output = Result<(), E>>,
     E: Send,
 {
-    let bridge = BRIDGE
-        .get()
-        .ok_or_else(|| PyRuntimeError::new_err("the native core was not initialized"))?;
-    let runtime = runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
+    let bridge = Bridge::get()?;
+    let runtime = bridge.runtime(py)?;
     let handle = Handle {
         id: conn_id as u64,
         magic: conn_magic as u64,

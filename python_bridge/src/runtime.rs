@@ -1,4 +1,5 @@
 use std::fmt;
+use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -9,9 +10,71 @@ use pyo3_async_runtimes::tokio::get_runtime;
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 
-static OWNER_PID: AtomicU32 = AtomicU32::new(0);
+use crate::Bridge;
 
-pub(crate) const BUILD_FAILED: &str = "failed to build the tokio runtime";
+const BUILD_FAILED: &str = "failed to build the tokio runtime";
+
+impl Bridge {
+    pub(crate) fn runtime(&self, py: Python<'_>) -> PyResult<&'static Runtime> {
+        claim_for(&self.runtime_owner_pid, std::process::id())
+            .map_err(|forked| programming_error(py, forked.to_string()))?;
+        std::panic::catch_unwind(get_runtime).map_err(|_| PyRuntimeError::new_err(BUILD_FAILED))
+    }
+
+    pub(crate) fn future_into_py<'py, F, T>(
+        &self,
+        py: Python<'py>,
+        future: F,
+    ) -> PyResult<Bound<'py, PyAny>>
+    where
+        F: Future<Output = PyResult<T>> + Send + 'static,
+        T: for<'a> IntoPyObject<'a> + Send + 'static,
+    {
+        let _ = self.runtime(py)?;
+        pyo3_async_runtimes::tokio::future_into_py(py, future)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ForkedProcess {
+    owner_pid: u32,
+    current_pid: u32,
+}
+
+impl fmt::Display for ForkedProcess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "The Snowflake connector was first used in process {owner}, and this process \
+             ({current}) was created from it by fork(). The connector cannot be used in a \
+             forked process: fork() has to happen before the connector is used for the first \
+             time, that is before any connect() or other connector call. Open connections \
+             after the fork instead, for example in a gunicorn post_fork hook, or start the \
+             child process with the \"spawn\" method.",
+            owner = self.owner_pid,
+            current = self.current_pid,
+        )
+    }
+}
+
+fn claim_for(owner: &AtomicU32, pid: u32) -> Result<(), ForkedProcess> {
+    match owner.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => Ok(()),
+        Err(owner_pid) if owner_pid == pid => Ok(()),
+        Err(owner_pid) => Err(ForkedProcess {
+            owner_pid,
+            current_pid: pid,
+        }),
+    }
+}
+
+fn programming_error(py: Python<'_>, message: String) -> PyErr {
+    py.import("snowflake.connector.errors")
+        .and_then(|errors| errors.getattr("ProgrammingError"))
+        .and_then(|class| class.call1((message.as_str(),)))
+        .map(PyErr::from_value)
+        .unwrap_or_else(|_| PyRuntimeError::new_err(message))
+}
 
 /// How often a blocking proto call re-enters Python to run pending signal
 /// handlers and caller-thread jobs. Python runs handlers only on the main
@@ -37,79 +100,18 @@ pub(crate) fn caller_thread_job_sender() -> mpsc::Sender<CallerThreadJob> {
     CALLER_THREAD_JOBS.with(|(jobs, _)| jobs.clone())
 }
 
-fn run_caller_thread_jobs(py: Python<'_>) -> Option<PyErr> {
-    let jobs: Vec<CallerThreadJob> = CALLER_THREAD_JOBS.with(|(_, jobs)| jobs.try_iter().collect());
-    let mut interrupt = None;
-    for job in jobs {
-        if let Some(err) = job(py) {
-            interrupt.get_or_insert(err);
-        }
-    }
-    interrupt
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ForkedProcess {
-    owner_pid: u32,
-    current_pid: u32,
-}
-
-impl fmt::Display for ForkedProcess {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "The Snowflake connector was first used in process {owner}, and this process \
-             ({current}) was created from it by fork(). The connector cannot be used in a \
-             forked process: fork() has to happen before the connector is used for the first \
-             time, that is before any connect() or other connector call. Open connections \
-             after the fork instead, for example in a gunicorn post_fork hook, or start the \
-             child process with the \"spawn\" method.",
-            owner = self.owner_pid,
-            current = self.current_pid,
-        )
-    }
-}
-
-pub(crate) enum RuntimeUnavailable {
-    Forked(ForkedProcess),
-    BuildFailed,
-}
-
-impl RuntimeUnavailable {
-    pub(crate) fn into_py_err(self, py: Python<'_>) -> PyErr {
-        match self {
-            Self::Forked(forked) => programming_error(py, forked.to_string()),
-            Self::BuildFailed => PyRuntimeError::new_err(BUILD_FAILED),
-        }
-    }
-}
-
-fn claim_for(owner: &AtomicU32, pid: u32) -> Result<(), ForkedProcess> {
-    match owner.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => Ok(()),
-        Err(owner_pid) if owner_pid == pid => Ok(()),
-        Err(owner_pid) => Err(ForkedProcess {
-            owner_pid,
-            current_pid: pid,
-        }),
-    }
-}
-
-fn programming_error(py: Python<'_>, message: String) -> PyErr {
-    py.import("snowflake.connector.errors")
-        .and_then(|errors| errors.getattr("ProgrammingError"))
-        .and_then(|class| class.call1((message.as_str(),)))
-        .map(PyErr::from_value)
-        .unwrap_or_else(|_| PyRuntimeError::new_err(message))
-}
-
-pub(crate) fn runtime() -> Result<&'static Runtime, RuntimeUnavailable> {
-    claim_for(&OWNER_PID, std::process::id()).map_err(RuntimeUnavailable::Forked)?;
-    std::panic::catch_unwind(get_runtime).map_err(|_| RuntimeUnavailable::BuildFailed)
-}
-
 pub(crate) fn pending_signal_exception() -> Option<PyErr> {
-    Python::attach(|py| run_caller_thread_jobs(py).or_else(|| py.check_signals().err()))
+    Python::attach(|py| {
+        let jobs: Vec<CallerThreadJob> =
+            CALLER_THREAD_JOBS.with(|(_, jobs)| jobs.try_iter().collect());
+        let mut interrupt = None;
+        for job in jobs {
+            if let Some(err) = job(py) {
+                interrupt.get_or_insert(err);
+            }
+        }
+        interrupt.or_else(|| py.check_signals().err())
+    })
 }
 
 /// Waits for `task` on the calling thread, calling `check` between waits with

@@ -6,7 +6,7 @@ use std::time::Duration;
 use pyo3::prelude::*;
 use sf_core::token_cache::{BackendCallError, BackendTokenCache, TokenCache, TokenCacheBackend};
 
-use crate::BRIDGE;
+use crate::Bridge;
 
 const BACKEND_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BACKEND_CALLS_IN_FLIGHT: usize = 32;
@@ -133,9 +133,7 @@ where
 #[pyfunction]
 #[pyo3(signature = (backend=None))]
 pub(crate) fn set_token_cache_backend(backend: Option<Bound<'_, PyAny>>) -> PyResult<()> {
-    let bridge = BRIDGE.get().ok_or_else(|| {
-        pyo3::exceptions::PyRuntimeError::new_err("sf_core_python.init has not been called")
-    })?;
+    let bridge = Bridge::get()?;
     let cache = backend.map(|backend| {
         let limits = CallLimits {
             timeout: BACKEND_CALL_TIMEOUT,
