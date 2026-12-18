@@ -15,6 +15,38 @@ def init(logger_callback: object) -> tuple[int, bool]:
     """
     ...
 
+def perf_enabled() -> bool:
+    """Returns True if perf_timing feature is compiled in.
+    """
+    ...
+
+def get_perf_data() -> tuple[int, int, int]:
+    """Read-and-reset perf counters. Returns (batch_wait_ns, chunk_download_ns, arrow_decode_ns).
+    """
+    ...
+
+def reset_perf_metrics() -> None:
+    """Reset perf counters without reading.
+    """
+    ...
+
+def native_arrow_enabled() -> bool:
+    """Returns True if the ``native-arrow`` Cargo feature is compiled in.
+    """
+    ...
+
+def split_sql_script(sql: str, delimiter: str, remove_comments: bool) -> list[tuple[str, bool | None]]:
+    """Split a SQL script into statements.
+
+    Each item is the statement text and a PUT/GET flag: `True` for `PUT` and
+    `GET`, `False` for other statements and `!` commands, and `None` when the
+    text is empty or comment-only. The delimiter is rewritten as `;`.
+
+    An unterminated quote, block comment, or dollar quote keeps the rest of
+    the script in that statement. An empty delimiter raises `ValueError`.
+    """
+    ...
+
 def log_event(level: int, message: str, file: str, line: int, function: str, logger_name: str) -> int:
     """Emit a wrapper-originated log event through the tracing pipeline.
 
@@ -95,6 +127,12 @@ def connection_set_redirect_input_provider(conn_id: int, conn_magic: int, provid
     """
     ...
 
+def config_get_paths() -> tuple[str, str]:
+    ...
+
+def config_load_all_sections(config_file: str | None, connections_file: str | None, skip_permissions: bool) -> str:
+    ...
+
 def set_token_cache_backend(backend: object | None) -> None:
     """Send core token cache reads, writes, and removals to `backend`, or back to
     the core's own cache when `backend` is `None`.
@@ -109,43 +147,5 @@ def set_token_cache_backend(backend: object | None) -> None:
 def token_cache_service_name() -> str:
     """Returns the service name the core stores cached tokens under.
     """
-    ...
-
-def perf_enabled() -> bool:
-    """Returns True if perf_timing feature is compiled in.
-    """
-    ...
-
-def get_perf_data() -> tuple[int, int, int]:
-    """Read-and-reset perf counters. Returns (batch_wait_ns, chunk_download_ns, arrow_decode_ns).
-    """
-    ...
-
-def reset_perf_metrics() -> None:
-    """Reset perf counters without reading.
-    """
-    ...
-
-def native_arrow_enabled() -> bool:
-    """Returns True if the ``native-arrow`` Cargo feature is compiled in.
-    """
-    ...
-
-def split_sql_script(sql: str, delimiter: str, remove_comments: bool) -> list[tuple[str, bool | None]]:
-    """Split a SQL script into statements.
-
-    Each item is the statement text and a PUT/GET flag: `True` for `PUT` and
-    `GET`, `False` for other statements and `!` commands, and `None` when the
-    text is empty or comment-only. The delimiter is rewritten as `;`.
-
-    An unterminated quote, block comment, or dollar quote keeps the rest of
-    the script in that statement. An empty delimiter raises `ValueError`.
-    """
-    ...
-
-def config_get_paths() -> tuple[str, str]:
-    ...
-
-def config_load_all_sections(config_file: str | None, connections_file: str | None, skip_permissions: bool) -> str:
     ...
 

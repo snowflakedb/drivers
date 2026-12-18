@@ -4,24 +4,26 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use pyo3::prelude::*;
-use sf_core::token_cache::{BackendCallError, TokenCacheBackend};
+use sf_core::token_cache::{BackendCallError, BackendTokenCache, TokenCache, TokenCacheBackend};
 
-pub(crate) const BACKEND_CALL_TIMEOUT: Duration = Duration::from_secs(30);
-pub(crate) const MAX_BACKEND_CALLS_IN_FLIGHT: usize = 32;
+use crate::BRIDGE;
 
-pub(crate) struct CallLimits {
-    pub(crate) timeout: Duration,
-    pub(crate) max_in_flight: usize,
-    pub(crate) in_flight: Arc<AtomicUsize>,
+const BACKEND_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_BACKEND_CALLS_IN_FLIGHT: usize = 32;
+
+struct CallLimits {
+    timeout: Duration,
+    max_in_flight: usize,
+    in_flight: Arc<AtomicUsize>,
 }
 
-pub(crate) struct PyBackend {
+struct PyBackend {
     object: Arc<Py<PyAny>>,
     limits: CallLimits,
 }
 
 impl PyBackend {
-    pub(crate) fn new(object: Py<PyAny>, limits: CallLimits) -> Self {
+    fn new(object: Py<PyAny>, limits: CallLimits) -> Self {
         Self {
             object: Arc::new(object),
             limits,
@@ -119,6 +121,43 @@ where
             Err(BackendCallError::new("BackendThreadStopped"))
         }
     }
+}
+
+/// Send core token cache reads, writes, and removals to `backend`, or back to
+/// the core's own cache when `backend` is `None`.
+///
+/// `backend` provides `read(key) -> str | None`, `write(key, token)`, and
+/// `remove(key)`. Each call runs on its own thread and counts as failed after
+/// 30 seconds. At most 32 calls run at once; further calls fail without
+/// running. Raises `RuntimeError` when `init` has not been called.
+#[pyfunction]
+#[pyo3(signature = (backend=None))]
+pub(crate) fn set_token_cache_backend(backend: Option<Bound<'_, PyAny>>) -> PyResult<()> {
+    let bridge = BRIDGE.get().ok_or_else(|| {
+        pyo3::exceptions::PyRuntimeError::new_err("sf_core_python.init has not been called")
+    })?;
+    let cache = backend.map(|backend| {
+        let limits = CallLimits {
+            timeout: BACKEND_CALL_TIMEOUT,
+            max_in_flight: MAX_BACKEND_CALLS_IN_FLIGHT,
+            in_flight: Arc::clone(&bridge.token_cache_calls_in_flight),
+        };
+        Arc::new(BackendTokenCache::new(
+            PyBackend::new(backend.unbind(), limits),
+            tracing::dispatcher::get_default(|d| d.clone()),
+        )) as Arc<dyn TokenCache>
+    });
+    bridge
+        .transport
+        .database_driver()
+        .set_token_cache_override(cache);
+    Ok(())
+}
+
+/// Returns the service name the core stores cached tokens under.
+#[pyfunction]
+pub(crate) fn token_cache_service_name() -> &'static str {
+    sf_core::token_cache::KEYRING_SERVICE_NAME
 }
 
 #[cfg(test)]

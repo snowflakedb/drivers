@@ -21,22 +21,32 @@ fn main() {
                 .join("../../python/src/snowflake/connector/_core")
         });
 
-    let lib_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/lib.rs");
-    let source = fs::read_to_string(&lib_path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", lib_path.display()));
-
-    let file = syn::parse_file(&source).expect("failed to parse lib.rs");
+    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src");
+    let source_files = [
+        "lib.rs",
+        "logging.rs",
+        "proto.rs",
+        "config.rs",
+        "token_cache.rs",
+    ];
 
     let mut stub = String::from(
         "\"\"\"Type stubs for the sf_core_python native extension (auto-generated).\"\"\"\n\n",
     );
 
-    for item in &file.items {
-        let syn::Item::Fn(func) = item else { continue };
-        if !has_pyfunction_attr(func) {
-            continue;
+    for filename in source_files {
+        let path = src_dir.join(filename);
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let file = syn::parse_file(&source)
+            .unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()));
+        for item in &file.items {
+            let syn::Item::Fn(func) = item else { continue };
+            if !has_pyfunction_attr(func) {
+                continue;
+            }
+            write_stub_function(&mut stub, func);
         }
-        write_stub_function(&mut stub, func);
     }
 
     fs::create_dir_all(&out_dir).unwrap();

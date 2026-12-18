@@ -97,10 +97,10 @@ repos:
         language: system
     -   id: generate-python-stubs
         name: Generate sf_core_python.pyi from Rust source
-        description: Regenerate type stubs when python_bridge/src/lib.rs changes
+        description: Regenerate type stubs when python_bridge Rust sources change
         entry: bash -c 'set -euo pipefail; cargo run --locked -p python_stub_gen -- python/src/snowflake/connector/_core && git add python/src/snowflake/connector/_core/sf_core_python.pyi'
         pass_filenames: false
-        files: ^python_bridge/src/lib\.rs$
+        files: ^python_bridge/(src|stub_gen/src)/.*\.rs$
         language: system
     -   id: python-checks
         name: Python code checks (ruff + mypy)

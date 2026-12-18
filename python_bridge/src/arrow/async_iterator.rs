@@ -10,10 +10,10 @@ use sf_core::apis::database_driver_v1::AsyncArrowBatchFetcher;
 use sf_core::handle_manager::Handle;
 use tokio::sync::Mutex;
 
+use crate::BRIDGE;
 use crate::arrow::batch_converter::BatchConverter;
 use crate::arrow::converters::ConversionContext;
 use crate::arrow::error::{wrap_row_conversion, wrap_rows_conversion};
-use crate::initialized_bridge;
 
 #[pyclass(name = "AsyncArrowStreamIterator")]
 pub struct AsyncArrowStreamIterator {
@@ -74,7 +74,7 @@ impl AsyncArrowStreamIterator {
     ) -> PyResult<Bound<'py, PyAny>> {
         crate::runtime::runtime().map_err(|unavailable| unavailable.into_py_err(py))?;
         future_into_py(py, async move {
-            let Some(bridge) = initialized_bridge() else {
+            let Some(bridge) = BRIDGE.get() else {
                 return Err(PyRuntimeError::new_err("init was not called"));
             };
             let handle = Handle {
