@@ -134,7 +134,7 @@ fn build_chunk_download_data(dir: &Path, metadata: &Metadata) -> VecDeque<ChunkD
             let chunk_meta = metadata.chunks.iter().find(|c| c.index == i);
             ChunkDownloadData {
                 url: path.to_string_lossy().into_owned(),
-                row_count: chunk_meta.map_or(0, |c| c.row_count),
+                row_count: chunk_meta.map(|c| c.row_count),
                 uncompressed_size: chunk_meta.map_or(0, |c| c.uncompressed_size),
                 compressed_size: chunk_meta.map_or(0, |c| c.compressed_size),
                 headers: HashMap::new(),

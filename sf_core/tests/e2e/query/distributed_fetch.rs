@@ -64,13 +64,13 @@ fn should_return_schema_only_inline_chunk_for_empty_distributed_fetch_result() {
         matches!(&chunk.data, Some(result_chunk::Data::Inline(_))),
         "The chunk should be inline"
     );
-    assert_eq!(chunk.row_count, 0);
+    assert_eq!(chunk.row_count, Some(0));
 
     // And fetching the inline chunk should return 0 rows with 2 columns
     let response = client.fetch_chunk(chunk.clone());
     let stream_ptr: *mut FFI_ArrowArrayStream = response.stream.unwrap().into();
-    // SAFETY: `stream_ptr` comes from this fetch_chunk response and is taken exactly once.
-    let stream = unsafe { FFI_ArrowArrayStream::from_raw(stream_ptr) };
+    // SAFETY: `stream_ptr` is the box this fetch_chunk response hands over, taken exactly once.
+    let stream = unsafe { *Box::from_raw(stream_ptr) };
     let reader = ArrowArrayStreamReader::try_new(stream).unwrap();
     assert_eq!(reader.schema().fields().len(), 2);
     let total_rows: usize = reader.map(|b| b.unwrap().num_rows()).sum();
