@@ -70,8 +70,24 @@ PyObject* MapConverter::toPyObject(int64_t rowIndex) const {
   }
 
   PyObject* dict = PyDict_New();
+  if (dict == nullptr) {
+    return nullptr;
+  }
   for (int i = start; i < end; i++) {
-    PyDict_SetItem(dict, m_key_converter->toPyObject(i), m_value_converter->toPyObject(i));
+    PyObject* key = m_key_converter->toPyObject(i);
+    if (key == nullptr) {
+      Py_DECREF(dict);
+      return nullptr;
+    }
+    PyObject* val = m_value_converter->toPyObject(i);
+    if (val == nullptr || PyDict_SetItem(dict, key, val) != 0) {
+      Py_DECREF(key);
+      Py_XDECREF(val);
+      Py_DECREF(dict);
+      return nullptr;
+    }
+    Py_DECREF(key);
+    Py_DECREF(val);
   }
   return dict;
 }
