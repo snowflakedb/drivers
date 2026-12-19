@@ -851,7 +851,7 @@ mod tests {
         client
             .transport()
             .database_driver()
-            .register_rowset(data, columns, reqwest::Client::new())
+            .register_rowset(data, columns, None, reqwest::Client::new())
             .handle
             .into()
     }
