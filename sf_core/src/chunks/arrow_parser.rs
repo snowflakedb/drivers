@@ -16,8 +16,22 @@ impl ParseChunk for ArrowChunkParser {
         level = "trace",
         skip_all
     )]
-    fn parse_chunk(&self, data: Vec<u8>) -> Result<Vec<RecordBatch>, ArrowError> {
-        decode_ipc_in_place(data).map(|(_, batches)| batches)
+    fn parse_chunk(
+        &self,
+        data: Vec<u8>,
+        _expected_rows: Option<i32>,
+    ) -> Result<Vec<RecordBatch>, ArrowError> {
+        decode_ipc_in_place(data)
+            .map(|(_, batches)| batches)
+            // Array validation reports a damaged buffer as an invalid
+            // argument; in a downloaded stream it is a damaged body like a
+            // framing error, and is retried as one.
+            .map_err(|error| match error {
+                ArrowError::InvalidArgumentError(message) => {
+                    ArrowError::IpcError(format!("Invalid array data: {message}"))
+                }
+                other => other,
+            })
     }
 }
 
@@ -92,7 +106,7 @@ mod tests {
         let chunk = data.as_ptr_range();
         let chunk = chunk.start as usize..chunk.end as usize;
 
-        let batches = ArrowChunkParser.parse_chunk(data).unwrap();
+        let batches = ArrowChunkParser.parse_chunk(data, None).unwrap();
 
         assert_eq!(batches, expected);
         for batch in &batches {
@@ -111,19 +125,19 @@ mod tests {
             .unwrap()
             .into_inner()
             .unwrap();
-        assert!(ArrowChunkParser.parse_chunk(data).unwrap().is_empty());
+        assert!(ArrowChunkParser.parse_chunk(data, None).unwrap().is_empty());
     }
 
     #[test]
     fn truncated_stream_is_an_error() {
         let mut data = ipc_stream(&[batch(vec![Some(1)], vec![Some("a")])]);
         data.truncate(data.len() - 16);
-        assert!(ArrowChunkParser.parse_chunk(data).is_err());
+        assert!(ArrowChunkParser.parse_chunk(data, None).is_err());
     }
 
     #[test]
     fn empty_stream_is_an_error() {
-        let error = ArrowChunkParser.parse_chunk(Vec::new()).unwrap_err();
+        let error = ArrowChunkParser.parse_chunk(Vec::new(), None).unwrap_err();
         assert!(
             error.to_string().contains("found empty stream"),
             "unexpected error: {error}"
