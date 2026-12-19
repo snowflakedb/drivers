@@ -625,9 +625,7 @@ impl DatabaseDriverV1 {
                     conn.xp_backend_arc().context(LoginSnafu)?
                 };
 
-                let login_deadline = timeout_config
-                    .login_timeout
-                    .map(|budget| tokio::time::Instant::now() + budget);
+                let login_deadline = timeout_config.login_timeout.and_then(login_deadline_after);
                 let login_fut = async {
                     let aws_sdk_http = crate::rest::snowflake::aws_wif_sdk_http_client(
                         &login_parameters,
@@ -1300,6 +1298,13 @@ impl DatabaseDriverV1 {
             .fail(),
         }
     }
+}
+
+/// The instant a login started now must finish by. `None` when the caller-set
+/// budget is too large to express as an instant: such a login is effectively
+/// unbounded, and adding the budget unchecked would panic.
+fn login_deadline_after(budget: Duration) -> Option<tokio::time::Instant> {
+    tokio::time::Instant::now().checked_add(budget)
 }
 
 /// Insert a value into the seed only when the key is absent. For
@@ -3228,6 +3233,29 @@ mod tests {
     use crate::config::param_registry::param_names;
     use crate::crypto::dpop::jwk_thumbprint;
     use crate::rest::snowflake::TokenExpiry;
+
+    #[test]
+    fn login_deadline_is_absent_when_the_timeout_cannot_be_an_instant() {
+        let mut params = ParamStore::new();
+        params.insert(
+            param_names::LOGIN_TIMEOUT.as_str().into(),
+            Setting::Int(i64::MAX),
+        );
+        let budget = crate::config::retry::TimeoutConfig::from_params(&params, None)
+            .login_timeout
+            .expect("a positive login timeout is kept");
+
+        assert_eq!(login_deadline_after(budget), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn login_deadline_is_the_timeout_from_now() {
+        let budget = Duration::from_secs(30);
+        assert_eq!(
+            login_deadline_after(budget),
+            Some(tokio::time::Instant::now() + budget)
+        );
+    }
 
     fn make_connection_with_settings(settings: Vec<(&str, Setting)>) -> Connection {
         let mut conn = Connection::new();
