@@ -18,6 +18,7 @@ use std::time::Duration;
 use backend_downloader::ChunkTransport;
 
 use crate::apis::database_driver_v1::Setting;
+use crate::config::param_names;
 use crate::config::param_store::ParamStore;
 use crate::config::retry::RetryPolicy;
 use crate::config::settings::Settings;
@@ -79,11 +80,11 @@ impl PrefetchConfig {
     /// missing or unparseable values.
     pub fn from_session_params(params: &HashMap<String, Setting>) -> Self {
         let prefetch_threads = params
-            .get_u64("CLIENT_PREFETCH_THREADS")
+            .get_u64(param_names::CLIENT_PREFETCH_THREADS)
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(DEFAULT_PREFETCH_THREADS);
         let memory_limit_mb = params
-            .get_u64("CLIENT_MEMORY_LIMIT")
+            .get_u64(param_names::CLIENT_MEMORY_LIMIT)
             .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(DEFAULT_MEMORY_LIMIT_MB);
         Self {

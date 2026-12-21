@@ -1,4 +1,5 @@
 use crate::common::snowflake_test_client::SnowflakeTestClient;
+use sf_core::config::param_names;
 
 #[test]
 fn should_authenticate_using_pat_as_password() {
@@ -48,7 +49,7 @@ fn flaky_should_authenticate_using_pat_as_token_with_lowercase_authenticator() {
         .pat
         .clone()
         .expect("SNOWFLAKE_TEST_PAT must be set in parameters.json");
-    client.set_connection_option("authenticator", "programmatic_access_token");
+    client.set_connection_option(param_names::AUTHENTICATOR, "programmatic_access_token");
     set_pat_token(&client, &pat_secret);
 
     //When Trying to Connect
@@ -77,7 +78,7 @@ fn flaky_should_authenticate_using_pat_token_from_token_file_path() {
     token_file.flush().expect("flush PAT token");
     set_auth_to_programmatic_access_token(&client);
     client.set_connection_option(
-        "token_file_path",
+        param_names::TOKEN_FILE_PATH,
         token_file.path().to_str().expect("token file path"),
     );
 
@@ -113,7 +114,7 @@ fn should_fail_pat_authentication_when_the_username_does_not_match_the_token() {
         .expect("SNOWFLAKE_TEST_PAT must be set in parameters.json");
     set_auth_to_programmatic_access_token(&client);
     set_pat_token(&client, &pat_secret);
-    client.set_connection_option("user", "differentUsername");
+    client.set_connection_option(param_names::USER, "differentUsername");
 
     //When Trying to Connect
     let result = client.connect();
@@ -127,17 +128,17 @@ fn should_fail_pat_authentication_when_the_username_does_not_match_the_token() {
 }
 
 fn set_auth_to_programmatic_access_token(client: &SnowflakeTestClient) {
-    client.set_connection_option("authenticator", "PROGRAMMATIC_ACCESS_TOKEN");
+    client.set_connection_option(param_names::AUTHENTICATOR, "PROGRAMMATIC_ACCESS_TOKEN");
 }
 
 fn set_pat_as_password(client: &SnowflakeTestClient, token_secret: &str) {
-    client.set_connection_option("password", token_secret);
+    client.set_connection_option(param_names::PASSWORD, token_secret);
 }
 
 fn set_pat_token(client: &SnowflakeTestClient, token_secret: &str) {
-    client.set_connection_option("token", token_secret);
+    client.set_connection_option(param_names::TOKEN, token_secret);
 }
 
 fn set_invalid_pat_token(client: &SnowflakeTestClient) {
-    client.set_connection_option("token", "invalid_token_12345");
+    client.set_connection_option(param_names::TOKEN, "invalid_token_12345");
 }

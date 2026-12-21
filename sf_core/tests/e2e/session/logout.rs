@@ -9,6 +9,7 @@ use crate::common::mocks::auth::mount_jwt_login_success;
 use crate::common::mocks::session::is_logout_request;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use serde_json::json;
+use sf_core::config::param_names;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -24,7 +25,7 @@ fn should_cleanup_all_tokens_on_close_regardless_of_whether_logout_was_sent() {
 
         //And server_session_keep_alive is set to <server_session_keep_alive>
         if let Some(value) = keep_alive {
-            client.set_connection_option_bool("server_session_keep_alive", value);
+            client.set_connection_option_bool(param_names::SERVER_SESSION_KEEP_ALIVE, value);
         }
 
         // Connect (shared setup, not a Gherkin step)

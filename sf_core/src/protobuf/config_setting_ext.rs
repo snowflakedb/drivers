@@ -1,5 +1,6 @@
 use super::generated::database_driver_v1::{ConfigSetting, config_setting};
 use crate::apis::database_driver_v1::Setting;
+use crate::config::ParamKey;
 
 impl From<&str> for ConfigSetting {
     fn from(s: &str) -> Self {
@@ -62,6 +63,6 @@ impl From<Setting> for ConfigSetting {
 }
 
 /// Build a `(key, ConfigSetting)` pair for use with `SetOptions` RPCs.
-pub fn config_option(key: &str, value: impl Into<ConfigSetting>) -> (String, ConfigSetting) {
-    (key.to_string(), value.into())
+pub fn config_option(key: ParamKey, value: impl Into<ConfigSetting>) -> (String, ConfigSetting) {
+    (key.into(), value.into())
 }

@@ -301,7 +301,7 @@ mod tests {
 
         let mut effective_settings = ParamStore::new();
         effective_settings.insert(
-            param_names::RETRY_BACKOFF_BASE_MS.into(),
+            param_names::RETRY_BACKOFF_BASE_MS,
             crate::config::settings::Setting::Int(123),
         );
 

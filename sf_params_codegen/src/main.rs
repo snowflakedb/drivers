@@ -262,10 +262,10 @@ __all__ = ["ConnectionConfig", "OptionsModifier"]
             continue;
         }
 
-        let py_field = to_python_field(p.canonical_name);
+        let py_field = to_python_field(p.canonical_name.as_str());
 
         // Canonical name itself as an alias (lowercased)
-        let canonical_lower = p.canonical_name.to_ascii_lowercase();
+        let canonical_lower = p.canonical_name.as_str().to_ascii_lowercase();
         if canonical_lower != py_field {
             alias_entries.push((canonical_lower.clone(), py_field.clone()));
         }
@@ -280,7 +280,7 @@ __all__ = ["ConnectionConfig", "OptionsModifier"]
             }
         }
 
-        if py_field != p.canonical_name {
+        if py_field != p.canonical_name.as_str() {
             py_to_rust.push((py_field.clone(), p.canonical_name.to_string()));
         }
 
@@ -322,7 +322,7 @@ __all__ = ["ConnectionConfig", "OptionsModifier"]
             ));
         }
 
-        let py_field = to_python_field(p.canonical_name);
+        let py_field = to_python_field(p.canonical_name.as_str());
 
         // Build type annotation.  ``private_key`` is intentionally widened
         // because ``normalize_private_key()`` accepts cryptography

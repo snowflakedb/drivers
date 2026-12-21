@@ -6,6 +6,7 @@
 //! thread-local subscriber so this test does not race with `setup_logging`'s
 //! global subscriber.
 
+use sf_core::config::param_names;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
@@ -214,7 +215,7 @@ async fn ini_default_seeds_log_query_text_when_no_dsn_setting() {
     let handle = driver.connection_new();
 
     let value = driver
-        .connection_get_parameter(handle, "log_query_text".into())
+        .connection_get_parameter(handle, param_names::LOG_QUERY_TEXT.into())
         .await
         .unwrap();
     assert_eq!(
@@ -232,12 +233,12 @@ async fn ini_default_seeds_log_query_parameters_when_no_dsn_setting() {
     let handle = driver.connection_new();
 
     let value = driver
-        .connection_get_parameter(handle, "log_query_parameters".into())
+        .connection_get_parameter(handle, param_names::LOG_QUERY_PARAMETERS.into())
         .await
         .unwrap();
     assert_eq!(value, Some(Setting::String("true".into())));
     let unset = driver
-        .connection_get_parameter(handle, "log_query_text".into())
+        .connection_get_parameter(handle, param_names::LOG_QUERY_TEXT.into())
         .await
         .unwrap();
     assert!(
@@ -254,12 +255,16 @@ async fn dsn_setting_overrides_ini_default_for_log_query_text() {
     let handle = driver.connection_new();
 
     driver
-        .connection_set_option(handle, "log_query_text".into(), Setting::Bool(false))
+        .connection_set_option(
+            handle,
+            param_names::LOG_QUERY_TEXT.into(),
+            Setting::Bool(false),
+        )
         .await
         .unwrap();
 
     let text = driver
-        .connection_get_parameter(handle, "log_query_text".into())
+        .connection_get_parameter(handle, param_names::LOG_QUERY_TEXT.into())
         .await
         .unwrap();
     assert_eq!(
@@ -269,7 +274,7 @@ async fn dsn_setting_overrides_ini_default_for_log_query_text() {
     );
 
     let parameters = driver
-        .connection_get_parameter(handle, "log_query_parameters".into())
+        .connection_get_parameter(handle, param_names::LOG_QUERY_PARAMETERS.into())
         .await
         .unwrap();
     assert_eq!(
@@ -287,11 +292,11 @@ async fn ini_defaults_absent_when_no_log_manager_is_injected() {
     let handle = driver.connection_new();
 
     let text = driver
-        .connection_get_parameter(handle, "log_query_text".into())
+        .connection_get_parameter(handle, param_names::LOG_QUERY_TEXT.into())
         .await
         .unwrap();
     let parameters = driver
-        .connection_get_parameter(handle, "log_query_parameters".into())
+        .connection_get_parameter(handle, param_names::LOG_QUERY_PARAMETERS.into())
         .await
         .unwrap();
 

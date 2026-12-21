@@ -480,7 +480,7 @@ pub(super) fn read_max_attempts(
     fallback: u32,
 ) -> u32 {
     settings
-        .get_u64(key.as_str())
+        .get_u64(key)
         .and_then(|value| u32::try_from(value).ok())
         .filter(|value| *value > 0)
         .unwrap_or(fallback)
@@ -677,12 +677,13 @@ impl Default for TimeoutConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ParamKey;
     use crate::config::settings::Setting;
 
-    fn params(pairs: &[(&str, Setting)]) -> ParamStore {
+    fn params(pairs: &[(ParamKey, Setting)]) -> ParamStore {
         let mut p = ParamStore::new();
         for (k, v) in pairs {
-            p.insert((*k).to_string(), v.clone());
+            p.insert(*k, v.clone());
         }
         p
     }
@@ -709,20 +710,11 @@ mod tests {
     #[test]
     fn accepted_query_poll_keeps_configured_retry_backoff_and_polling_cadence() {
         let store = params(&[
+            (param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(50)),
+            (param_names::RETRY_BACKOFF_CAP_MS, Setting::Int(100)),
+            (param_names::RETRY_BACKOFF_FACTOR, Setting::Double(3.0)),
             (
-                param_names::RETRY_BACKOFF_BASE_MS.as_str(),
-                Setting::Int(50),
-            ),
-            (
-                param_names::RETRY_BACKOFF_CAP_MS.as_str(),
-                Setting::Int(100),
-            ),
-            (
-                param_names::RETRY_BACKOFF_FACTOR.as_str(),
-                Setting::Double(3.0),
-            ),
-            (
-                param_names::RETRY_BACKOFF_JITTER.as_str(),
+                param_names::RETRY_BACKOFF_JITTER,
                 Setting::String("decorrelated".to_owned()),
             ),
         ]);
@@ -741,9 +733,9 @@ mod tests {
     #[test]
     fn retry_budget_and_attempt_limit_honor_explicit_overrides() {
         let store = params(&[
-            (param_names::RETRY_WINDOW.as_str(), Setting::Int(600)),
-            (param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(1)),
-            (param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(90)),
+            (param_names::RETRY_WINDOW, Setting::Int(600)),
+            (param_names::RETRY_MAX_ATTEMPTS, Setting::Int(1)),
+            (param_names::REQUEST_TIMEOUT, Setting::Int(90)),
         ]);
         let policy = RetryPolicy::query(&store);
         assert_eq!(policy.max_elapsed, Some(Duration::from_secs(600)));
@@ -758,21 +750,21 @@ mod tests {
         );
         assert_eq!(RetryPolicy::chunk_download(&store).max_attempts, 1);
 
-        let unlimited = params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
+        let unlimited = params(&[(param_names::RETRY_WINDOW, Setting::Int(0))]);
         assert_eq!(RetryPolicy::query(&unlimited).max_elapsed, None);
     }
 
-    fn registry_params(pairs: &[(&str, Setting)]) -> ParamStore {
+    fn registry_params(pairs: &[(ParamKey, Setting)]) -> ParamStore {
         let mut store = ParamStore::with_registry_defaults();
         for (key, value) in pairs {
-            store.insert((*key).to_owned(), value.clone());
+            store.insert(*key, value.clone());
         }
         store
     }
 
     #[test]
     fn disabled_retry_window_removes_the_statement_submission_and_login_attempt_limit() {
-        let store = registry_params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
+        let store = registry_params(&[(param_names::RETRY_WINDOW, Setting::Int(0))]);
         for policy in [
             RetryPolicy::statement_submission(&store, false),
             RetryPolicy::login(&store),
@@ -789,7 +781,7 @@ mod tests {
 
     #[test]
     fn disabled_retry_window_keeps_the_default_attempt_limit_for_other_query_requests() {
-        let store = registry_params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
+        let store = registry_params(&[(param_names::RETRY_WINDOW, Setting::Int(0))]);
         let policy = RetryPolicy::query(&store);
         assert_eq!(policy.max_elapsed, None);
         assert_eq!(policy.max_attempts, DEFAULT_RETRY_MAX_ATTEMPTS);
@@ -818,7 +810,7 @@ mod tests {
 
     #[test]
     fn explicit_retry_window_still_limits_a_submission_with_a_client_deadline() {
-        let store = registry_params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(60))]);
+        let store = registry_params(&[(param_names::RETRY_WINDOW, Setting::Int(60))]);
         let policy = RetryPolicy::statement_submission(&store, true);
         assert_eq!(policy.max_elapsed, Some(Duration::from_secs(60)));
         assert_eq!(policy.max_attempts, DEFAULT_RETRY_MAX_ATTEMPTS);
@@ -827,7 +819,7 @@ mod tests {
             RetryDeadlinePolicy::StartAttemptsWithinWindow
         );
 
-        let disabled = registry_params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
+        let disabled = registry_params(&[(param_names::RETRY_WINDOW, Setting::Int(0))]);
         let policy = RetryPolicy::statement_submission(&disabled, true);
         assert_eq!(policy.max_elapsed, None);
         assert_eq!(policy.max_attempts, u32::MAX);
@@ -835,7 +827,7 @@ mod tests {
 
     #[test]
     fn longer_request_timeout_does_not_restore_the_window_under_a_client_deadline() {
-        let store = registry_params(&[(param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(900))]);
+        let store = registry_params(&[(param_names::REQUEST_TIMEOUT, Setting::Int(900))]);
         let policy = RetryPolicy::statement_submission(&store, true);
         assert_eq!(policy.max_elapsed, None);
         assert_eq!(policy.max_attempts, u32::MAX);
@@ -843,29 +835,29 @@ mod tests {
 
     #[test]
     fn explicit_attempt_limit_caps_a_submission_with_a_client_deadline() {
-        let store = registry_params(&[(param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(7))]);
+        let store = registry_params(&[(param_names::RETRY_MAX_ATTEMPTS, Setting::Int(7))]);
         let policy = RetryPolicy::statement_submission(&store, true);
         assert_eq!(policy.max_elapsed, None);
         assert_eq!(policy.max_attempts, 7);
     }
 
     #[test_case::test_case(&[], Some(120), 16; "default_request_timeout")]
-    #[test_case::test_case(&[("request_timeout", 60)], Some(60), 16; "shorter_request_timeout")]
-    #[test_case::test_case(&[("request_timeout", 600)], Some(600), 32; "longer_request_timeout")]
-    #[test_case::test_case(&[("retry_window", 0)], Some(120), 16; "disabled_retry_window")]
+    #[test_case::test_case(&[(param_names::REQUEST_TIMEOUT, 60)], Some(60), 16; "shorter_request_timeout")]
+    #[test_case::test_case(&[(param_names::REQUEST_TIMEOUT, 600)], Some(600), 32; "longer_request_timeout")]
+    #[test_case::test_case(&[(param_names::RETRY_WINDOW, 0)], Some(120), 16; "disabled_retry_window")]
     #[test_case::test_case(
-        &[("retry_window", 0), ("request_timeout", 60)], Some(60), 16;
+        &[(param_names::RETRY_WINDOW, 0), (param_names::REQUEST_TIMEOUT, 60)], Some(60), 16;
         "disabled_retry_window_and_a_shorter_request_timeout"
     )]
-    #[test_case::test_case(&[("retry_window", 30)], Some(30), 16; "shorter_explicit_retry_window")]
-    #[test_case::test_case(&[("retry_window", 600)], Some(120), 16; "longer_explicit_retry_window")]
-    #[test_case::test_case(&[("request_timeout", 0)], Some(300), 16; "disabled_request_timeout")]
+    #[test_case::test_case(&[(param_names::RETRY_WINDOW, 30)], Some(30), 16; "shorter_explicit_retry_window")]
+    #[test_case::test_case(&[(param_names::RETRY_WINDOW, 600)], Some(120), 16; "longer_explicit_retry_window")]
+    #[test_case::test_case(&[(param_names::REQUEST_TIMEOUT, 0)], Some(300), 16; "disabled_request_timeout")]
     #[test_case::test_case(
-        &[("request_timeout", 0), ("retry_window", 0)], None, 16;
+        &[(param_names::REQUEST_TIMEOUT, 0), (param_names::RETRY_WINDOW, 0)], None, 16;
         "disabled_request_timeout_and_retry_window"
     )]
     fn query_result_fetch_starts_attempts_within_the_request_timeout(
-        settings: &[(&str, i64)],
+        settings: &[(ParamKey, i64)],
         window_secs: Option<u64>,
         attempts: u32,
     ) {
@@ -885,7 +877,7 @@ mod tests {
 
     #[test]
     fn disabled_retry_window_keeps_the_http_attempt_limit_of_its_request_budget() {
-        let store = registry_params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(0))]);
+        let store = registry_params(&[(param_names::RETRY_WINDOW, Setting::Int(0))]);
         let policy = RetryPolicy::http(&store);
         assert_eq!(policy.max_elapsed, Some(Duration::from_secs(120)));
         assert_eq!(policy.max_attempts, DEFAULT_RETRY_MAX_ATTEMPTS);
@@ -894,8 +886,8 @@ mod tests {
     #[test]
     fn disabled_retry_window_and_request_timeout_keep_the_http_attempt_limit() {
         let store = registry_params(&[
-            (param_names::RETRY_WINDOW.as_str(), Setting::Int(0)),
-            (param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(0)),
+            (param_names::RETRY_WINDOW, Setting::Int(0)),
+            (param_names::REQUEST_TIMEOUT, Setting::Int(0)),
         ]);
         let policy = RetryPolicy::http(&store);
         assert_eq!(policy.max_elapsed, None);
@@ -905,9 +897,9 @@ mod tests {
     #[test]
     fn explicit_attempt_limit_caps_a_disabled_retry_window() {
         let store = registry_params(&[
-            (param_names::RETRY_WINDOW.as_str(), Setting::Int(0)),
-            (param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(0)),
-            (param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(40)),
+            (param_names::RETRY_WINDOW, Setting::Int(0)),
+            (param_names::REQUEST_TIMEOUT, Setting::Int(0)),
+            (param_names::RETRY_MAX_ATTEMPTS, Setting::Int(40)),
         ]);
         for policy in [
             RetryPolicy::statement_submission(&store, false),
@@ -926,10 +918,7 @@ mod tests {
     #[test_case::test_case(301, 32; "just_above_the_default_window")]
     #[test_case::test_case(900, 48; "three_default_windows")]
     fn default_attempt_limit_scales_with_the_retry_window(window_secs: i64, expected: u32) {
-        let store = registry_params(&[(
-            param_names::RETRY_WINDOW.as_str(),
-            Setting::Int(window_secs),
-        )]);
+        let store = registry_params(&[(param_names::RETRY_WINDOW, Setting::Int(window_secs))]);
         for policy in [
             RetryPolicy::statement_submission(&store, false),
             RetryPolicy::query(&store),
@@ -946,8 +935,8 @@ mod tests {
     #[test]
     fn zero_retry_max_attempts_keeps_the_default_attempt_limits() {
         let store = registry_params(&[
-            (param_names::RETRY_WINDOW.as_str(), Setting::Int(0)),
-            (param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(0)),
+            (param_names::RETRY_WINDOW, Setting::Int(0)),
+            (param_names::RETRY_MAX_ATTEMPTS, Setting::Int(0)),
         ]);
         assert_eq!(
             RetryPolicy::statement_submission(&store, false).max_attempts,
@@ -966,8 +955,7 @@ mod tests {
             DEFAULT_CHUNK_DOWNLOAD_MAX_ATTEMPTS
         );
 
-        let windowed =
-            registry_params(&[(param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(0))]);
+        let windowed = registry_params(&[(param_names::RETRY_MAX_ATTEMPTS, Setting::Int(0))]);
         assert_eq!(
             RetryPolicy::query(&windowed).max_attempts,
             DEFAULT_RETRY_MAX_ATTEMPTS
@@ -982,7 +970,7 @@ mod tests {
             read_cleanup_wait(&ParamStore::with_registry_defaults()),
             five_seconds
         );
-        let set = |secs| params(&[(param_names::CLEANUP_WAIT.as_str(), Setting::Int(secs))]);
+        let set = |secs| params(&[(param_names::CLEANUP_WAIT, Setting::Int(secs))]);
         assert_eq!(
             read_cleanup_wait(&set(2)),
             CleanupWait::Bounded(Duration::from_secs(2))
@@ -1009,12 +997,7 @@ mod tests {
             read_abort_request_timeout(&ParamStore::with_registry_defaults()),
             thirty_seconds
         );
-        let set = |secs| {
-            params(&[(
-                param_names::ABORT_REQUEST_TIMEOUT.as_str(),
-                Setting::Int(secs),
-            )])
-        };
+        let set = |secs| params(&[(param_names::ABORT_REQUEST_TIMEOUT, Setting::Int(secs))]);
         assert_eq!(
             read_abort_request_timeout(&set(120)),
             Some(Duration::from_secs(120))
@@ -1029,20 +1012,11 @@ mod tests {
         // case-insensitive parse.
         let good = backoff_from_params(
             &params(&[
+                (param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(100)),
+                (param_names::RETRY_BACKOFF_CAP_MS, Setting::Int(5000)),
+                (param_names::RETRY_BACKOFF_FACTOR, Setting::Double(1.5)),
                 (
-                    param_names::RETRY_BACKOFF_BASE_MS.as_str(),
-                    Setting::Int(100),
-                ),
-                (
-                    param_names::RETRY_BACKOFF_CAP_MS.as_str(),
-                    Setting::Int(5000),
-                ),
-                (
-                    param_names::RETRY_BACKOFF_FACTOR.as_str(),
-                    Setting::Double(1.5),
-                ),
-                (
-                    param_names::RETRY_BACKOFF_JITTER.as_str(),
+                    param_names::RETRY_BACKOFF_JITTER,
                     Setting::String("FULL".to_string()),
                 ),
             ]),
@@ -1058,20 +1032,14 @@ mod tests {
         // itself is accepted.
         let bad = backoff_from_params(
             &params(&[
+                (param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(-1)),
                 (
-                    param_names::RETRY_BACKOFF_BASE_MS.as_str(),
-                    Setting::Int(-1),
-                ),
-                (
-                    param_names::RETRY_BACKOFF_CAP_MS.as_str(),
+                    param_names::RETRY_BACKOFF_CAP_MS,
                     Setting::Int(MAX_BACKOFF_MS + 1),
                 ),
+                (param_names::RETRY_BACKOFF_FACTOR, Setting::Double(0.0)),
                 (
-                    param_names::RETRY_BACKOFF_FACTOR.as_str(),
-                    Setting::Double(0.0),
-                ),
-                (
-                    param_names::RETRY_BACKOFF_JITTER.as_str(),
+                    param_names::RETRY_BACKOFF_JITTER,
                     Setting::String("nonsense".to_string()),
                 ),
             ]),
@@ -1084,7 +1052,7 @@ mod tests {
 
         let at_bound = backoff_from_params(
             &params(&[(
-                param_names::RETRY_BACKOFF_CAP_MS.as_str(),
+                param_names::RETRY_BACKOFF_CAP_MS,
                 Setting::Int(MAX_BACKOFF_MS),
             )]),
             default_backoff(),
@@ -1110,10 +1078,7 @@ mod tests {
         assert_eq!(put_get.max_elapsed, Some(Duration::from_secs(600)));
 
         // A configured override (single shared param set) reaches both.
-        let store = params(&[(
-            param_names::RETRY_BACKOFF_BASE_MS.as_str(),
-            Setting::Int(42),
-        )]);
+        let store = params(&[(param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(42))]);
         assert_eq!(
             RetryPolicy::http(&store).backoff.base,
             Duration::from_millis(42)
@@ -1127,7 +1092,7 @@ mod tests {
     fn store_with_status_codes(value: &str) -> ParamStore {
         let mut params = ParamStore::new();
         params.insert(
-            param_names::RETRY_EXTRA_STATUS_CODES.as_str().to_string(),
+            param_names::RETRY_EXTRA_STATUS_CODES,
             Setting::String(value.to_string()),
         );
         params
@@ -1136,10 +1101,7 @@ mod tests {
     #[test]
     fn longer_existing_request_timeout_extends_the_retry_window() {
         let mut settings = ParamStore::with_registry_defaults();
-        settings.insert(
-            param_names::REQUEST_TIMEOUT.as_str().to_owned(),
-            Setting::Int(600),
-        );
+        settings.insert(param_names::REQUEST_TIMEOUT, Setting::Int(600));
         for policy in [RetryPolicy::http(&settings), RetryPolicy::query(&settings)] {
             assert_eq!(policy.max_elapsed, Some(Duration::from_secs(600)));
             assert_eq!(
@@ -1147,10 +1109,7 @@ mod tests {
                 "the default attempt guard must allow the longer window"
             );
         }
-        settings.insert(
-            param_names::RETRY_WINDOW.as_str().to_owned(),
-            Setting::Int(900),
-        );
+        settings.insert(param_names::RETRY_WINDOW, Setting::Int(900));
         assert_eq!(
             RetryPolicy::query(&settings).max_elapsed,
             Some(Duration::from_secs(900))
@@ -1170,10 +1129,10 @@ mod tests {
         for (operation_seconds, expected) in [(302, 300), (300, 300), (30, 30)] {
             let settings = params(&[
                 (
-                    param_names::REQUEST_TIMEOUT.as_str(),
+                    param_names::REQUEST_TIMEOUT,
                     Setting::Int(operation_seconds),
                 ),
-                (param_names::RETRY_WINDOW.as_str(), Setting::Int(300)),
+                (param_names::RETRY_WINDOW, Setting::Int(300)),
             ]);
             let policy = RetryPolicy::http(&settings);
             assert_eq!(
@@ -1218,10 +1177,7 @@ mod tests {
     /// 101 is accepted verbatim.
     #[test]
     fn put_get_max_attempts_has_no_upper_bound_unlike_old_drivers_clamp() {
-        let store = params(&[(
-            param_names::PUT_GET_MAX_ATTEMPTS.as_str(),
-            Setting::Int(101),
-        )]);
+        let store = params(&[(param_names::PUT_GET_MAX_ATTEMPTS, Setting::Int(101))]);
         assert_eq!(RetryPolicy::put_get(&store).max_attempts, 101);
     }
 
@@ -1235,8 +1191,8 @@ mod tests {
     #[test]
     fn timeout_config_zero_means_no_timeout() {
         let store = params(&[
-            (param_names::LOGIN_TIMEOUT.as_str(), Setting::Int(0)),
-            (param_names::QUERY_TIMEOUT.as_str(), Setting::Int(0)),
+            (param_names::LOGIN_TIMEOUT, Setting::Int(0)),
+            (param_names::QUERY_TIMEOUT, Setting::Int(0)),
         ]);
         let tc = TimeoutConfig::from_params(&store, None);
         assert_eq!(tc.login_timeout, None);
@@ -1251,19 +1207,19 @@ mod tests {
 
     #[test]
     fn timeout_config_zero_connect_timeout_disables_timer() {
-        let store = params(&[(param_names::CONNECT_TIMEOUT.as_str(), Setting::Int(0))]);
+        let store = params(&[(param_names::CONNECT_TIMEOUT, Setting::Int(0))]);
         let tc = TimeoutConfig::from_params(&store, None);
         assert_eq!(tc.connect_timeout, None);
     }
 
     #[test]
     fn http_reads_retry_timeout_as_per_request_timeout() {
-        let store = params(&[(param_names::RETRY_TIMEOUT.as_str(), Setting::Int(30))]);
+        let store = params(&[(param_names::RETRY_TIMEOUT, Setting::Int(30))]);
         let policy = RetryPolicy::http(&store);
         assert_eq!(policy.per_request_timeout, Some(Duration::from_secs(30)));
 
         // Zero means no per-request timeout.
-        let store = params(&[(param_names::RETRY_TIMEOUT.as_str(), Setting::Int(0))]);
+        let store = params(&[(param_names::RETRY_TIMEOUT, Setting::Int(0))]);
         let policy = RetryPolicy::http(&store);
         assert_eq!(policy.per_request_timeout, None);
 
@@ -1277,9 +1233,9 @@ mod tests {
     #[test]
     fn timeout_config_from_params_reads_all_timeouts() {
         let store = params(&[
-            (param_names::LOGIN_TIMEOUT.as_str(), Setting::Int(60)),
-            (param_names::QUERY_TIMEOUT.as_str(), Setting::Int(300)),
-            (param_names::CONNECT_TIMEOUT.as_str(), Setting::Int(10)),
+            (param_names::LOGIN_TIMEOUT, Setting::Int(60)),
+            (param_names::QUERY_TIMEOUT, Setting::Int(300)),
+            (param_names::CONNECT_TIMEOUT, Setting::Int(10)),
         ]);
         let tc = TimeoutConfig::from_params(&store, None);
         assert_eq!(tc.login_timeout, Some(Duration::from_secs(60)));
@@ -1298,11 +1254,8 @@ mod tests {
     #[test]
     fn chunk_read_timeout_param_wins_over_retry_timeout_and_wrapper_default() {
         let store = params(&[
-            (
-                param_names::CHUNK_DOWNLOAD_READ_TIMEOUT.as_str(),
-                Setting::Int(90),
-            ),
-            (param_names::RETRY_TIMEOUT.as_str(), Setting::Int(600)),
+            (param_names::CHUNK_DOWNLOAD_READ_TIMEOUT, Setting::Int(90)),
+            (param_names::RETRY_TIMEOUT, Setting::Int(600)),
         ]);
         let tc = TimeoutConfig::from_params(&store, WRAPPER_CHUNK_DEFAULT);
         assert_eq!(tc.chunk_read_timeout, Some(Duration::from_secs(90)));
@@ -1310,41 +1263,38 @@ mod tests {
 
     #[test]
     fn chunk_read_timeout_zero_param_disables_timer() {
-        let store = params(&[(
-            param_names::CHUNK_DOWNLOAD_READ_TIMEOUT.as_str(),
-            Setting::Int(0),
-        )]);
+        let store = params(&[(param_names::CHUNK_DOWNLOAD_READ_TIMEOUT, Setting::Int(0))]);
         let tc = TimeoutConfig::from_params(&store, WRAPPER_CHUNK_DEFAULT);
         assert_eq!(tc.chunk_read_timeout, None);
     }
 
     #[test]
     fn chunk_read_timeout_falls_back_to_explicit_retry_timeout() {
-        let store = params(&[(param_names::RETRY_TIMEOUT.as_str(), Setting::Int(600))]);
+        let store = params(&[(param_names::RETRY_TIMEOUT, Setting::Int(600))]);
         let tc = TimeoutConfig::from_params(&store, WRAPPER_CHUNK_DEFAULT);
         assert_eq!(tc.chunk_read_timeout, Some(Duration::from_secs(600)));
 
-        let store = params(&[(param_names::RETRY_TIMEOUT.as_str(), Setting::Int(0))]);
+        let store = params(&[(param_names::RETRY_TIMEOUT, Setting::Int(0))]);
         let tc = TimeoutConfig::from_params(&store, WRAPPER_CHUNK_DEFAULT);
         assert_eq!(tc.chunk_read_timeout, None);
     }
 
     #[test]
     fn chunk_read_timeout_ignores_retry_timeout_without_wrapper_default() {
-        let store = params(&[(param_names::RETRY_TIMEOUT.as_str(), Setting::Int(600))]);
+        let store = params(&[(param_names::RETRY_TIMEOUT, Setting::Int(600))]);
         let tc = TimeoutConfig::from_params(&store, None);
         assert_eq!(tc.chunk_read_timeout, None);
     }
 
     #[test]
     fn http_reads_request_timeout_as_max_elapsed() {
-        let store = params(&[(param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(90))]);
+        let store = params(&[(param_names::REQUEST_TIMEOUT, Setting::Int(90))]);
         assert_eq!(
             RetryPolicy::http(&store).max_elapsed,
             Some(Duration::from_secs(90))
         );
 
-        let zero = params(&[(param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(0))]);
+        let zero = params(&[(param_names::REQUEST_TIMEOUT, Setting::Int(0))]);
         assert_eq!(
             RetryPolicy::http(&zero).max_elapsed,
             Some(Duration::from_secs(300))
@@ -1358,8 +1308,8 @@ mod tests {
     #[test]
     fn login_and_query_opt_out_of_request_timeout() {
         let store = params(&[
-            (param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(90)),
-            (param_names::RETRY_TIMEOUT.as_str(), Setting::Int(15)),
+            (param_names::REQUEST_TIMEOUT, Setting::Int(90)),
+            (param_names::RETRY_TIMEOUT, Setting::Int(15)),
         ]);
         for policy in [RetryPolicy::login(&store), RetryPolicy::query(&store)] {
             assert_eq!(policy.max_elapsed, Some(Duration::from_secs(300)));
@@ -1379,13 +1329,10 @@ mod tests {
         assert_eq!(default_policy.per_request_timeout, None);
 
         let store = params(&[
-            (param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(4)),
-            (
-                param_names::RETRY_BACKOFF_BASE_MS.as_str(),
-                Setting::Int(500),
-            ),
-            (param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(90)),
-            (param_names::RETRY_TIMEOUT.as_str(), Setting::Int(15)),
+            (param_names::RETRY_MAX_ATTEMPTS, Setting::Int(4)),
+            (param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(500)),
+            (param_names::REQUEST_TIMEOUT, Setting::Int(90)),
+            (param_names::RETRY_TIMEOUT, Setting::Int(15)),
         ]);
         let policy = RetryPolicy::chunk_download(&store);
         assert_eq!(policy.max_attempts, 4);
@@ -1402,7 +1349,7 @@ mod tests {
             max_attempts: Some(3),
             ..LogoutConfig::default()
         };
-        let store = params(&[(param_names::RETRY_WINDOW.as_str(), Setting::Int(5))]);
+        let store = params(&[(param_names::RETRY_WINDOW, Setting::Int(5))]);
         let policy = RetryPolicy::logout(&store, &config);
         assert_eq!(policy.max_elapsed, Some(Duration::from_secs(45)));
         assert_eq!(policy.per_request_timeout, Some(Duration::from_secs(9)));

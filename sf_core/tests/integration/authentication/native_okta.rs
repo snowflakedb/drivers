@@ -1,6 +1,7 @@
 use crate::common::mocks::okta;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
+use sf_core::config::{ParamKey, param_names};
 use std::io::Write;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -24,11 +25,11 @@ impl OktaTestFixture {
             .expect("write Okta root PEM");
 
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("authenticator", &mock.https_url());
-        client.set_connection_option("user", "test_user");
-        client.set_connection_option("password", "test_password");
+        client.set_connection_option(param_names::AUTHENTICATOR, &mock.https_url());
+        client.set_connection_option(param_names::USER, "test_user");
+        client.set_connection_option(param_names::PASSWORD, "test_password");
         client.set_connection_option(
-            "custom_root_store_path",
+            param_names::CUSTOM_ROOT_STORE_PATH,
             root_pem.path().to_str().expect("Okta root PEM path"),
         );
 
@@ -57,7 +58,7 @@ impl OktaTestFixture {
         self
     }
 
-    fn set_option(&self, key: &str, value: &str) -> &Self {
+    fn set_option(&self, key: ParamKey, value: &str) -> &Self {
         self.client.set_connection_option(key, value);
         self
     }
@@ -118,11 +119,11 @@ fn should_bound_native_okta_discovery_by_the_shorter_budget(
 ) {
     let fixture = OktaTestFixture::new();
     fixture
-        .set_option("retry_window", retry_window)
-        .set_option("authentication_timeout", authentication_timeout)
-        .set_option("retry_max_attempts", "2")
-        .set_option("retry_backoff_base_ms", "1000")
-        .set_option("retry_backoff_jitter", "none");
+        .set_option(param_names::RETRY_WINDOW, retry_window)
+        .set_option(param_names::AUTHENTICATION_TIMEOUT, authentication_timeout)
+        .set_option(param_names::RETRY_MAX_ATTEMPTS, "2")
+        .set_option(param_names::RETRY_BACKOFF_BASE_MS, "1000")
+        .set_option(param_names::RETRY_BACKOFF_JITTER, "none");
     fixture.mock.mount(
         Mock::given(method("POST"))
             .and(path("/session/authenticator-request"))
@@ -153,8 +154,8 @@ fn should_fail_with_bad_credentials_when_okta_returns_401() {
 
     // And Wiremock has Okta token endpoint returning 401 Unauthorized
     fixture.mock.mount(okta::okta_token_401());
-    fixture.set_option("user", "invalid_user");
-    fixture.set_option("password", "wrong_password");
+    fixture.set_option(param_names::USER, "invalid_user");
+    fixture.set_option(param_names::PASSWORD, "wrong_password");
 
     // When Trying to Connect
     let result = fixture.connect();
@@ -174,8 +175,8 @@ fn should_fail_with_bad_credentials_when_okta_returns_403() {
 
     // And Wiremock has Okta token endpoint returning 403 Forbidden
     fixture.mock.mount(okta::okta_token_403());
-    fixture.set_option("user", "forbidden_user");
-    fixture.set_option("password", "forbidden_password");
+    fixture.set_option(param_names::USER, "forbidden_user");
+    fixture.set_option(param_names::PASSWORD, "forbidden_password");
 
     // When Trying to Connect
     let result = fixture.connect();
@@ -199,8 +200,8 @@ fn should_fail_when_okta_returns_mfa_required_status() {
 
     // And Wiremock has Okta token endpoint returning MFA_REQUIRED status
     fixture.mock.mount(okta::okta_token_mfa_required());
-    fixture.set_option("user", "mfa_user");
-    fixture.set_option("password", "mfa_password");
+    fixture.set_option(param_names::USER, "mfa_user");
+    fixture.set_option(param_names::PASSWORD, "mfa_password");
 
     // When Trying to Connect
     let result = fixture.connect();
@@ -356,7 +357,7 @@ fn should_succeed_with_mismatched_postback_when_disable_saml_url_check_is_true()
     fixture.mock.mount(okta::login_success());
 
     // And Snowflake client is configured for native Okta with disable_saml_url_check
-    fixture.set_option("disable_saml_url_check", "true");
+    fixture.set_option(param_names::DISABLE_SAML_URL_CHECK, "true");
 
     // When Trying to Connect
     let result = fixture.connect();
@@ -379,9 +380,9 @@ fn should_fail_when_saml_html_is_missing_form_action(
 
     // And Wiremock has Okta SSO returning SAML HTML without form action
     fixture.mock.mount(okta::okta_sso_missing_form_action());
-    fixture.set_option("authentication_timeout", "15");
+    fixture.set_option(param_names::AUTHENTICATION_TIMEOUT, "15");
     if let Some(attempts) = retry_max_attempts {
-        fixture.set_option("retry_max_attempts", attempts);
+        fixture.set_option(param_names::RETRY_MAX_ATTEMPTS, attempts);
     }
 
     // When Trying to Connect

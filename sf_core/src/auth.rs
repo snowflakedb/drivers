@@ -358,7 +358,7 @@ mod tests {
         let mut settings = ParamStore::with_registry_defaults();
         for (configured, expected) in [(None, 120), (Some(3600), 3600)] {
             if let Some(seconds) = configured {
-                settings.insert(JWT_TIMEOUT.to_string(), Setting::Int(seconds));
+                settings.insert(JWT_TIMEOUT, Setting::Int(seconds));
             }
             let seconds = crate::config::rest_parameters::jwt_timeout_secs(&settings).unwrap();
             let token = generate_jwt_token_with_timeout("acct", "user", &pem, None, seconds)

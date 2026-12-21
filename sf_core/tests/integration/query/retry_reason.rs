@@ -10,6 +10,7 @@ use crate::common::mocks::password;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
 use serde_json::json;
+use sf_core::config::param_names;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use wiremock::matchers::{method, path, path_regex};
@@ -48,13 +49,15 @@ fn should_observe_query_completion_before_its_timeout_with_custom_poll_backoff()
     );
 
     // And a five-second query timeout with polling backoff between 50 and 100 milliseconds
-    fixture.client.set_connection_option("query_timeout", "5");
     fixture
         .client
-        .set_connection_option("retry_backoff_base_ms", "50");
+        .set_connection_option(param_names::QUERY_TIMEOUT, "5");
     fixture
         .client
-        .set_connection_option("retry_backoff_cap_ms", "100");
+        .set_connection_option(param_names::RETRY_BACKOFF_BASE_MS, "50");
+    fixture
+        .client
+        .set_connection_option(param_names::RETRY_BACKOFF_CAP_MS, "100");
 
     // When the client executes the query
     fixture.client.connect().unwrap();
@@ -174,7 +177,7 @@ fn should_suppress_retry_reason_on_async_submit_when_disabled() {
     // And the connection has includeRetryReason set to false
     fixture
         .client
-        .set_connection_option_bool("include_retry_reason", false);
+        .set_connection_option_bool(param_names::INCLUDE_RETRY_REASON, false);
 
     // When the client executes an async query
     fixture.client.connect().unwrap();
@@ -227,7 +230,7 @@ fn should_suppress_retry_reason_when_include_retry_reason_is_disabled() {
     // And the connection has includeRetryReason set to false
     fixture
         .client
-        .set_connection_option_bool("include_retry_reason", false);
+        .set_connection_option_bool(param_names::INCLUDE_RETRY_REASON, false);
 
     // When the client executes a query
     fixture.client.connect().unwrap();
@@ -445,7 +448,7 @@ impl RetryReasonFixture {
     fn new() -> Self {
         let mock = MockServerWithTls::start();
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("password", "test_password"); // pragma: allowlist secret
+        client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
         Self { mock, client }
     }
 

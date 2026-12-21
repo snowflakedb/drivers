@@ -23,6 +23,7 @@
 //!   cargo test -p sf_core --test e2e_tests --features protobuf \
 //!     put_get::put_get_multipart_proxy_live_mitm -- --ignored --nocapture
 
+use sf_core::config::param_names;
 use std::collections::HashSet;
 
 use crate::common::dead_proxy::assert_connect_fails_through_dead_proxy;
@@ -56,16 +57,16 @@ fn should_route_large_multipart_put_get_through_live_mitm_proxy() {
     // Per-connection proxy options (not env vars), mirroring proxy_live_mitm so no
     // other test in this binary is affected.
     let client = SnowflakeTestClient::with_default_jwt_auth_params();
-    client.set_connection_option("proxy_host", "127.0.0.1");
-    client.set_connection_option_int("proxy_port", i64::from(proxy.port()));
-    client.set_connection_option_bool("use_proxy_env", false);
+    client.set_connection_option(param_names::PROXY_HOST, "127.0.0.1");
+    client.set_connection_option_int(param_names::PROXY_PORT, i64::from(proxy.port()));
+    client.set_connection_option_bool(param_names::USE_PROXY_ENV, false);
     // Trust only mitmdump's CA — success is impossible unless traffic transits it.
     client.set_connection_option(
-        "custom_root_store_path",
+        param_names::CUSTOM_ROOT_STORE_PATH,
         proxy.ca_cert_path().to_str().expect("CA path is utf-8"),
     );
     // mitmdump leaf certs have no CRL/OCSP responder.
-    client.set_connection_option("crl_check_mode", "DISABLED");
+    client.set_connection_option(param_names::CRL_CHECK_MODE, "DISABLED");
 
     client
         .connect()
@@ -205,8 +206,8 @@ fn should_fail_large_transfer_when_live_mitm_proxy_port_dead() {
     assert_connect_fails_through_dead_proxy(
         |dead_port| {
             let client = SnowflakeTestClient::with_default_jwt_auth_params();
-            client.set_connection_option("proxy_host", "127.0.0.1");
-            client.set_connection_option_int("proxy_port", i64::from(dead_port));
+            client.set_connection_option(param_names::PROXY_HOST, "127.0.0.1");
+            client.set_connection_option_int(param_names::PROXY_PORT, i64::from(dead_port));
             // When the connection is initialized through the dead proxy port
             client.connect()
         },

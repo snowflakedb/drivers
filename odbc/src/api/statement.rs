@@ -41,6 +41,7 @@ use arrow::array::RecordBatchReader;
 use arrow::ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream};
 use odbc_sys as sql;
 use proto_utils::ProtoError;
+use sf_core::config::param_registry::param_names;
 use sf_core::protobuf::generated::database_driver_v1::{
     ArrowArrayStreamPtr, BinaryDataPtr, ConfigSetting, ConnectionGetResultSetRequest,
     ConnectionHandle, DriverException, ExecuteQueryResponse, QueryBindings, ResultSetHandle,
@@ -195,7 +196,7 @@ fn exec_direct_impl(
                     if multi_statement_count >= 0 {
                         let mut options = std::collections::HashMap::new();
                         options.insert(
-                            "multi_statement_count".to_string(),
+                            param_names::MULTI_STATEMENT_COUNT.into(),
                             ConfigSetting {
                                 value: Some(config_setting::Value::IntValue(
                                     multi_statement_count as i64,
@@ -640,7 +641,7 @@ pub fn execute(statement_handle: sql::Handle, warnings: &mut Warnings) -> OdbcRe
                     if multi_statement_count >= 0 {
                         let mut options = std::collections::HashMap::new();
                         options.insert(
-                            "multi_statement_count".to_string(),
+                            param_names::MULTI_STATEMENT_COUNT.into(),
                             ConfigSetting {
                                 value: Some(config_setting::Value::IntValue(
                                     multi_statement_count as i64,

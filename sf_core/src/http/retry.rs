@@ -1154,14 +1154,14 @@ mod timeout_tests {
 #[cfg(test)]
 mod jitter_tests {
     use super::*;
-    use crate::config::{ParamStore, settings::Setting};
+    use crate::config::{ParamStore, param_names, settings::Setting};
 
     #[test]
     fn decorrelated_jitter_keeps_the_legacy_default_base_with_a_small_cap() {
         let mut params = ParamStore::new();
-        params.insert("retry_backoff_cap_ms".to_string(), Setting::Int(750));
+        params.insert(param_names::RETRY_BACKOFF_CAP_MS, Setting::Int(750));
         params.insert(
-            "retry_backoff_jitter".to_string(),
+            param_names::RETRY_BACKOFF_JITTER,
             Setting::String("decorrelated".to_string()),
         );
         let backoff = RetryPolicy::query(&params).backoff;
@@ -1177,13 +1177,13 @@ mod jitter_tests {
     #[test]
     fn decorrelated_jitter_uses_the_cap_when_the_explicit_base_reaches_it() {
         let mut params = ParamStore::new();
-        params.insert("retry_backoff_cap_ms".to_string(), Setting::Int(750));
+        params.insert(param_names::RETRY_BACKOFF_CAP_MS, Setting::Int(750));
         params.insert(
-            "retry_backoff_jitter".to_string(),
+            param_names::RETRY_BACKOFF_JITTER,
             Setting::String("decorrelated".to_string()),
         );
         for base in [750, 1_000] {
-            params.insert("retry_backoff_base_ms".to_string(), Setting::Int(base));
+            params.insert(param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(base));
             let backoff = RetryPolicy::query(&params).backoff;
             let mut state_ms = backoff.base.as_millis() as f64;
             for _ in 0..3 {

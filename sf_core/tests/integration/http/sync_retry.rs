@@ -11,7 +11,7 @@
 
 use sf_core::config::rest_parameters::test_fixtures::test_client_info;
 use sf_core::config::rest_parameters::{DEFAULT_LOG_MAX_QUERY_LENGTH, QueryParameters};
-use sf_core::config::{ParamStore, retry::RetryPolicy, settings::Setting};
+use sf_core::config::{ParamStore, param_names, retry::RetryPolicy, settings::Setting};
 use sf_core::http::retry::HttpError;
 use sf_core::rest::snowflake::query_request;
 use sf_core::rest::snowflake::{
@@ -36,7 +36,7 @@ async fn should_keep_the_retry_window_for_internal_query_result_polls() {
     })
     .await;
     let mut settings = ParamStore::new();
-    settings.insert("retry_window".to_owned(), Setting::Int(2));
+    settings.insert(param_names::RETRY_WINDOW, Setting::Int(2));
     let options = QueryOptions {
         retry_policy: RetryPolicy::query(&settings),
         ..Default::default()
@@ -94,7 +94,7 @@ async fn should_preserve_a_nonretryable_http_status_when_the_body_is_interrupted
     })
     .await;
     let mut settings = ParamStore::new();
-    settings.insert("retry_max_attempts".to_owned(), Setting::Int(2));
+    settings.insert(param_names::RETRY_MAX_ATTEMPTS, Setting::Int(2));
     let error = snowflake_query_with_client(
         &reqwest::Client::new(),
         test_query_params(&addr),
@@ -561,12 +561,12 @@ async fn should_read_query_responses_with_an_inactivity_timeout(
     let steady = matches!(delivery, BodyDelivery::Steady);
     let window_expires = matches!(delivery, BodyDelivery::StallPastRetryWindow);
     let mut settings = ParamStore::new();
-    settings.insert("retry_max_attempts".to_owned(), Setting::Int(2));
+    settings.insert(param_names::RETRY_MAX_ATTEMPTS, Setting::Int(2));
     if !steady {
-        settings.insert("query_read_timeout".to_owned(), Setting::Int(5));
+        settings.insert(param_names::QUERY_READ_TIMEOUT, Setting::Int(5));
     }
     if window_expires {
-        settings.insert("retry_window".to_owned(), Setting::Int(2));
+        settings.insert(param_names::RETRY_WINDOW, Setting::Int(2));
     }
     let (response, elapsed) = crate::common::test_server::run_with_virtual_time(
         async move {

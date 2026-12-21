@@ -16,6 +16,8 @@
 
 use prost::Message as _;
 use proto_utils::{CancellableTransport, ProtoError, Transport};
+use sf_core::config::ParamKey;
+use sf_core::config::param_names;
 use sf_core::protobuf::apis::RustTransport;
 use sf_core::protobuf::generated::database_driver_v1::{
     CancellationAbortOutcome, ChunkFormat, ConfigSetting, ConnectionAbortQueryRequest,
@@ -664,20 +666,20 @@ fn setting(value: &str) -> ConfigSetting {
 /// as the network instead of failing validation.
 fn mock_options(addr: SocketAddr) -> HashMap<String, ConfigSetting> {
     [
-        ("account", "test_account"),
-        ("user", "test_user"),
-        ("password", "test_password"),
-        ("database", "test_database"),
-        ("schema", "test_schema"),
-        ("warehouse", "test_warehouse"),
-        ("role", "test_role"),
-        ("host", "localhost"),
-        ("protocol", "http"),
+        (param_names::ACCOUNT, "test_account"),
+        (param_names::USER, "test_user"),
+        (param_names::PASSWORD, "test_password"),
+        (param_names::DATABASE, "test_database"),
+        (param_names::SCHEMA, "test_schema"),
+        (param_names::WAREHOUSE, "test_warehouse"),
+        (param_names::ROLE, "test_role"),
+        (param_names::HOST, "localhost"),
+        (param_names::PROTOCOL, "http"),
     ]
     .into_iter()
-    .map(|(k, v)| (k.to_string(), setting(v)))
+    .map(|(k, v)| (String::from(k), setting(v)))
     .chain(std::iter::once((
-        "server_url".to_string(),
+        param_names::SERVER_URL.into(),
         setting(&format!("http://{addr}")),
     )))
     .collect()
@@ -708,7 +710,7 @@ async fn connected(transport: &RustTransport, addr: SocketAddr) -> ConnectionIni
 async fn connected_with(
     transport: &RustTransport,
     addr: SocketAddr,
-    extra: &[(&str, &str)],
+    extra: &[(ParamKey, &str)],
 ) -> ConnectionInitRequest {
     let db = call::<_, DatabaseNewResponse>(transport, "database_new", DatabaseNewRequest {})
         .await
@@ -735,7 +737,7 @@ async fn connected_with(
             conn_handle: Some(conn),
             options: mock_options(addr)
                 .into_iter()
-                .chain(extra.iter().map(|(k, v)| (k.to_string(), setting(v))))
+                .chain(extra.iter().map(|(k, v)| (String::from(*k), setting(v))))
                 .collect(),
             no_connection_details: false,
             connections_file_path: None,
@@ -766,7 +768,7 @@ async fn open_connection(transport: &RustTransport, addr: SocketAddr) -> Connect
 async fn open_connection_with(
     transport: &RustTransport,
     addr: SocketAddr,
-    extra: &[(&str, &str)],
+    extra: &[(ParamKey, &str)],
 ) -> ConnectionHandle {
     let init = connected_with(transport, addr, extra).await;
     let conn = init.conn_handle.expect("conn handle");
@@ -781,7 +783,7 @@ async fn statement_with_slow_query(transport: &RustTransport, addr: SocketAddr) 
 async fn statement_with_slow_query_with(
     transport: &RustTransport,
     addr: SocketAddr,
-    extra: &[(&str, &str)],
+    extra: &[(ParamKey, &str)],
 ) -> StatementHandle {
     let conn = open_connection_with(transport, addr, extra).await;
 
@@ -1117,7 +1119,7 @@ async fn cancelling_an_in_flight_query_aborts_it_server_side() {
 /// `options`, against a mock whose cancellation abort never answers. Returns
 /// the result and how long the cancelled call took.
 async fn cancel_query_whose_abort_hangs(
-    options: &[(&str, &str)],
+    options: &[(ParamKey, &str)],
 ) -> (
     Result<Vec<u8>, ProtoError<Vec<u8>>>,
     Duration,
@@ -1162,7 +1164,8 @@ async fn await_abort_request(state: &HangingServer) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cleanup_wait_bounds_cancel_wait_for_hanging_abort() {
-    let (result, elapsed, _state) = cancel_query_whose_abort_hangs(&[("cleanup_wait", "1")]).await;
+    let (result, elapsed, _state) =
+        cancel_query_whose_abort_hangs(&[(param_names::CLEANUP_WAIT, "1")]).await;
 
     assert_cancelled_with_abort(result, Some(CancellationAbortOutcome::NotConfirmed));
     assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
@@ -1174,7 +1177,8 @@ async fn cleanup_wait_bounds_cancel_wait_for_hanging_abort() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn negative_cleanup_wait_reports_cancel_without_waiting_for_abort() {
-    let (result, elapsed, state) = cancel_query_whose_abort_hangs(&[("cleanup_wait", "-1")]).await;
+    let (result, elapsed, state) =
+        cancel_query_whose_abort_hangs(&[(param_names::CLEANUP_WAIT, "-1")]).await;
 
     assert_cancelled_with_abort(result, Some(CancellationAbortOutcome::NotConfirmed));
     assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
@@ -1184,9 +1188,11 @@ async fn negative_cleanup_wait_reports_cancel_without_waiting_for_abort() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn abort_request_timeout_bounds_abort_under_unbounded_cleanup_wait() {
-    let (result, elapsed, _state) =
-        cancel_query_whose_abort_hangs(&[("cleanup_wait", "0"), ("abort_request_timeout", "1")])
-            .await;
+    let (result, elapsed, _state) = cancel_query_whose_abort_hangs(&[
+        (param_names::CLEANUP_WAIT, "0"),
+        (param_names::ABORT_REQUEST_TIMEOUT, "1"),
+    ])
+    .await;
 
     assert_cancelled_with_abort(result, Some(CancellationAbortOutcome::NotConfirmed));
     assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
@@ -1200,7 +1206,8 @@ async fn cleanup_wait_bounds_prepare_cancel_for_hanging_abort() {
     let (addr, _server) = spawn_hanging_query(state.clone()).await;
 
     let transport = Arc::new(RustTransport::new());
-    let stmt = statement_with_slow_query_with(&transport, addr, &[("cleanup_wait", "1")]).await;
+    let stmt =
+        statement_with_slow_query_with(&transport, addr, &[(param_names::CLEANUP_WAIT, "1")]).await;
 
     let started = std::time::Instant::now();
     let result = cancel_once_the_request_is_on_the_wire(
@@ -1232,7 +1239,7 @@ async fn cleanup_wait_bounds_get_objects_cancel_for_hanging_abort() {
     let (addr, _server) = spawn_hanging_query(state.clone()).await;
 
     let transport = Arc::new(RustTransport::new());
-    let conn = open_connection_with(&transport, addr, &[("cleanup_wait", "1")]).await;
+    let conn = open_connection_with(&transport, addr, &[(param_names::CLEANUP_WAIT, "1")]).await;
 
     let started = std::time::Instant::now();
     let result = cancel_once_the_request_is_on_the_wire(
@@ -1323,7 +1330,7 @@ async fn cleanup_wait_bounds_upload_stream_finish_cancel_for_hanging_multipart_a
     let (addr, _server) = spawn_hanging_server(state.clone(), HangOn::UploadPart).await;
 
     let transport = Arc::new(RustTransport::new());
-    let conn = open_connection_with(&transport, addr, &[("cleanup_wait", "1")]).await;
+    let conn = open_connection_with(&transport, addr, &[(param_names::CLEANUP_WAIT, "1")]).await;
     let upload_handle = upload_stream_with_data(&transport, conn).await;
 
     let started = std::time::Instant::now();
@@ -1351,7 +1358,8 @@ async fn cleanup_wait_bounds_put_cancel_for_hanging_multipart_abort() {
     let (addr, _server) = spawn_hanging_server(state.clone(), HangOn::UploadPart).await;
 
     let transport = Arc::new(RustTransport::new());
-    let stmt = statement_with_slow_query_with(&transport, addr, &[("cleanup_wait", "1")]).await;
+    let stmt =
+        statement_with_slow_query_with(&transport, addr, &[(param_names::CLEANUP_WAIT, "1")]).await;
     let _: StatementSetSqlQueryResponse = call(
         &transport,
         "statement_set_sql_query",
@@ -1395,7 +1403,7 @@ async fn cleanup_wait_bounds_stage_upload_cancel_for_hanging_multipart_abort() {
     let (addr, _server) = spawn_hanging_server(state.clone(), HangOn::UploadPart).await;
 
     let transport = Arc::new(RustTransport::new());
-    let conn = open_connection_with(&transport, addr, &[("cleanup_wait", "1")]).await;
+    let conn = open_connection_with(&transport, addr, &[(param_names::CLEANUP_WAIT, "1")]).await;
 
     let started = std::time::Instant::now();
     let result = cancel_once_the_request_is_on_the_wire(

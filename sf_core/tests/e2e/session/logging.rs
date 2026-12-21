@@ -4,6 +4,7 @@
 //! A thread-local capturing subscriber is used so these tests don't race with
 //! the global subscriber installed by `setup_logging`.
 
+use sf_core::config::param_names;
 use std::sync::Mutex;
 
 use crate::common::snowflake_test_client::SnowflakeTestClient;
@@ -70,8 +71,8 @@ fn should_include_sql_and_bindings_in_logs_when_log_query_text_and_log_query_par
     // And a Snowflake client with log_query_text and log_query_parameters enabled
     // Options must be set before connect() — after connection_init the session is live.
     let client = SnowflakeTestClient::with_default_jwt_auth_params();
-    client.set_connection_option("log_query_text", "true");
-    client.set_connection_option("log_query_parameters", "true");
+    client.set_connection_option(param_names::LOG_QUERY_TEXT, "true");
+    client.set_connection_option(param_names::LOG_QUERY_PARAMETERS, "true");
     client.connect().unwrap();
 
     // When a parameterized query is executed

@@ -8,6 +8,7 @@
 //! some Linux runners, which adds an accept without a new client.
 
 use serde_json::json;
+use sf_core::config::{ParamKey, param_names};
 use sf_core::protobuf::apis::database_driver_v1::DriverProviders;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -18,7 +19,7 @@ use crate::common::snowflake_test_client::SnowflakeTestClient;
 
 const LOGINS: usize = 3;
 
-type LoginOptions = fn(usize) -> &'static [(&'static str, &'static str)];
+type LoginOptions = fn(usize) -> &'static [(ParamKey, &'static str)];
 
 async fn snowflake_behind_counting_proxy() -> (MockServer, CountingProxy) {
     let server = MockServer::start().await;
@@ -56,10 +57,10 @@ async fn sequential_logins(
             if login > 0 {
                 client.open_another_connection();
             }
-            client.set_connection_option("password", "test_password"); // pragma: allowlist secret
-            client.set_connection_option("disable_platform_detection", "true");
+            client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
+            client.set_connection_option(param_names::DISABLE_PLATFORM_DETECTION, "true");
             for (name, value) in options(login) {
-                client.set_connection_option(name, value);
+                client.set_connection_option(*name, value);
             }
             client.connect().expect("login succeeds");
             client.connection_close_blocking().expect("close succeeds");
@@ -97,9 +98,9 @@ async fn changed_settings_replace_the_client() {
     let (_server, proxy) = snowflake_behind_counting_proxy().await;
     let accepts = sequential_logins(&proxy, false, |login| {
         if login % 2 == 0 {
-            &[("tls_prefer_post_quantum", "false")]
+            &[(param_names::TLS_PREFER_POST_QUANTUM, "false")]
         } else {
-            &[("tls_prefer_post_quantum", "true")]
+            &[(param_names::TLS_PREFER_POST_QUANTUM, "true")]
         }
     })
     .await;

@@ -77,7 +77,6 @@ fn url_origin_matches(a: &Url, b: &Url) -> bool {
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
-pub const STATEMENT_ASYNC_EXECUTION_OPTION: &str = "async_execution";
 pub(crate) const QUERY_REQUEST_PATH: &str = "/queries/v1/query-request";
 const ABORT_REQUEST_PATH: &str = "/queries/v1/abort-request";
 const TOKEN_REQUEST_PATH: &str = "/session/token-request";
@@ -3838,6 +3837,7 @@ pub(crate) fn master_token_terminal_detail(code: Option<i32>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::param_names;
     use crate::config::rest_parameters::test_fixtures::test_client_info;
     use crate::token_cache::{
         CacheKey, TokenCache, TokenCacheError, TokenType, build_cache_key, normalize_identifier,
@@ -3880,7 +3880,7 @@ mod tests {
             location: loc,
         });
 
-        let authentication_timeout = Some("authentication_timeout".to_owned());
+        let authentication_timeout = Some(String::from(param_names::AUTHENTICATION_TIMEOUT));
         assert_eq!(browser.parameter(), authentication_timeout);
         assert_eq!(oauth_browser.parameter(), authentication_timeout);
         assert_eq!(oauth_budget.parameter(), authentication_timeout);

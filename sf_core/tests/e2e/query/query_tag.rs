@@ -7,12 +7,13 @@
 
 use crate::common::arrow_result_helper::ArrowResultHelper;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
+use sf_core::config::param_names;
 
 #[test]
 fn should_tag_queries_when_query_tag_is_set_at_connection_level() {
     // Given Snowflake client is logged in with connection option QUERY_TAG set to "conn_tag_e2e"
     let client = SnowflakeTestClient::with_default_jwt_auth_params();
-    client.set_connection_option("QUERY_TAG", "conn_tag_e2e");
+    client.set_connection_option_raw("QUERY_TAG", "conn_tag_e2e");
     client.connect().unwrap();
 
     // When Query "SELECT CURRENT_QUERY_TAG()" is executed
@@ -34,7 +35,7 @@ fn should_tag_a_single_query_via_statement_level_query_tag() {
     // When Query "SELECT CURRENT_QUERY_TAG()" is executed with statement-level QUERY_TAG "stmt_tag_e2e"
     let result = client.execute_query_with_statement_params(
         "SELECT CURRENT_QUERY_TAG()",
-        &[("QUERY_TAG", "stmt_tag_e2e")],
+        &[(param_names::QUERY_TAG, "stmt_tag_e2e")],
     );
 
     // Then the result should contain value "stmt_tag_e2e"
@@ -53,7 +54,7 @@ fn should_not_leak_statement_level_query_tag_into_session_state() {
     // When Query "SELECT CURRENT_QUERY_TAG()" is executed with statement-level QUERY_TAG "stmt_tag_e2e"
     client.execute_query_with_statement_params(
         "SELECT CURRENT_QUERY_TAG()",
-        &[("QUERY_TAG", "stmt_tag_e2e")],
+        &[(param_names::QUERY_TAG, "stmt_tag_e2e")],
     );
 
     // And Query "SELECT CURRENT_QUERY_TAG()" is executed without a statement-level tag
@@ -70,13 +71,13 @@ fn should_not_leak_statement_level_query_tag_into_session_state() {
 fn should_let_a_statement_query_tag_override_the_connection_query_tag() {
     // Given Snowflake client is logged in with connection option QUERY_TAG set to "conn"
     let client = SnowflakeTestClient::with_default_jwt_auth_params();
-    client.set_connection_option("QUERY_TAG", "conn");
+    client.set_connection_option_raw("QUERY_TAG", "conn");
     client.connect().unwrap();
 
     // When Query "SELECT CURRENT_QUERY_TAG()" is executed with statement-level QUERY_TAG "stmt"
     let result = client.execute_query_with_statement_params(
         "SELECT CURRENT_QUERY_TAG()",
-        &[("QUERY_TAG", "stmt")],
+        &[(param_names::QUERY_TAG, "stmt")],
     );
 
     // Then the result should contain value "stmt"

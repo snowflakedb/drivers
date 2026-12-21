@@ -1,4 +1,5 @@
 use crate::common::snowflake_test_client::SnowflakeTestClient;
+use sf_core::config::param_names;
 
 // MFA E2E tests require a real Snowflake account with DUO MFA enrolled.
 // Cannot run in CI (needs interactive MFA push or real TOTP); run locally with:
@@ -69,21 +70,21 @@ fn should_fail_mfa_authentication_when_wrong_password_is_provided() {
 }
 
 fn set_auth_to_user_password_mfa(client: &SnowflakeTestClient) {
-    client.set_connection_option("authenticator", "USERNAME_PASSWORD_MFA");
+    client.set_connection_option(param_names::AUTHENTICATOR, "USERNAME_PASSWORD_MFA");
 }
 
 fn set_password(client: &SnowflakeTestClient, password: &str) {
-    client.set_connection_option("password", password); // pragma: allowlist secret
+    client.set_connection_option(param_names::PASSWORD, password); // pragma: allowlist secret
 }
 
 fn set_passcode(client: &SnowflakeTestClient, passcode: &str) {
-    client.set_connection_option("passcode", passcode);
+    client.set_connection_option(param_names::PASSCODE, passcode);
 }
 
 fn set_passcode_in_password(client: &SnowflakeTestClient, enabled: bool) {
-    client.set_connection_option("passcodeInPassword", &enabled.to_string());
+    client.set_connection_option(param_names::PASSCODE_IN_PASSWORD, &enabled.to_string());
 }
 
 fn set_invalid_password(client: &SnowflakeTestClient) {
-    client.set_connection_option("password", "invalid_password_12345"); // pragma: allowlist secret
+    client.set_connection_option(param_names::PASSWORD, "invalid_password_12345"); // pragma: allowlist secret
 }

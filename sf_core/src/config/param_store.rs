@@ -25,8 +25,8 @@ impl ParamStore {
     }
 
     /// Lookup by canonical parameter name (any `&str`), for dynamic keys from wrappers.
-    pub fn get_any(&self, canonical_key: impl AsRef<str>) -> Option<&Setting> {
-        self.inner.get(canonical_key.as_ref())
+    pub fn get_any(&self, canonical_key: &str) -> Option<&Setting> {
+        self.inner.get(canonical_key)
     }
 
     /// Extract a string value for `key`, returning `None` if absent or not a string.
@@ -109,14 +109,19 @@ impl ParamStore {
         let mut store = Self::new();
         for param in super::param_registry::registry().all_params() {
             if let Some(default) = param.default {
-                store.insert(param.canonical_name.to_owned(), default.into());
+                store.insert(param.canonical_name, default.into());
             }
         }
         store
     }
 
-    /// Insert or overwrite a setting by its canonical string key.
-    pub fn insert(&mut self, key: String, value: Setting) {
+    pub fn insert(&mut self, key: ParamKey, value: Setting) {
+        self.inner.insert(key.into(), value);
+    }
+
+    /// Insert or overwrite a setting under a key known only at runtime, such
+    /// as a wrapper-supplied option or an unregistered session parameter.
+    pub fn insert_any(&mut self, key: String, value: Setting) {
         self.inner.insert(key, value);
     }
 
@@ -173,12 +178,12 @@ impl Default for ParamStore {
 }
 
 impl Settings for ParamStore {
-    fn get(&self, key: &str) -> Option<Setting> {
-        self.inner.get(key).cloned()
+    fn get(&self, key: ParamKey) -> Option<Setting> {
+        self.inner.get(key.as_str()).cloned()
     }
 
-    fn set(&mut self, key: &str, value: Setting) {
-        self.inner.insert(key.to_string(), value);
+    fn set(&mut self, key: ParamKey, value: Setting) {
+        self.insert(key, value);
     }
 }
 
@@ -191,7 +196,7 @@ mod tests {
 
     fn store_with(value: Setting) -> ParamStore {
         let mut s = ParamStore::new();
-        s.insert(KEY.as_str().to_string(), value);
+        s.insert(KEY, value);
         s
     }
 
@@ -216,14 +221,14 @@ mod tests {
     #[test]
     fn case_insensitive_extend_replaces_once_and_deduplicates_overrides() {
         let mut base = ParamStore::new();
-        base.insert("CUSTOM_ONE".into(), Setting::String("base-one".into()));
-        base.insert("custom_two".into(), Setting::String("base-two".into()));
-        base.insert("untouched".into(), Setting::Bool(true));
+        base.insert_any("CUSTOM_ONE".into(), Setting::String("base-one".into()));
+        base.insert_any("custom_two".into(), Setting::String("base-two".into()));
+        base.insert_any("untouched".into(), Setting::Bool(true));
 
         let mut overrides = ParamStore::new();
-        overrides.insert("custom_one".into(), Setting::String("override-one".into()));
-        overrides.insert("CUSTOM_TWO".into(), Setting::String("upper".into()));
-        overrides.insert("custom_two".into(), Setting::String("lower".into()));
+        overrides.insert_any("custom_one".into(), Setting::String("override-one".into()));
+        overrides.insert_any("CUSTOM_TWO".into(), Setting::String("upper".into()));
+        overrides.insert_any("custom_two".into(), Setting::String("lower".into()));
 
         base.extend_from_case_insensitive(&overrides);
 

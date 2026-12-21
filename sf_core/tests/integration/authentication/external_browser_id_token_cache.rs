@@ -1,3 +1,4 @@
+use sf_core::config::param_names;
 use std::io::{Read, Write};
 
 use crate::common::mocks::external_browser;
@@ -24,10 +25,10 @@ impl IdTokenCacheFixture {
 
         let mock = MockServerWithTls::start();
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("authenticator", "EXTERNALBROWSER");
-        client.set_connection_option("user", user);
-        client.set_connection_option("authentication_timeout", "10");
-        client.set_connection_option("client_store_temporary_credential", "true");
+        client.set_connection_option(param_names::AUTHENTICATOR, "EXTERNALBROWSER");
+        client.set_connection_option(param_names::USER, user);
+        client.set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "10");
+        client.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
 
         let cache = KeyringTokenCache::new().expect("token cache should be available");
         let server_url = mock.http_url();
@@ -215,7 +216,7 @@ fn assert_ext_authn_error_evicts_cached_id_token(
     // We set a short timeout so the test doesn't hang.
     fixture
         .client
-        .set_connection_option("authentication_timeout", "2");
+        .set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "2");
     fixture.mock.mount(external_browser::authenticator_request(
         "https://idp.example.com/sso",
         "retry_proof_key",
@@ -362,10 +363,10 @@ fn should_not_cache_id_token_when_caching_disabled() {
 
     let mock = MockServerWithTls::start();
     let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-    client.set_connection_option("authenticator", "EXTERNALBROWSER");
-    client.set_connection_option("user", "eb_no_cache");
-    client.set_connection_option("authentication_timeout", "10");
-    client.set_connection_option("client_store_temporary_credential", "false");
+    client.set_connection_option(param_names::AUTHENTICATOR, "EXTERNALBROWSER");
+    client.set_connection_option(param_names::USER, "eb_no_cache");
+    client.set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "10");
+    client.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "false");
 
     mock.mount(external_browser::authenticator_request(
         "https://idp.example.com/sso",

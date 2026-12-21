@@ -1,4 +1,5 @@
 use crate::config::ConfigError;
+use crate::config::param_names;
 use crate::config::settings::Settings;
 use chrono::Duration;
 use std::path::PathBuf;
@@ -117,7 +118,7 @@ impl CrlConfig {
     }
 
     pub fn from_settings(settings: &dyn Settings) -> Result<Self, ConfigError> {
-        let check_mode = match settings.get_string("crl_check_mode").as_deref() {
+        let check_mode = match settings.get_string(param_names::CRL_CHECK_MODE).as_deref() {
             Some("0") | Some("DISABLED") | None => CertRevocationCheckMode::Disabled,
             Some("1") | Some("ENABLED") => CertRevocationCheckMode::Enabled,
             Some("2") | Some("ADVISORY") => CertRevocationCheckMode::Advisory,
@@ -126,45 +127,48 @@ impl CrlConfig {
                 CertRevocationCheckMode::Disabled
             }
         };
-        let enable_disk_caching = settings.get_bool_or("crl_enable_disk_caching", true);
-        let enable_memory_caching = settings.get_bool_or("crl_enable_memory_caching", true);
-        let cache_dir = settings.get_string("crl_cache_dir").map(PathBuf::from);
+        let enable_disk_caching = settings.get_bool_or(param_names::CRL_ENABLE_DISK_CACHING, true);
+        let enable_memory_caching =
+            settings.get_bool_or(param_names::CRL_ENABLE_MEMORY_CACHING, true);
+        let cache_dir = settings
+            .get_string(param_names::CRL_CACHE_DIR)
+            .map(PathBuf::from);
         let allow_certificates_without_crl_url =
-            settings.get_bool_or("crl_allow_certificates_without_crl_url", false);
+            settings.get_bool_or(param_names::CRL_ALLOW_CERTIFICATES_WITHOUT_CRL_URL, false);
         // Configured directly in bytes (matching gosnowflake and the old
         // Python driver, which both use bytes).
         let max_download_size = settings
-            .get_int("crl_max_download_size")
+            .get_int(param_names::CRL_MAX_DOWNLOAD_SIZE)
             .filter(|v| *v > 0)
             .map(|b| b as usize)
             .unwrap_or(DEFAULT_CRL_DOWNLOAD_MAX_SIZE_BYTES);
         // Cache lifetimes are configured in whole seconds.
         let validity_time = settings
-            .get_int("crl_validity_time")
+            .get_int(param_names::CRL_VALIDITY_TIME)
             .filter(|v| *v >= 0)
             .map(Duration::seconds)
             .unwrap_or(Duration::seconds(DEFAULT_CRL_VALIDITY_TIME_SECS));
         let on_disk_cache_removal_delay = settings
-            .get_int("crl_on_disk_cache_removal_delay")
+            .get_int(param_names::CRL_ON_DISK_CACHE_REMOVAL_DELAY)
             .filter(|v| *v >= 0)
             .map(Duration::seconds)
             .unwrap_or(Duration::seconds(
                 DEFAULT_CRL_ON_DISK_CACHE_REMOVAL_DELAY_SECS,
             ));
         let cache_cleanup_interval = settings
-            .get_int("crl_cache_cleanup_interval")
+            .get_int(param_names::CRL_CACHE_CLEANUP_INTERVAL)
             .filter(|v| *v > 0)
             .map(Duration::seconds)
             .unwrap_or(Duration::seconds(DEFAULT_CRL_CACHE_CLEANUP_INTERVAL_SECS));
-        let cache_start_cleanup = settings.get_bool_or("crl_cache_start_cleanup", false);
+        let cache_start_cleanup = settings.get_bool_or(param_names::CRL_CACHE_START_CLEANUP, false);
         let unsafe_skip_file_permissions_check =
-            settings.get_bool_or("crl_unsafe_skip_file_permissions_check", false);
+            settings.get_bool_or(param_names::CRL_UNSAFE_SKIP_FILE_PERMISSIONS_CHECK, false);
         let http_timeout = settings
-            .get_int("crl_http_timeout")
+            .get_int(param_names::CRL_HTTP_TIMEOUT)
             .map(Duration::seconds)
             .unwrap_or(Duration::seconds(10));
         let connection_timeout = settings
-            .get_int("crl_connection_timeout")
+            .get_int(param_names::CRL_CONNECTION_TIMEOUT)
             .map(Duration::seconds)
             .unwrap_or(Duration::seconds(10));
         Ok(Self {
@@ -190,8 +194,8 @@ impl CrlConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::param_store::ParamStore;
     use crate::config::settings::Setting;
-    use std::collections::HashMap;
 
     #[test]
     fn defaults_match_gosnowflake() {
@@ -207,13 +211,16 @@ mod tests {
 
     #[test]
     fn from_settings_reads_seconds_and_bytes() {
-        let mut map: HashMap<String, Setting> = HashMap::new();
-        map.insert("crl_validity_time".into(), Setting::Int(3_600));
-        map.insert("crl_on_disk_cache_removal_delay".into(), Setting::Int(600));
-        map.insert("crl_max_download_size".into(), Setting::Int(1_048_576));
-        map.insert("crl_cache_cleanup_interval".into(), Setting::Int(120));
+        let mut map = ParamStore::new();
+        map.insert(param_names::CRL_VALIDITY_TIME, Setting::Int(3_600));
         map.insert(
-            "crl_cache_start_cleanup".into(),
+            param_names::CRL_ON_DISK_CACHE_REMOVAL_DELAY,
+            Setting::Int(600),
+        );
+        map.insert(param_names::CRL_MAX_DOWNLOAD_SIZE, Setting::Int(1_048_576));
+        map.insert(param_names::CRL_CACHE_CLEANUP_INTERVAL, Setting::Int(120));
+        map.insert(
+            param_names::CRL_CACHE_START_CLEANUP,
             Setting::String("true".into()),
         );
         let cfg = CrlConfig::from_settings(&map).unwrap();
@@ -226,7 +233,7 @@ mod tests {
 
     #[test]
     fn from_settings_uses_defaults_when_absent() {
-        let map: HashMap<String, Setting> = HashMap::new();
+        let map = ParamStore::new();
         let cfg = CrlConfig::from_settings(&map).unwrap();
         assert_eq!(cfg.validity_time, Duration::hours(24));
         assert_eq!(cfg.on_disk_cache_removal_delay, Duration::days(7));

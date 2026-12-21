@@ -54,10 +54,7 @@ pub(crate) fn derive_account_from_host(store: &mut ParamStore, wrapper: Option<W
     };
 
     tracing::debug!(derived_account = %account, host = %host, "Derived account from host");
-    store.insert(
-        param_names::ACCOUNT.into(),
-        Setting::String(account.to_owned()),
-    );
+    store.insert(param_names::ACCOUNT, Setting::String(account.to_owned()));
 }
 
 /// If neither `host` nor `server_url` is explicitly set but `account` is,
@@ -84,7 +81,7 @@ pub(crate) fn derive_host_from_account(store: &mut ParamStore) {
     // `ConnectionConfig::build` before any network I/O.
     let host = format!("{account}.snowflakecomputing.com");
     tracing::debug!(derived_host = %host, account = %account, "Derived host from account");
-    store.insert(param_names::HOST.into(), Setting::String(host));
+    store.insert(param_names::HOST, Setting::String(host));
 }
 
 /// When running inside a Snowpark Container Services (SPCS) container, read
@@ -107,7 +104,7 @@ fn apply_spcs_env_vars(store: &mut ParamStore) {
         if let Ok(value) = std::env::var(env_var)
             && !value.is_empty()
         {
-            store.insert(param.into(), Setting::String(value));
+            store.insert(param, Setting::String(value));
         }
     }
 }
@@ -215,7 +212,7 @@ pub fn resolve_with_paths_for_wrapper(
     // Layer 4: Registry defaults (lowest priority)
     for param in param_registry::registry().all_params() {
         if let Some(default) = param.default {
-            merged.insert(param.canonical_name.to_owned(), default.into());
+            merged.insert(param.canonical_name, default.into());
         }
     }
 
@@ -281,7 +278,7 @@ pub fn resolve_with_paths_for_wrapper(
         for (k, v) in file_settings {
             auth_timeout_from_user |= k == param_names::AUTHENTICATION_TIMEOUT.as_str();
             login_timeout_from_user |= k == param_names::LOGIN_TIMEOUT.as_str();
-            merged.insert(k, v);
+            merged.insert_any(k, v);
         }
     }
 
@@ -357,19 +354,13 @@ fn apply_wrapper_layer_fixups(
 
 fn disable_unset_retry_window(merged: &mut ParamStore) {
     if merged.get(param_names::RETRY_WINDOW).is_none() {
-        merged.insert(
-            param_names::RETRY_WINDOW.as_str().to_owned(),
-            Setting::Int(0),
-        );
+        merged.insert(param_names::RETRY_WINDOW, Setting::Int(0));
     }
 }
 
 fn mirror_login_timeout_onto_request_timeout(merged: &mut ParamStore) {
     if let Some(login_timeout) = merged.get(param_names::LOGIN_TIMEOUT).cloned() {
-        merged.insert(
-            param_names::REQUEST_TIMEOUT.as_str().to_owned(),
-            login_timeout,
-        );
+        merged.insert(param_names::REQUEST_TIMEOUT, login_timeout);
     }
 }
 
@@ -387,7 +378,7 @@ fn strip_account_region(merged: &mut ParamStore) {
     }
     if let Some((name, _)) = account.split_once('.') {
         let name = name.to_owned();
-        merged.insert(param_names::ACCOUNT.into(), Setting::String(name));
+        merged.insert(param_names::ACCOUNT, Setting::String(name));
     }
 }
 
@@ -396,7 +387,7 @@ fn apply_odbc_timeout_fixups(merged: &mut ParamStore, provenance: TimeoutProvena
     // default for this wrapper. Sits below `connections.toml`.
     if !provenance.auth_timeout_from_user {
         merged.insert(
-            param_names::AUTHENTICATION_TIMEOUT.as_str().to_owned(),
+            param_names::AUTHENTICATION_TIMEOUT,
             Setting::Int(ODBC_DEFAULT_AUTHENTICATION_TIMEOUT_SECS),
         );
     }
@@ -409,7 +400,7 @@ fn apply_odbc_timeout_fixups(merged: &mut ParamStore, provenance: TimeoutProvena
     if mirror_wins
         && let Some(auth_timeout) = merged.get(param_names::AUTHENTICATION_TIMEOUT).cloned()
     {
-        merged.insert(param_names::LOGIN_TIMEOUT.as_str().to_owned(), auth_timeout);
+        merged.insert(param_names::LOGIN_TIMEOUT, auth_timeout);
     }
 }
 
@@ -430,7 +421,7 @@ mod tests {
     #[test_case("myaccount", "myaccount" ; "bare account no dots")]
     fn derive_account_from_host_extracts_first_label(host: &str, expected: &str) {
         let mut store = ParamStore::new();
-        store.insert(param_names::HOST.into(), Setting::String(host.to_owned()));
+        store.insert(param_names::HOST, Setting::String(host.to_owned()));
 
         derive_account_from_host(&mut store, None);
 
@@ -444,7 +435,7 @@ mod tests {
     fn derive_account_from_host_strips_global_external_id() {
         let mut store = ParamStore::new();
         store.insert(
-            param_names::HOST.into(),
+            param_names::HOST,
             Setting::String("myaccount-extid.global.snowflake.com".to_owned()),
         );
 
@@ -459,12 +450,9 @@ mod tests {
     #[test]
     fn derive_account_from_host_skips_when_account_present() {
         let mut store = ParamStore::new();
+        store.insert(param_names::ACCOUNT, Setting::String("explicit".to_owned()));
         store.insert(
-            param_names::ACCOUNT.into(),
-            Setting::String("explicit".to_owned()),
-        );
-        store.insert(
-            param_names::HOST.into(),
+            param_names::HOST,
             Setting::String("other.snowflakecomputing.com".to_owned()),
         );
 
@@ -482,7 +470,7 @@ mod tests {
     fn derive_account_from_host_uses_server_url_hostname(server_url: &str, expected: &str) {
         let mut store = ParamStore::new();
         store.insert(
-            param_names::SERVER_URL.into(),
+            param_names::SERVER_URL,
             Setting::String(server_url.to_owned()),
         );
 
@@ -498,11 +486,11 @@ mod tests {
     fn derive_account_from_host_prefers_server_url_over_host() {
         let mut store = ParamStore::new();
         store.insert(
-            param_names::SERVER_URL.into(),
+            param_names::SERVER_URL,
             Setting::String("https://url-account.snowflakecomputing.com".to_owned()),
         );
         store.insert(
-            param_names::HOST.into(),
+            param_names::HOST,
             Setting::String("host-account.snowflakecomputing.com".to_owned()),
         );
 
@@ -521,11 +509,11 @@ mod tests {
     ) {
         let mut store = ParamStore::new();
         store.insert(
-            param_names::SERVER_URL.into(),
+            param_names::SERVER_URL,
             Setting::String(server_url.to_owned()),
         );
         store.insert(
-            param_names::HOST.into(),
+            param_names::HOST,
             Setting::String("host-account.snowflakecomputing.com".to_owned()),
         );
 
@@ -541,7 +529,7 @@ mod tests {
     fn derive_account_from_host_noop_when_server_url_does_not_parse_and_no_host() {
         let mut store = ParamStore::new();
         store.insert(
-            param_names::SERVER_URL.into(),
+            param_names::SERVER_URL,
             Setting::String("not-a-url".to_owned()),
         );
 
@@ -553,12 +541,9 @@ mod tests {
     #[test]
     fn derive_account_from_host_skips_server_url_when_account_present() {
         let mut store = ParamStore::new();
+        store.insert(param_names::ACCOUNT, Setting::String("explicit".to_owned()));
         store.insert(
-            param_names::ACCOUNT.into(),
-            Setting::String("explicit".to_owned()),
-        );
-        store.insert(
-            param_names::SERVER_URL.into(),
+            param_names::SERVER_URL,
             Setting::String("https://other.snowflakecomputing.com".to_owned()),
         );
 
@@ -578,16 +563,16 @@ mod tests {
     fn derive_account_from_host_ignores_server_url_outside_nodejs(wrapper: Option<Wrapper>) {
         let mut with_host = ParamStore::new();
         with_host.insert(
-            param_names::SERVER_URL.into(),
+            param_names::SERVER_URL,
             Setting::String("https://url-account.snowflakecomputing.com".to_owned()),
         );
         with_host.insert(
-            param_names::HOST.into(),
+            param_names::HOST,
             Setting::String("host-account.snowflakecomputing.com".to_owned()),
         );
         let mut server_url_only = ParamStore::new();
         server_url_only.insert(
-            param_names::SERVER_URL.into(),
+            param_names::SERVER_URL,
             Setting::String("https://url-account.snowflakecomputing.com".to_owned()),
         );
 
@@ -617,10 +602,7 @@ mod tests {
     #[test_case("myorg-myaccount", "myorg-myaccount.snowflakecomputing.com" ; "org-account format")]
     fn derive_host_from_account_constructs_host(account: &str, expected_host: &str) {
         let mut store = ParamStore::new();
-        store.insert(
-            param_names::ACCOUNT.into(),
-            Setting::String(account.to_owned()),
-        );
+        store.insert(param_names::ACCOUNT, Setting::String(account.to_owned()));
 
         derive_host_from_account(&mut store);
 
@@ -634,11 +616,11 @@ mod tests {
     fn derive_host_from_account_skips_when_host_present() {
         let mut store = ParamStore::new();
         store.insert(
-            param_names::ACCOUNT.into(),
+            param_names::ACCOUNT,
             Setting::String("myaccount".to_owned()),
         );
         store.insert(
-            param_names::HOST.into(),
+            param_names::HOST,
             Setting::String("custom.host.com".to_owned()),
         );
 
@@ -654,11 +636,11 @@ mod tests {
     fn derive_host_from_account_skips_when_server_url_present() {
         let mut store = ParamStore::new();
         store.insert(
-            param_names::ACCOUNT.into(),
+            param_names::ACCOUNT,
             Setting::String("myaccount".to_owned()),
         );
         store.insert(
-            param_names::SERVER_URL.into(),
+            param_names::SERVER_URL,
             Setting::String("https://custom.url".to_owned()),
         );
 
@@ -720,7 +702,7 @@ user = "custom-user"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "connection_name".to_owned(),
+            param_names::CONNECTION_NAME,
             Setting::String("custom".into()),
         );
         let paths = ConfigPaths {
@@ -758,7 +740,7 @@ token_file_path = "/Users/test/.snowflake/token"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "connection_name".to_owned(),
+            param_names::CONNECTION_NAME,
             Setting::String("aws-oauth-file".into()),
         );
 
@@ -829,11 +811,11 @@ user = "file_user"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "connection_name".to_owned(),
+            param_names::CONNECTION_NAME,
             Setting::String("testconn".to_owned()),
         );
         explicit.insert(
-            "account".to_owned(),
+            param_names::ACCOUNT,
             Setting::String("explicit_account".to_owned()),
         );
 
@@ -868,7 +850,7 @@ protocol = "http"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "connection_name".to_owned(),
+            param_names::CONNECTION_NAME,
             Setting::String("testconn".to_owned()),
         );
 
@@ -905,7 +887,7 @@ account = "connections_account"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "connection_name".to_owned(),
+            param_names::CONNECTION_NAME,
             Setting::String("testconn".to_owned()),
         );
 
@@ -939,7 +921,7 @@ account = "file_account"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "account".to_owned(),
+            param_names::ACCOUNT,
             Setting::String("explicit_account".to_owned()),
         );
 
@@ -988,11 +970,11 @@ database = "conn_db"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "connection_name".to_owned(),
+            param_names::CONNECTION_NAME,
             Setting::String("myconn".to_owned()),
         );
         explicit.insert(
-            "account".to_owned(),
+            param_names::ACCOUNT,
             Setting::String("explicit_acct".to_owned()),
         );
 
@@ -1063,7 +1045,7 @@ user = "profile_user"
 
         let mut programmatic_base = ParamStore::new();
         programmatic_base.insert(
-            "account".to_owned(),
+            param_names::ACCOUNT,
             Setting::String("database_account".to_owned()),
         );
         let resolved = resolve_with_paths(&programmatic_base, &paths, true).unwrap();
@@ -1168,7 +1150,7 @@ password = "profile_pwd"
         // Caller passes explicit account without bare_connect — must NOT merge [default]
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "account".to_owned(),
+            param_names::ACCOUNT,
             Setting::String("explicit_acct".to_owned()),
         );
 
@@ -1282,7 +1264,7 @@ password = "profile_pwd"
         }
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "account".to_owned(),
+            param_names::ACCOUNT,
             Setting::String("explicit-account".to_owned()),
         );
         let resolved = resolve_with_paths(&explicit, &paths, false);
@@ -1340,7 +1322,7 @@ database = "toml-db"
         }
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "connection_name".to_owned(),
+            param_names::CONNECTION_NAME,
             Setting::String("myconn".to_owned()),
         );
         let resolved = resolve_with_paths(&explicit, &paths, false);
@@ -1383,7 +1365,7 @@ password = "profile_pwd"
         );
 
         let mut explicit = ParamStore::new();
-        explicit.insert("user".to_owned(), Setting::String("alice".to_owned()));
+        explicit.insert(param_names::USER, Setting::String("alice".to_owned()));
 
         let resolved = resolve_with_paths(&explicit, &paths, false).unwrap();
 
@@ -1439,7 +1421,7 @@ account = "other_acct"
         // Without the flag: should fail with InsecurePermissions
         let mut explicit = ParamStore::new();
         explicit.insert(
-            param_names::CONNECTION_NAME.into(),
+            param_names::CONNECTION_NAME,
             Setting::String("myconn".to_owned()),
         );
         assert!(
@@ -1452,7 +1434,7 @@ account = "other_acct"
 
         // With the flag: should succeed
         explicit.insert(
-            param_names::UNSAFE_SKIP_CONFIG_FILE_PERMISSIONS_CHECK.into(),
+            param_names::UNSAFE_SKIP_CONFIG_FILE_PERMISSIONS_CHECK,
             Setting::Bool(true),
         );
         let resolved = resolve_with_paths(&explicit, &paths, false).unwrap();
@@ -1486,7 +1468,7 @@ connection_diag_allowlist_path = "/var/snowflake/allowlist.json"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            param_names::CONNECTION_NAME.into(),
+            param_names::CONNECTION_NAME,
             Setting::String("production".to_owned()),
         );
 
@@ -1530,7 +1512,7 @@ password = "mypassword"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            param_names::CONNECTION_NAME.into(),
+            param_names::CONNECTION_NAME,
             Setting::String("production".to_owned()),
         );
 
@@ -1560,14 +1542,11 @@ password = "mypassword"
             (param_names::USER, "myuser"),
             (param_names::PASSWORD, "mypassword"),
         ] {
-            explicit.insert(key.into(), Setting::String(setting.to_owned()));
+            explicit.insert(key, Setting::String(setting.to_owned()));
         }
-        explicit.insert(
-            param_names::ENABLE_CONNECTION_DIAG.into(),
-            Setting::Bool(true),
-        );
+        explicit.insert(param_names::ENABLE_CONNECTION_DIAG, Setting::Bool(true));
         if let Some(value) = value {
-            explicit.insert(param_names::PRESERVE_UNDERSCORES_IN_HOSTNAME.into(), value);
+            explicit.insert(param_names::PRESERVE_UNDERSCORES_IN_HOSTNAME, value);
         }
 
         let resolved = resolve_with_paths(&explicit, &paths, false).unwrap();
@@ -1595,7 +1574,7 @@ password = "mypassword"
     fn odbc_profile_explicit() -> ParamStore {
         let mut explicit = ParamStore::new();
         explicit.insert(
-            param_names::CONNECTION_NAME.into(),
+            param_names::CONNECTION_NAME,
             Setting::String("testconn".to_owned()),
         );
         explicit
@@ -1611,10 +1590,7 @@ password = "mypassword"
         let paths = make_paths(&temp_dir);
 
         let mut explicit = ParamStore::new();
-        explicit.insert(
-            param_names::AUTHENTICATION_TIMEOUT.into(),
-            Setting::Int(300),
-        );
+        explicit.insert(param_names::AUTHENTICATION_TIMEOUT, Setting::Int(300));
 
         let resolved =
             resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Odbc)).unwrap();
@@ -1653,10 +1629,7 @@ password = "mypassword"
         let paths = make_paths(&temp_dir);
 
         let mut explicit = ParamStore::new();
-        explicit.insert(
-            param_names::AUTHENTICATION_TIMEOUT.into(),
-            Setting::Int(300),
-        );
+        explicit.insert(param_names::AUTHENTICATION_TIMEOUT, Setting::Int(300));
 
         for wrapper in [None, Some(Wrapper::Python), Some(Wrapper::Jdbc)] {
             let resolved =
@@ -1706,10 +1679,7 @@ password = "mypassword"
         write_profile(&temp_dir, "login_timeout = 30");
 
         let mut explicit = odbc_profile_explicit();
-        explicit.insert(
-            param_names::AUTHENTICATION_TIMEOUT.into(),
-            Setting::Int(300),
-        );
+        explicit.insert(param_names::AUTHENTICATION_TIMEOUT, Setting::Int(300));
 
         let resolved =
             resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Odbc)).unwrap();
@@ -1729,7 +1699,7 @@ password = "mypassword"
         let paths = make_paths(&temp_dir);
 
         let mut explicit = ParamStore::new();
-        explicit.insert(param_names::LOGIN_TIMEOUT.into(), Setting::Int(30));
+        explicit.insert(param_names::LOGIN_TIMEOUT, Setting::Int(30));
 
         let resolved =
             resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Odbc)).unwrap();
@@ -1744,10 +1714,7 @@ password = "mypassword"
         let temp_dir = TempDir::new().unwrap();
         let paths = make_paths(&temp_dir);
         let mut explicit = ParamStore::new();
-        explicit.insert(
-            param_names::LOGIN_TIMEOUT.into(),
-            Setting::Int(login_timeout),
-        );
+        explicit.insert(param_names::LOGIN_TIMEOUT, Setting::Int(login_timeout));
 
         let resolved =
             resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::NodeJs))
@@ -1766,7 +1733,7 @@ password = "mypassword"
         write_profile(&temp_dir, "retry_timeout = 7");
         let mut explicit = ParamStore::new();
         explicit.insert(
-            param_names::CONNECTION_NAME.into(),
+            param_names::CONNECTION_NAME,
             Setting::String("testconn".to_owned()),
         );
 
@@ -1802,7 +1769,7 @@ password = "mypassword"
         let temp_dir = TempDir::new().unwrap();
         let paths = make_paths(&temp_dir);
         let mut explicit = ParamStore::new();
-        explicit.insert(param_names::LOGIN_TIMEOUT.into(), Setting::Int(2));
+        explicit.insert(param_names::LOGIN_TIMEOUT, Setting::Int(2));
 
         for wrapper in [None, Some(Wrapper::Python), Some(Wrapper::Jdbc)] {
             let resolved =
@@ -1837,7 +1804,7 @@ password = "mypassword"
         let temp_dir = TempDir::new().unwrap();
         let paths = make_paths(&temp_dir);
         let mut explicit = ParamStore::new();
-        explicit.insert(param_names::RETRY_WINDOW.into(), Setting::Int(60));
+        explicit.insert(param_names::RETRY_WINDOW, Setting::Int(60));
 
         let resolved =
             resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::Python))
@@ -1853,7 +1820,7 @@ password = "mypassword"
         write_profile(&temp_dir, "retry_window = 45");
         let mut explicit = ParamStore::new();
         explicit.insert(
-            param_names::CONNECTION_NAME.into(),
+            param_names::CONNECTION_NAME,
             Setting::String("testconn".to_owned()),
         );
 
@@ -1893,9 +1860,9 @@ password = "mypassword"
         let paths = make_paths(&temp_dir);
 
         let mut explicit = ParamStore::new();
-        explicit.insert(param_names::ACCOUNT.into(), Setting::String(account.into()));
+        explicit.insert(param_names::ACCOUNT, Setting::String(account.into()));
         if let Some(host) = host {
-            explicit.insert(param_names::HOST.into(), Setting::String(host.into()));
+            explicit.insert(param_names::HOST, Setting::String(host.into()));
         }
 
         let resolved =
@@ -1919,7 +1886,7 @@ password = "mypassword"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            param_names::HOST.into(),
+            param_names::HOST,
             Setting::String("myaccount.us-east-1.snowflakecomputing.com".into()),
         );
 
@@ -1948,7 +1915,7 @@ password = "mypassword"
         let paths = make_paths(&temp_dir);
 
         let mut explicit = ParamStore::new();
-        explicit.insert(param_names::ACCOUNT.into(), Setting::String(account.into()));
+        explicit.insert(param_names::ACCOUNT, Setting::String(account.into()));
 
         let resolved =
             resolve_with_paths_for_wrapper(&explicit, &paths, false, Some(Wrapper::DotNet))
@@ -1973,7 +1940,7 @@ password = "mypassword"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            param_names::ACCOUNT.into(),
+            param_names::ACCOUNT,
             Setting::String("myaccount.us-east-1".into()),
         );
 
@@ -2000,7 +1967,7 @@ password = "mypassword"
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL.into(),
+            param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL,
             Setting::Bool(false),
         );
         let resolved = resolve_with_paths(&explicit, &paths, false).unwrap();

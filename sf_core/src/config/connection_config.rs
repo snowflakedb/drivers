@@ -17,7 +17,7 @@ use crate::config::rest_parameters::{
     WifProvider, WorkloadIdentityConfig, jwt_timeout_secs, parse_browser_redirect_port,
     require_http_header_value, upload_stream_spill_threshold,
 };
-use crate::config::settings::Settings;
+use crate::config::settings::{Setting, Settings};
 use crate::config::{
     ConfigError, InvalidParameterValueSnafu, MissingParameterSnafu, ValidationSnafu,
 };
@@ -200,7 +200,7 @@ fn unsupported_aws_external_id(settings: &ParamStore, key: &str) -> bool {
     if !key.eq_ignore_ascii_case("workloadIdentityAwsExternalId") {
         return false;
     }
-    let Some(value) = Settings::get_string(settings, key) else {
+    let Some(Setting::String(value)) = settings.get_any(key) else {
         return false;
     };
     if value.is_empty() {
@@ -342,7 +342,7 @@ fn build_auth_config(
         return Ok(AuthConfig::SessionToken {
             session_token: session_token.into(),
             master_token: master_token.into(),
-            master_validity_in_seconds: settings.get_u64(MASTER_VALIDITY_IN_SECONDS.as_str()),
+            master_validity_in_seconds: settings.get_u64(MASTER_VALIDITY_IN_SECONDS),
         });
     }
 
@@ -1250,7 +1250,7 @@ pub fn validate_settings_with_default_authenticator(
     let parse_tls = |key: crate::config::ParamKey| {
         settings
             .get_string(key)
-            .map(|v| (v.clone(), TlsVersion::parse(&v, key.as_str())))
+            .map(|v| (v.clone(), TlsVersion::parse(&v, key)))
     };
     let min_parsed = parse_tls(MIN_TLS_VERSION);
     let max_parsed = parse_tls(MAX_TLS_VERSION);
@@ -1314,7 +1314,7 @@ pub fn validate_settings_with_default_authenticator(
                 issues.push(ignored_wif_param(param));
             }
         }
-        if settings.get_bool_or(WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN.as_str(), false) {
+        if settings.get_bool_or(WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN, false) {
             issues.push(ignored_wif_param(WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN));
         }
     }
@@ -1352,24 +1352,30 @@ pub fn validate_settings_with_default_authenticator(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::settings::Setting;
+    use crate::config::{ParamKey, param_names};
     use crate::crl::config::CertRevocationCheckMode;
 
-    fn settings_from(pairs: &[(&str, Setting)]) -> ParamStore {
+    const OAUTH_URL_PARAMS: [ParamKey; 3] = [
+        param_names::OAUTH_AUTHORIZATION_URL,
+        param_names::OAUTH_TOKEN_REQUEST_URL,
+        param_names::OAUTH_REDIRECT_URI,
+    ];
+
+    fn settings_from(pairs: &[(ParamKey, Setting)]) -> ParamStore {
         let mut settings = ParamStore::with_registry_defaults();
         for (key, value) in pairs {
-            settings.insert((*key).to_string(), value.clone());
+            settings.insert(*key, value.clone());
         }
         settings
     }
 
     fn minimal_password_settings() -> ParamStore {
         settings_from(&[
-            ("account", Setting::String("myaccount".into())),
-            ("user", Setting::String("myuser".into())),
-            ("password", Setting::String("mypassword".into())),
+            (param_names::ACCOUNT, Setting::String("myaccount".into())),
+            (param_names::USER, Setting::String("myuser".into())),
+            (param_names::PASSWORD, Setting::String("mypassword".into())),
             (
-                "host",
+                param_names::HOST,
                 Setting::String("myaccount.snowflakecomputing.com".into()),
             ),
         ])
@@ -1378,7 +1384,7 @@ mod tests {
     fn minimal_mfa_settings() -> ParamStore {
         let mut settings = minimal_password_settings();
         settings.insert(
-            "authenticator".into(),
+            param_names::AUTHENTICATOR,
             Setting::String("USERNAME_PASSWORD_MFA".into()),
         );
         settings
@@ -1445,9 +1451,9 @@ mod tests {
 
         for value in &values {
             let settings = settings_from(&[
-                ("account", Setting::String("myaccount".into())),
-                ("user", Setting::String("myuser".into())),
-                ("authenticator", Setting::String(value.clone())),
+                (param_names::ACCOUNT, Setting::String("myaccount".into())),
+                (param_names::USER, Setting::String("myuser".into())),
+                (param_names::AUTHENTICATOR, Setting::String(value.clone())),
             ]);
 
             match build_auth_config(&settings, DefaultAuthenticator::default()) {
@@ -1456,7 +1462,7 @@ mod tests {
                     ref parameter,
                     ref value,
                     ..
-                }) if parameter == "authenticator" => panic!(
+                }) if parameter == param_names::AUTHENTICATOR.as_str() => panic!(
                     "the connection-config parser does not recognise `{value}`, but the Python \
                      wrapper exposes it as an authenticator constant. Either teach the parser \
                      this spelling, or drop it from _internal/authenticator_type.py."
@@ -1494,9 +1500,12 @@ mod tests {
     #[test]
     fn build_password_auth_does_not_open_token_file_path() {
         let mut settings = minimal_password_settings();
-        settings.insert("authenticator".into(), Setting::String("SNOWFLAKE".into()));
         settings.insert(
-            "token_file_path".into(),
+            param_names::AUTHENTICATOR,
+            Setting::String("SNOWFLAKE".into()),
+        );
+        settings.insert(
+            param_names::TOKEN_FILE_PATH,
             Setting::String("/no/such/pat-token-file".into()),
         );
 
@@ -1513,9 +1522,9 @@ mod tests {
     #[test]
     fn build_missing_account_fails() {
         let settings = settings_from(&[
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let err = ConnectionConfig::build(&settings).unwrap_err();
         match err {
@@ -1523,7 +1532,7 @@ mod tests {
                 assert!(
                     issues
                         .iter()
-                        .any(|i| i.parameter == "account"
+                        .any(|i| i.parameter == param_names::ACCOUNT.as_str()
                             && i.code == ValidationCode::MissingRequired),
                     "Expected MissingRequired for 'account', got: {issues:?}"
                 );
@@ -1535,18 +1544,20 @@ mod tests {
     #[test]
     fn build_empty_account_fails() {
         let settings = settings_from(&[
-            ("account", Setting::String(String::new())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String(String::new())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let err = ConnectionConfig::build(&settings).unwrap_err();
         match err {
             ConfigError::Validation { ref issues, .. } => {
                 assert!(
-                    issues.iter().any(|i| i.parameter == "account"
-                        && i.code == ValidationCode::MissingRequired
-                        && i.message == "Missing required parameter 'account'"),
+                    issues
+                        .iter()
+                        .any(|i| i.parameter == param_names::ACCOUNT.as_str()
+                            && i.code == ValidationCode::MissingRequired
+                            && i.message == "Missing required parameter 'account'"),
                     "Expected MissingRequired for empty 'account', got: {issues:?}"
                 );
             }
@@ -1557,12 +1568,12 @@ mod tests {
     #[test]
     fn build_server_url_from_host_port_protocol() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("host", Setting::String("myhost.com".into())),
-            ("port", Setting::Int(8443)),
-            ("protocol", Setting::String("https".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::HOST, Setting::String("myhost.com".into())),
+            (param_names::PORT, Setting::Int(8443)),
+            (param_names::PROTOCOL, Setting::String("https".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         assert_eq!(config.server.server_url, "https://myhost.com:8443");
@@ -1571,10 +1582,13 @@ mod tests {
     #[test]
     fn build_server_url_direct_override() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("server_url", Setting::String("https://custom.url".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (
+                param_names::SERVER_URL,
+                Setting::String("https://custom.url".into()),
+            ),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         assert_eq!(config.server.server_url, "https://custom.url");
@@ -1583,11 +1597,11 @@ mod tests {
     #[test]
     fn build_server_url_from_ssl_true() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("host", Setting::String("myhost.com".into())),
-            ("ssl", Setting::Bool(true)),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::HOST, Setting::String("myhost.com".into())),
+            (param_names::SSL, Setting::Bool(true)),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         assert_eq!(config.server.server_url, "https://myhost.com");
@@ -1596,11 +1610,11 @@ mod tests {
     #[test]
     fn build_server_url_from_ssl_false() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("host", Setting::String("myhost.com".into())),
-            ("ssl", Setting::Bool(false)),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::HOST, Setting::String("myhost.com".into())),
+            (param_names::SSL, Setting::Bool(false)),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         assert_eq!(config.server.server_url, "http://myhost.com");
@@ -1609,12 +1623,12 @@ mod tests {
     #[test]
     fn build_server_url_ssl_and_protocol_conflict() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("host", Setting::String("myhost.com".into())),
-            ("protocol", Setting::String("http".into())),
-            ("ssl", Setting::Bool(true)),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::HOST, Setting::String("myhost.com".into())),
+            (param_names::PROTOCOL, Setting::String("http".into())),
+            (param_names::SSL, Setting::Bool(true)),
         ]);
         let err = ConnectionConfig::build(&settings).unwrap_err();
         match err {
@@ -1623,7 +1637,7 @@ mod tests {
                     issues
                         .iter()
                         .any(|i| i.code == ValidationCode::ConflictingParameters
-                            && i.parameter == "ssl"),
+                            && i.parameter == param_names::SSL.as_str()),
                     "Expected ConflictingParameters for ssl + protocol, got: {issues:?}"
                 );
             }
@@ -1647,14 +1661,14 @@ mod tests {
     fn build_proxy_config_populated() {
         let mut settings = minimal_password_settings();
         settings.insert(
-            "proxy_host".into(),
+            param_names::PROXY_HOST,
             Setting::String("proxy.example.com".into()),
         );
-        settings.insert("proxy_port".into(), Setting::Int(8080));
-        settings.insert("proxy_user".into(), Setting::String("puser".into()));
-        settings.insert("proxy_password".into(), Setting::String("ppass".into()));
+        settings.insert(param_names::PROXY_PORT, Setting::Int(8080));
+        settings.insert(param_names::PROXY_USER, Setting::String("puser".into()));
+        settings.insert(param_names::PROXY_PASSWORD, Setting::String("ppass".into()));
         settings.insert(
-            "no_proxy".into(),
+            param_names::NO_PROXY,
             Setting::String("internal.example.com,*.local".into()),
         );
 
@@ -1682,8 +1696,11 @@ mod tests {
         // Per ParamStore::get_int, string values like `proxy_port = "8080"` from
         // TOML or DSN strings are coerced to ints. Verify that path works.
         let mut settings = minimal_password_settings();
-        settings.insert("proxy_host".into(), Setting::String("p.example.com".into()));
-        settings.insert("proxy_port".into(), Setting::String("8080".into()));
+        settings.insert(
+            param_names::PROXY_HOST,
+            Setting::String("p.example.com".into()),
+        );
+        settings.insert(param_names::PROXY_PORT, Setting::String("8080".into()));
         let config = ConnectionConfig::build(&settings).unwrap();
         assert_eq!(config.proxy.port, Some(8080));
     }
@@ -1694,7 +1711,7 @@ mod tests {
         // typed fields.
         let mut settings = minimal_password_settings();
         settings.insert(
-            "proxy".into(),
+            param_names::PROXY,
             Setting::String("http://puser:ppass@proxy.example.com:8080".into()),
         );
         let config = ConnectionConfig::build(&settings).unwrap();
@@ -1715,7 +1732,7 @@ mod tests {
     fn build_proxy_config_url_without_scheme_defaults_to_http() {
         let mut settings = minimal_password_settings();
         settings.insert(
-            "proxy".into(),
+            param_names::PROXY,
             Setting::String("proxy.example.com:3128".into()),
         );
         let config = ConnectionConfig::build(&settings).unwrap();
@@ -1728,7 +1745,7 @@ mod tests {
     fn build_proxy_config_preserves_https_scheme() {
         let mut settings = minimal_password_settings();
         settings.insert(
-            "proxy".into(),
+            param_names::PROXY,
             Setting::String("https://proxy.example.com:8443".into()),
         );
         let config = ConnectionConfig::build(&settings).unwrap();
@@ -1740,9 +1757,12 @@ mod tests {
     #[test]
     fn build_proxy_config_proxy_scheme_field() {
         let mut settings = minimal_password_settings();
-        settings.insert("proxy_host".into(), Setting::String("p.example.com".into()));
-        settings.insert("proxy_port".into(), Setting::Int(8443));
-        settings.insert("proxy_scheme".into(), Setting::String("https".into()));
+        settings.insert(
+            param_names::PROXY_HOST,
+            Setting::String("p.example.com".into()),
+        );
+        settings.insert(param_names::PROXY_PORT, Setting::Int(8443));
+        settings.insert(param_names::PROXY_SCHEME, Setting::String("https".into()));
         let config = ConnectionConfig::build(&settings).unwrap();
         assert_eq!(config.proxy.scheme.as_str(), "https");
     }
@@ -1754,11 +1774,11 @@ mod tests {
         // and override only the password from a more secure source.
         let mut settings = minimal_password_settings();
         settings.insert(
-            "proxy".into(),
+            param_names::PROXY,
             Setting::String("http://urluser:urlpass@url.example.com:1111".into()),
         );
         settings.insert(
-            "proxy_password".into(),
+            param_names::PROXY_PASSWORD,
             Setting::String("override_pass".into()),
         );
         let config = ConnectionConfig::build(&settings).unwrap();
@@ -1781,7 +1801,7 @@ mod tests {
         // Round-trip the canonical encoding: user@corp / p:a/ss@1.
         let mut settings = minimal_password_settings();
         settings.insert(
-            "proxy".into(),
+            param_names::PROXY,
             Setting::String("http://user%40corp:p%3Aa%2Fss%401@proxy.example.com:8080".into()),
         );
         let config = ConnectionConfig::build(&settings).unwrap();
@@ -1808,7 +1828,7 @@ mod tests {
     #[test]
     fn build_proxy_config_use_proxy_env_opt_in() {
         let mut settings = minimal_password_settings();
-        settings.insert("use_proxy_env".into(), Setting::Bool(true));
+        settings.insert(param_names::USE_PROXY_ENV, Setting::Bool(true));
         let config = ConnectionConfig::build(&settings).unwrap();
         assert!(config.proxy.use_proxy_env);
     }
@@ -1817,7 +1837,7 @@ mod tests {
     fn build_proxy_config_empty_proxy_with_allow_empty_proxy_disables() {
         // Legacy ODBC AllowEmptyProxy=true: PROXY="" → explicitly disable.
         let mut settings = minimal_password_settings();
-        settings.insert("proxy".into(), Setting::String("".into()));
+        settings.insert(param_names::PROXY, Setting::String("".into()));
         let config = ConnectionConfig::build(&settings).unwrap();
         assert!(config.proxy.host.is_none());
         assert!(config.proxy.explicitly_disabled);
@@ -1826,8 +1846,8 @@ mod tests {
     #[test]
     fn build_proxy_config_empty_proxy_when_disallowed_is_ignored() {
         let mut settings = minimal_password_settings();
-        settings.insert("proxy".into(), Setting::String("".into()));
-        settings.insert("allow_empty_proxy".into(), Setting::Bool(false));
+        settings.insert(param_names::PROXY, Setting::String("".into()));
+        settings.insert(param_names::ALLOW_EMPTY_PROXY, Setting::Bool(false));
         let config = ConnectionConfig::build(&settings).unwrap();
         assert!(!config.proxy.explicitly_disabled);
     }
@@ -1839,8 +1859,11 @@ mod tests {
         // ParamStore uses canonical names. This test inserts the canonical
         // forms (which the registry would have resolved aliases to upstream).
         let mut settings = minimal_password_settings();
-        settings.insert("proxy_host".into(), Setting::String("p.example.com".into()));
-        settings.insert("proxy_port".into(), Setting::Int(3128));
+        settings.insert(
+            param_names::PROXY_HOST,
+            Setting::String("p.example.com".into()),
+        );
+        settings.insert(param_names::PROXY_PORT, Setting::Int(3128));
         let config = ConnectionConfig::build(&settings).unwrap();
         assert_eq!(config.proxy.host.as_deref(), Some("p.example.com"));
         assert_eq!(config.proxy.port, Some(3128));
@@ -1849,10 +1872,10 @@ mod tests {
     #[test]
     fn build_session_context_populated() {
         let mut settings = minimal_password_settings();
-        settings.insert("database".into(), Setting::String("mydb".into()));
-        settings.insert("schema".into(), Setting::String("myschema".into()));
-        settings.insert("warehouse".into(), Setting::String("mywh".into()));
-        settings.insert("role".into(), Setting::String("myrole".into()));
+        settings.insert(param_names::DATABASE, Setting::String("mydb".into()));
+        settings.insert(param_names::SCHEMA, Setting::String("myschema".into()));
+        settings.insert(param_names::WAREHOUSE, Setting::String("mywh".into()));
+        settings.insert(param_names::ROLE, Setting::String("myrole".into()));
 
         let config = ConnectionConfig::build(&settings).unwrap();
         assert_eq!(config.session.database.as_deref(), Some("mydb"));
@@ -1865,8 +1888,8 @@ mod tests {
     #[test]
     fn build_tls_booleans_from_bool_setting() {
         let mut settings = minimal_password_settings();
-        settings.insert("verify_hostname".into(), Setting::Bool(false));
-        settings.insert("verify_certificates".into(), Setting::Bool(false));
+        settings.insert(param_names::VERIFY_HOSTNAME, Setting::Bool(false));
+        settings.insert(param_names::VERIFY_CERTIFICATES, Setting::Bool(false));
 
         let config = ConnectionConfig::build(&settings).unwrap();
         assert!(!config.tls.verify_hostname);
@@ -1876,8 +1899,14 @@ mod tests {
     #[test]
     fn build_tls_booleans_from_string_fallback() {
         let mut settings = minimal_password_settings();
-        settings.insert("verify_hostname".into(), Setting::String("false".into()));
-        settings.insert("verify_certificates".into(), Setting::String("true".into()));
+        settings.insert(
+            param_names::VERIFY_HOSTNAME,
+            Setting::String("false".into()),
+        );
+        settings.insert(
+            param_names::VERIFY_CERTIFICATES,
+            Setting::String("true".into()),
+        );
 
         let config = ConnectionConfig::build(&settings).unwrap();
         assert!(!config.tls.verify_hostname);
@@ -1888,7 +1917,7 @@ mod tests {
     #[test]
     fn tls_skip_verify_disables_both_checks() {
         let mut settings = minimal_password_settings();
-        settings.insert("tls_skip_verify".into(), Setting::Bool(true));
+        settings.insert(param_names::TLS_SKIP_VERIFY, Setting::Bool(true));
 
         let config = ConnectionConfig::build(&settings).unwrap();
         assert!(!config.tls.verify_hostname);
@@ -1899,9 +1928,9 @@ mod tests {
     #[test]
     fn tls_skip_verify_overrides_individual_verify_flags() {
         let mut settings = minimal_password_settings();
-        settings.insert("tls_skip_verify".into(), Setting::Bool(true));
-        settings.insert("verify_hostname".into(), Setting::Bool(true));
-        settings.insert("verify_certificates".into(), Setting::Bool(true));
+        settings.insert(param_names::TLS_SKIP_VERIFY, Setting::Bool(true));
+        settings.insert(param_names::VERIFY_HOSTNAME, Setting::Bool(true));
+        settings.insert(param_names::VERIFY_CERTIFICATES, Setting::Bool(true));
 
         let config = ConnectionConfig::build(&settings).unwrap();
         assert!(!config.tls.verify_hostname);
@@ -1911,17 +1940,17 @@ mod tests {
     #[cfg(not(feature = "fips"))]
     #[test]
     fn tls_skip_verify_canonicalizes_from_any_case_and_disables_verification() {
-        use crate::config::param_registry::registry;
+        use crate::config::param_registry::{param_names, registry};
 
         for raw_key in ["tls_skip_verify", "TLS_SKIP_VERIFY", "Tls_Skip_Verify"] {
             let canonical = registry()
                 .resolve(raw_key)
                 .unwrap_or_else(|| panic!("{raw_key} should resolve"))
                 .canonical_name;
-            assert_eq!(canonical, "tls_skip_verify");
+            assert_eq!(canonical, param_names::TLS_SKIP_VERIFY);
 
             let mut settings = minimal_password_settings();
-            settings.insert(canonical.to_string(), Setting::Bool(true));
+            settings.insert(canonical, Setting::Bool(true));
 
             let config = ConnectionConfig::build(&settings).unwrap();
             assert!(
@@ -1943,8 +1972,11 @@ mod tests {
         // early-returns an insecure client without installing the CRL verifier — so CRL is
         // bypassed even at crl_check_mode=ENABLED. The mode itself is left intact, just unused.
         let mut settings = minimal_password_settings();
-        settings.insert("tls_skip_verify".into(), Setting::Bool(true));
-        settings.insert("crl_check_mode".into(), Setting::String("ENABLED".into()));
+        settings.insert(param_names::TLS_SKIP_VERIFY, Setting::Bool(true));
+        settings.insert(
+            param_names::CRL_CHECK_MODE,
+            Setting::String("ENABLED".into()),
+        );
 
         let config = ConnectionConfig::build(&settings).unwrap();
         assert!(!config.tls.verify_certificates);
@@ -1958,14 +1990,14 @@ mod tests {
     #[test]
     fn build_pat_auth() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("token", Setting::String("tok123".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::TOKEN, Setting::String("tok123".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("PROGRAMMATIC_ACCESS_TOKEN".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -1988,17 +2020,17 @@ mod tests {
         token_file.flush().expect("flush token");
 
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
             (
-                "token_file_path",
+                param_names::TOKEN_FILE_PATH,
                 Setting::String(token_file.path().to_str().unwrap().into()),
             ),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("PROGRAMMATIC_ACCESS_TOKEN".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2013,17 +2045,17 @@ mod tests {
     #[test]
     fn validate_pat_token_file_path_satisfies_token_requirement() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
             (
-                "token_file_path",
+                param_names::TOKEN_FILE_PATH,
                 Setting::String("/path/to/pat.token".into()),
             ),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("PROGRAMMATIC_ACCESS_TOKEN".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let issues = validate_settings(&settings);
         assert!(
@@ -2036,7 +2068,7 @@ mod tests {
             !issues
                 .iter()
                 .any(|issue| issue.code == ValidationCode::UnknownParameter
-                    && issue.parameter == "token_file_path"),
+                    && issue.parameter == param_names::TOKEN_FILE_PATH.as_str()),
             "token_file_path should be a known parameter, got: {issues:?}"
         );
     }
@@ -2046,13 +2078,19 @@ mod tests {
         // session_token + master_token bypass the user/password requirement;
         // no --user flag is needed (mirrors snowflake-cli's --session-token usage).
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
             (
-                "host",
+                param_names::HOST,
                 Setting::String("acct.snowflakecomputing.com".into()),
             ),
-            ("session_token", Setting::String("sess_tok".into())),
-            ("master_token", Setting::String("mstr_tok".into())),
+            (
+                param_names::SESSION_TOKEN,
+                Setting::String("sess_tok".into()),
+            ),
+            (
+                param_names::MASTER_TOKEN,
+                Setting::String("mstr_tok".into()),
+            ),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2072,14 +2110,20 @@ mod tests {
     fn build_session_token_auth_with_user_succeeds() {
         // user is accepted but not required for session token auth.
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
             (
-                "host",
+                param_names::HOST,
                 Setting::String("acct.snowflakecomputing.com".into()),
             ),
-            ("user", Setting::String("alice".into())),
-            ("session_token", Setting::String("sess_tok".into())),
-            ("master_token", Setting::String("mstr_tok".into())),
+            (param_names::USER, Setting::String("alice".into())),
+            (
+                param_names::SESSION_TOKEN,
+                Setting::String("sess_tok".into()),
+            ),
+            (
+                param_names::MASTER_TOKEN,
+                Setting::String("mstr_tok".into()),
+            ),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         assert!(matches!(config.auth, AuthConfig::SessionToken { .. }));
@@ -2088,11 +2132,14 @@ mod tests {
     #[test]
     fn build_password_auth_with_snowflake_lowercase() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("authenticator", Setting::String("snowflake".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("snowflake".into()),
+            ),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2107,11 +2154,14 @@ mod tests {
     #[test]
     fn build_password_auth_with_snowflake_mixed_case() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("authenticator", Setting::String("Snowflake".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("Snowflake".into()),
+            ),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2123,14 +2173,14 @@ mod tests {
     #[test]
     fn build_password_auth_with_snowflake_password_lowercase() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("snowflake_password".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2142,14 +2192,14 @@ mod tests {
     #[test]
     fn build_pat_auth_case_insensitive() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("token", Setting::String("tok123".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::TOKEN, Setting::String("tok123".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("programmatic_access_token".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2164,14 +2214,14 @@ mod tests {
     #[test]
     fn build_pat_auth_mixed_case() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("token", Setting::String("tok123".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::TOKEN, Setting::String("tok123".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("Programmatic_Access_Token".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2183,17 +2233,17 @@ mod tests {
     #[test]
     fn build_pat_with_external_session_auth() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("token", Setting::String("tok123".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::TOKEN, Setting::String("tok123".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("PAT_WITH_EXTERNAL_SESSION".into()),
             ),
             (
-                "external_session_id",
+                param_names::EXTERNAL_SESSION_ID,
                 Setting::String("ext-session-1".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2219,18 +2269,18 @@ mod tests {
     #[test]
     fn build_pat_with_external_session_lowercase() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("token", Setting::String("tok123".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::TOKEN, Setting::String("tok123".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("pat_with_external_session".into()),
             ),
             (
-                "external_session_id",
+                param_names::EXTERNAL_SESSION_ID,
                 Setting::String("ext-session-1".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         assert!(matches!(
@@ -2242,23 +2292,25 @@ mod tests {
     #[test]
     fn validate_pat_with_external_session_missing_token_and_id() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("PAT_WITH_EXTERNAL_SESSION".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let issues = validate_settings(&settings);
         assert!(
-            issues
-                .iter()
-                .any(|i| { i.parameter == "token" && i.code == ValidationCode::MissingRequired }),
+            issues.iter().any(|i| {
+                i.parameter == param_names::TOKEN.as_str()
+                    && i.code == ValidationCode::MissingRequired
+            }),
             "expected missing token, got {issues:?}"
         );
         assert!(
             issues.iter().any(|i| {
-                i.parameter == "external_session_id" && i.code == ValidationCode::MissingRequired
+                i.parameter == param_names::EXTERNAL_SESSION_ID.as_str()
+                    && i.code == ValidationCode::MissingRequired
             }),
             "expected missing external_session_id, got {issues:?}"
         );
@@ -2267,19 +2319,22 @@ mod tests {
     #[test]
     fn validate_pat_with_external_session_header_unsafe_id() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("token", Setting::String("tok123".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::TOKEN, Setting::String("tok123".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("PAT_WITH_EXTERNAL_SESSION".into()),
             ),
-            ("external_session_id", Setting::String("ext\nid".into())),
-            ("host", Setting::String("h.com".into())),
+            (
+                param_names::EXTERNAL_SESSION_ID,
+                Setting::String("ext\nid".into()),
+            ),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let issues = validate_settings(&settings);
         assert!(
             issues.iter().any(|i| {
-                i.parameter == "external_session_id"
+                i.parameter == param_names::EXTERNAL_SESSION_ID.as_str()
                     && i.code == ValidationCode::InvalidValue
                     && !i.message.contains("ext\nid")
             }),
@@ -2290,7 +2345,7 @@ mod tests {
             ConfigError::InvalidParameterValue {
                 parameter, value, ..
             } => {
-                assert_eq!(parameter, "external_session_id");
+                assert_eq!(parameter, param_names::EXTERNAL_SESSION_ID.as_str());
                 assert_eq!(value, "****");
             }
             other => panic!("Expected InvalidParameterValue, got {other:?}"),
@@ -2304,14 +2359,14 @@ mod tests {
     #[test]
     fn build_mfa_auth_case_insensitive() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("username_password_mfa".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2324,11 +2379,14 @@ mod tests {
     fn jwt_timeout_reaches_login_method_with_default_and_override() {
         let pem = "-----BEGIN PRIVATE KEY-----\nMIIFake\n-----END PRIVATE KEY-----\n";
         let base = [
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("authenticator", Setting::String("SNOWFLAKE_JWT".into())),
-            ("private_key", Setting::String(pem.into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("SNOWFLAKE_JWT".into()),
+            ),
+            (param_names::PRIVATE_KEY, Setting::String(pem.into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ];
         for (configured, expected) in [
             (None, 120),
@@ -2338,7 +2396,7 @@ mod tests {
         ] {
             let mut settings = settings_from(&base);
             if let Some(value) = configured {
-                settings.insert(JWT_TIMEOUT.to_string(), value);
+                settings.insert(JWT_TIMEOUT, value);
             }
             let config = ConnectionConfig::build(&settings).unwrap();
             let method = login_method_from_auth_config(&config.auth);
@@ -2358,10 +2416,10 @@ mod tests {
             Setting::Bool(true),
         ] {
             let settings = settings_from(&[
-                ("account", Setting::String("acct".into())),
-                ("user", Setting::String("u".into())),
-                ("password", Setting::String("p".into())),
-                (JWT_TIMEOUT.as_str(), invalid.clone()),
+                (param_names::ACCOUNT, Setting::String("acct".into())),
+                (param_names::USER, Setting::String("u".into())),
+                (param_names::PASSWORD, Setting::String("p".into())),
+                (JWT_TIMEOUT, invalid.clone()),
             ]);
             let err = ConnectionConfig::build(&settings).unwrap_err();
             assert!(
@@ -2420,13 +2478,19 @@ mod tests {
 
         let pem = "\n  -----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFake\n-----END ENCRYPTED PRIVATE KEY-----\n";
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("authenticator", Setting::String("SNOWFLAKE_JWT".into())),
-            ("private_key", Setting::String(pem.into())),
-            ("private_key_password", Setting::String("secret".into())),
-            (JWT_TIMEOUT.as_str(), Setting::Int(600)),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("SNOWFLAKE_JWT".into()),
+            ),
+            (param_names::PRIVATE_KEY, Setting::String(pem.into())),
+            (
+                param_names::PRIVATE_KEY_PASSWORD,
+                Setting::String("secret".into()),
+            ),
+            (JWT_TIMEOUT, Setting::Int(600)),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         ConnectionConfig::build(&settings).unwrap();
 
@@ -2447,11 +2511,14 @@ mod tests {
     #[test]
     fn build_jwt_auth_case_insensitive() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("authenticator", Setting::String("snowflake_jwt".into())),
-            ("private_key", Setting::String("some_key".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("snowflake_jwt".into()),
+            ),
+            (param_names::PRIVATE_KEY, Setting::String("some_key".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let result = ConnectionConfig::build(&settings);
         // Will fail at key parsing, but should NOT fail at authenticator recognition
@@ -2467,12 +2534,18 @@ mod tests {
         // Leading whitespace is ignored when detecting PEM (trim_start).
         let pem = "\n  -----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFake\n-----END ENCRYPTED PRIVATE KEY-----\n";
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("authenticator", Setting::String("SNOWFLAKE_JWT".into())),
-            ("private_key", Setting::String(pem.into())),
-            ("private_key_password", Setting::String("secret".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("SNOWFLAKE_JWT".into()),
+            ),
+            (param_names::PRIVATE_KEY, Setting::String(pem.into())),
+            (
+                param_names::PRIVATE_KEY_PASSWORD,
+                Setting::String("secret".into()),
+            ),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2497,14 +2570,17 @@ mod tests {
 
         let pem = "-----BEGIN PRIVATE KEY-----\nMIIFake\n-----END PRIVATE KEY-----\n";
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("authenticator", Setting::String("SNOWFLAKE_JWT".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
             (
-                "private_key",
+                param_names::AUTHENTICATOR,
+                Setting::String("SNOWFLAKE_JWT".into()),
+            ),
+            (
+                param_names::PRIVATE_KEY,
                 Setting::String(STANDARD.encode(pem.as_bytes())),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2520,11 +2596,17 @@ mod tests {
     #[test]
     fn build_jwt_auth_rejects_invalid_base64_private_key_string() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("authenticator", Setting::String("SNOWFLAKE_JWT".into())),
-            ("private_key", Setting::String("not-valid-base64!!!".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("SNOWFLAKE_JWT".into()),
+            ),
+            (
+                param_names::PRIVATE_KEY,
+                Setting::String("not-valid-base64!!!".into()),
+            ),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let err = ConnectionConfig::build(&settings).unwrap_err();
         match err {
@@ -2533,7 +2615,7 @@ mod tests {
                 ref explanation,
                 ..
             } => {
-                assert_eq!(parameter, "private_key");
+                assert_eq!(parameter, param_names::PRIVATE_KEY.as_str());
                 assert!(
                     explanation.contains("Could not decode base64 private key"),
                     "Expected base64 decode explanation, got: {explanation}"
@@ -2567,7 +2649,7 @@ mod tests {
     #[test]
     fn build_mfa_auth_with_passcode() {
         let mut settings = minimal_mfa_settings();
-        settings.insert("passcode".into(), Setting::String("123456".into()));
+        settings.insert(param_names::PASSCODE, Setting::String("123456".into()));
 
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2584,7 +2666,10 @@ mod tests {
     #[test]
     fn build_mfa_auth_with_passcode_in_password() {
         let mut settings = minimal_mfa_settings();
-        settings.insert("passcodeInPassword".into(), Setting::String("true".into()));
+        settings.insert(
+            param_names::PASSCODE_IN_PASSWORD,
+            Setting::String("true".into()),
+        );
 
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2602,7 +2687,7 @@ mod tests {
     fn build_mfa_auth_with_temporary_credential_caching() {
         let mut settings = minimal_mfa_settings();
         settings.insert(
-            "client_store_temporary_credential".into(),
+            param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL,
             Setting::String("1".into()),
         );
 
@@ -2621,14 +2706,14 @@ mod tests {
     #[test]
     fn build_native_okta_auth() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("https://example.okta.com".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -2649,12 +2734,18 @@ mod tests {
     #[test]
     fn build_conflicting_private_keys_fails() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("authenticator", Setting::String("SNOWFLAKE_JWT".into())),
-            ("private_key", Setting::String("some_key".into())),
-            ("private_key_file", Setting::String("/path/to/key".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("SNOWFLAKE_JWT".into()),
+            ),
+            (param_names::PRIVATE_KEY, Setting::String("some_key".into())),
+            (
+                param_names::PRIVATE_KEY_FILE,
+                Setting::String("/path/to/key".into()),
+            ),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let err = ConnectionConfig::build(&settings).unwrap_err();
         match err {
@@ -2675,13 +2766,16 @@ mod tests {
     #[test]
     fn validate_missing_account_reports_issue() {
         let settings = settings_from(&[
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
         ]);
         let issues = validate_settings(&settings);
         let account_issues: Vec<_> = issues
             .iter()
-            .filter(|i| i.parameter == "account" && i.code == ValidationCode::MissingRequired)
+            .filter(|i| {
+                i.parameter == param_names::ACCOUNT.as_str()
+                    && i.code == ValidationCode::MissingRequired
+            })
             .collect();
         assert!(!account_issues.is_empty());
     }
@@ -2689,14 +2783,17 @@ mod tests {
     #[test]
     fn validate_empty_account_reports_issue() {
         let settings = settings_from(&[
-            ("account", Setting::String(String::new())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
+            (param_names::ACCOUNT, Setting::String(String::new())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
         ]);
         let issues = validate_settings(&settings);
         let account_issues: Vec<_> = issues
             .iter()
-            .filter(|i| i.parameter == "account" && i.code == ValidationCode::MissingRequired)
+            .filter(|i| {
+                i.parameter == param_names::ACCOUNT.as_str()
+                    && i.code == ValidationCode::MissingRequired
+            })
             .collect();
         assert_eq!(account_issues.len(), 1, "got: {issues:?}");
         assert_eq!(
@@ -2711,15 +2808,16 @@ mod tests {
     fn validate_account_with_embedded_crlf_reports_issue() {
         for account in ["acct\nx", "acct\rx", "acct\r\nx"] {
             let settings = settings_from(&[
-                ("account", Setting::String(account.into())),
-                ("user", Setting::String("u".into())),
-                ("password", Setting::String("p".into())),
+                (param_names::ACCOUNT, Setting::String(account.into())),
+                (param_names::USER, Setting::String("u".into())),
+                (param_names::PASSWORD, Setting::String("p".into())),
             ]);
             let issues = validate_settings(&settings);
             assert!(
                 issues
                     .iter()
-                    .any(|i| i.parameter == "account" && i.code == ValidationCode::InvalidValue),
+                    .any(|i| i.parameter == param_names::ACCOUNT.as_str()
+                        && i.code == ValidationCode::InvalidValue),
                 "Expected InvalidValue for account {account:?}, got: {issues:?}"
             );
         }
@@ -2742,15 +2840,16 @@ mod tests {
         ];
         for account in invalid_account_names {
             let settings = settings_from(&[
-                ("account", Setting::String(account.into())),
-                ("user", Setting::String("u".into())),
-                ("password", Setting::String("p".into())),
+                (param_names::ACCOUNT, Setting::String(account.into())),
+                (param_names::USER, Setting::String("u".into())),
+                (param_names::PASSWORD, Setting::String("p".into())),
             ]);
             let issues = validate_settings(&settings);
             assert!(
                 issues
                     .iter()
-                    .any(|i| i.parameter == "account" && i.code == ValidationCode::InvalidValue),
+                    .any(|i| i.parameter == param_names::ACCOUNT.as_str()
+                        && i.code == ValidationCode::InvalidValue),
                 "Expected InvalidValue for account {account:?}, got: {issues:?}"
             );
         }
@@ -2761,24 +2860,24 @@ mod tests {
     #[test]
     fn validate_session_connection_parameters_accept_embedded_crlf() {
         let session_params = [
-            ("database", "db\nname"),
-            ("schema", "sch\rname"),
-            ("warehouse", "wh\r\nname"),
-            ("role", "role\nname"),
+            (param_names::DATABASE, "db\nname"),
+            (param_names::SCHEMA, "sch\rname"),
+            (param_names::WAREHOUSE, "wh\r\nname"),
+            (param_names::ROLE, "role\nname"),
         ];
         for (param, value) in session_params {
             let settings = settings_from(&[
-                ("account", Setting::String("acct".into())),
-                ("user", Setting::String("u".into())),
-                ("password", Setting::String("p".into())),
-                ("host", Setting::String("h.com".into())),
+                (param_names::ACCOUNT, Setting::String("acct".into())),
+                (param_names::USER, Setting::String("u".into())),
+                (param_names::PASSWORD, Setting::String("p".into())),
+                (param_names::HOST, Setting::String("h.com".into())),
                 (param, Setting::String(value.into())),
             ]);
             let issues = validate_settings(&settings);
             assert!(
-                !issues
-                    .iter()
-                    .any(|i| i.parameter == param && i.code == ValidationCode::InvalidValue),
+                !issues.iter().any(
+                    |i| i.parameter == param.as_str() && i.code == ValidationCode::InvalidValue
+                ),
                 "Expected {param}={value:?} to pass validation, got: {issues:?}"
             );
         }
@@ -2787,14 +2886,14 @@ mod tests {
     #[test]
     fn build_accepts_session_connection_parameters_with_embedded_crlf() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("host", Setting::String("h.com".into())),
-            ("database", Setting::String("db\nname".into())),
-            ("schema", Setting::String("sch\rname".into())),
-            ("warehouse", Setting::String("wh\r\nname".into())),
-            ("role", Setting::String("role\nname".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
+            (param_names::DATABASE, Setting::String("db\nname".into())),
+            (param_names::SCHEMA, Setting::String("sch\rname".into())),
+            (param_names::WAREHOUSE, Setting::String("wh\r\nname".into())),
+            (param_names::ROLE, Setting::String("role\nname".into())),
         ]);
         let config = ConnectionConfig::build(&settings).expect("build should succeed");
         assert_eq!(config.session.database.as_deref(), Some("db\nname"));
@@ -2817,16 +2916,17 @@ mod tests {
         ];
         for account in valid {
             let settings = settings_from(&[
-                ("account", Setting::String(account.into())),
-                ("user", Setting::String("u".into())),
-                ("password", Setting::String("p".into())),
-                ("host", Setting::String("h.com".into())),
+                (param_names::ACCOUNT, Setting::String(account.into())),
+                (param_names::USER, Setting::String("u".into())),
+                (param_names::PASSWORD, Setting::String("p".into())),
+                (param_names::HOST, Setting::String("h.com".into())),
             ]);
             let issues = validate_settings(&settings);
             assert!(
                 !issues
                     .iter()
-                    .any(|i| i.parameter == "account" && i.code == ValidationCode::InvalidValue),
+                    .any(|i| i.parameter == param_names::ACCOUNT.as_str()
+                        && i.code == ValidationCode::InvalidValue),
                 "Account {account:?} should be valid, got: {issues:?}"
             );
         }
@@ -2835,17 +2935,18 @@ mod tests {
     #[test]
     fn validate_empty_user_reports_issue() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String(String::new())),
-            ("password", Setting::String("p".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String(String::new())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
 
         let issues = validate_settings(&settings);
         assert!(
             issues
                 .iter()
-                .any(|i| i.parameter == "user" && i.code == ValidationCode::MissingRequired),
+                .any(|i| i.parameter == param_names::USER.as_str()
+                    && i.code == ValidationCode::MissingRequired),
             "Expected empty user to be treated as missing, got: {issues:?}"
         );
     }
@@ -2853,17 +2954,18 @@ mod tests {
     #[test]
     fn validate_empty_password_reports_issue() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("user".into())),
-            ("password", Setting::String(String::new())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("user".into())),
+            (param_names::PASSWORD, Setting::String(String::new())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
 
         let issues = validate_settings(&settings);
         assert!(
             issues
                 .iter()
-                .any(|i| i.parameter == "password" && i.code == ValidationCode::MissingRequired),
+                .any(|i| i.parameter == param_names::PASSWORD.as_str()
+                    && i.code == ValidationCode::MissingRequired),
             "Expected empty password to be treated as missing, got: {issues:?}"
         );
     }
@@ -2885,11 +2987,14 @@ mod tests {
     #[test]
     fn validate_conflicting_private_keys() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("authenticator", Setting::String("SNOWFLAKE_JWT".into())),
-            ("private_key", Setting::String("k".into())),
-            ("private_key_file", Setting::String("/f".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("SNOWFLAKE_JWT".into()),
+            ),
+            (param_names::PRIVATE_KEY, Setting::String("k".into())),
+            (param_names::PRIVATE_KEY_FILE, Setting::String("/f".into())),
         ]);
         let issues = validate_settings(&settings);
         let conflict: Vec<_> = issues
@@ -2902,11 +3007,17 @@ mod tests {
     #[test]
     fn validate_rejects_invalid_min_tls_version() {
         let mut settings = minimal_password_settings();
-        settings.insert("min_tls_version".into(), Setting::String("tls99".into()));
+        settings.insert(
+            param_names::MIN_TLS_VERSION,
+            Setting::String("tls99".into()),
+        );
         let issues = validate_settings(&settings);
         let bad: Vec<_> = issues
             .iter()
-            .filter(|i| i.parameter == "min_tls_version" && i.code == ValidationCode::InvalidValue)
+            .filter(|i| {
+                i.parameter == param_names::MIN_TLS_VERSION.as_str()
+                    && i.code == ValidationCode::InvalidValue
+            })
             .collect();
         assert_eq!(bad.len(), 1, "invalid min_tls_version should be reported");
     }
@@ -2914,13 +3025,20 @@ mod tests {
     #[test]
     fn validate_rejects_min_tls_version_above_max() {
         let mut settings = minimal_password_settings();
-        settings.insert("min_tls_version".into(), Setting::String("tls13".into()));
-        settings.insert("max_tls_version".into(), Setting::String("tls12".into()));
+        settings.insert(
+            param_names::MIN_TLS_VERSION,
+            Setting::String("tls13".into()),
+        );
+        settings.insert(
+            param_names::MAX_TLS_VERSION,
+            Setting::String("tls12".into()),
+        );
         let issues = validate_settings(&settings);
         let conflict: Vec<_> = issues
             .iter()
             .filter(|i| {
-                i.parameter == "max_tls_version" && i.code == ValidationCode::ConflictingParameters
+                i.parameter == param_names::MAX_TLS_VERSION.as_str()
+                    && i.code == ValidationCode::ConflictingParameters
             })
             .collect();
         assert_eq!(
@@ -2933,13 +3051,21 @@ mod tests {
     #[test]
     fn validate_accepts_canonical_tls_versions() {
         let mut settings = minimal_password_settings();
-        settings.insert("min_tls_version".into(), Setting::String("tls12".into()));
-        settings.insert("max_tls_version".into(), Setting::String("tls13".into()));
+        settings.insert(
+            param_names::MIN_TLS_VERSION,
+            Setting::String("tls12".into()),
+        );
+        settings.insert(
+            param_names::MAX_TLS_VERSION,
+            Setting::String("tls13".into()),
+        );
         let issues = validate_settings(&settings);
         assert!(
-            !issues
-                .iter()
-                .any(|i| matches!(i.parameter.as_str(), "min_tls_version" | "max_tls_version")),
+            !issues.iter().any(
+                |i| [param_names::MIN_TLS_VERSION, param_names::MAX_TLS_VERSION]
+                    .iter()
+                    .any(|k| i.parameter == k.as_str())
+            ),
             "valid tls12/tls13 should not produce issues, got: {issues:?}"
         );
     }
@@ -2947,39 +3073,39 @@ mod tests {
     #[test]
     fn validate_explicit_password_auth_with_private_key_is_conflict() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("SNOWFLAKE_PASSWORD".into()),
             ),
-            ("private_key", Setting::String("k".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::PRIVATE_KEY, Setting::String("k".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let issues = validate_settings(&settings);
         assert!(
             issues
                 .iter()
                 .any(|i| i.code == ValidationCode::ConflictingParameters
-                    && i.parameter == "authenticator"),
+                    && i.parameter == param_names::AUTHENTICATOR.as_str()),
             "Expected ConflictingParameters for SNOWFLAKE_PASSWORD + private_key, got: {issues:?}"
         );
     }
 
     fn private_key_settings(password: Option<&str>) -> ParamStore {
         let mut settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
             (
-                "private_key",
+                param_names::PRIVATE_KEY,
                 Setting::String(
                     "-----BEGIN PRIVATE KEY-----\nMIIFake\n-----END PRIVATE KEY-----\n".into(),
                 ),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         if let Some(password) = password {
-            settings.insert("password".into(), Setting::String(password.into()));
+            settings.insert(param_names::PASSWORD, Setting::String(password.into()));
         }
         settings
     }
@@ -3015,9 +3141,9 @@ mod tests {
     #[test]
     fn unset_authenticator_without_key_or_password_requires_password() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         for default_authenticator in [
             DefaultAuthenticator::PreferKeyPair,
@@ -3037,7 +3163,10 @@ mod tests {
     #[test]
     fn explicit_password_authenticator_with_private_key_conflicts_for_every_default() {
         let mut settings = private_key_settings(Some("p"));
-        settings.insert("authenticator".into(), Setting::String("SNOWFLAKE".into()));
+        settings.insert(
+            param_names::AUTHENTICATOR,
+            Setting::String("SNOWFLAKE".into()),
+        );
         for default_authenticator in [
             DefaultAuthenticator::PreferKeyPair,
             DefaultAuthenticator::PreferPassword,
@@ -3055,15 +3184,18 @@ mod tests {
     #[test]
     fn validate_invalid_protocol() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("protocol", Setting::String("ftp".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::PROTOCOL, Setting::String("ftp".into())),
         ]);
         let issues = validate_settings(&settings);
         let proto_issues: Vec<_> = issues
             .iter()
-            .filter(|i| i.parameter == "protocol" && i.code == ValidationCode::InvalidValue)
+            .filter(|i| {
+                i.parameter == param_names::PROTOCOL.as_str()
+                    && i.code == ValidationCode::InvalidValue
+            })
             .collect();
         assert_eq!(proto_issues.len(), 1);
     }
@@ -3071,15 +3203,21 @@ mod tests {
     #[test]
     fn validate_invalid_crl_check_mode() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("crl_check_mode", Setting::String("INVALID".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (
+                param_names::CRL_CHECK_MODE,
+                Setting::String("INVALID".into()),
+            ),
         ]);
         let issues = validate_settings(&settings);
         let crl_issues: Vec<_> = issues
             .iter()
-            .filter(|i| i.parameter == "crl_check_mode" && i.code == ValidationCode::InvalidValue)
+            .filter(|i| {
+                i.parameter == param_names::CRL_CHECK_MODE.as_str()
+                    && i.code == ValidationCode::InvalidValue
+            })
             .collect();
         assert_eq!(crl_issues.len(), 1);
     }
@@ -3088,16 +3226,20 @@ mod tests {
     fn validate_valid_crl_check_modes() {
         for mode in &["DISABLED", "ENABLED", "ADVISORY", "0", "1", "2"] {
             let settings = settings_from(&[
-                ("account", Setting::String("acct".into())),
-                ("user", Setting::String("u".into())),
-                ("password", Setting::String("p".into())),
-                ("crl_check_mode", Setting::String(mode.to_string())),
+                (param_names::ACCOUNT, Setting::String("acct".into())),
+                (param_names::USER, Setting::String("u".into())),
+                (param_names::PASSWORD, Setting::String("p".into())),
+                (
+                    param_names::CRL_CHECK_MODE,
+                    Setting::String(mode.to_string()),
+                ),
             ]);
             let issues = validate_settings(&settings);
             let crl_issues: Vec<_> = issues
                 .iter()
                 .filter(|i| {
-                    i.parameter == "crl_check_mode" && i.code == ValidationCode::InvalidValue
+                    i.parameter == param_names::CRL_CHECK_MODE.as_str()
+                        && i.code == ValidationCode::InvalidValue
                 })
                 .collect();
             assert!(
@@ -3109,12 +3251,12 @@ mod tests {
 
     #[test]
     fn validate_unknown_parameter_warns() {
-        let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("totally_bogus_param", Setting::String("x".into())),
+        let mut settings = settings_from(&[
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
         ]);
+        settings.insert_any("totally_bogus_param".into(), Setting::String("x".into()));
         let issues = validate_settings(&settings);
         let unknown: Vec<_> = issues
             .iter()
@@ -3130,17 +3272,20 @@ mod tests {
     #[test]
     fn validate_invalid_authenticator() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("BOGUS_AUTHENTICATOR".into()),
             ),
         ]);
         let issues = validate_settings(&settings);
         let auth_issues: Vec<_> = issues
             .iter()
-            .filter(|i| i.parameter == "authenticator" && i.code == ValidationCode::InvalidValue)
+            .filter(|i| {
+                i.parameter == param_names::AUTHENTICATOR.as_str()
+                    && i.code == ValidationCode::InvalidValue
+            })
             .collect();
         assert_eq!(auth_issues.len(), 1);
     }
@@ -3148,19 +3293,19 @@ mod tests {
     #[test]
     fn validate_mfa_missing_password_reports_issue() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("USERNAME_PASSWORD_MFA".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
 
         let issues = validate_settings(&settings);
         assert!(
             issues.iter().any(|i| {
-                i.parameter == "password"
+                i.parameter == param_names::PASSWORD.as_str()
                     && i.code == ValidationCode::MissingRequired
                     && i.message.contains("MFA authentication")
             }),
@@ -3171,19 +3316,22 @@ mod tests {
     #[test]
     fn validate_invalid_authenticator_mentions_mfa() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("BOGUS_AUTHENTICATOR".into()),
             ),
-            ("host", Setting::String("h.com".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
 
         let issues = validate_settings(&settings);
         let auth_issue = issues
             .iter()
-            .find(|i| i.parameter == "authenticator" && i.code == ValidationCode::InvalidValue)
+            .find(|i| {
+                i.parameter == param_names::AUTHENTICATOR.as_str()
+                    && i.code == ValidationCode::InvalidValue
+            })
             .expect("expected invalid authenticator issue");
 
         assert!(
@@ -3196,10 +3344,13 @@ mod tests {
     #[test]
     fn typed_mfa_auth_matches_legacy_login_method() {
         let mut settings = minimal_mfa_settings();
-        settings.insert("passcode".into(), Setting::String("123456".into()));
-        settings.insert("passcodeInPassword".into(), Setting::String("true".into()));
+        settings.insert(param_names::PASSCODE, Setting::String("123456".into()));
         settings.insert(
-            "client_store_temporary_credential".into(),
+            param_names::PASSCODE_IN_PASSWORD,
+            Setting::String("true".into()),
+        );
+        settings.insert(
+            param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL,
             Setting::String("true".into()),
         );
 
@@ -3244,10 +3395,10 @@ mod tests {
     #[test]
     fn validate_clean_password_auth_no_errors() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
         ]);
         let issues = validate_settings(&settings);
         let errors: Vec<_> = issues
@@ -3260,14 +3411,17 @@ mod tests {
     #[test]
     fn validate_missing_host_without_server_url() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
         ]);
         let issues = validate_settings(&settings);
         let host_issues: Vec<_> = issues
             .iter()
-            .filter(|i| i.parameter == "host" && i.code == ValidationCode::MissingRequired)
+            .filter(|i| {
+                i.parameter == param_names::HOST.as_str()
+                    && i.code == ValidationCode::MissingRequired
+            })
             .collect();
         assert_eq!(host_issues.len(), 1);
     }
@@ -3275,44 +3429,53 @@ mod tests {
     #[test]
     fn validate_server_url_satisfies_host_requirement() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("server_url", Setting::String("https://custom.url".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (
+                param_names::SERVER_URL,
+                Setting::String("https://custom.url".into()),
+            ),
         ]);
         let issues = validate_settings(&settings);
         let host_issues: Vec<_> = issues
             .iter()
-            .filter(|i| i.parameter == "host" && i.code == ValidationCode::MissingRequired)
+            .filter(|i| {
+                i.parameter == param_names::HOST.as_str()
+                    && i.code == ValidationCode::MissingRequired
+            })
             .collect();
         assert!(host_issues.is_empty());
     }
 
     // -- validate_settings: OAuth URL-shape tests --
 
-    fn oauth_ac_base_settings() -> Vec<(&'static str, Setting)> {
+    fn oauth_ac_base_settings() -> Vec<(ParamKey, Setting)> {
         vec![
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("OAUTH_AUTHORIZATION_CODE".into()),
             ),
         ]
     }
 
-    fn oauth_cc_base_settings() -> Vec<(&'static str, Setting)> {
+    fn oauth_cc_base_settings() -> Vec<(ParamKey, Setting)> {
         vec![
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("OAUTH_CLIENT_CREDENTIALS".into()),
             ),
-            ("oauth_client_id", Setting::String("id".into())),
-            ("oauth_client_secret", Setting::String("secret".into())),
+            (param_names::OAUTH_CLIENT_ID, Setting::String("id".into())),
+            (
+                param_names::OAUTH_CLIENT_SECRET,
+                Setting::String("secret".into()),
+            ),
         ]
     }
 
@@ -3326,12 +3489,7 @@ mod tests {
             .iter()
             .filter(|i| {
                 i.severity == ValidationSeverity::Error
-                    && matches!(
-                        i.parameter.as_str(),
-                        "oauth_authorization_url"
-                            | "oauth_token_request_url"
-                            | "oauth_redirect_uri"
-                    )
+                    && OAUTH_URL_PARAMS.iter().any(|k| i.parameter == k.as_str())
             })
             .collect();
         assert!(
@@ -3345,15 +3503,15 @@ mod tests {
         let mut pairs = oauth_ac_base_settings();
         pairs.extend([
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 Setting::String("https://idp.example.com/authorize".into()),
             ),
             (
-                "oauth_token_request_url",
+                param_names::OAUTH_TOKEN_REQUEST_URL,
                 Setting::String("https://idp.example.com/token".into()),
             ),
             (
-                "oauth_redirect_uri",
+                param_names::OAUTH_REDIRECT_URI,
                 Setting::String("http://localhost:8080/callback".into()),
             ),
         ]);
@@ -3363,12 +3521,7 @@ mod tests {
             .iter()
             .filter(|i| {
                 i.code == ValidationCode::InvalidValue
-                    && matches!(
-                        i.parameter.as_str(),
-                        "oauth_authorization_url"
-                            | "oauth_token_request_url"
-                            | "oauth_redirect_uri"
-                    )
+                    && OAUTH_URL_PARAMS.iter().any(|k| i.parameter == k.as_str())
             })
             .collect();
         assert!(
@@ -3381,16 +3534,16 @@ mod tests {
     fn validate_oauth_ac_invalid_authorization_url_reports_invalid_value() {
         let mut pairs = oauth_ac_base_settings();
         pairs.push((
-            "oauth_authorization_url",
+            param_names::OAUTH_AUTHORIZATION_URL,
             Setting::String("not a url".into()),
         ));
         let settings = settings_from(&pairs);
         let issues = validate_settings(&settings);
         assert!(
-            issues
-                .iter()
-                .any(|i| i.parameter == "oauth_authorization_url"
-                    && i.code == ValidationCode::InvalidValue),
+            issues.iter().any(
+                |i| i.parameter == param_names::OAUTH_AUTHORIZATION_URL.as_str()
+                    && i.code == ValidationCode::InvalidValue
+            ),
             "Expected InvalidValue for malformed oauth_authorization_url, got: {issues:?}"
         );
     }
@@ -3403,14 +3556,17 @@ mod tests {
         let mut pairs = oauth_ac_base_settings();
         pairs.extend([
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 Setting::String("bad-auth-url".into()),
             ),
             (
-                "oauth_token_request_url",
+                param_names::OAUTH_TOKEN_REQUEST_URL,
                 Setting::String("bad-token-url".into()),
             ),
-            ("oauth_redirect_uri", Setting::String("bad-redirect".into())),
+            (
+                param_names::OAUTH_REDIRECT_URI,
+                Setting::String("bad-redirect".into()),
+            ),
         ]);
         let settings = settings_from(&pairs);
         let issues = validate_settings(&settings);
@@ -3419,12 +3575,7 @@ mod tests {
             .iter()
             .filter(|i| {
                 i.code == ValidationCode::InvalidValue
-                    && matches!(
-                        i.parameter.as_str(),
-                        "oauth_authorization_url"
-                            | "oauth_token_request_url"
-                            | "oauth_redirect_uri"
-                    )
+                    && OAUTH_URL_PARAMS.iter().any(|k| i.parameter == k.as_str())
             })
             .collect();
         assert_eq!(
@@ -3440,25 +3591,24 @@ mod tests {
         // client_id, client_secret, oauth_token_request_url. All
         // three must be reported together.
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("host", Setting::String("h.com".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("OAUTH_CLIENT_CREDENTIALS".into()),
             ),
         ]);
         let issues = validate_settings(&settings);
 
         for missing in [
-            "oauth_client_id",
-            "oauth_client_secret",
-            "oauth_token_request_url",
+            param_names::OAUTH_CLIENT_ID,
+            param_names::OAUTH_CLIENT_SECRET,
+            param_names::OAUTH_TOKEN_REQUEST_URL,
         ] {
             assert!(
-                issues
-                    .iter()
-                    .any(|i| i.parameter == missing && i.code == ValidationCode::MissingRequired),
+                issues.iter().any(|i| i.parameter == missing.as_str()
+                    && i.code == ValidationCode::MissingRequired),
                 "Expected MissingRequired for '{missing}', got: {issues:?}"
             );
         }
@@ -3475,7 +3625,8 @@ mod tests {
         let invalid_value_issues: Vec<_> = issues
             .iter()
             .filter(|i| {
-                i.parameter == "oauth_token_request_url" && i.code == ValidationCode::InvalidValue
+                i.parameter == param_names::OAUTH_TOKEN_REQUEST_URL.as_str()
+                    && i.code == ValidationCode::InvalidValue
             })
             .collect();
         assert!(
@@ -3488,7 +3639,7 @@ mod tests {
     fn validate_oauth_cc_invalid_token_url_reports_invalid_value() {
         let mut pairs = oauth_cc_base_settings();
         pairs.push((
-            "oauth_token_request_url",
+            param_names::OAUTH_TOKEN_REQUEST_URL,
             Setting::String("not a url".into()),
         ));
         let settings = settings_from(&pairs);
@@ -3497,17 +3648,17 @@ mod tests {
         // Presence check is satisfied (value is non-empty), so
         // MissingRequired must not fire for this parameter.
         assert!(
-            !issues
-                .iter()
-                .any(|i| i.parameter == "oauth_token_request_url"
-                    && i.code == ValidationCode::MissingRequired),
+            !issues.iter().any(
+                |i| i.parameter == param_names::OAUTH_TOKEN_REQUEST_URL.as_str()
+                    && i.code == ValidationCode::MissingRequired
+            ),
             "MissingRequired must not fire when value is present, got: {issues:?}"
         );
         assert!(
-            issues
-                .iter()
-                .any(|i| i.parameter == "oauth_token_request_url"
-                    && i.code == ValidationCode::InvalidValue),
+            issues.iter().any(
+                |i| i.parameter == param_names::OAUTH_TOKEN_REQUEST_URL.as_str()
+                    && i.code == ValidationCode::InvalidValue
+            ),
             "Expected InvalidValue for malformed oauth_token_request_url, got: {issues:?}"
         );
     }
@@ -3515,11 +3666,11 @@ mod tests {
     #[test]
     fn get_bool_rejects_unrecognized_string() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
-            ("user", Setting::String("u".into())),
-            ("password", Setting::String("p".into())),
-            ("host", Setting::String("h.com".into())),
-            ("verify_hostname", Setting::String("ture".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
+            (param_names::USER, Setting::String("u".into())),
+            (param_names::PASSWORD, Setting::String("p".into())),
+            (param_names::HOST, Setting::String("h.com".into())),
+            (param_names::VERIFY_HOSTNAME, Setting::String("ture".into())),
         ]);
         let config = ConnectionConfig::build(&settings).unwrap();
         // Unrecognized string falls through to default (true), not silently false
@@ -3537,7 +3688,7 @@ mod tests {
             ("2", CertRevocationCheckMode::Advisory),
         ] {
             let mut settings = minimal_password_settings();
-            settings.insert("crl_check_mode".into(), Setting::String(input.into()));
+            settings.insert(param_names::CRL_CHECK_MODE, Setting::String(input.into()));
             let config = ConnectionConfig::build(&settings).unwrap();
             assert_eq!(
                 config.tls.crl_config.check_mode, expected,
@@ -3552,9 +3703,9 @@ mod tests {
         use crate::config::resolver;
 
         let mut explicit = ParamStore::new();
-        explicit.insert("account".into(), Setting::String("myaccount".into()));
-        explicit.insert("user".into(), Setting::String("myuser".into()));
-        explicit.insert("password".into(), Setting::String("mypassword".into()));
+        explicit.insert(param_names::ACCOUNT, Setting::String("myaccount".into()));
+        explicit.insert(param_names::USER, Setting::String("myuser".into()));
+        explicit.insert(param_names::PASSWORD, Setting::String("mypassword".into()));
 
         let paths = ConfigPaths {
             config_file: None,
@@ -3578,11 +3729,11 @@ mod tests {
 
         let mut explicit = ParamStore::new();
         explicit.insert(
-            "server_url".into(),
+            param_names::SERVER_URL,
             Setting::String("https://myaccount.snowflakecomputing.com".into()),
         );
-        explicit.insert("user".into(), Setting::String("myuser".into()));
-        explicit.insert("password".into(), Setting::String("mypassword".into()));
+        explicit.insert(param_names::USER, Setting::String("myuser".into()));
+        explicit.insert(param_names::PASSWORD, Setting::String("mypassword".into()));
 
         let paths = ConfigPaths {
             config_file: None,
@@ -3606,16 +3757,19 @@ mod tests {
 
     // ── WIF tests ──────────────────────────────────────────────────────
 
-    fn wif_base_settings(provider: &str) -> Vec<(&'static str, Setting)> {
+    fn wif_base_settings(provider: &str) -> Vec<(ParamKey, Setting)> {
         vec![
-            ("account", Setting::String("acct".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
             (
-                "host",
+                param_names::HOST,
                 Setting::String("acct.snowflakecomputing.com".into()),
             ),
-            ("authenticator", Setting::String("WORKLOAD_IDENTITY".into())),
             (
-                "workload_identity_provider",
+                param_names::AUTHENTICATOR,
+                Setting::String("WORKLOAD_IDENTITY".into()),
+            ),
+            (
+                param_names::WORKLOAD_IDENTITY_PROVIDER,
                 Setting::String(provider.into()),
             ),
         ]
@@ -3624,17 +3778,20 @@ mod tests {
     #[test]
     fn validate_wif_missing_provider_reports_issue() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
             (
-                "host",
+                param_names::HOST,
                 Setting::String("acct.snowflakecomputing.com".into()),
             ),
-            ("authenticator", Setting::String("WORKLOAD_IDENTITY".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("WORKLOAD_IDENTITY".into()),
+            ),
         ]);
         let issues = validate_settings(&settings);
         assert!(
             issues.iter().any(|i| {
-                i.parameter == "workload_identity_provider"
+                i.parameter == param_names::WORKLOAD_IDENTITY_PROVIDER.as_str()
                     && i.code == ValidationCode::MissingRequired
             }),
             "Expected MissingRequired for missing workload_identity_provider, got: {issues:?}"
@@ -3644,21 +3801,24 @@ mod tests {
     #[test]
     fn validate_wif_invalid_provider_reports_issue() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
             (
-                "host",
+                param_names::HOST,
                 Setting::String("acct.snowflakecomputing.com".into()),
             ),
-            ("authenticator", Setting::String("WORKLOAD_IDENTITY".into())),
             (
-                "workload_identity_provider",
+                param_names::AUTHENTICATOR,
+                Setting::String("WORKLOAD_IDENTITY".into()),
+            ),
+            (
+                param_names::WORKLOAD_IDENTITY_PROVIDER,
                 Setting::String("CLOUD9".into()),
             ),
         ]);
         let issues = validate_settings(&settings);
         assert!(
             issues.iter().any(|i| {
-                i.parameter == "workload_identity_provider"
+                i.parameter == param_names::WORKLOAD_IDENTITY_PROVIDER.as_str()
                     && i.code == ValidationCode::InvalidValue
             }),
             "Expected InvalidValue for unknown provider, got: {issues:?}"
@@ -3670,9 +3830,10 @@ mod tests {
         let settings = settings_from(&wif_base_settings("OIDC"));
         let issues = validate_settings(&settings);
         assert!(
-            issues
-                .iter()
-                .any(|i| { i.parameter == "token" && i.code == ValidationCode::MissingRequired }),
+            issues.iter().any(|i| {
+                i.parameter == param_names::TOKEN.as_str()
+                    && i.code == ValidationCode::MissingRequired
+            }),
             "Expected MissingRequired for token with OIDC provider, got: {issues:?}"
         );
     }
@@ -3680,16 +3841,16 @@ mod tests {
     #[test]
     fn validate_wif_oidc_with_impersonation_path_emits_error() {
         let mut pairs = wif_base_settings("OIDC");
-        pairs.push(("token", Setting::String("my-oidc-jwt".into())));
+        pairs.push((param_names::TOKEN, Setting::String("my-oidc-jwt".into())));
         pairs.push((
-            "workload_identity_impersonation_path",
+            param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
             Setting::String("sa@project.iam.gserviceaccount.com".into()),
         ));
         let settings = settings_from(&pairs);
         let issues = validate_settings(&settings);
         assert!(
             issues.iter().any(|i| {
-                i.parameter == "workload_identity_impersonation_path"
+                i.parameter == param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH.as_str()
                     && i.severity == ValidationSeverity::Error
                     && i.code == ValidationCode::ConflictingWifParameters
             }),
@@ -3701,7 +3862,7 @@ mod tests {
     fn validate_wif_aws_with_impersonation_path_no_conflict() {
         let mut pairs = wif_base_settings("AWS");
         pairs.push((
-            "workload_identity_impersonation_path",
+            param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
             Setting::String("arn:aws:iam::123:role/A".into()),
         ));
         let settings = settings_from(&pairs);
@@ -3709,7 +3870,7 @@ mod tests {
         assert!(
             issues
                 .iter()
-                .all(|i| i.parameter != "workload_identity_impersonation_path"),
+                .all(|i| i.parameter != param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH.as_str()),
             "AWS + impersonation_path should not conflict, got: {issues:?}"
         );
     }
@@ -3720,7 +3881,10 @@ mod tests {
         let issues = validate_settings(&settings);
         let user_errors: Vec<_> = issues
             .iter()
-            .filter(|i| i.parameter == "user" && i.code == ValidationCode::MissingRequired)
+            .filter(|i| {
+                i.parameter == param_names::USER.as_str()
+                    && i.code == ValidationCode::MissingRequired
+            })
             .collect();
         assert!(
             user_errors.is_empty(),
@@ -3735,14 +3899,14 @@ mod tests {
         ] {
             let mut settings = wif_base_settings(provider);
             if provider.eq_ignore_ascii_case("OIDC") {
-                settings.push(("token", Setting::String("tok".into())));
+                settings.push((param_names::TOKEN, Setting::String("tok".into())));
             }
             let settings = settings_from(&settings);
             let issues = validate_settings(&settings);
             let provider_errors: Vec<_> = issues
                 .iter()
                 .filter(|i| {
-                    i.parameter == "workload_identity_provider"
+                    i.parameter == param_names::WORKLOAD_IDENTITY_PROVIDER.as_str()
                         && i.code == ValidationCode::InvalidValue
                 })
                 .collect();
@@ -3775,7 +3939,7 @@ mod tests {
     fn build_wif_aws_with_impersonation_path() {
         let mut pairs = wif_base_settings("AWS");
         pairs.push((
-            "workload_identity_impersonation_path",
+            param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
             Setting::String("arn:aws:iam::123:role/A,arn:aws:iam::456:role/B".into()),
         ));
         let settings = settings_from(&pairs);
@@ -3816,7 +3980,7 @@ mod tests {
     fn build_wif_gcp_auth_with_impersonation_path() {
         let mut pairs = wif_base_settings("GCP");
         pairs.push((
-            "workload_identity_impersonation_path",
+            param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
             Setting::String(
                 "sa-a@proj.iam.gserviceaccount.com,sa-b@proj.iam.gserviceaccount.com".into(),
             ),
@@ -3844,7 +4008,7 @@ mod tests {
     #[test]
     fn build_wif_oidc_with_token() {
         let mut pairs = wif_base_settings("OIDC");
-        pairs.push(("token", Setting::String("my-oidc-jwt".into())));
+        pairs.push((param_names::TOKEN, Setting::String("my-oidc-jwt".into())));
         let settings = settings_from(&pairs);
         let config = ConnectionConfig::build(&settings).unwrap();
         match &config.auth {
@@ -3866,7 +4030,7 @@ mod tests {
     fn build_wif_aws_with_use_outbound_token() {
         let mut pairs = wif_base_settings("AWS");
         pairs.push((
-            "workload_identity_aws_use_outbound_token",
+            param_names::WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN,
             Setting::Bool(true),
         ));
         let settings = settings_from(&pairs);
@@ -3886,12 +4050,15 @@ mod tests {
     #[test]
     fn validate_wif_error_message_mentions_allowed_values() {
         let settings = settings_from(&[
-            ("account", Setting::String("acct".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
             (
-                "host",
+                param_names::HOST,
                 Setting::String("acct.snowflakecomputing.com".into()),
             ),
-            ("authenticator", Setting::String("WORKLOAD_IDENTITY".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("WORKLOAD_IDENTITY".into()),
+            ),
         ]);
         let issues = validate_settings(&settings);
         assert!(
@@ -3907,7 +4074,7 @@ mod tests {
     fn build_wif_azure_with_entra_resource() {
         let mut pairs = wif_base_settings("AZURE");
         pairs.push((
-            "workload_identity_entra_resource",
+            param_names::WORKLOAD_IDENTITY_ENTRA_RESOURCE,
             Setting::String("api://my-custom-app".into()),
         ));
         let settings = settings_from(&pairs);
@@ -3928,7 +4095,7 @@ mod tests {
     fn build_wif_azure_with_client_id() {
         let mut pairs = wif_base_settings("AZURE");
         pairs.push((
-            "workload_identity_azure_client_id",
+            param_names::WORKLOAD_IDENTITY_AZURE_CLIENT_ID,
             Setting::String("user-assigned-mi".into()),
         ));
         let settings = settings_from(&pairs);
@@ -3945,7 +4112,7 @@ mod tests {
     fn validate_azure_impersonation_single_hop_accepted() {
         let mut pairs = wif_base_settings("AZURE");
         pairs.push((
-            "workload_identity_impersonation_path",
+            param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
             Setting::String("my-sp-client-id".into()),
         ));
         let settings = settings_from(&pairs);
@@ -3960,7 +4127,7 @@ mod tests {
         assert!(
             !issues
                 .iter()
-                .any(|i| i.parameter == "workload_identity_impersonation_path"),
+                .any(|i| i.parameter == param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH.as_str()),
             "Single-hop Azure impersonation should pass validation, got: {issues:?}"
         );
     }
@@ -3969,14 +4136,14 @@ mod tests {
     fn validate_azure_impersonation_multi_hop_rejected() {
         let mut pairs = wif_base_settings("AZURE");
         pairs.push((
-            "workload_identity_impersonation_path",
+            param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
             Setting::String("sp-client-id-1,sp-client-id-2".into()),
         ));
         let settings = settings_from(&pairs);
         let issues = validate_settings(&settings);
         assert!(
             issues.iter().any(|i| {
-                i.parameter == "workload_identity_impersonation_path"
+                i.parameter == param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH.as_str()
                     && i.code == ValidationCode::InvalidValue
                     && i.message.contains("single-hop")
             }),
@@ -3986,12 +4153,12 @@ mod tests {
 
     #[test]
     fn validate_aws_external_id_rejected() {
-        let mut pairs = wif_base_settings("AWS");
-        pairs.push((
-            "workloadIdentityAwsExternalId",
+        let mut settings = settings_from(&wif_base_settings("AWS"));
+        settings.insert_any(
+            "workloadIdentityAwsExternalId".into(),
             Setting::String("external-id".into()),
-        ));
-        let issues = validate_settings(&settings_from(&pairs));
+        );
+        let issues = validate_settings(&settings);
         assert!(
             issues.iter().any(|i| {
                 i.parameter == "workloadIdentityAwsExternalId"
@@ -4009,7 +4176,7 @@ mod tests {
         assert!(
             !issues
                 .iter()
-                .any(|i| i.parameter == "workload_identity_impersonation_path"),
+                .any(|i| i.parameter == param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH.as_str()),
             "Azure without impersonation should pass, got: {issues:?}"
         );
     }
@@ -4019,22 +4186,28 @@ mod tests {
     #[test]
     fn validate_wif_params_under_non_wif_auth_are_ignored_with_warnings() {
         let cases = [
-            ("workload_identity_provider", Setting::String("aws".into())),
             (
-                "workload_identity_entra_resource",
+                param_names::WORKLOAD_IDENTITY_PROVIDER,
+                Setting::String("aws".into()),
+            ),
+            (
+                param_names::WORKLOAD_IDENTITY_ENTRA_RESOURCE,
                 Setting::String("https://resource.snowflake.com".into()),
             ),
             (
-                "workload_identity_azure_client_id",
+                param_names::WORKLOAD_IDENTITY_AZURE_CLIENT_ID,
                 Setting::String("user-assigned-mi".into()),
             ),
             (
-                "workload_identity_impersonation_path",
+                param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
                 Setting::String("arn:aws:iam::123:role/A".into()),
             ),
-            ("wif_host", Setting::String("sts.snowflake.com".into())),
             (
-                "workload_identity_aws_use_outbound_token",
+                param_names::WIF_HOST,
+                Setting::String("sts.snowflake.com".into()),
+            ),
+            (
+                param_names::WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN,
                 Setting::Bool(true),
             ),
         ];
@@ -4043,11 +4216,11 @@ mod tests {
                 let mut settings = minimal_password_settings();
                 if let Some(authenticator) = authenticator {
                     settings.insert(
-                        "authenticator".into(),
+                        param_names::AUTHENTICATOR,
                         Setting::String(authenticator.into()),
                     );
                 }
-                settings.insert((*param).into(), value.clone());
+                settings.insert(*param, value.clone());
 
                 let wif_issues: Vec<_> = validate_settings(&settings)
                     .into_iter()
@@ -4074,7 +4247,7 @@ mod tests {
     fn validate_unset_aws_outbound_token_under_non_wif_auth_is_not_reported() {
         let mut settings = minimal_password_settings();
         settings.insert(
-            WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN.into(),
+            WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN,
             Setting::Bool(false),
         );
 
@@ -4091,11 +4264,8 @@ mod tests {
     #[test]
     fn build_password_auth_ignores_wif_params() {
         let mut settings = minimal_password_settings();
-        settings.insert(
-            WORKLOAD_IDENTITY_PROVIDER.into(),
-            Setting::String("AWS".into()),
-        );
-        settings.insert(WIF_HOST.into(), Setting::String("not a host://".into()));
+        settings.insert(WORKLOAD_IDENTITY_PROVIDER, Setting::String("AWS".into()));
+        settings.insert(WIF_HOST, Setting::String("not a host://".into()));
 
         let config = ConnectionConfig::build(&settings).unwrap();
 
@@ -4109,11 +4279,14 @@ mod tests {
     #[test]
     fn validate_wif_host_rejected_unless_provider_is_aws() {
         let mut azure = wif_base_settings("AZURE");
-        azure.push(("wif_host", Setting::String("sts.example.com".into())));
+        azure.push((
+            param_names::WIF_HOST,
+            Setting::String("sts.example.com".into()),
+        ));
         let azure_issues = validate_settings(&settings_from(&azure));
         assert!(
             azure_issues.iter().any(|i| {
-                i.parameter == "wif_host"
+                i.parameter == param_names::WIF_HOST.as_str()
                     && i.code == ValidationCode::ConflictingWifParameters
                     && i.message == "wif_host is supported only for AWS"
             }),
@@ -4121,10 +4294,15 @@ mod tests {
         );
 
         let mut aws = wif_base_settings("AWS");
-        aws.push(("wif_host", Setting::String("sts.example.com".into())));
+        aws.push((
+            param_names::WIF_HOST,
+            Setting::String("sts.example.com".into()),
+        ));
         let aws_issues = validate_settings(&settings_from(&aws));
         assert!(
-            !aws_issues.iter().any(|i| i.parameter == "wif_host"),
+            !aws_issues
+                .iter()
+                .any(|i| i.parameter == param_names::WIF_HOST.as_str()),
             "wif_host with AWS should be accepted, got: {aws_issues:?}"
         );
     }
@@ -4132,50 +4310,66 @@ mod tests {
     #[test]
     fn validate_wif_host_is_not_checked_until_the_provider_parses() {
         let missing = settings_from(&[
-            ("account", Setting::String("acct".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
             (
-                "host",
+                param_names::HOST,
                 Setting::String("acct.snowflakecomputing.com".into()),
             ),
-            ("authenticator", Setting::String("WORKLOAD_IDENTITY".into())),
-            ("wif_host", Setting::String("sts.example.com".into())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("WORKLOAD_IDENTITY".into()),
+            ),
+            (
+                param_names::WIF_HOST,
+                Setting::String("sts.example.com".into()),
+            ),
         ]);
         let missing_issues = validate_settings(&missing);
         assert!(
             missing_issues.iter().any(|i| {
-                i.parameter == "workload_identity_provider"
+                i.parameter == param_names::WORKLOAD_IDENTITY_PROVIDER.as_str()
                     && i.code == ValidationCode::MissingRequired
             }),
             "missing provider should be reported, got: {missing_issues:?}"
         );
         assert!(
-            !missing_issues.iter().any(|i| i.parameter == "wif_host"),
+            !missing_issues
+                .iter()
+                .any(|i| i.parameter == param_names::WIF_HOST.as_str()),
             "missing provider should not also reject wif_host, got: {missing_issues:?}"
         );
 
         let unparsed = settings_from(&[
-            ("account", Setting::String("acct".into())),
+            (param_names::ACCOUNT, Setting::String("acct".into())),
             (
-                "host",
+                param_names::HOST,
                 Setting::String("acct.snowflakecomputing.com".into()),
             ),
-            ("authenticator", Setting::String("WORKLOAD_IDENTITY".into())),
             (
-                "workload_identity_provider",
+                param_names::AUTHENTICATOR,
+                Setting::String("WORKLOAD_IDENTITY".into()),
+            ),
+            (
+                param_names::WORKLOAD_IDENTITY_PROVIDER,
                 Setting::String("not-a-provider".into()),
             ),
-            ("wif_host", Setting::String("sts.example.com".into())),
+            (
+                param_names::WIF_HOST,
+                Setting::String("sts.example.com".into()),
+            ),
         ]);
         let unparsed_issues = validate_settings(&unparsed);
         assert!(
             unparsed_issues.iter().any(|i| {
-                i.parameter == "workload_identity_provider"
+                i.parameter == param_names::WORKLOAD_IDENTITY_PROVIDER.as_str()
                     && i.code == ValidationCode::InvalidValue
             }),
             "unparsed provider should be reported, got: {unparsed_issues:?}"
         );
         assert!(
-            !unparsed_issues.iter().any(|i| i.parameter == "wif_host"),
+            !unparsed_issues
+                .iter()
+                .any(|i| i.parameter == param_names::WIF_HOST.as_str()),
             "unparsed provider should not also reject wif_host, got: {unparsed_issues:?}"
         );
     }
@@ -4185,11 +4379,11 @@ mod tests {
         // WIF params + WORKLOAD_IDENTITY auth → no ConflictingWifParameters
         let mut pairs = wif_base_settings("AWS");
         pairs.push((
-            "workload_identity_entra_resource",
+            param_names::WORKLOAD_IDENTITY_ENTRA_RESOURCE,
             Setting::String("https://resource.example.com".into()),
         ));
         pairs.push((
-            "workload_identity_impersonation_path",
+            param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
             Setting::String("arn:aws:iam::123:role/A".into()),
         ));
         let settings = settings_from(&pairs);
@@ -4199,11 +4393,12 @@ mod tests {
                 .iter()
                 .any(|i| i.code == ValidationCode::ConflictingWifParameters
                     && [
-                        "workload_identity_provider",
-                        "workload_identity_entra_resource",
-                        "workload_identity_impersonation_path"
+                        param_names::WORKLOAD_IDENTITY_PROVIDER,
+                        param_names::WORKLOAD_IDENTITY_ENTRA_RESOURCE,
+                        param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
                     ]
-                    .contains(&i.parameter.as_str())),
+                    .iter()
+                    .any(|k| i.parameter == k.as_str())),
             "WIF params with WORKLOAD_IDENTITY auth should not emit ConflictingWifParameters, got: {issues:?}"
         );
     }
@@ -4217,11 +4412,17 @@ mod tests {
 
     fn wif_settings() -> ParamStore {
         settings_from(&[
-            ("account", Setting::String("myaccount".into())),
-            ("authenticator", Setting::String("WORKLOAD_IDENTITY".into())),
-            ("workload_identity_provider", Setting::String("AWS".into())),
+            (param_names::ACCOUNT, Setting::String("myaccount".into())),
             (
-                "host",
+                param_names::AUTHENTICATOR,
+                Setting::String("WORKLOAD_IDENTITY".into()),
+            ),
+            (
+                param_names::WORKLOAD_IDENTITY_PROVIDER,
+                Setting::String("AWS".into()),
+            ),
+            (
+                param_names::HOST,
                 Setting::String("myaccount.snowflakecomputing.com".into()),
             ),
         ])
@@ -4230,17 +4431,11 @@ mod tests {
     #[test]
     fn dpop_bound_session_conflicts_with_logins_that_cannot_bind() {
         let mut password = minimal_password_settings();
-        password.insert(
-            ENABLE_DPOP_BOUND_SESSION.as_str().into(),
-            Setting::Bool(true),
-        );
+        password.insert(ENABLE_DPOP_BOUND_SESSION, Setting::Bool(true));
         let mut session_token = wif_settings();
-        session_token.insert(
-            ENABLE_DPOP_BOUND_SESSION.as_str().into(),
-            Setting::Bool(true),
-        );
-        session_token.insert(SESSION_TOKEN.as_str().into(), Setting::String("s".into()));
-        session_token.insert(MASTER_TOKEN.as_str().into(), Setting::String("m".into()));
+        session_token.insert(ENABLE_DPOP_BOUND_SESSION, Setting::Bool(true));
+        session_token.insert(SESSION_TOKEN, Setting::String("s".into()));
+        session_token.insert(MASTER_TOKEN, Setting::String("m".into()));
 
         for settings in [password, session_token] {
             let issues = dpop_bound_session_issues(&settings);
@@ -4253,24 +4448,18 @@ mod tests {
     fn dpop_bound_session_is_accepted_for_key_pair_and_workload_identity() {
         let key_pair = |authenticator: Option<&str>| {
             let mut settings = settings_from(&[
-                ("account", Setting::String("myaccount".into())),
-                ("user", Setting::String("myuser".into())),
-                ("private_key", Setting::String("pem".into())),
-                ("enable_dpop_bound_session", Setting::Bool(true)),
+                (param_names::ACCOUNT, Setting::String("myaccount".into())),
+                (param_names::USER, Setting::String("myuser".into())),
+                (param_names::PRIVATE_KEY, Setting::String("pem".into())),
+                (param_names::ENABLE_DPOP_BOUND_SESSION, Setting::Bool(true)),
             ]);
             if let Some(authenticator) = authenticator {
-                settings.insert(
-                    AUTHENTICATOR.as_str().into(),
-                    Setting::String(authenticator.into()),
-                );
+                settings.insert(AUTHENTICATOR, Setting::String(authenticator.into()));
             }
             settings
         };
         let mut wif = wif_settings();
-        wif.insert(
-            ENABLE_DPOP_BOUND_SESSION.as_str().into(),
-            Setting::Bool(true),
-        );
+        wif.insert(ENABLE_DPOP_BOUND_SESSION, Setting::Bool(true));
 
         for settings in [key_pair(Some("SNOWFLAKE_JWT")), key_pair(None), wif] {
             let issues = dpop_bound_session_issues(&settings);
@@ -4291,10 +4480,7 @@ mod tests {
             )
         };
         let mut bound = wif_settings();
-        bound.insert(
-            ENABLE_DPOP_BOUND_SESSION.as_str().into(),
-            Setting::Bool(true),
-        );
+        bound.insert(ENABLE_DPOP_BOUND_SESSION, Setting::Bool(true));
 
         assert!(login_parameters(&bound).enable_dpop_bound_session);
         assert!(!login_parameters(&wif_settings()).enable_dpop_bound_session);

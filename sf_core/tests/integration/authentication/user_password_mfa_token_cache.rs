@@ -1,6 +1,7 @@
 use crate::common::mocks::mfa;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
+use sf_core::config::{ParamKey, param_names};
 use sf_core::token_cache::{
     CacheKey, KeyringTokenCache, TokenCache, TokenType, normalize_identifier, normalize_url,
 };
@@ -19,14 +20,14 @@ impl MfaTestFixture {
         let mock = MockServerWithTls::start();
 
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("authenticator", "USERNAME_PASSWORD_MFA");
-        client.set_connection_option("user", user);
-        client.set_connection_option("password", "test_password"); // pragma: allowlist secret
+        client.set_connection_option(param_names::AUTHENTICATOR, "USERNAME_PASSWORD_MFA");
+        client.set_connection_option(param_names::USER, user);
+        client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
 
         Self { mock, client }
     }
 
-    fn set_option(&self, key: &str, value: &str) -> &Self {
+    fn set_option(&self, key: ParamKey, value: &str) -> &Self {
         self.client.set_connection_option(key, value);
         self
     }
@@ -55,7 +56,7 @@ fn should_authenticate_with_cached_mfa_token_via_wiremock() {
     // Given Wiremock is running and Wiremock has MFA login success mapping with cached token and MFA token is pre-seeded in the token cache
     let user = "mfa_cache_user";
     let fixture = MfaTestFixture::with_user(user);
-    fixture.set_option("client_store_temporary_credential", "true");
+    fixture.set_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
     fixture.mock.mount(mfa::login_success_with_cached_token());
 
     let cache = KeyringTokenCache::new().expect("token cache should be available");
@@ -86,9 +87,9 @@ fn should_peel_appended_totp_before_using_cached_mfa_token() {
     // the password with passcodeInPassword=true
     let user = "mfa_cache_passcode_in_password_user";
     let fixture = MfaTestFixture::with_user(user);
-    fixture.set_option("client_store_temporary_credential", "true");
-    fixture.set_option("password", "test_password123456"); // pragma: allowlist secret
-    fixture.set_option("passcodeInPassword", "true");
+    fixture.set_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
+    fixture.set_option(param_names::PASSWORD, "test_password123456"); // pragma: allowlist secret
+    fixture.set_option(param_names::PASSCODE_IN_PASSWORD, "true");
     fixture
         .mock
         .mount(mfa::login_success_with_cached_token_and_password());
@@ -139,7 +140,7 @@ fn should_rotate_cached_mfa_token_across_successive_logins() {
     // rotating further
     let user = "mfa_rotation_user";
     let fixture = MfaTestFixture::with_user(user);
-    fixture.set_option("client_store_temporary_credential", "true");
+    fixture.set_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
     fixture.mock.mount(mfa::login_success_with_mfa_token());
     fixture
         .mock
@@ -193,10 +194,10 @@ fn should_rotate_cached_mfa_token_across_successive_logins() {
         crate::common::snowflake_test_client::SnowflakeTestClient::with_int_tests_params(Some(
             &server_url,
         ));
-    second_client.set_connection_option("authenticator", "USERNAME_PASSWORD_MFA");
-    second_client.set_connection_option("user", user);
-    second_client.set_connection_option("password", "test_password"); // pragma: allowlist secret
-    second_client.set_connection_option("client_store_temporary_credential", "true");
+    second_client.set_connection_option(param_names::AUTHENTICATOR, "USERNAME_PASSWORD_MFA");
+    second_client.set_connection_option(param_names::USER, user);
+    second_client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
+    second_client.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
     let result = second_client.connect();
     // Then Login succeeds by sending the cached token, and the server's
     // rotated token replaces it in the cache - not the stale original
@@ -212,10 +213,10 @@ fn should_rotate_cached_mfa_token_across_successive_logins() {
         crate::common::snowflake_test_client::SnowflakeTestClient::with_int_tests_params(Some(
             &server_url,
         ));
-    third_client.set_connection_option("authenticator", "USERNAME_PASSWORD_MFA");
-    third_client.set_connection_option("user", user);
-    third_client.set_connection_option("password", "test_password"); // pragma: allowlist secret
-    third_client.set_connection_option("client_store_temporary_credential", "true");
+    third_client.set_connection_option(param_names::AUTHENTICATOR, "USERNAME_PASSWORD_MFA");
+    third_client.set_connection_option(param_names::USER, user);
+    third_client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
+    third_client.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
     let result = third_client.connect();
     // Then Login succeeds - this only matches the mock if the driver sent
     // the ROTATED token from the second login, not the original first token
@@ -235,7 +236,7 @@ fn assert_ext_authn_error_evicts_cached_mfa_token(
     user: &str,
 ) {
     let fixture = MfaTestFixture::with_user(user);
-    fixture.set_option("client_store_temporary_credential", "true");
+    fixture.set_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
     fixture.mock.mount(mount_mock());
     fixture.mock.mount(mfa::login_failure_duo_push());
 
@@ -326,7 +327,7 @@ fn should_retry_with_duo_push_when_cached_mfa_token_fails_ext_authn() {
     // Given Wiremock is running with EXT_AUTHN denied mapping and DUO push success mapping and MFA token is pre-seeded in the token cache
     let user = "mfa_retry_success";
     let fixture = MfaTestFixture::with_user(user);
-    fixture.set_option("client_store_temporary_credential", "true");
+    fixture.set_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
 
     fixture.mock.mount(mfa::login_failure_ext_authn_denied());
     fixture.mock.mount(mfa::login_success_with_mfa_token());
@@ -364,7 +365,7 @@ fn should_fail_with_retry_error_when_both_cached_token_and_duo_push_fail() {
     // Given Wiremock is running with EXT_AUTHN denied mapping and DUO push failure mapping and MFA token is pre-seeded in the token cache
     let user = "mfa_retry_fail";
     let fixture = MfaTestFixture::with_user(user);
-    fixture.set_option("client_store_temporary_credential", "true");
+    fixture.set_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
 
     fixture.mock.mount(mfa::login_failure_ext_authn_denied());
     fixture.mock.mount(mfa::login_failure_duo_push());

@@ -17,8 +17,8 @@ use super::result_set::{
 };
 use super::session_refresh::{RefreshContext, with_session_refresh, with_valid_session};
 use super::validation::{
-    ValidationIssue, ValidationSeverity, canonicalize_setting_key, is_unregistered_param,
-    resolve_options, validate_statement_option_write,
+    ValidationIssue, ValidationSeverity, canonicalize_setting_key, insert_canonicalized_setting,
+    is_unregistered_param, resolve_options, validate_statement_option_write,
 };
 use crate::apis::operation_ctx::{OperationCtx, run_opt};
 use crate::config::ParamStore;
@@ -126,10 +126,9 @@ impl DatabaseDriverV1 {
         match self.statements.get_obj(handle) {
             Some(stmt_ptr) => {
                 let mut stmt = stmt_ptr.lock().await;
-                let (canonical, def) =
-                    canonicalize_setting_key(self.wrapper_presets.configuration_flavor, &key);
-                validate_statement_option_write(def)?;
-                stmt.settings.insert(canonical, value);
+                let key = canonicalize_setting_key(self.wrapper_presets.configuration_flavor, key);
+                validate_statement_option_write(key.def())?;
+                insert_canonicalized_setting(&mut stmt.settings, key, value);
                 Ok(())
             }
             None => InvalidArgumentSnafu {
@@ -165,7 +164,7 @@ impl DatabaseDriverV1 {
                     validate_statement_option_write(def)?;
                 }
                 for (key, value) in resolved {
-                    stmt.settings.insert(key, value);
+                    stmt.settings.insert_any(key, value);
                 }
                 Ok(issues
                     .into_iter()
@@ -1055,9 +1054,9 @@ fn build_query_parameters(settings: &ParamStore) -> Option<HashMap<String, serde
         if !def.is_sent_as_query_parameter() {
             continue;
         }
-        if let Some(setting) = settings.get_any(def.canonical_name) {
+        if let Some(setting) = settings.get(def.canonical_name) {
             params.insert(
-                def.canonical_name.to_ascii_uppercase(),
+                def.canonical_name.as_str().to_ascii_uppercase(),
                 setting_to_json_value(setting),
             );
         }
@@ -1319,7 +1318,7 @@ mod tests {
         // Stored under the canonical key (as `statement_set_options` resolves it).
         let mut settings = ParamStore::new();
         settings.insert(
-            "query_tag".to_string(),
+            param_names::QUERY_TAG,
             Setting::String("stmt_tag".to_string()),
         );
         let params = build_query_parameters(&settings).expect("QUERY_TAG should be forwarded");
@@ -1333,7 +1332,7 @@ mod tests {
     fn timezone_statement_option_is_forwarded_as_query_parameter() {
         let mut settings = ParamStore::new();
         settings.insert(
-            "timezone".to_string(),
+            param_names::TIMEZONE,
             Setting::String("America/New_York".to_string()),
         );
         let params = build_query_parameters(&settings).expect("TIMEZONE should be forwarded");
@@ -1363,7 +1362,7 @@ mod tests {
     fn registered_client_only_statement_option_is_not_forwarded() {
         let mut settings = ParamStore::new();
         settings.insert(
-            "skip_upload_on_content_match".to_string(),
+            param_names::SKIP_UPLOAD_ON_CONTENT_MATCH,
             Setting::Bool(true),
         );
         assert!(
@@ -1375,7 +1374,7 @@ mod tests {
     #[test]
     fn unregistered_statement_option_is_forwarded_to_gs() {
         let mut settings = ParamStore::new();
-        settings.insert(
+        settings.insert_any(
             "DATE_INPUT_FORMAT".to_string(),
             Setting::String("MM-DD-YYYY".to_string()),
         );
@@ -1390,7 +1389,7 @@ mod tests {
     #[test]
     fn unregistered_statement_option_forwarding_is_not_special_cased_to_date_formats() {
         let mut settings = ParamStore::new();
-        settings.insert(
+        settings.insert_any(
             "SF_PARTNER".to_string(),
             Setting::String("FAKE_PARTNER".to_string()),
         );
@@ -1405,7 +1404,7 @@ mod tests {
     #[test]
     fn unregistered_statement_option_key_is_uppercased_for_gs() {
         let mut settings = ParamStore::new();
-        settings.insert(
+        settings.insert_any(
             "date_input_format".to_string(),
             Setting::String("MM-DD-YYYY".to_string()),
         );
@@ -1420,10 +1419,10 @@ mod tests {
     fn unregistered_statement_options_coexist_with_registered_ones() {
         let mut settings = ParamStore::new();
         settings.insert(
-            "query_tag".to_string(),
+            param_names::QUERY_TAG,
             Setting::String("stmt_tag".to_string()),
         );
-        settings.insert(
+        settings.insert_any(
             "SF_PARTNER".to_string(),
             Setting::String("FAKE_PARTNER".to_string()),
         );
@@ -1442,11 +1441,11 @@ mod tests {
     #[test]
     fn unregistered_statement_options_differing_only_in_case_do_not_panic() {
         let mut settings = ParamStore::new();
-        settings.insert(
+        settings.insert_any(
             "date_input_format".to_string(),
             Setting::String("MM-DD-YYYY".to_string()),
         );
-        settings.insert(
+        settings.insert_any(
             "DATE_INPUT_FORMAT".to_string(),
             Setting::String("YYYY-MM-DD".to_string()),
         );
@@ -1458,7 +1457,7 @@ mod tests {
     #[test]
     fn unregistered_statement_option_bytes_value_is_not_forwarded() {
         let mut settings = ParamStore::new();
-        settings.insert(
+        settings.insert_any(
             "SF_PARTNER".to_string(),
             Setting::Bytes(vec![0x01, 0x02, 0x03]),
         );
@@ -1487,7 +1486,7 @@ mod tests {
         let conn = Arc::new(Mutex::new(Connection::new()));
         let mut stmt = Statement::new(conn);
         stmt.settings
-            .insert("async_execution".to_string(), Setting::Bool(true));
+            .insert(param_names::ASYNC_EXECUTION, Setting::Bool(true));
 
         assert_eq!(
             stmt.execution_mode(Some("SELECT 1")),
@@ -1501,7 +1500,7 @@ mod tests {
         let ch = ds.connection_new();
         let sh = ds.statement_new(ch).unwrap();
         let err = ds
-            .statement_set_option(sh, "host".into(), Setting::String("h".into()))
+            .statement_set_option(sh, param_names::HOST.into(), Setting::String("h".into()))
             .await
             .unwrap_err();
         assert!(

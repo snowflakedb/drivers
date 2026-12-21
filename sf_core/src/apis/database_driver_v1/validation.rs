@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use super::error::{ApiError, InvalidArgumentSnafu};
 use crate::config::ParamStore;
 use crate::config::param_registry::{
-    self, AliasUnit, ResolvedOption, SendAsSessionParameter, ValueType, Wrapper, param_names,
+    self, AliasUnit, ParamKey, ResolvedOption, SendAsSessionParameter, ValueType, Wrapper,
+    param_names,
 };
 use crate::config::settings::{Setting, Settings};
 
@@ -95,11 +96,11 @@ fn try_coerce_setting(
         .or_else(|| additional.and_then(|value_type| try_coerce_to_value_type(setting, value_type)))
 }
 
-fn odbc_key_for(internal_canonical: &str) -> Option<&'static str> {
+fn odbc_key_for(internal_canonical: ParamKey) -> Option<&'static str> {
     match internal_canonical {
-        "user" => Some("UID"),
-        "password" => Some("PWD"),
-        "host" => Some("SERVER"),
+        param_names::USER => Some("UID"),
+        param_names::PASSWORD => Some("PWD"),
+        param_names::HOST => Some("SERVER"),
         _ => None,
     }
 }
@@ -233,7 +234,7 @@ fn resolve_options_with(
                     // TODO: Move this to the ODBC-specific code.
                     // UID/PWD/SERVER conflict-tiebreak is ODBC-specific.
                     if wrapper == Wrapper::Odbc
-                        && let Some(odbc_key) = odbc_key_for(&canonical_name)
+                        && let Some(odbc_key) = odbc_key_for(param_def.canonical_name)
                     {
                         let (winner, loser) = if existing_key.eq_ignore_ascii_case(odbc_key) {
                             (existing_key.clone(), key.clone())
@@ -334,23 +335,23 @@ pub(crate) fn normalize_host_underscores(settings: &mut dyn Settings) {
         return;
     }
 
-    let account = match settings.get_string(param_names::ACCOUNT.as_str()) {
+    let account = match settings.get_string(param_names::ACCOUNT) {
         Some(a) if a.contains('_') => a,
         _ => return,
     };
 
     let account_lower = account.to_ascii_lowercase();
 
-    if let Some(host) = settings.get_string(param_names::HOST.as_str())
+    if let Some(host) = settings.get_string(param_names::HOST)
         && starts_with_account_label(&host, &account_lower)
     {
         let prefix = &host[..account.len()];
         let new_host = format!("{}{}", prefix.replace('_', "-"), &host[account.len()..]);
         tracing::debug!(old = %host, new = %new_host, "Replaced underscores with hyphens in host");
-        settings.set(param_names::HOST.as_str(), Setting::String(new_host));
+        settings.set(param_names::HOST, Setting::String(new_host));
     }
 
-    if let Some(url) = settings.get_string(param_names::SERVER_URL.as_str())
+    if let Some(url) = settings.get_string(param_names::SERVER_URL)
         && let Some(after_scheme) = url.find("://").map(|i| i + 3)
     {
         let host_part = &url[after_scheme..];
@@ -363,7 +364,7 @@ pub(crate) fn normalize_host_underscores(settings: &mut dyn Settings) {
                 &host_part[account.len()..]
             );
             tracing::debug!(old = %url, new = %new_url, "Replaced underscores with hyphens in server_url");
-            settings.set(param_names::SERVER_URL.as_str(), Setting::String(new_url));
+            settings.set(param_names::SERVER_URL, Setting::String(new_url));
         }
     }
 }
@@ -389,10 +390,7 @@ fn starts_with_account_label(value: &str, account_lower: &str) -> bool {
 /// by `resolve_options` (via `resolver::resolve`), so the flag lives under its
 /// canonical key as a `Bool` — no alias fan-out or string coercion needed here.
 fn is_allow_underscores(settings: &dyn Settings) -> bool {
-    settings.get_bool_or(
-        param_names::PRESERVE_UNDERSCORES_IN_HOSTNAME.as_str(),
-        false,
-    )
+    settings.get_bool_or(param_names::PRESERVE_UNDERSCORES_IN_HOSTNAME, false)
 }
 
 /// Resolve, validate, and apply a batch of options to a settings map.
@@ -420,7 +418,7 @@ pub fn resolve_and_apply_options(
     }
 
     for (key, value) in resolved {
-        settings.insert(key, value);
+        settings.insert_any(key, value);
     }
 
     Ok(issues
@@ -429,14 +427,42 @@ pub fn resolve_and_apply_options(
         .collect())
 }
 
-pub(crate) fn canonicalize_setting_key(
-    wrapper: Wrapper,
-    key: &str,
-) -> (String, Option<&'static param_registry::ParamDef>) {
-    let reg = param_registry::registry();
-    match reg.resolve_for(wrapper, key) {
-        Some(d) => (d.canonical_name.to_string(), Some(d)),
-        None => (key.to_string(), None),
+pub(crate) enum SettingKey {
+    Registered(&'static param_registry::ParamDef),
+    Unknown(String),
+}
+
+impl SettingKey {
+    pub(crate) fn def(&self) -> Option<&'static param_registry::ParamDef> {
+        match self {
+            SettingKey::Registered(def) => Some(def),
+            SettingKey::Unknown(_) => None,
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            SettingKey::Registered(def) => def.canonical_name.as_str(),
+            SettingKey::Unknown(key) => key,
+        }
+    }
+}
+
+pub(crate) fn canonicalize_setting_key(wrapper: Wrapper, key: String) -> SettingKey {
+    match param_registry::registry().resolve_for(wrapper, &key) {
+        Some(def) => SettingKey::Registered(def),
+        None => SettingKey::Unknown(key),
+    }
+}
+
+pub(crate) fn insert_canonicalized_setting(
+    store: &mut ParamStore,
+    key: SettingKey,
+    value: Setting,
+) {
+    match key {
+        SettingKey::Registered(def) => store.insert(def.canonical_name, value),
+        SettingKey::Unknown(key) => store.insert_any(key, value),
     }
 }
 
@@ -561,7 +587,7 @@ fn collect_marked_session_parameters(settings: &ParamStore) -> HashMap<String, S
         .filter(|def| def.is_sent_as_session_parameter())
         .filter_map(|def| {
             let mode = def.send_as_session_parameter?;
-            let value = settings.get_any(def.canonical_name)?;
+            let value = settings.get(def.canonical_name)?;
             rendered_session_parameter(def, mode, value)
         })
         .collect()
@@ -575,7 +601,7 @@ fn rendered_session_parameter(
     match mode {
         SendAsSessionParameter::Exact => {
             let rendered = session_parameter_value(value)?;
-            Some((def.canonical_name.to_ascii_uppercase(), rendered))
+            Some((def.canonical_name.as_str().to_ascii_uppercase(), rendered))
         }
         SendAsSessionParameter::Aliased { alias } => {
             let rendered = session_parameter_value(value)?;
@@ -586,7 +612,10 @@ fn rendered_session_parameter(
                 return None;
             };
             let clamped = u64::try_from(*secs).unwrap_or(0).clamp(min, max);
-            Some((def.canonical_name.to_ascii_uppercase(), clamped.to_string()))
+            Some((
+                def.canonical_name.as_str().to_ascii_uppercase(),
+                clamped.to_string(),
+            ))
         }
     }
 }
@@ -626,7 +655,7 @@ mod tests {
     fn jdbc_url_is_not_an_unknown_parameter() {
         let mut options = HashMap::new();
         options.insert(
-            "url".to_string(),
+            param_names::URL.into(),
             Setting::String("jdbc:snowflake://example.snowflakecomputing.com".to_string()),
         );
 
@@ -639,7 +668,7 @@ mod tests {
             "{issues:?}"
         );
         assert_eq!(
-            resolved.get("url"),
+            resolved.get(param_names::URL.as_str()),
             Some(&Setting::String(
                 "jdbc:snowflake://example.snowflakecomputing.com".to_string()
             ))
@@ -695,11 +724,15 @@ mod tests {
 
             let resolves = wrapper == Wrapper::DotNet;
             assert_eq!(
-                resolved.contains_key("workload_identity_impersonation_path"),
+                resolved.contains_key(param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH.as_str()),
                 resolves,
                 "{wrapper:?}"
             );
-            assert_eq!(resolved.contains_key("wif_host"), resolves, "{wrapper:?}");
+            assert_eq!(
+                resolved.contains_key(param_names::WIF_HOST.as_str()),
+                resolves,
+                "{wrapper:?}"
+            );
             assert_eq!(
                 issues
                     .iter()
@@ -713,25 +746,28 @@ mod tests {
     #[test]
     fn use_core_arrow_is_known_for_python() {
         let mut options = HashMap::new();
-        options.insert("use_core_arrow".to_string(), Setting::Bool(true));
+        options.insert(param_names::USE_CORE_ARROW.into(), Setting::Bool(true));
 
         let (resolved, issues) = resolve_options(Wrapper::Python, options);
 
         assert!(issues.is_empty(), "unexpected issues: {issues:?}");
-        assert_eq!(resolved.get("use_core_arrow"), Some(&Setting::Bool(true)));
+        assert_eq!(
+            resolved.get(param_names::USE_CORE_ARROW.as_str()),
+            Some(&Setting::Bool(true))
+        );
     }
 
     #[test]
     fn type_mismatch_produces_error() {
         let mut options = HashMap::new();
-        options.insert("host".to_string(), Setting::Int(42));
+        options.insert(param_names::HOST.into(), Setting::Int(42));
 
         let (resolved, issues) = resolve_options(Wrapper::Python, options);
 
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].severity, ValidationSeverity::Error);
         assert_eq!(issues[0].code, ValidationCode::InvalidType);
-        assert!(!resolved.contains_key("host"));
+        assert!(!resolved.contains_key(param_names::HOST.as_str()));
     }
 
     #[test]
@@ -740,7 +776,7 @@ mod tests {
         // `retry_backoff_factor` default `2.0` renders as `2`). This must not be
         // rejected as a type mismatch.
         let mut options = HashMap::new();
-        options.insert("retry_backoff_factor".to_string(), Setting::Int(2));
+        options.insert(param_names::RETRY_BACKOFF_FACTOR.into(), Setting::Int(2));
 
         let (resolved, issues) = resolve_options(Wrapper::Python, options);
 
@@ -749,7 +785,10 @@ mod tests {
             .filter(|i| i.severity == ValidationSeverity::Error)
             .collect();
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-        assert_eq!(resolved.get("retry_backoff_factor"), Some(&Setting::Int(2)));
+        assert_eq!(
+            resolved.get(param_names::RETRY_BACKOFF_FACTOR.as_str()),
+            Some(&Setting::Int(2))
+        );
     }
 
     #[test]
@@ -767,7 +806,7 @@ mod tests {
             .filter(|i| i.severity == ValidationSeverity::Error)
             .collect();
         assert!(errors.is_empty());
-        assert!(resolved.contains_key("host"));
+        assert!(resolved.contains_key(param_names::HOST.as_str()));
         assert!(!resolved.contains_key("SERVER"));
     }
 
@@ -784,7 +823,7 @@ mod tests {
 
         let (resolved, issues) = resolve_options(Wrapper::Python, options);
 
-        assert!(!resolved.contains_key("host"));
+        assert!(!resolved.contains_key(param_names::HOST.as_str()));
         assert!(
             issues
                 .iter()
@@ -799,10 +838,13 @@ mod tests {
     fn valid_options_produce_no_errors() {
         let mut options = HashMap::new();
         options.insert(
-            "account".to_string(),
+            param_names::ACCOUNT.into(),
             Setting::String("myaccount".to_string()),
         );
-        options.insert("user".to_string(), Setting::String("myuser".to_string()));
+        options.insert(
+            param_names::USER.into(),
+            Setting::String("myuser".to_string()),
+        );
 
         let (resolved, issues) = resolve_options(Wrapper::Python, options);
 
@@ -818,11 +860,11 @@ mod tests {
     fn mixed_valid_and_invalid_options() {
         let mut options = HashMap::new();
         options.insert(
-            "account".to_string(),
+            param_names::ACCOUNT.into(),
             Setting::String("myaccount".to_string()),
         );
         options.insert(
-            "port".to_string(),
+            param_names::PORT.into(),
             Setting::String("not_a_number".to_string()),
         );
         options.insert(
@@ -843,15 +885,15 @@ mod tests {
             .filter(|i| i.code == ValidationCode::UnknownParameter)
             .collect();
         assert_eq!(unknown_warnings.len(), 1);
-        assert!(resolved.contains_key("account"));
-        assert!(!resolved.contains_key("port"));
+        assert!(resolved.contains_key(param_names::ACCOUNT.as_str()));
+        assert!(!resolved.contains_key(param_names::PORT.as_str()));
         assert!(resolved.contains_key("unknown_param"));
     }
 
     #[test]
     fn bool_type_accepted_for_bool_param() {
         let mut options = HashMap::new();
-        options.insert("verify_hostname".to_string(), Setting::Bool(false));
+        options.insert(param_names::VERIFY_HOSTNAME.into(), Setting::Bool(false));
 
         let (resolved, issues) = resolve_options(Wrapper::Python, options);
 
@@ -860,13 +902,13 @@ mod tests {
             .filter(|i| i.severity == ValidationSeverity::Error)
             .collect();
         assert!(errors.is_empty());
-        assert!(resolved.contains_key("verify_hostname"));
+        assert!(resolved.contains_key(param_names::VERIFY_HOSTNAME.as_str()));
     }
 
     #[test]
     fn string_port_coerced_to_int() {
         let mut options = HashMap::new();
-        options.insert("port".to_string(), Setting::String("443".to_string()));
+        options.insert(param_names::PORT.into(), Setting::String("443".to_string()));
 
         let (resolved, issues) = resolve_options(Wrapper::Python, options);
 
@@ -875,14 +917,17 @@ mod tests {
             .filter(|i| i.severity == ValidationSeverity::Error)
             .collect();
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-        assert_eq!(resolved.get("port"), Some(&Setting::Int(443)));
+        assert_eq!(
+            resolved.get(param_names::PORT.as_str()),
+            Some(&Setting::Int(443))
+        );
     }
 
     #[test]
     fn string_bool_coerced_to_bool() {
         let mut options = HashMap::new();
         options.insert(
-            "verify_hostname".to_string(),
+            param_names::VERIFY_HOSTNAME.into(),
             Setting::String("true".to_string()),
         );
 
@@ -893,14 +938,17 @@ mod tests {
             .filter(|i| i.severity == ValidationSeverity::Error)
             .collect();
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-        assert_eq!(resolved.get("verify_hostname"), Some(&Setting::Bool(true)));
+        assert_eq!(
+            resolved.get(param_names::VERIFY_HOSTNAME.as_str()),
+            Some(&Setting::Bool(true))
+        );
     }
 
     #[test]
     fn string_bool_case_insensitive() {
         let mut options = HashMap::new();
         options.insert(
-            "verify_hostname".to_string(),
+            param_names::VERIFY_HOSTNAME.into(),
             Setting::String("FALSE".to_string()),
         );
 
@@ -911,27 +959,30 @@ mod tests {
             .filter(|i| i.severity == ValidationSeverity::Error)
             .collect();
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-        assert_eq!(resolved.get("verify_hostname"), Some(&Setting::Bool(false)));
+        assert_eq!(
+            resolved.get(param_names::VERIFY_HOSTNAME.as_str()),
+            Some(&Setting::Bool(false))
+        );
     }
 
     #[test]
     fn unparseable_string_for_int_is_error() {
         let mut options = HashMap::new();
-        options.insert("port".to_string(), Setting::String("abc".to_string()));
+        options.insert(param_names::PORT.into(), Setting::String("abc".to_string()));
 
         let (resolved, issues) = resolve_options(Wrapper::Python, options);
 
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].severity, ValidationSeverity::Error);
         assert_eq!(issues[0].code, ValidationCode::InvalidType);
-        assert!(!resolved.contains_key("port"));
+        assert!(!resolved.contains_key(param_names::PORT.as_str()));
     }
 
     #[test]
     fn unparseable_string_for_bool_is_error() {
         let mut options = HashMap::new();
         options.insert(
-            "verify_hostname".to_string(),
+            param_names::VERIFY_HOSTNAME.into(),
             Setting::String("yes".to_string()),
         );
 
@@ -940,14 +991,14 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].severity, ValidationSeverity::Error);
         assert_eq!(issues[0].code, ValidationCode::InvalidType);
-        assert!(!resolved.contains_key("verify_hostname"));
+        assert!(!resolved.contains_key(param_names::VERIFY_HOSTNAME.as_str()));
     }
 
     #[test]
     fn private_key_string_is_accepted() {
         let mut options = HashMap::new();
         options.insert(
-            "private_key".to_string(),
+            param_names::PRIVATE_KEY.into(),
             Setting::String("base64-encoded-key".to_string()),
         );
 
@@ -959,7 +1010,7 @@ mod tests {
             .collect();
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
         assert_eq!(
-            resolved.get("private_key"),
+            resolved.get(param_names::PRIVATE_KEY.as_str()),
             Some(&Setting::String("base64-encoded-key".to_string()))
         );
     }
@@ -968,7 +1019,7 @@ mod tests {
     fn private_key_bytes_are_accepted() {
         let mut options = HashMap::new();
         options.insert(
-            "private_key".to_string(),
+            param_names::PRIVATE_KEY.into(),
             Setting::Bytes(vec![0x01, 0x02, 0x03]),
         );
 
@@ -980,7 +1031,7 @@ mod tests {
             .collect();
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
         assert_eq!(
-            resolved.get("private_key"),
+            resolved.get(param_names::PRIVATE_KEY.as_str()),
             Some(&Setting::Bytes(vec![0x01, 0x02, 0x03]))
         );
     }
@@ -988,7 +1039,7 @@ mod tests {
     #[test]
     fn private_key_invalid_type_lists_all_supported_types() {
         let mut options = HashMap::new();
-        options.insert("private_key".to_string(), Setting::Int(7));
+        options.insert(param_names::PRIVATE_KEY.into(), Setting::Int(7));
 
         let (resolved, issues) = resolve_options(Wrapper::Python, options);
 
@@ -999,7 +1050,7 @@ mod tests {
             issues[0].message,
             "Expected type String or Bytes for parameter 'private_key', got Int"
         );
-        assert!(!resolved.contains_key("private_key"));
+        assert!(!resolved.contains_key(param_names::PRIVATE_KEY.as_str()));
     }
 
     #[test]
@@ -1044,7 +1095,7 @@ mod tests {
             "warning should mention the ignored key USER"
         );
         assert_eq!(
-            resolved.get("user"),
+            resolved.get(param_names::USER.as_str()),
             Some(&Setting::String("joe".to_string())),
             "UID value should win"
         );
@@ -1071,7 +1122,7 @@ mod tests {
             "warning should mention the ignored key PASSWORD"
         );
         assert_eq!(
-            resolved.get("password"),
+            resolved.get(param_names::PASSWORD.as_str()),
             Some(&Setting::String("s3cr3t".to_string())),
             "PWD value should win"
         );
@@ -1085,7 +1136,7 @@ mod tests {
             Setting::String("dsn.example.com".to_string()),
         );
         options.insert(
-            "host".to_string(),
+            param_names::HOST.into(),
             Setting::String("attr.example.com".to_string()),
         );
 
@@ -1104,7 +1155,7 @@ mod tests {
             "warning should mention the ignored key host"
         );
         assert_eq!(
-            resolved.get("host"),
+            resolved.get(param_names::HOST.as_str()),
             Some(&Setting::String("dsn.example.com".to_string())),
             "SERVER value should win"
         );
@@ -1127,10 +1178,10 @@ mod tests {
         // it up from the `authentication_timeout` mirror applied a layer later,
         // in `resolver::resolve_for_wrapper`.
         assert_eq!(
-            odbc_resolved.get("authentication_timeout"),
+            odbc_resolved.get(param_names::AUTHENTICATION_TIMEOUT.as_str()),
             Some(&Setting::Int(30))
         );
-        assert!(!odbc_resolved.contains_key("login_timeout"));
+        assert!(!odbc_resolved.contains_key(param_names::LOGIN_TIMEOUT.as_str()));
 
         let mut jdbc_opts = HashMap::new();
         jdbc_opts.insert("LOGIN_TIMEOUT".to_string(), Setting::Int(30));
@@ -1141,20 +1192,20 @@ mod tests {
                 .all(|i| i.severity != ValidationSeverity::Error),
             "{jdbc_issues:?}"
         );
-        assert!(jdbc_resolved.contains_key("login_timeout"));
-        assert!(!jdbc_resolved.contains_key("authentication_timeout"));
+        assert!(jdbc_resolved.contains_key(param_names::LOGIN_TIMEOUT.as_str()));
+        assert!(!jdbc_resolved.contains_key(param_names::AUTHENTICATION_TIMEOUT.as_str()));
     }
 
-    #[test_case("abc_test", "host", "abc_test.us-east-1.snowflakecomputing.com", "abc-test.us-east-1.snowflakecomputing.com" ; "host")]
-    #[test_case("ABC_Test", "host", "abc_test.snowflakecomputing.com", "abc-test.snowflakecomputing.com" ; "host case insensitive")]
-    #[test_case("foo_account_test_1", "host", "foo_account_test_1.snowflakecomputing.com", "foo-account-test-1.snowflakecomputing.com" ; "host multiple underscores")]
-    #[test_case("org-account_test_1", "host", "org-account_test_1.snowflakecomputing.com", "org-account-test-1.snowflakecomputing.com" ; "host org-account regionless")]
-    #[test_case("abc_test", "server_url", "https://abc_test.snowflakecomputing.com", "https://abc-test.snowflakecomputing.com" ; "server_url")]
-    #[test_case("abc_test", "server_url", "https://abc_test.snowflakecomputing.com:443", "https://abc-test.snowflakecomputing.com:443" ; "server_url with port")]
-    fn normalizes_underscores(account: &str, key: &str, input: &str, expected: &str) {
-        let mut settings = HashMap::new();
-        settings.insert("account".to_string(), Setting::String(account.to_string()));
-        settings.insert(key.to_string(), Setting::String(input.to_string()));
+    #[test_case("abc_test", param_names::HOST, "abc_test.us-east-1.snowflakecomputing.com", "abc-test.us-east-1.snowflakecomputing.com" ; "host")]
+    #[test_case("ABC_Test", param_names::HOST, "abc_test.snowflakecomputing.com", "abc-test.snowflakecomputing.com" ; "host case insensitive")]
+    #[test_case("foo_account_test_1", param_names::HOST, "foo_account_test_1.snowflakecomputing.com", "foo-account-test-1.snowflakecomputing.com" ; "host multiple underscores")]
+    #[test_case("org-account_test_1", param_names::HOST, "org-account_test_1.snowflakecomputing.com", "org-account-test-1.snowflakecomputing.com" ; "host org-account regionless")]
+    #[test_case("abc_test", param_names::SERVER_URL, "https://abc_test.snowflakecomputing.com", "https://abc-test.snowflakecomputing.com" ; "server_url")]
+    #[test_case("abc_test", param_names::SERVER_URL, "https://abc_test.snowflakecomputing.com:443", "https://abc-test.snowflakecomputing.com:443" ; "server_url with port")]
+    fn normalizes_underscores(account: &str, key: ParamKey, input: &str, expected: &str) {
+        let mut settings = ParamStore::new();
+        settings.insert(param_names::ACCOUNT, Setting::String(account.to_string()));
+        settings.insert(key, Setting::String(input.to_string()));
 
         normalize_host_underscores(&mut settings);
 
@@ -1163,7 +1214,7 @@ mod tests {
             Some(Setting::String(expected.to_string())),
         );
         assert_eq!(
-            Settings::get(&settings, "account"),
+            Settings::get(&settings, param_names::ACCOUNT),
             Some(Setting::String(account.to_string())),
         );
     }
@@ -1175,45 +1226,45 @@ mod tests {
     #[test_case("abc_test", Some("abc_test2.snowflakecomputing.com"), None ; "account is only a prefix of host label")]
     #[test_case("abc_test", None, Some("https://abc_test2.snowflakecomputing.com") ; "account is only a prefix of server_url label")]
     fn skips_normalization(account: &str, host: Option<&str>, server_url: Option<&str>) {
-        let mut settings = HashMap::new();
-        settings.insert("account".to_string(), Setting::String(account.to_string()));
+        let mut settings = ParamStore::new();
+        settings.insert(param_names::ACCOUNT, Setting::String(account.to_string()));
         if let Some(h) = host {
-            settings.insert("host".to_string(), Setting::String(h.to_string()));
+            settings.insert(param_names::HOST, Setting::String(h.to_string()));
         }
         if let Some(u) = server_url {
-            settings.insert("server_url".to_string(), Setting::String(u.to_string()));
+            settings.insert(param_names::SERVER_URL, Setting::String(u.to_string()));
         }
 
         normalize_host_underscores(&mut settings);
 
         assert_eq!(
-            Settings::get(&settings, "host"),
+            Settings::get(&settings, param_names::HOST),
             host.map(|h| Setting::String(h.to_string())),
         );
         assert_eq!(
-            Settings::get(&settings, "server_url"),
+            Settings::get(&settings, param_names::SERVER_URL),
             server_url.map(|u| Setting::String(u.to_string())),
         );
     }
 
-    #[test_case("preserve_underscores_in_hostname", Setting::Bool(true) ; "bool on canonical key")]
-    #[test_case("preserve_underscores_in_hostname", Setting::String("true".to_string()) ; "string on canonical key")]
-    fn opt_out_skips_normalization(key: &str, value: Setting) {
-        let mut settings = HashMap::new();
+    #[test_case(param_names::PRESERVE_UNDERSCORES_IN_HOSTNAME, Setting::Bool(true) ; "bool on canonical key")]
+    #[test_case(param_names::PRESERVE_UNDERSCORES_IN_HOSTNAME, Setting::String("true".to_string()) ; "string on canonical key")]
+    fn opt_out_skips_normalization(key: ParamKey, value: Setting) {
+        let mut settings = ParamStore::new();
         settings.insert(
-            "account".to_string(),
+            param_names::ACCOUNT,
             Setting::String("abc_test".to_string()),
         );
         settings.insert(
-            "host".to_string(),
+            param_names::HOST,
             Setting::String("abc_test.snowflakecomputing.com".to_string()),
         );
-        settings.insert(key.to_string(), value);
+        settings.insert(key, value);
 
         normalize_host_underscores(&mut settings);
 
         assert_eq!(
-            Settings::get(&settings, "host"),
+            Settings::get(&settings, param_names::HOST),
             Some(Setting::String(
                 "abc_test.snowflakecomputing.com".to_string()
             )),
@@ -1225,17 +1276,17 @@ mod tests {
         let mut store = ParamStore::new();
         // Known key — should NOT appear in result
         store.insert(
-            "host".to_string(),
+            param_names::HOST,
             Setting::String("example.com".to_string()),
         );
         // Unknown string key — should appear uppercased
-        store.insert(
+        store.insert_any(
             "some_string_key".to_string(),
             Setting::String("my_val".to_string()),
         );
         // Unknown non-string keys — should be stringified
-        store.insert("some_int_key".to_string(), Setting::Int(42));
-        store.insert("some_bool_key".to_string(), Setting::Bool(true));
+        store.insert_any("some_int_key".to_string(), Setting::Int(42));
+        store.insert_any("some_bool_key".to_string(), Setting::Bool(true));
 
         let unknown = collect_unknown_settings(&store);
 
@@ -1243,7 +1294,7 @@ mod tests {
         assert_eq!(unknown.get("SOME_STRING_KEY"), Some(&"my_val".to_string()));
         assert_eq!(unknown.get("SOME_INT_KEY"), Some(&"42".to_string()));
         assert_eq!(unknown.get("SOME_BOOL_KEY"), Some(&"true".to_string()));
-        assert!(!unknown.contains_key("host"));
+        assert!(!unknown.contains_key(param_names::HOST.as_str()));
         assert!(!unknown.contains_key("HOST"));
     }
 
@@ -1251,7 +1302,7 @@ mod tests {
     fn collect_unknown_settings_excludes_registered_session_parameters() {
         let mut store = ParamStore::new();
         store.insert(
-            "gcs_use_downscoped_credential".to_string(),
+            param_names::GCS_USE_DOWNSCOPED_CREDENTIAL,
             Setting::Bool(true),
         );
 
@@ -1263,8 +1314,8 @@ mod tests {
     #[test]
     fn collect_unknown_settings_excludes_wrapper_restricted_canonicals() {
         let mut store = ParamStore::new();
-        store.insert("put_fastfail".to_string(), Setting::Bool(true));
-        store.insert(
+        store.insert(param_names::PUT_FASTFAIL, Setting::Bool(true));
+        store.insert_any(
             "some_string_key".to_string(),
             Setting::String("my_val".to_string()),
         );
@@ -1285,7 +1336,7 @@ mod tests {
                 Setting::String("my_val".to_string()),
             ),
             (
-                "host".to_string(),
+                param_names::HOST.into(),
                 Setting::String("example.com".to_string()),
             ),
         ]);
@@ -1302,15 +1353,21 @@ mod tests {
     fn nodejs_connection_options_resolve_only_through_nodejs_spellings() {
         let options = HashMap::from([
             ("jwtTimeout".to_string(), Setting::String("600".to_string())),
-            ("jwt_timeout".to_string(), Setting::String("30".to_string())),
+            (
+                param_names::JWT_TIMEOUT.into(),
+                Setting::String("30".to_string()),
+            ),
         ]);
 
         let (resolved, issues) = resolve_connection_options(Wrapper::NodeJs, options);
 
-        assert_eq!(resolved.get("jwt_timeout"), Some(&Setting::Int(600)));
+        assert_eq!(
+            resolved.get(param_names::JWT_TIMEOUT.as_str()),
+            Some(&Setting::Int(600))
+        );
         assert_eq!(resolved.len(), 1);
         assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].parameter, "jwt_timeout");
+        assert_eq!(issues[0].parameter, param_names::JWT_TIMEOUT.as_str());
         assert_eq!(issues[0].code, ValidationCode::UnknownParameter);
     }
 
@@ -1353,7 +1410,7 @@ mod tests {
         assert!(issues.is_empty(), "{issues:?}");
         let mut params = ParamStore::new();
         for (key, value) in resolved {
-            params.insert(key, value);
+            params.insert_any(key, value);
         }
         let policy = crate::config::retry::RetryPolicy::query(&params);
         assert_eq!(
@@ -1382,7 +1439,10 @@ mod tests {
                 assert!(resolved.is_empty());
                 assert_eq!(issues[0].code, ValidationCode::InvalidType);
             }
-            _ => assert_eq!(resolved.get("authentication_timeout"), Some(&expected)),
+            _ => assert_eq!(
+                resolved.get(param_names::AUTHENTICATION_TIMEOUT.as_str()),
+                Some(&expected)
+            ),
         }
     }
 
@@ -1390,19 +1450,19 @@ mod tests {
     fn collect_registered_session_parameters_returns_marked_parameters() {
         let mut store = ParamStore::new();
         store.insert(
-            "timezone".to_string(),
+            param_names::TIMEZONE,
             Setting::String("Europe/Warsaw".to_string()),
         );
-        store.insert("autocommit".to_string(), Setting::Bool(false));
+        store.insert(param_names::AUTOCOMMIT, Setting::Bool(false));
         store.insert(
-            "gcs_use_downscoped_credential".to_string(),
+            param_names::GCS_USE_DOWNSCOPED_CREDENTIAL,
             Setting::Bool(true),
         );
         store.insert(
-            "database".to_string(),
+            param_names::DATABASE,
             Setting::String("DATABASE".to_string()),
         );
-        store.insert(
+        store.insert_any(
             "some_unknown_key".to_string(),
             Setting::String("unknown".to_string()),
         );
@@ -1426,18 +1486,15 @@ mod tests {
     #[test]
     fn collect_registered_session_parameters_renders_marked_values() {
         let mut store = ParamStore::new();
+        store.insert(param_names::QUERY_TAG, Setting::String("batch".to_string()));
+        store.insert(param_names::CLIENT_PREFETCH_THREADS, Setting::Int(5));
+        store.insert(param_names::CLIENT_SESSION_KEEP_ALIVE, Setting::Bool(true));
         store.insert(
-            "query_tag".to_string(),
-            Setting::String("batch".to_string()),
-        );
-        store.insert("CLIENT_PREFETCH_THREADS".to_string(), Setting::Int(5));
-        store.insert("CLIENT_SESSION_KEEP_ALIVE".to_string(), Setting::Bool(true));
-        store.insert(
-            "CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY".to_string(),
+            param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY,
             Setting::Int(100),
         );
         store.insert(
-            "validate_default_parameters".to_string(),
+            param_names::VALIDATE_DEFAULT_PARAMETERS,
             Setting::Bool(true),
         );
 
@@ -1467,7 +1524,7 @@ mod tests {
     fn collect_registered_session_parameters_forwards_odbc_query_result_format() {
         let mut store = ParamStore::new();
         store.insert(
-            "odbc_query_result_format".to_string(),
+            param_names::ODBC_QUERY_RESULT_FORMAT,
             Setting::String("JSON".to_string()),
         );
 
@@ -1483,13 +1540,10 @@ mod tests {
     fn collect_login_session_parameters_clamps_heartbeat_and_sends_explicit_validation() {
         let mut resolved = ParamStore::new();
         resolved.insert(
-            "CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY".to_string(),
+            param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY,
             Setting::Int(100),
         );
-        resolved.insert(
-            "CLIENT_SESSION_KEEP_ALIVE".to_string(),
-            Setting::Bool(false),
-        );
+        resolved.insert(param_names::CLIENT_SESSION_KEEP_ALIVE, Setting::Bool(false));
 
         let parameters = collect_login_session_parameters(&ParamStore::new(), &resolved);
 
@@ -1500,7 +1554,7 @@ mod tests {
         assert!(!parameters.contains_key("CLIENT_VALIDATE_DEFAULT_PARAMETERS"));
 
         resolved.insert(
-            "validate_default_parameters".to_string(),
+            param_names::VALIDATE_DEFAULT_PARAMETERS,
             Setting::Bool(false),
         );
         let parameters = collect_login_session_parameters(&ParamStore::new(), &resolved);
@@ -1514,11 +1568,11 @@ mod tests {
         );
 
         resolved.insert(
-            "CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY".to_string(),
+            param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY,
             Setting::Int(9_000),
         );
         resolved.insert(
-            "validate_default_parameters".to_string(),
+            param_names::VALIDATE_DEFAULT_PARAMETERS,
             Setting::Bool(true),
         );
         let parameters = collect_login_session_parameters(&ParamStore::new(), &resolved);

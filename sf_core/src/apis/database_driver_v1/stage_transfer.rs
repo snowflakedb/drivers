@@ -1537,7 +1537,7 @@ mod tests {
         let stmt = driver.statements.get_obj(stmt).expect("statement");
         let conn = Arc::clone(&stmt.lock().await.conn);
         conn.lock().await.connection_seed.insert(
-            "request_timeout".to_string(),
+            crate::config::param_registry::param_names::REQUEST_TIMEOUT,
             crate::config::settings::Setting::Int(secs),
         );
     }
@@ -1615,7 +1615,7 @@ mod tests {
         let (driver, conn) = xp_connection(&backend).await;
         let conn_arc = driver.connections.get_obj(conn).expect("connection");
         conn_arc.lock().await.connection_seed.insert(
-            crate::config::param_registry::param_names::SERIALIZE_SESSION_OPERATIONS.to_string(),
+            crate::config::param_registry::param_names::SERIALIZE_SESSION_OPERATIONS,
             crate::config::settings::Setting::Bool(true),
         );
         let upload = driver

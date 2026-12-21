@@ -15,9 +15,9 @@ pub use super::session_refresh::{RefreshContext, SessionRenewal, with_valid_sess
 use super::spcs_token::read_spcs_token;
 use super::validation::{
     ValidationIssue, ValidationSeverity, canonicalize_setting_key,
-    collect_login_session_parameters, convert_alias_unit, normalize_host_underscores,
-    resolve_connection_options, unknown_parameter_warning, validate_connection_seed_write,
-    validate_session_override_write,
+    collect_login_session_parameters, convert_alias_unit, insert_canonicalized_setting,
+    normalize_host_underscores, resolve_connection_options, unknown_parameter_warning,
+    validate_connection_seed_write, validate_session_override_write,
 };
 use super::{Setting, WrapperPresets, logout};
 use crate::apis::operation_ctx::{OperationCtx, run_opt};
@@ -30,9 +30,11 @@ use crate::config::{
     param_registry::{ParamKey, param_names},
     resolver,
     rest_parameters::{
-        BrowserHooks, BrowserOpenFn, BrowserResponseRenderFn, ClientInfo, LoginMethod,
-        LoginParameters, QueryParameters, RedirectInputFn, resolve_log_max_query_length,
-        resolve_log_query_parameters, resolve_log_query_text, upload_stream_spill_threshold,
+        BrowserHooks, BrowserOpenFn, BrowserResponseRenderFn, CLIENT_APPLICATION_PATH,
+        CLIENT_COMPILER, CLIENT_RELEASE_TYPE, CLIENT_RUNTIME_NAME, CLIENT_RUNTIME_VERSION,
+        ClientInfo, LoginMethod, LoginParameters, QueryParameters, RedirectInputFn,
+        resolve_log_max_query_length, resolve_log_query_parameters, resolve_log_query_text,
+        upload_stream_spill_threshold,
     },
     retry::{RetryPolicy, read_optional_duration_secs},
     settings::Settings,
@@ -366,10 +368,7 @@ impl DatabaseDriverV1 {
 
     fn apply_unset_use_proxy_env_preset(resolved: &mut ParamStore, preset: bool) {
         if resolved.get_bool(param_names::USE_PROXY_ENV).is_none() {
-            resolved.insert(
-                param_names::USE_PROXY_ENV.as_str().to_owned(),
-                Setting::Bool(preset),
-            );
+            resolved.insert(param_names::USE_PROXY_ENV, Setting::Bool(preset));
         }
     }
 
@@ -727,10 +726,10 @@ impl DatabaseDriverV1 {
                 // default) takes effect even when the client did not pass them
                 // explicitly. The client-mirrored values are already merged in
                 // above (init_params + login_result.session_parameters).
-                let keep_alive = merged_params
-                    .get_bool_or(param_names::CLIENT_SESSION_KEEP_ALIVE.as_str(), false);
+                let keep_alive =
+                    merged_params.get_bool_or(param_names::CLIENT_SESSION_KEEP_ALIVE, false);
                 let heartbeat_frequency_secs = merged_params
-                    .get_u64(param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY.as_str());
+                    .get_u64(param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY);
 
                 let session: Arc<dyn Session> = if xp_backend.is_some() {
                     Arc::new(HostSession::new(login_result.tokens))
@@ -923,7 +922,7 @@ impl DatabaseDriverV1 {
                     Some(option) => {
                         validate_connection_seed_write(post, Some(option.def))?;
                         conn.connection_seed.insert(
-                            option.def.canonical_name.to_string(),
+                            option.def.canonical_name,
                             convert_alias_unit(option.unit, value),
                         );
                         Ok(Vec::new())
@@ -932,7 +931,7 @@ impl DatabaseDriverV1 {
                         let warning = unknown_parameter_warning(&key);
                         if !flavor.drops_unknown_options() {
                             validate_connection_seed_write(post, None)?;
-                            conn.connection_seed.insert(key, value);
+                            conn.connection_seed.insert_any(key, value);
                         }
                         Ok(vec![warning])
                     }
@@ -984,12 +983,12 @@ impl DatabaseDriverV1 {
                         registry
                             .all_params()
                             .iter()
-                            .find(|def| def.canonical_name == key.as_str())
+                            .find(|def| def.canonical_name.as_str() == key)
                     });
                     validate_connection_seed_write(post, def)?;
                 }
                 for (key, value) in resolved {
-                    conn.connection_seed.insert(key, value);
+                    conn.connection_seed.insert_any(key, value);
                 }
                 Ok(issues
                     .into_iter()
@@ -1018,11 +1017,11 @@ impl DatabaseDriverV1 {
                 let post = conn.is_post_connect();
                 let params = crate::config::param_registry::registry().all_params();
                 for key in options.keys() {
-                    let def = params.iter().find(|d| d.canonical_name == key.as_str());
+                    let def = params.iter().find(|d| d.canonical_name == *key);
                     validate_connection_seed_write(post, def)?;
                 }
                 for (key, value) in options {
-                    conn.connection_seed.insert(key.as_str().to_string(), value);
+                    conn.connection_seed.insert(key, value);
                 }
                 Ok(())
             }
@@ -1104,10 +1103,9 @@ impl DatabaseDriverV1 {
                     }
                     .fail();
                 }
-                let (canonical, def) =
-                    canonicalize_setting_key(self.wrapper_presets.configuration_flavor, &key);
-                validate_session_override_write(def)?;
-                conn.session_overrides.insert(canonical, value);
+                let key = canonicalize_setting_key(self.wrapper_presets.configuration_flavor, key);
+                validate_session_override_write(key.def())?;
+                insert_canonicalized_setting(&mut conn.session_overrides, key, value);
                 Ok(())
             }
             None => InvalidArgumentSnafu {
@@ -1129,14 +1127,10 @@ impl DatabaseDriverV1 {
     /// settings still win because they are inserted unconditionally on top.
     fn seed_log_defaults_into(&self, seed: &mut ParamStore) {
         if let Some(v) = self.log_query_text() {
-            inject_if_absent(seed, param_names::LOG_QUERY_TEXT.as_str(), Setting::Bool(v));
+            inject_if_absent(seed, param_names::LOG_QUERY_TEXT, Setting::Bool(v));
         }
         if let Some(v) = self.log_query_parameters() {
-            inject_if_absent(
-                seed,
-                param_names::LOG_QUERY_PARAMETERS.as_str(),
-                Setting::Bool(v),
-            );
+            inject_if_absent(seed, param_names::LOG_QUERY_PARAMETERS, Setting::Bool(v));
         }
     }
 
@@ -1234,42 +1228,42 @@ impl DatabaseDriverV1 {
                 // wrapper already set via connection_set_option.
                 inject_if_absent(
                     &mut conn.connection_seed,
-                    "client_app_id",
+                    param_names::CLIENT_APP_ID,
                     Setting::String(identity.driver_name.clone()),
                 );
                 inject_if_absent(
                     &mut conn.connection_seed,
-                    "client_app_version",
+                    param_names::CLIENT_APP_VERSION,
                     Setting::String(identity.driver_version.clone()),
                 );
                 inject_if_absent(
                     &mut conn.connection_seed,
-                    "client_runtime_name",
+                    CLIENT_RUNTIME_NAME,
                     Setting::String(identity.language_runtime.clone()),
                 );
                 inject_if_absent(
                     &mut conn.connection_seed,
-                    "client_runtime_version",
+                    CLIENT_RUNTIME_VERSION,
                     Setting::String(identity.language_version.clone()),
                 );
                 if let Some(compiler) = identity.language_compiler.clone() {
                     inject_if_absent(
                         &mut conn.connection_seed,
-                        "client_compiler",
+                        CLIENT_COMPILER,
                         Setting::String(compiler),
                     );
                 }
                 if let Some(release_type) = identity.release_type.clone() {
                     inject_if_absent(
                         &mut conn.connection_seed,
-                        "client_release_type",
+                        CLIENT_RELEASE_TYPE,
                         Setting::String(release_type),
                     );
                 }
                 if let Some(application_path) = identity.application_path.clone() {
                     inject_if_absent(
                         &mut conn.connection_seed,
-                        "client_application_path",
+                        CLIENT_APPLICATION_PATH,
                         Setting::String(application_path),
                     );
                 }
@@ -1321,7 +1315,7 @@ fn warn_query_logging_risk(settings: &ParamStore) {
     }
 }
 
-fn inject_if_absent(seed: &mut ParamStore, key: &str, value: Setting) {
+fn inject_if_absent(seed: &mut ParamStore, key: ParamKey, value: Setting) {
     let value = match value {
         Setting::String(s) => {
             let trimmed = s.trim();
@@ -1336,8 +1330,8 @@ fn inject_if_absent(seed: &mut ParamStore, key: &str, value: Setting) {
         }
         other => other,
     };
-    if seed.get_any(key).is_none() {
-        seed.insert(key.to_owned(), value);
+    if seed.get(key).is_none() {
+        seed.insert(key, value);
     }
 }
 
@@ -1759,7 +1753,7 @@ impl Connection {
     }
 
     /// Convenience setter for tests and direct call sites.
-    pub fn set_option(&mut self, key: String, value: Setting) {
+    pub fn set_option(&mut self, key: ParamKey, value: Setting) {
         self.connection_seed.insert(key, value);
     }
 
@@ -1934,10 +1928,10 @@ impl Connection {
         }
         let frequency_secs = {
             let params = self.session_parameters.read().await;
-            if !params.get_bool_or(param_names::CLIENT_SESSION_KEEP_ALIVE.as_str(), false) {
+            if !params.get_bool_or(param_names::CLIENT_SESSION_KEEP_ALIVE, false) {
                 return;
             }
-            params.get_u64(param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY.as_str())
+            params.get_u64(param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY)
         };
         if let Err(error) = self.start_heartbeat(frequency_secs).await {
             tracing::warn!(%error, "Failed to start the session keep-alive heartbeat");
@@ -2373,27 +2367,25 @@ impl DatabaseDriverV1 {
                 }
                 drop(cache);
 
-                let (canonical, def) =
-                    canonicalize_setting_key(self.wrapper_presets.configuration_flavor, &key);
-                if let Some(d) = def
+                let key = canonicalize_setting_key(self.wrapper_presets.configuration_flavor, key);
+                if let Some(d) = key.def()
                     && d.is_session_scoped()
                 {
                     if let Some(s) = conn
                         .session_overrides
-                        .get_any(&canonical)
+                        .get_any(key.as_str())
                         .and_then(setting_as_display_string)
                     {
                         return Ok(Some(Setting::String(s)));
                     }
                     return Ok(
-                        resolved_or_seed_string(&conn, ParamKey::new(d.canonical_name))
-                            .map(Setting::String),
+                        resolved_or_seed_string(&conn, d.canonical_name).map(Setting::String)
                     );
                 }
 
                 if let Some(s) = conn
                     .session_overrides
-                    .get_any(&canonical)
+                    .get_any(key.as_str())
                     .and_then(setting_as_display_string)
                 {
                     return Ok(Some(Setting::String(s)));
@@ -2402,11 +2394,11 @@ impl DatabaseDriverV1 {
                 Ok(conn
                     .resolved_connect
                     .as_ref()
-                    .and_then(|r| r.get_any(&canonical))
+                    .and_then(|r| r.get_any(key.as_str()))
                     .and_then(setting_as_display_string)
                     .or_else(|| {
                         conn.connection_seed
-                            .get_any(&canonical)
+                            .get_any(key.as_str())
                             .and_then(setting_as_display_string)
                     })
                     .map(Setting::String))
@@ -3229,10 +3221,10 @@ mod tests {
     use crate::crypto::dpop::jwk_thumbprint;
     use crate::rest::snowflake::TokenExpiry;
 
-    fn make_connection_with_settings(settings: Vec<(&str, Setting)>) -> Connection {
+    fn make_connection_with_settings(settings: Vec<(ParamKey, Setting)>) -> Connection {
         let mut conn = Connection::new();
         for (key, value) in settings {
-            conn.connection_seed.insert(key.to_string(), value);
+            conn.connection_seed.insert(key, value);
         }
         conn
     }
@@ -3244,10 +3236,7 @@ mod tests {
         assert_eq!(unset.get_bool(param_names::USE_PROXY_ENV), Some(true));
 
         let mut explicit = ParamStore::new();
-        explicit.insert(
-            param_names::USE_PROXY_ENV.as_str().to_owned(),
-            Setting::Bool(false),
-        );
+        explicit.insert(param_names::USE_PROXY_ENV, Setting::Bool(false));
         DatabaseDriverV1::apply_unset_use_proxy_env_preset(&mut explicit, true);
         assert_eq!(explicit.get_bool(param_names::USE_PROXY_ENV), Some(false));
     }
@@ -3256,7 +3245,10 @@ mod tests {
     fn effective_seed_inherits_database_options() {
         let conn = Connection::new();
         let mut database_seed = ParamStore::new();
-        database_seed.insert("account".into(), Setting::String("database-account".into()));
+        database_seed.insert(
+            param_names::ACCOUNT,
+            Setting::String("database-account".into()),
+        );
 
         let effective = conn.effective_seed(&database_seed);
 
@@ -3269,12 +3261,15 @@ mod tests {
     #[test]
     fn effective_seed_prefers_connection_options() {
         let conn = make_connection_with_settings(vec![(
-            "account",
+            param_names::ACCOUNT,
             Setting::String("connection-account".into()),
         )]);
         let mut database_seed = ParamStore::new();
-        database_seed.insert("account".into(), Setting::String("database-account".into()));
-        database_seed.insert("user".into(), Setting::String("database-user".into()));
+        database_seed.insert(
+            param_names::ACCOUNT,
+            Setting::String("database-account".into()),
+        );
+        database_seed.insert(param_names::USER, Setting::String("database-user".into()));
 
         let effective = conn.effective_seed(&database_seed);
 
@@ -3326,12 +3321,13 @@ mod tests {
 
     #[test]
     fn effective_seed_applies_unknown_option_precedence_case_insensitively() {
-        let conn = make_connection_with_settings(vec![(
-            "custom_session_parameter",
+        let mut conn = Connection::new();
+        conn.connection_seed.insert_any(
+            "custom_session_parameter".into(),
             Setting::String("connection-value".into()),
-        )]);
+        );
         let mut database_seed = ParamStore::new();
-        database_seed.insert(
+        database_seed.insert_any(
             "CUSTOM_SESSION_PARAMETER".into(),
             Setting::String("database-value".into()),
         );
@@ -3439,13 +3435,15 @@ mod tests {
     #[test]
     fn resolved_settings_uses_database_and_connection_options() {
         let mut conn = make_connection_with_settings(vec![(
-            "account",
+            param_names::ACCOUNT,
             Setting::String("connection-account".into()),
         )]);
+        conn.database_seed.insert(
+            param_names::ACCOUNT,
+            Setting::String("database-account".into()),
+        );
         conn.database_seed
-            .insert("account".into(), Setting::String("database-account".into()));
-        conn.database_seed
-            .insert("user".into(), Setting::String("database-user".into()));
+            .insert(param_names::USER, Setting::String("database-user".into()));
 
         let resolved = conn.resolved_settings().unwrap();
 
@@ -3461,11 +3459,13 @@ mod tests {
 
     #[test]
     fn effective_settings_preserves_resolved_layers_and_applies_connection_overrides() {
-        let mut conn =
-            make_connection_with_settings(vec![("logout_max_attempts", Setting::Int(1))]);
+        let mut conn = make_connection_with_settings(vec![(
+            param_names::LOGOUT_MAX_ATTEMPTS,
+            Setting::Int(1),
+        )]);
         let mut resolved = ParamStore::new();
-        resolved.insert(param_names::RETRY_BACKOFF_BASE_MS.into(), Setting::Int(123));
-        resolved.insert(param_names::LOGOUT_MAX_ATTEMPTS.into(), Setting::Int(5));
+        resolved.insert(param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(123));
+        resolved.insert(param_names::LOGOUT_MAX_ATTEMPTS, Setting::Int(5));
         conn.resolved_connect = Some(resolved);
 
         let settings = conn.effective_settings();
@@ -3479,11 +3479,13 @@ mod tests {
 
     #[test]
     fn put_get_retry_policy_uses_resolved_settings_and_connection_overrides() {
-        let mut conn =
-            make_connection_with_settings(vec![("put_get_max_attempts", Setting::Int(2))]);
+        let mut conn = make_connection_with_settings(vec![(
+            param_names::PUT_GET_MAX_ATTEMPTS,
+            Setting::Int(2),
+        )]);
         let mut resolved = ParamStore::new();
-        resolved.insert(param_names::PUT_GET_MAX_ATTEMPTS.into(), Setting::Int(5));
-        resolved.insert(param_names::RETRY_BACKOFF_BASE_MS.into(), Setting::Int(123));
+        resolved.insert(param_names::PUT_GET_MAX_ATTEMPTS, Setting::Int(5));
+        resolved.insert(param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(123));
         conn.resolved_connect = Some(resolved);
 
         let policy = RetryPolicy::put_get(&conn.effective_settings());
@@ -3494,10 +3496,11 @@ mod tests {
 
     #[test]
     fn query_retry_policy_uses_resolved_settings_and_connection_overrides() {
-        let mut conn = make_connection_with_settings(vec![("retry_max_attempts", Setting::Int(2))]);
+        let mut conn =
+            make_connection_with_settings(vec![(param_names::RETRY_MAX_ATTEMPTS, Setting::Int(2))]);
         let mut resolved = ParamStore::new();
-        resolved.insert(param_names::RETRY_MAX_ATTEMPTS.into(), Setting::Int(5));
-        resolved.insert(param_names::RETRY_BACKOFF_BASE_MS.into(), Setting::Int(123));
+        resolved.insert(param_names::RETRY_MAX_ATTEMPTS, Setting::Int(5));
+        resolved.insert(param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(123));
         conn.resolved_connect = Some(resolved);
 
         let policy = RetryPolicy::query(&conn.effective_settings());
@@ -3508,9 +3511,10 @@ mod tests {
 
     #[test]
     fn request_timeout_budget_uses_resolved_settings_and_connection_overrides() {
-        let mut conn = make_connection_with_settings(vec![("request_timeout", Setting::Int(7))]);
+        let mut conn =
+            make_connection_with_settings(vec![(param_names::REQUEST_TIMEOUT, Setting::Int(7))]);
         let mut resolved = ParamStore::new();
-        resolved.insert(param_names::REQUEST_TIMEOUT.into(), Setting::Int(90));
+        resolved.insert(param_names::REQUEST_TIMEOUT, Setting::Int(90));
         conn.resolved_connect = Some(resolved);
 
         assert_eq!(
@@ -3522,7 +3526,8 @@ mod tests {
 
     #[test]
     fn request_timeout_budget_reads_zero_as_no_budget() {
-        let conn = make_connection_with_settings(vec![("request_timeout", Setting::Int(0))]);
+        let conn =
+            make_connection_with_settings(vec![(param_names::REQUEST_TIMEOUT, Setting::Int(0))]);
 
         assert_eq!(conn.request_timeout_budget(), None);
     }
@@ -3724,7 +3729,7 @@ mod tests {
     #[tokio::test]
     async fn enable_put_get_false_when_client_property_disables() {
         let conn = make_connection_with_settings(vec![(
-            param_names::ENABLE_PUT_GET.as_str(),
+            param_names::ENABLE_PUT_GET,
             Setting::Bool(false),
         )]);
         assert!(!conn.enable_put_get().await);
@@ -3737,7 +3742,7 @@ mod tests {
         // and PUT/GET stayed allowed.
         let mut conn = Connection::new();
         conn.database_seed
-            .insert(param_names::ENABLE_PUT_GET.into(), Setting::Bool(false));
+            .insert(param_names::ENABLE_PUT_GET, Setting::Bool(false));
         assert!(!conn.enable_put_get().await);
     }
 
@@ -3745,12 +3750,10 @@ mod tests {
     async fn enable_put_get_connection_option_overrides_the_database_option() {
         // Connection options are the higher-precedence layer, so an explicit
         // re-enable on the connection still wins over the database default.
-        let mut conn = make_connection_with_settings(vec![(
-            param_names::ENABLE_PUT_GET.as_str(),
-            Setting::Bool(true),
-        )]);
+        let mut conn =
+            make_connection_with_settings(vec![(param_names::ENABLE_PUT_GET, Setting::Bool(true))]);
         conn.database_seed
-            .insert(param_names::ENABLE_PUT_GET.into(), Setting::Bool(false));
+            .insert(param_names::ENABLE_PUT_GET, Setting::Bool(false));
         assert!(conn.enable_put_get().await);
     }
 
@@ -3778,10 +3781,8 @@ mod tests {
 
     #[tokio::test]
     async fn enable_put_get_true_when_both_flags_enabled() {
-        let conn = make_connection_with_settings(vec![(
-            param_names::ENABLE_PUT_GET.as_str(),
-            Setting::Bool(true),
-        )]);
+        let conn =
+            make_connection_with_settings(vec![(param_names::ENABLE_PUT_GET, Setting::Bool(true))]);
         conn.session_parameters
             .try_write()
             .unwrap()
@@ -3823,8 +3824,10 @@ mod tests {
 
     #[test]
     fn get_session_or_setting_prefers_session_parameter() {
-        let conn =
-            make_connection_with_settings(vec![("database", Setting::String("setting_db".into()))]);
+        let conn = make_connection_with_settings(vec![(
+            param_names::DATABASE,
+            Setting::String("setting_db".into()),
+        )]);
         conn.session_parameters
             .try_write()
             .unwrap()
@@ -3838,8 +3841,10 @@ mod tests {
 
     #[test]
     fn get_session_or_setting_falls_back_to_setting() {
-        let conn =
-            make_connection_with_settings(vec![("database", Setting::String("setting_db".into()))]);
+        let conn = make_connection_with_settings(vec![(
+            param_names::DATABASE,
+            Setting::String("setting_db".into()),
+        )]);
 
         assert_eq!(
             get_session_or_setting(&conn, "DATABASE", param_names::DATABASE),
@@ -3849,8 +3854,10 @@ mod tests {
 
     #[test]
     fn get_session_or_setting_ignores_empty_session_param() {
-        let conn =
-            make_connection_with_settings(vec![("role", Setting::String("setting_role".into()))]);
+        let conn = make_connection_with_settings(vec![(
+            param_names::ROLE,
+            Setting::String("setting_role".into()),
+        )]);
         conn.session_parameters
             .try_write()
             .unwrap()
@@ -3873,10 +3880,12 @@ mod tests {
 
     #[test]
     fn get_session_or_setting_prefers_resolved_connect_over_seed() {
-        let mut conn =
-            make_connection_with_settings(vec![("database", Setting::String("seed_db".into()))]);
+        let mut conn = make_connection_with_settings(vec![(
+            param_names::DATABASE,
+            Setting::String("seed_db".into()),
+        )]);
         let mut resolved = ParamStore::new();
-        resolved.insert("database".into(), Setting::String("resolved_db".into()));
+        resolved.insert(param_names::DATABASE, Setting::String("resolved_db".into()));
         conn.resolved_connect = Some(resolved);
         assert_eq!(
             get_session_or_setting(&conn, "DATABASE", param_names::DATABASE),
@@ -3886,13 +3895,15 @@ mod tests {
 
     #[test]
     fn get_session_or_setting_prefers_session_overrides_over_resolved() {
-        let mut conn =
-            make_connection_with_settings(vec![("database", Setting::String("seed_db".into()))]);
+        let mut conn = make_connection_with_settings(vec![(
+            param_names::DATABASE,
+            Setting::String("seed_db".into()),
+        )]);
         let mut resolved = ParamStore::new();
-        resolved.insert("database".into(), Setting::String("resolved_db".into()));
+        resolved.insert(param_names::DATABASE, Setting::String("resolved_db".into()));
         conn.resolved_connect = Some(resolved);
         conn.session_overrides
-            .insert("database".into(), Setting::String("override_db".into()));
+            .insert(param_names::DATABASE, Setting::String("override_db".into()));
         assert_eq!(
             get_session_or_setting(&conn, "DATABASE", param_names::DATABASE),
             Some("override_db".into())
@@ -3907,15 +3918,17 @@ mod tests {
 
     #[test]
     fn put_fastfail_returns_connection_seed_value_when_only_seed_set() {
-        let conn = make_connection_with_settings(vec![("put_fastfail", Setting::Bool(true))]);
+        let conn =
+            make_connection_with_settings(vec![(param_names::PUT_FASTFAIL, Setting::Bool(true))]);
         assert_eq!(conn.put_fastfail(), Some(true));
     }
 
     #[test]
     fn put_fastfail_prefers_session_override_over_connection_seed() {
-        let mut conn = make_connection_with_settings(vec![("put_fastfail", Setting::Bool(true))]);
+        let mut conn =
+            make_connection_with_settings(vec![(param_names::PUT_FASTFAIL, Setting::Bool(true))]);
         conn.session_overrides
-            .insert("put_fastfail".into(), Setting::Bool(false));
+            .insert(param_names::PUT_FASTFAIL, Setting::Bool(false));
         assert_eq!(conn.put_fastfail(), Some(false));
     }
 
@@ -3927,15 +3940,17 @@ mod tests {
 
     #[test]
     fn get_fastfail_returns_connection_seed_value_when_only_seed_set() {
-        let conn = make_connection_with_settings(vec![("get_fastfail", Setting::Bool(true))]);
+        let conn =
+            make_connection_with_settings(vec![(param_names::GET_FASTFAIL, Setting::Bool(true))]);
         assert_eq!(conn.get_fastfail(), Some(true));
     }
 
     #[test]
     fn get_fastfail_prefers_session_override_over_connection_seed() {
-        let mut conn = make_connection_with_settings(vec![("get_fastfail", Setting::Bool(true))]);
+        let mut conn =
+            make_connection_with_settings(vec![(param_names::GET_FASTFAIL, Setting::Bool(true))]);
         conn.session_overrides
-            .insert("get_fastfail".into(), Setting::Bool(false));
+            .insert(param_names::GET_FASTFAIL, Setting::Bool(false));
         assert_eq!(conn.get_fastfail(), Some(false));
     }
 
@@ -3977,7 +3992,8 @@ mod tests {
 
     #[test]
     fn put_compress_level_returns_connection_seed_when_valid() {
-        let conn = make_connection_with_settings(vec![("put_compress_level", Setting::Int(1))]);
+        let conn =
+            make_connection_with_settings(vec![(param_names::PUT_COMPRESS_LEVEL, Setting::Int(1))]);
         assert_eq!(
             conn.put_compress_level(WrapperPresets::default().put_compress_level_default),
             1
@@ -3986,13 +4002,18 @@ mod tests {
 
     #[test]
     fn put_compress_level_clamps_invalid_seed_to_default() {
-        let too_low = make_connection_with_settings(vec![("put_compress_level", Setting::Int(-1))]);
+        let too_low = make_connection_with_settings(vec![(
+            param_names::PUT_COMPRESS_LEVEL,
+            Setting::Int(-1),
+        )]);
         assert_eq!(
             too_low.put_compress_level(WrapperPresets::default().put_compress_level_default),
             9
         );
-        let too_high =
-            make_connection_with_settings(vec![("put_compress_level", Setting::Int(10))]);
+        let too_high = make_connection_with_settings(vec![(
+            param_names::PUT_COMPRESS_LEVEL,
+            Setting::Int(10),
+        )]);
         assert_eq!(
             too_high.put_compress_level(WrapperPresets::default().put_compress_level_default),
             9
@@ -4005,9 +4026,10 @@ mod tests {
 
     #[test]
     fn put_compress_level_prefers_session_override_over_connection_seed() {
-        let mut conn = make_connection_with_settings(vec![("put_compress_level", Setting::Int(1))]);
+        let mut conn =
+            make_connection_with_settings(vec![(param_names::PUT_COMPRESS_LEVEL, Setting::Int(1))]);
         conn.session_overrides
-            .insert("put_compress_level".into(), Setting::Int(4));
+            .insert(param_names::PUT_COMPRESS_LEVEL, Setting::Int(4));
         assert_eq!(
             conn.put_compress_level(WrapperPresets::default().put_compress_level_default),
             4
@@ -4026,7 +4048,7 @@ mod tests {
     #[test]
     fn upload_stream_spill_threshold_reads_the_connection_setting() {
         let conn = make_connection_with_settings(vec![(
-            "upload_stream_max_buffer_bytes",
+            param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES,
             Setting::Int(64 * 1024 * 1024),
         )]);
         assert_eq!(
@@ -4038,12 +4060,12 @@ mod tests {
     #[test]
     fn upload_stream_spill_threshold_prefers_a_post_connect_option_over_the_login_snapshot() {
         let mut conn = make_connection_with_settings(vec![(
-            "upload_stream_max_buffer_bytes",
+            param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES,
             Setting::Int(4096),
         )]);
         let mut resolved = ParamStore::new();
         resolved.insert(
-            param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES.into(),
+            param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES,
             Setting::Int(128 * 1024 * 1024),
         );
         conn.resolved_connect = Some(resolved);
@@ -4053,7 +4075,7 @@ mod tests {
     #[test]
     fn upload_stream_spill_threshold_zero_is_the_default() {
         let conn = make_connection_with_settings(vec![(
-            "upload_stream_max_buffer_bytes",
+            param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES,
             Setting::Int(0),
         )]);
         assert_eq!(
@@ -4065,7 +4087,7 @@ mod tests {
     #[test]
     fn upload_stream_spill_threshold_minus_one_never_spills() {
         let conn = make_connection_with_settings(vec![(
-            "upload_stream_max_buffer_bytes",
+            param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES,
             Setting::Int(-1),
         )]);
         assert_eq!(conn.upload_stream_spill_threshold().unwrap(), usize::MAX);
@@ -4074,7 +4096,7 @@ mod tests {
     #[test]
     fn upload_stream_spill_threshold_rejects_values_below_minus_one() {
         let conn = make_connection_with_settings(vec![(
-            "upload_stream_max_buffer_bytes",
+            param_names::UPLOAD_STREAM_MAX_BUFFER_BYTES,
             Setting::Int(-2),
         )]);
         let err = conn.upload_stream_spill_threshold().unwrap_err();
@@ -4093,7 +4115,7 @@ mod tests {
     #[test]
     fn put_tempdir_returns_connection_seed_path() {
         let conn = make_connection_with_settings(vec![(
-            "put_tempdir",
+            param_names::PUT_TEMPDIR,
             Setting::String("/tmp/put-gzip".into()),
         )]);
         assert_eq!(
@@ -4104,8 +4126,10 @@ mod tests {
 
     #[test]
     fn put_tempdir_treats_empty_seed_as_unset() {
-        let conn =
-            make_connection_with_settings(vec![("put_tempdir", Setting::String(String::new()))]);
+        let conn = make_connection_with_settings(vec![(
+            param_names::PUT_TEMPDIR,
+            Setting::String(String::new()),
+        )]);
         assert_eq!(conn.put_tempdir(), None);
     }
 
@@ -4119,7 +4143,7 @@ mod tests {
         }
         ds.connection_set_option(
             handle,
-            param_names::PUT_TEMPDIR.as_str().into(),
+            param_names::PUT_TEMPDIR.into(),
             Setting::String("/tmp/put-gzip-after-connect".into()),
         )
         .await
@@ -4311,7 +4335,10 @@ mod tests {
             .await
             .unwrap();
         let mut later = HashMap::new();
-        later.insert("user".to_owned(), Setting::String("alice".to_owned()));
+        later.insert(
+            param_names::USER.into(),
+            Setting::String("alice".to_owned()),
+        );
         ds.connection_set_options(handle, later, false, None)
             .await
             .unwrap();
@@ -4360,9 +4387,13 @@ mod tests {
         });
 
         let handle = ds.connection_new();
-        ds.connection_set_option(handle, "log_query_text".into(), Setting::Bool(false))
-            .await
-            .unwrap();
+        ds.connection_set_option(
+            handle,
+            param_names::LOG_QUERY_TEXT.into(),
+            Setting::Bool(false),
+        )
+        .await
+        .unwrap();
 
         let conn_ptr = ds.connections.get_obj(handle).unwrap();
         let conn = conn_ptr.lock().await;
@@ -4386,7 +4417,11 @@ mod tests {
         let ds = DatabaseDriverV1::new();
         let handle = ds.connection_new();
         let err = ds
-            .connection_set_option(handle, "async_execution".into(), Setting::Bool(true))
+            .connection_set_option(
+                handle,
+                param_names::ASYNC_EXECUTION.into(),
+                Setting::Bool(true),
+            )
             .await
             .unwrap_err();
         let msg = err.to_string();
@@ -4402,7 +4437,7 @@ mod tests {
         let handle = ds.connection_new();
         ds.connection_set_option(
             handle,
-            param_names::PUT_GET_MAX_ATTEMPTS.as_str().into(),
+            param_names::PUT_GET_MAX_ATTEMPTS.into(),
             Setting::Int(10),
         )
         .await
@@ -4428,7 +4463,11 @@ mod tests {
             conn.http_client = Some(reqwest::Client::new());
         }
         let err = ds
-            .connection_set_option(handle, "database".into(), Setting::String("x".into()))
+            .connection_set_option(
+                handle,
+                param_names::DATABASE.into(),
+                Setting::String("x".into()),
+            )
             .await
             .unwrap_err();
         assert!(
@@ -4447,7 +4486,11 @@ mod tests {
             conn.http_client = Some(reqwest::Client::new());
         }
         let err = ds
-            .connection_set_option(handle, "account".into(), Setting::String("other".into()))
+            .connection_set_option(
+                handle,
+                param_names::ACCOUNT.into(),
+                Setting::String("other".into()),
+            )
             .await
             .unwrap_err();
         assert!(
@@ -4510,7 +4553,11 @@ mod tests {
         let ds = DatabaseDriverV1::new();
         let handle = ds.connection_new();
         let err = ds
-            .connection_set_session_option(handle, "database".into(), Setting::String("db".into()))
+            .connection_set_session_option(
+                handle,
+                param_names::DATABASE.into(),
+                Setting::String("db".into()),
+            )
             .await
             .unwrap_err();
         assert!(
@@ -4526,36 +4573,56 @@ mod tests {
         let handle = ds.connection_new();
         ds.connection_set_option(
             handle,
-            "host".into(),
+            param_names::HOST.into(),
             Setting::String("snow.example.com".into()),
         )
         .await
         .unwrap();
-        ds.connection_set_option(handle, "port".into(), Setting::Int(8080))
+        ds.connection_set_option(handle, param_names::PORT.into(), Setting::Int(8080))
             .await
             .unwrap();
         ds.connection_set_option(
             handle,
-            "account".into(),
+            param_names::ACCOUNT.into(),
             Setting::String("my_account".into()),
         )
         .await
         .unwrap();
-        ds.connection_set_option(handle, "user".into(), Setting::String("my_user".into()))
-            .await
-            .unwrap();
-        ds.connection_set_option(handle, "role".into(), Setting::String("my_role".into()))
-            .await
-            .unwrap();
-        ds.connection_set_option(handle, "database".into(), Setting::String("my_db".into()))
-            .await
-            .unwrap();
-        ds.connection_set_option(handle, "schema".into(), Setting::String("my_schema".into()))
-            .await
-            .unwrap();
-        ds.connection_set_option(handle, "warehouse".into(), Setting::String("my_wh".into()))
-            .await
-            .unwrap();
+        ds.connection_set_option(
+            handle,
+            param_names::USER.into(),
+            Setting::String("my_user".into()),
+        )
+        .await
+        .unwrap();
+        ds.connection_set_option(
+            handle,
+            param_names::ROLE.into(),
+            Setting::String("my_role".into()),
+        )
+        .await
+        .unwrap();
+        ds.connection_set_option(
+            handle,
+            param_names::DATABASE.into(),
+            Setting::String("my_db".into()),
+        )
+        .await
+        .unwrap();
+        ds.connection_set_option(
+            handle,
+            param_names::SCHEMA.into(),
+            Setting::String("my_schema".into()),
+        )
+        .await
+        .unwrap();
+        ds.connection_set_option(
+            handle,
+            param_names::WAREHOUSE.into(),
+            Setting::String("my_wh".into()),
+        )
+        .await
+        .unwrap();
 
         let info = ds.connection_get_info(handle).await.unwrap();
 
@@ -4603,27 +4670,31 @@ mod tests {
         let handle = ds.connection_new();
         ds.connection_set_option(
             handle,
-            "proxy_host".into(),
+            param_names::PROXY_HOST.into(),
             Setting::String("proxy.example.com".into()),
         )
         .await
         .unwrap();
-        ds.connection_set_option(handle, "proxy_port".into(), Setting::Int(8080))
-            .await
-            .unwrap();
-        ds.connection_set_option(handle, "proxy_user".into(), Setting::String("puser".into()))
+        ds.connection_set_option(handle, param_names::PROXY_PORT.into(), Setting::Int(8080))
             .await
             .unwrap();
         ds.connection_set_option(
             handle,
-            "proxy_password".into(),
+            param_names::PROXY_USER.into(),
+            Setting::String("puser".into()),
+        )
+        .await
+        .unwrap();
+        ds.connection_set_option(
+            handle,
+            param_names::PROXY_PASSWORD.into(),
             Setting::String("ppass".into()),
         )
         .await
         .unwrap();
         ds.connection_set_option(
             handle,
-            "no_proxy".into(),
+            param_names::NO_PROXY.into(),
             Setting::String("localhost,127.0.0.1".into()),
         )
         .await
@@ -4652,7 +4723,7 @@ mod tests {
         let handle = ds.connection_new();
         ds.connection_set_option(
             handle,
-            "proxy".into(),
+            param_names::PROXY.into(),
             Setting::String("http://puser:ppass@proxy.example.com:8080".into()),
         )
         .await
@@ -4733,14 +4804,14 @@ mod tests {
         let handle = ds.connection_new();
         ds.connection_set_option(
             handle,
-            "database".into(),
+            param_names::DATABASE.into(),
             Setting::String("original_db".into()),
         )
         .await
         .unwrap();
         ds.connection_set_option(
             handle,
-            "role".into(),
+            param_names::ROLE.into(),
             Setting::String("original_role".into()),
         )
         .await
@@ -4772,7 +4843,7 @@ mod tests {
         let handle = ds.connection_new();
         ds.connection_set_option(
             handle,
-            "database".into(),
+            param_names::DATABASE.into(),
             Setting::String("setting_db".into()),
         )
         .await
@@ -4799,7 +4870,7 @@ mod tests {
         let handle = ds.connection_new();
         ds.connection_set_option(
             handle,
-            "schema".into(),
+            param_names::SCHEMA.into(),
             Setting::String("configured_schema".into()),
         )
         .await
@@ -6163,7 +6234,7 @@ mod tests {
             ..Default::default()
         });
         let conn = Arc::new(Mutex::new(make_connection_with_settings(vec![(
-            "serialize_session_operations",
+            param_names::SERIALIZE_SESSION_OPERATIONS,
             Setting::Bool(true),
         )])));
         let session_guard = ds.lock_session_if_needed(&conn).await;
@@ -6182,7 +6253,7 @@ mod tests {
             ..Default::default()
         });
         let conn = Arc::new(Mutex::new(make_connection_with_settings(vec![(
-            "serialize_session_operations",
+            param_names::SERIALIZE_SESSION_OPERATIONS,
             Setting::Bool(false),
         )])));
         assert!(ds.lock_session_if_needed(&conn).await.is_none());
@@ -6255,7 +6326,7 @@ mod tests {
         }
 
         let mut params = HashMap::new();
-        params.insert("service_name".into(), "cluster-y".into());
+        params.insert(param_names::SERVICE_NAME.into(), "cluster-y".into());
         ds.connection_set_session_parameters(handle, params)
             .await
             .unwrap();
@@ -6299,7 +6370,7 @@ mod tests {
             .resolve_for(flavor, "HTTP_CLIENT_SOCKET_TIMEOUT")
             .unwrap();
         let mut explicit = ParamStore::new();
-        explicit.insert(socket_timeout.canonical_name.to_owned(), Setting::Int(600));
+        explicit.insert(socket_timeout.canonical_name, Setting::Int(600));
         let resolved = crate::config::resolver::resolve_with_paths_for_wrapper(
             &explicit,
             &paths,
@@ -6350,10 +6421,7 @@ mod tests {
         );
 
         let mut retry_timeout = ParamStore::new();
-        retry_timeout.insert(
-            param_names::RETRY_TIMEOUT.as_str().to_owned(),
-            Setting::Int(120),
-        );
+        retry_timeout.insert(param_names::RETRY_TIMEOUT, Setting::Int(120));
         let resolved = crate::config::resolver::resolve_with_paths_for_wrapper(
             &retry_timeout,
             &paths,
@@ -6367,10 +6435,7 @@ mod tests {
         );
 
         let mut disabled = ParamStore::new();
-        disabled.insert(
-            param_names::RETRY_TIMEOUT.as_str().to_owned(),
-            Setting::Int(0),
-        );
+        disabled.insert(param_names::RETRY_TIMEOUT, Setting::Int(0));
         let resolved = crate::config::resolver::resolve_with_paths_for_wrapper(
             &disabled,
             &paths,
@@ -6384,14 +6449,8 @@ mod tests {
         );
 
         let mut explicit_chunk = ParamStore::new();
-        explicit_chunk.insert(
-            param_names::RETRY_TIMEOUT.as_str().to_owned(),
-            Setting::Int(120),
-        );
-        explicit_chunk.insert(
-            param_names::CHUNK_DOWNLOAD_READ_TIMEOUT.as_str().to_owned(),
-            Setting::Int(45),
-        );
+        explicit_chunk.insert(param_names::RETRY_TIMEOUT, Setting::Int(120));
+        explicit_chunk.insert(param_names::CHUNK_DOWNLOAD_READ_TIMEOUT, Setting::Int(45));
         let resolved = crate::config::resolver::resolve_with_paths_for_wrapper(
             &explicit_chunk,
             &paths,
@@ -6408,13 +6467,10 @@ mod tests {
     #[tokio::test]
     async fn prefetch_config_reads_chunk_retry_policy_from_effective_settings() {
         let conn = make_connection_with_settings(vec![
-            (param_names::RETRY_MAX_ATTEMPTS.as_str(), Setting::Int(2)),
-            (
-                param_names::RETRY_BACKOFF_BASE_MS.as_str(),
-                Setting::Int(400),
-            ),
-            (param_names::REQUEST_TIMEOUT.as_str(), Setting::Int(90)),
-            (param_names::RETRY_TIMEOUT.as_str(), Setting::Int(15)),
+            (param_names::RETRY_MAX_ATTEMPTS, Setting::Int(2)),
+            (param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(400)),
+            (param_names::REQUEST_TIMEOUT, Setting::Int(90)),
+            (param_names::RETRY_TIMEOUT, Setting::Int(15)),
         ]);
 
         let config = conn.prefetch_config().await;

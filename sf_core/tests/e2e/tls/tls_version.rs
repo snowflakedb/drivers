@@ -1,3 +1,4 @@
+use sf_core::config::param_names;
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -108,11 +109,11 @@ async fn should_fail_the_handshake_when_the_server_only_offers_a_version_below_t
     // And a client configured with min_tls_version tls13
     let settings: HashMap<String, Setting> = [
         (
-            "custom_root_store_path".to_string(),
+            param_names::CUSTOM_ROOT_STORE_PATH.into(),
             Setting::String(pem_file.path().to_string_lossy().into_owned()),
         ),
         (
-            "min_tls_version".to_string(),
+            param_names::MIN_TLS_VERSION.into(),
             Setting::String("tls13".to_string()),
         ),
     ]
@@ -163,11 +164,11 @@ fn should_reject_the_configuration_when_the_minimum_exceeds_the_maximum() {
     // Given settings with min_tls_version tls13 and max_tls_version tls12
     let settings: HashMap<String, Setting> = [
         (
-            "min_tls_version".to_string(),
+            param_names::MIN_TLS_VERSION.into(),
             Setting::String("tls13".to_string()),
         ),
         (
-            "max_tls_version".to_string(),
+            param_names::MAX_TLS_VERSION.into(),
             Setting::String("tls12".to_string()),
         ),
     ]
@@ -183,7 +184,7 @@ fn should_reject_the_configuration_when_the_minimum_exceeds_the_maximum() {
         matches!(
             &err,
             sf_core::config::ConfigError::InvalidParameterValue { parameter, .. }
-                if parameter == "max_tls_version"
+                if parameter == param_names::MAX_TLS_VERSION.as_str()
         ),
         "expected InvalidParameterValue for max_tls_version, got: {err:?}"
     );

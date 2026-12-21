@@ -1,6 +1,7 @@
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
 use serde_json::json;
+use sf_core::config::param_names;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -182,7 +183,9 @@ fn should_send_service_name_header_on_async_execution_requests() {
 fn should_send_service_name_header_on_the_abort_request_after_a_query_timeout() {
     // Given a wiremock server whose login response sets SERVICE_NAME to "my-cluster"
     let fixture = ServiceNameFixture::new();
-    fixture.client.set_connection_option("QUERY_TIMEOUT", "1");
+    fixture
+        .client
+        .set_connection_option(param_names::QUERY_TIMEOUT, "1");
     fixture.mount_login("my-cluster");
     fixture
         .mock
@@ -217,7 +220,7 @@ impl ServiceNameFixture {
     fn new() -> Self {
         let mock = MockServerWithTls::start();
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("password", "test_password"); // pragma: allowlist secret
+        client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
         Self { mock, client }
     }
 

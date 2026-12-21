@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use sf_core::apis::database_driver_v1::{ApiError, DatabaseDriverV1, Setting};
 use sf_core::config::rest_parameters::BrowserOpenFn;
+use sf_core::config::{ParamKey, param_names};
 use url::Url;
 use wiremock::MockServer;
 
@@ -34,7 +35,7 @@ pub fn opener_recording(
 
 pub async fn connect_with_opener(
     server: &MockServer,
-    extras: &[(&str, &str)],
+    extras: &[(ParamKey, &str)],
     opener: BrowserOpenFn,
 ) -> Result<(), String> {
     connect_with_opener_api(server, extras, opener)
@@ -44,28 +45,28 @@ pub async fn connect_with_opener(
 
 pub async fn connect_with_opener_api(
     server: &MockServer,
-    extras: &[(&str, &str)],
+    extras: &[(ParamKey, &str)],
     opener: BrowserOpenFn,
 ) -> Result<(), ApiError> {
     let uri = Url::parse(&server.uri()).expect("mock uri");
     let mut options: HashMap<String, Setting> = [
-        ("account", "testaccount"),
-        ("user", "alice"),
-        ("host", uri.host_str().expect("mock host")),
-        ("protocol", "http"),
-        ("server_url", server.uri().as_str()),
-        ("authentication_timeout", "15"),
-        ("client_store_temporary_credential", "false"),
+        (param_names::ACCOUNT, "testaccount"),
+        (param_names::USER, "alice"),
+        (param_names::HOST, uri.host_str().expect("mock host")),
+        (param_names::PROTOCOL, "http"),
+        (param_names::SERVER_URL, server.uri().as_str()),
+        (param_names::AUTHENTICATION_TIMEOUT, "15"),
+        (param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "false"),
     ]
     .into_iter()
-    .map(|(k, v)| (k.to_string(), Setting::String(v.to_string())))
+    .map(|(k, v)| (k.into(), Setting::String(v.to_string())))
     .collect();
     options.insert(
-        "port".to_string(),
+        param_names::PORT.into(),
         Setting::Int(i64::from(uri.port().expect("mock port"))),
     );
     for (k, v) in extras {
-        options.insert((*k).to_string(), Setting::String((*v).to_string()));
+        options.insert((*k).into(), Setting::String((*v).to_string()));
     }
 
     let ds = DatabaseDriverV1::new();

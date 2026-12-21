@@ -21,6 +21,7 @@ use crate::common::put_get_common::{
     PutResult, file_digest, get_file_from_stage, upload_to_stage_with_options,
 };
 use crate::common::snowflake_test_client::SnowflakeTestClient;
+use sf_core::config::param_names;
 
 const PAYLOAD: &[u8] = b"col1,col2\n1,2\n3,4\nproxy-live-mitm-probe\n";
 const FILENAME: &str = "proxy_probe.csv";
@@ -45,18 +46,18 @@ fn should_route_live_put_get_through_mitmdump_proxy() {
     // Per-connection options, not global env vars/toggles — other tests in this
     // binary are unaffected.
     let client = SnowflakeTestClient::with_default_jwt_auth_params();
-    client.set_connection_option("proxy_host", "127.0.0.1");
-    client.set_connection_option_int("proxy_port", i64::from(proxy.port()));
+    client.set_connection_option(param_names::PROXY_HOST, "127.0.0.1");
+    client.set_connection_option_int(param_names::PROXY_PORT, i64::from(proxy.port()));
     // Pin explicitly so an ambient HTTP_PROXY/HTTPS_PROXY can't change routing.
-    client.set_connection_option_bool("use_proxy_env", false);
+    client.set_connection_option_bool(param_names::USE_PROXY_ENV, false);
     // Trust only mitmdump's CA — the proof-of-transit mechanism (see module doc).
     client.set_connection_option(
-        "custom_root_store_path",
+        param_names::CUSTOM_ROOT_STORE_PATH,
         proxy.ca_cert_path().to_str().expect("CA path is utf-8"),
     );
     // Off because mitmdump's leaf certs have no CRL/OCSP responder (already the
     // default; explicit so this stays correct if that default ever changes).
-    client.set_connection_option("crl_check_mode", "DISABLED");
+    client.set_connection_option(param_names::CRL_CHECK_MODE, "DISABLED");
 
     client
         .connect()
@@ -126,8 +127,8 @@ fn should_fail_live_connect_when_mitmdump_proxy_port_dead() {
     assert_connect_fails_through_dead_proxy(
         |dead_port| {
             let client = SnowflakeTestClient::with_default_jwt_auth_params();
-            client.set_connection_option("proxy_host", "127.0.0.1");
-            client.set_connection_option_int("proxy_port", i64::from(dead_port));
+            client.set_connection_option(param_names::PROXY_HOST, "127.0.0.1");
+            client.set_connection_option_int(param_names::PROXY_PORT, i64::from(dead_port));
             // When the connection is initialized through the dead proxy port
             client.connect()
         },

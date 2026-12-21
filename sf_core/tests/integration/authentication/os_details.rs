@@ -1,3 +1,4 @@
+use sf_core::config::param_names;
 use std::sync::Arc;
 
 use crate::common::mocks::password;
@@ -36,7 +37,7 @@ fn should_include_os_details_on_linux() {
             ..Default::default()
         },
     );
-    client.set_connection_option("password", "test_password"); // pragma: allowlist secret
+    client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
 
     mock.mount(
         Mock::given(method("POST"))

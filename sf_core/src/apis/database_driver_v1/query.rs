@@ -1468,6 +1468,7 @@ pub(crate) fn test_counting_coordinator(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::param_names;
     use crate::config::settings::Setting;
     use crate::rest::snowflake::SessionTokens;
     use wiremock::matchers::path;
@@ -1489,7 +1490,7 @@ mod tests {
             conn.server_url = Some(server.uri());
             conn.client_info = Some(context.query_parameters.client_info.clone());
             conn.connection_seed
-                .insert("retry_max_attempts".into(), Setting::Int(1));
+                .insert(param_names::RETRY_MAX_ATTEMPTS, Setting::Int(1));
             super::super::session::test_support::store_http_session(
                 &mut conn,
                 SessionTokens {

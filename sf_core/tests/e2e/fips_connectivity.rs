@@ -5,6 +5,7 @@ use crate::common::put_get_common::{assert_file_exists, get_file_from_stage, upl
 use crate::common::snowflake_test_client::{SnowflakeTestClient, unwrap_single_rs_handle};
 use openssl::pkey::{PKey, Private};
 use openssl::symm::Cipher;
+use sf_core::config::param_names;
 use sf_core::protobuf::generated::database_driver_v1::result_chunk;
 use std::io::Write;
 use std::net::TcpStream;
@@ -33,7 +34,7 @@ fn should_select_with_crl_enabled_on_a_fips_build() {
 
     // And CRL is enabled before the connection is established
     let client = SnowflakeTestClient::with_default_jwt_auth_params();
-    client.set_connection_option("crl_check_mode", "ENABLED");
+    client.set_connection_option(param_names::CRL_CHECK_MODE, "ENABLED");
     client.connect().expect("CRL-enabled login failed");
 
     // When SELECT 1 is executed
@@ -265,12 +266,12 @@ fn configure_encrypted_key_file(
     key_file
         .persist(&key_path)
         .expect("keep encrypted private key");
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
     client.set_connection_option(
-        "private_key_file",
+        param_names::PRIVATE_KEY_FILE,
         key_path.to_str().expect("key path is UTF-8"),
     );
-    client.set_connection_option("private_key_password", passphrase);
+    client.set_connection_option(param_names::PRIVATE_KEY_PASSWORD, passphrase);
     key_dir
 }
 

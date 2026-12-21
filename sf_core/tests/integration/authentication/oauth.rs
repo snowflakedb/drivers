@@ -25,6 +25,7 @@
 //! tokens it seeded as part of teardown (mirroring
 //! `user_password_mfa_token_cache.rs`).
 
+use sf_core::config::{ParamKey, param_names};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -84,14 +85,14 @@ impl OAuthTestFixture {
         let auth_url = format!("{}/oauth/authorize", mock.http_url());
 
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("authenticator", "OAUTH_AUTHORIZATION_CODE");
-        client.set_connection_option("user", user);
-        client.set_connection_option("oauth_client_id", "test-oauth-client-id");
-        client.set_connection_option("oauth_client_secret", "test-oauth-client-secret"); // pragma: allowlist secret
-        client.set_connection_option("oauth_token_request_url", &token_url);
-        client.set_connection_option("oauth_authorization_url", &auth_url);
-        client.set_connection_option("oauth_scope", "session:role:test_role");
-        client.set_connection_option("client_store_temporary_credential", "true");
+        client.set_connection_option(param_names::AUTHENTICATOR, "OAUTH_AUTHORIZATION_CODE");
+        client.set_connection_option(param_names::USER, user);
+        client.set_connection_option(param_names::OAUTH_CLIENT_ID, "test-oauth-client-id");
+        client.set_connection_option(param_names::OAUTH_CLIENT_SECRET, "test-oauth-client-secret"); // pragma: allowlist secret
+        client.set_connection_option(param_names::OAUTH_TOKEN_REQUEST_URL, &token_url);
+        client.set_connection_option(param_names::OAUTH_AUTHORIZATION_URL, &auth_url);
+        client.set_connection_option(param_names::OAUTH_SCOPE, "session:role:test_role");
+        client.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
 
         let cache = KeyringTokenCache::new().expect("token cache should be available");
         let idp_url = normalize_url(&token_url);
@@ -113,12 +114,12 @@ impl OAuthTestFixture {
         let token_url = format!("{}/oauth/token-request", mock.http_url());
 
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("authenticator", "OAUTH_CLIENT_CREDENTIALS");
-        client.set_connection_option("user", user);
-        client.set_connection_option("oauth_client_id", "test-oauth-client-id");
-        client.set_connection_option("oauth_client_secret", "test-oauth-client-secret"); // pragma: allowlist secret
-        client.set_connection_option("oauth_token_request_url", &token_url);
-        client.set_connection_option("oauth_scope", "session:role:test_role");
+        client.set_connection_option(param_names::AUTHENTICATOR, "OAUTH_CLIENT_CREDENTIALS");
+        client.set_connection_option(param_names::USER, user);
+        client.set_connection_option(param_names::OAUTH_CLIENT_ID, "test-oauth-client-id");
+        client.set_connection_option(param_names::OAUTH_CLIENT_SECRET, "test-oauth-client-secret"); // pragma: allowlist secret
+        client.set_connection_option(param_names::OAUTH_TOKEN_REQUEST_URL, &token_url);
+        client.set_connection_option(param_names::OAUTH_SCOPE, "session:role:test_role");
 
         let cache = KeyringTokenCache::new().expect("token cache should be available");
         let idp_url = normalize_url(&token_url);
@@ -140,9 +141,9 @@ impl OAuthTestFixture {
         let mock = MockServerWithTls::start();
 
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("authenticator", "OAUTH");
-        client.set_connection_option("user", user);
-        client.set_connection_option("token", token);
+        client.set_connection_option(param_names::AUTHENTICATOR, "OAUTH");
+        client.set_connection_option(param_names::USER, user);
+        client.set_connection_option(param_names::TOKEN, token);
 
         let cache = KeyringTokenCache::new().expect("token cache should be available");
         let server_url = mock.http_url();
@@ -160,9 +161,9 @@ impl OAuthTestFixture {
     }
 
     /// Set an arbitrary connection option.
-    fn set_oauth_options(&self, options: &[(&str, &str)]) {
+    fn set_oauth_options(&self, options: &[(ParamKey, &str)]) {
         for (k, v) in options {
-            self.client.set_connection_option(k, v);
+            self.client.set_connection_option(*k, v);
         }
     }
 
@@ -351,7 +352,7 @@ fn assert_identity_mismatch_purges_cached_credentials(code: &str) {
     // A mistaken browser retry would wait out the loopback budget.
     fixture
         .client
-        .set_connection_option("authentication_timeout", "3");
+        .set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "3");
     fixture.seed_access_token("poison-access");
     fixture.seed_refresh_token("poison-refresh");
     fixture.seed_dpop_bundle("poison-dpop");
@@ -406,7 +407,7 @@ fn should_purge_refreshed_credentials_when_390318_is_followed_by_390309() {
     let fixture = OAuthTestFixture::with_authorization_code(&user);
     fixture
         .client
-        .set_connection_option("authentication_timeout", "3");
+        .set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "3");
     let stale_at = "poison-expired-access";
     fixture.seed_access_token(stale_at);
     fixture.seed_refresh_token("poison-refresh");
@@ -557,15 +558,15 @@ async fn should_login_with_authorization_code_through_injected_opener() {
     connect_with_opener(
         &server,
         &[
-            ("authenticator", "OAUTH_AUTHORIZATION_CODE"),
-            ("oauth_client_id", "test-oauth-client-id"),
-            ("oauth_client_secret", "test-oauth-client-secret"),
+            (param_names::AUTHENTICATOR, "OAUTH_AUTHORIZATION_CODE"),
+            (param_names::OAUTH_CLIENT_ID, "test-oauth-client-id"),
+            (param_names::OAUTH_CLIENT_SECRET, "test-oauth-client-secret"),
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 "https://idp.snowflake.com/oauth/authorize",
             ),
-            ("oauth_token_request_url", token_url.as_str()),
-            ("oauth_scope", "session:role:test_role"),
+            (param_names::OAUTH_TOKEN_REQUEST_URL, token_url.as_str()),
+            (param_names::OAUTH_SCOPE, "session:role:test_role"),
         ],
         opener,
     )
@@ -603,14 +604,14 @@ async fn should_fail_connect_when_authorize_redirect_returns_invalid_scope() {
     let err = connect_with_opener(
         &server,
         &[
-            ("authenticator", "OAUTH_AUTHORIZATION_CODE"),
-            ("oauth_client_id", "test-oauth-client-id"),
-            ("oauth_client_secret", "test-oauth-client-secret"),
+            (param_names::AUTHENTICATOR, "OAUTH_AUTHORIZATION_CODE"),
+            (param_names::OAUTH_CLIENT_ID, "test-oauth-client-id"),
+            (param_names::OAUTH_CLIENT_SECRET, "test-oauth-client-secret"),
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 "https://idp.snowflake.com/oauth/authorize",
             ),
-            ("oauth_scope", "session:role:test_role"),
+            (param_names::OAUTH_SCOPE, "session:role:test_role"),
         ],
         opener,
     )
@@ -635,15 +636,15 @@ async fn should_fail_connect_when_redirect_port_is_occupied() {
     let err = connect_with_opener(
         &server,
         &[
-            ("authenticator", "OAUTH_AUTHORIZATION_CODE"),
-            ("oauth_client_id", "test-oauth-client-id"),
-            ("oauth_client_secret", "test-oauth-client-secret"),
+            (param_names::AUTHENTICATOR, "OAUTH_AUTHORIZATION_CODE"),
+            (param_names::OAUTH_CLIENT_ID, "test-oauth-client-id"),
+            (param_names::OAUTH_CLIENT_SECRET, "test-oauth-client-secret"),
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 "https://idp.snowflake.com/oauth/authorize",
             ),
-            ("oauth_redirect_uri", redirect_uri.as_str()),
-            ("oauth_scope", "session:role:test_role"),
+            (param_names::OAUTH_REDIRECT_URI, redirect_uri.as_str()),
+            (param_names::OAUTH_SCOPE, "session:role:test_role"),
         ],
         opener,
     )
@@ -950,17 +951,17 @@ async fn should_evict_cached_access_token_and_open_browser_on_390318_without_ref
     connect_with_opener(
         &server,
         &[
-            ("authenticator", "OAUTH_AUTHORIZATION_CODE"),
-            ("oauth_client_id", "test-oauth-client-id"),
-            ("oauth_client_secret", "test-oauth-client-secret"),
+            (param_names::AUTHENTICATOR, "OAUTH_AUTHORIZATION_CODE"),
+            (param_names::OAUTH_CLIENT_ID, "test-oauth-client-id"),
+            (param_names::OAUTH_CLIENT_SECRET, "test-oauth-client-secret"),
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 "https://idp.snowflake.com/oauth/authorize",
             ),
-            ("oauth_token_request_url", token_url.as_str()),
-            ("user", user.as_str()),
-            ("oauth_scope", "session:role:test_role"),
-            ("client_store_temporary_credential", "true"),
+            (param_names::OAUTH_TOKEN_REQUEST_URL, token_url.as_str()),
+            (param_names::USER, user.as_str()),
+            (param_names::OAUTH_SCOPE, "session:role:test_role"),
+            (param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true"),
         ],
         opener,
     )
@@ -1019,7 +1020,7 @@ impl Drop for BrowserOauthLogin {
 async fn browser_authorization_code_login(
     user: &str,
     login: wiremock::Mock,
-    extra: &[(&str, &str)],
+    extra: &[(ParamKey, &str)],
 ) -> BrowserOauthLogin {
     let server = MockServer::start().await;
     oauth::idp_token_endpoint_success_authorization_code()
@@ -1071,17 +1072,17 @@ async fn browser_authorization_code_login(
     });
 
     let mut options = vec![
-        ("authenticator", "OAUTH_AUTHORIZATION_CODE"),
-        ("oauth_client_id", "test-oauth-client-id"),
-        ("oauth_client_secret", "test-oauth-client-secret"),
+        (param_names::AUTHENTICATOR, "OAUTH_AUTHORIZATION_CODE"),
+        (param_names::OAUTH_CLIENT_ID, "test-oauth-client-id"),
+        (param_names::OAUTH_CLIENT_SECRET, "test-oauth-client-secret"),
         (
-            "oauth_authorization_url",
+            param_names::OAUTH_AUTHORIZATION_URL,
             "https://idp.snowflake.com/oauth/authorize",
         ),
-        ("oauth_token_request_url", token_url.as_str()),
-        ("user", user),
-        ("oauth_scope", "session:role:test_role"),
-        ("client_store_temporary_credential", "true"),
+        (param_names::OAUTH_TOKEN_REQUEST_URL, token_url.as_str()),
+        (param_names::USER, user),
+        (param_names::OAUTH_SCOPE, "session:role:test_role"),
+        (param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true"),
     ];
     options.extend_from_slice(extra);
     let api_result = connect_with_opener_api(&server, &options, opener).await;
@@ -1128,7 +1129,7 @@ async fn fresh_wrong_user_login_writes_nothing_and_does_not_retry_the_browser() 
 async fn assert_fresh_browser_failure_leaves_cache_empty(
     code: &str,
     user_prefix: &str,
-    extra: &[(&str, &str)],
+    extra: &[(ParamKey, &str)],
 ) {
     let user = unique_user(user_prefix);
     let attempt = browser_authorization_code_login(
@@ -1166,7 +1167,7 @@ async fn fresh_invalid_or_expired_token_does_not_open_a_second_browser() {
 
 #[tokio::test]
 async fn fresh_invalid_or_expired_token_with_caching_disabled_does_not_retry() {
-    let disabled = [("client_store_temporary_credential", "false")];
+    let disabled = [(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "false")];
     assert_fresh_browser_failure_leaves_cache_empty(
         "390303",
         "oauth_ac_fresh_390303_nocache",
@@ -1240,28 +1241,28 @@ async fn waiter_reuses_token_committed_after_delayed_gs_login() {
     let mut connections = Vec::new();
     for _ in 0..2 {
         let mut options: HashMap<String, Setting> = [
-            ("account", "testaccount"),
-            ("host", uri.host_str().expect("mock host")),
-            ("protocol", "http"),
-            ("server_url", server.uri().as_str()),
-            ("authentication_timeout", "15"),
-            ("authenticator", "OAUTH_AUTHORIZATION_CODE"),
-            ("oauth_client_id", "test-oauth-client-id"),
-            ("oauth_client_secret", "test-oauth-client-secret"),
+            (param_names::ACCOUNT, "testaccount"),
+            (param_names::HOST, uri.host_str().expect("mock host")),
+            (param_names::PROTOCOL, "http"),
+            (param_names::SERVER_URL, server.uri().as_str()),
+            (param_names::AUTHENTICATION_TIMEOUT, "15"),
+            (param_names::AUTHENTICATOR, "OAUTH_AUTHORIZATION_CODE"),
+            (param_names::OAUTH_CLIENT_ID, "test-oauth-client-id"),
+            (param_names::OAUTH_CLIENT_SECRET, "test-oauth-client-secret"),
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 "https://idp.snowflake.com/oauth/authorize",
             ),
-            ("oauth_token_request_url", token_url.as_str()),
-            ("user", user.as_str()),
-            ("oauth_scope", "session:role:test_role"),
-            ("client_store_temporary_credential", "true"),
+            (param_names::OAUTH_TOKEN_REQUEST_URL, token_url.as_str()),
+            (param_names::USER, user.as_str()),
+            (param_names::OAUTH_SCOPE, "session:role:test_role"),
+            (param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true"),
         ]
         .into_iter()
-        .map(|(k, v)| (k.to_string(), Setting::String(v.to_string())))
+        .map(|(k, v)| (k.into(), Setting::String(v.to_string())))
         .collect();
         options.insert(
-            "port".to_string(),
+            param_names::PORT.into(),
             Setting::Int(i64::from(uri.port().expect("mock port"))),
         );
         let conn = ds.connection_new();
@@ -1372,7 +1373,7 @@ async fn successful_fresh_dpop_login_commits_bundle_and_refresh_token() {
     let attempt = browser_authorization_code_login(
         &user,
         oauth::snowflake_login_success_oauth("ac-access-token-success"),
-        &[("oauth_enable_dpop", "true")],
+        &[(param_names::OAUTH_ENABLE_DPOP, "true")],
     )
     .await;
 
@@ -1430,7 +1431,7 @@ fn should_omit_single_use_refresh_flag_from_refresh_grant_body() {
     // Snowflake login mocks are mounted
     let user = unique_user("oauth_ac_single_use_rt");
     let fixture = OAuthTestFixture::with_authorization_code(&user);
-    fixture.set_oauth_options(&[("oauth_enable_single_use_refresh_tokens", "true")]);
+    fixture.set_oauth_options(&[(param_names::OAUTH_ENABLE_SINGLE_USE_REFRESH_TOKENS, "true")]);
     fixture.seed_refresh_token("ac-cached-refresh-token");
     fixture
         .mock
@@ -1478,7 +1479,7 @@ fn should_evict_refresh_token_when_idp_returns_invalid_grant() {
     // through to the interactive leg.
     let user = unique_user("oauth_ac_invalid_grant");
     let fixture = OAuthTestFixture::with_authorization_code(&user);
-    fixture.set_oauth_options(&[("authentication_timeout", "1")]);
+    fixture.set_oauth_options(&[(param_names::AUTHENTICATION_TIMEOUT, "1")]);
     fixture.seed_refresh_token("ac-cached-refresh-token");
     fixture
         .mock
@@ -1591,7 +1592,7 @@ fn should_fail_client_credentials_when_idp_returns_500() {
     let fixture = OAuthTestFixture::with_client_credentials(&user);
     fixture
         .client
-        .set_connection_option_int("retry_max_attempts", 1);
+        .set_connection_option_int(param_names::RETRY_MAX_ATTEMPTS, 1);
     fixture.mock.mount(oauth::idp_token_endpoint_server_error());
 
     // When Trying to Connect

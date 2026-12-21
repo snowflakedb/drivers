@@ -18,6 +18,7 @@
 //! exits 0 on success / non-zero on failure, so the orchestrating
 //! `EXECUTE JOB SERVICE` reports `DONE` vs `FAILED` from the container exit code.
 
+use sf_core::config::{ParamKey, param_names};
 use sf_core::protobuf::apis::database_driver_v1::{
     DatabaseDriverClientBlockingExt, database_driver_client,
 };
@@ -62,19 +63,19 @@ fn run() -> Result<String, String> {
     // account/host/database/schema come from the SPCS-injected env vars via
     // the resolver (SNOWFLAKE_RUNNING_INSIDE_SPCS is set by the platform).
     // The driver also attaches SPCS_TOKEN automatically (read_spcs_token).
-    let options: Vec<(&str, String)> = vec![
-        ("authenticator", "OAUTH".to_string()),
-        ("token", token),
+    let options: Vec<(ParamKey, String)> = vec![
+        (param_names::AUTHENTICATOR, "OAUTH".to_string()),
+        (param_names::TOKEN, token),
         // Identify as PythonConnector so the server enables the usual feature gates.
-        ("client_app_id", "PythonConnector".to_string()),
-        ("client_app_version", "5.0.0".to_string()),
+        (param_names::CLIENT_APP_ID, "PythonConnector".to_string()),
+        (param_names::CLIENT_APP_VERSION, "5.0.0".to_string()),
     ];
 
     for (name, value) in options {
         client
             .connection_set_options_blocking(ConnectionSetOptionsRequest {
                 conn_handle: Some(conn_handle),
-                options: [(name.to_string(), ConfigSetting::from(value))]
+                options: [(name.into(), ConfigSetting::from(value))]
                     .into_iter()
                     .collect(),
                 ..Default::default()

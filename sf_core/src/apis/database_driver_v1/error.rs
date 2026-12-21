@@ -416,7 +416,7 @@ impl ApiError {
             },
             ApiError::Login { source, .. } if source.is_browser_flow_timeout() => {
                 ConfigErrorContext {
-                    parameter: Some(param_names::AUTHENTICATION_TIMEOUT.as_str().to_string()),
+                    parameter: Some(param_names::AUTHENTICATION_TIMEOUT.into()),
                     ..ConfigErrorContext::default()
                 }
             }

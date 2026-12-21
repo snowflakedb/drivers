@@ -27,6 +27,7 @@
 
 use flate2::read::GzDecoder;
 use serde_json::json;
+use sf_core::config::param_names;
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wiremock::matchers::{body_string_contains, method, path, path_regex};
@@ -407,19 +408,22 @@ fn proxied_jwt_client_with_no_proxy(
 ) -> (SnowflakeTestClient, PrivateKeyFile) {
     let key_file = private_key_helper::get_test_private_key_file().expect("test key");
     let client = SnowflakeTestClient::with_int_tests_params(Some(gs_uri));
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
-    client.set_connection_option("private_key_file", key_file.path().to_str().unwrap());
-    client.set_connection_option("proxy_host", "127.0.0.1");
-    client.set_connection_option_int("proxy_port", i64::from(proxy_port));
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
+    client.set_connection_option(
+        param_names::PRIVATE_KEY_FILE,
+        key_file.path().to_str().unwrap(),
+    );
+    client.set_connection_option(param_names::PROXY_HOST, "127.0.0.1");
+    client.set_connection_option_int(param_names::PROXY_PORT, i64::from(proxy_port));
     // Pin routing so an ambient HTTP(S)_PROXY can't change it, and keep the mock
     // GS (loopback, plain HTTP) off the proxy so only the cloud transfer tunnels.
-    client.set_connection_option_bool("use_proxy_env", false);
-    client.set_connection_option("no_proxy", no_proxy);
+    client.set_connection_option_bool(param_names::USE_PROXY_ENV, false);
+    client.set_connection_option(param_names::NO_PROXY, no_proxy);
     if let Some(ca) = ca_path {
-        client.set_connection_option("custom_root_store_path", ca);
+        client.set_connection_option(param_names::CUSTOM_ROOT_STORE_PATH, ca);
     }
     // The TlsProxy leaf cert has no CRL/OCSP responder.
-    client.set_connection_option("crl_check_mode", "DISABLED");
+    client.set_connection_option(param_names::CRL_CHECK_MODE, "DISABLED");
     (client, key_file)
 }
 

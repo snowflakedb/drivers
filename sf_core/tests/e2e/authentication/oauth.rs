@@ -49,6 +49,7 @@
 //! | `SNOWFLAKE_AUTH_TEST_INTERNAL_OAUTH_SNOWFLAKE_WILDCARDS_CLIENT_ID` / `CLIENT_SECRET` | Wildcard Snowflake client, no redirect URI. Ignored until SNOW-4397810. |
 
 use crate::common::snowflake_test_client::SnowflakeTestClient;
+use sf_core::config::param_names;
 use sf_core::token_cache::{
     CacheKey, KeyringTokenCache, TokenCache, TokenType, normalize_identifier, normalize_url,
 };
@@ -116,10 +117,10 @@ fn oauth_should_authenticate_using_authorization_code_flow() {
         .expect("SNOWFLAKE_TEST_OAUTH_CLIENT_SECRET must be set for OAuth AC E2E test");
 
     set_authorization_code(&client);
-    client.set_connection_option("oauth_client_id", &client_id);
-    client.set_connection_option("oauth_client_secret", &client_secret);
+    client.set_connection_option(param_names::OAUTH_CLIENT_ID, &client_id);
+    client.set_connection_option(param_names::OAUTH_CLIENT_SECRET, &client_secret);
     set_optional_oauth_endpoints(&client);
-    client.set_connection_option_bool("client_store_temporary_credential", true);
+    client.set_connection_option_bool(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, true);
 
     // When Trying to Connect (this will spawn the local-loopback HTTP
     // listener and `xdg-open`/`open`/`ShellExecute` the IdP login URL
@@ -167,13 +168,13 @@ fn should_authenticate_using_authorization_code_with_an_okta_idp() {
         .expect("SNOWFLAKE_TEST_OKTA_USER must be set");
 
     set_authorization_code(&client);
-    client.set_connection_option("user", &user);
-    client.set_connection_option("oauth_client_id", &client_id);
-    client.set_connection_option("oauth_client_secret", &client_secret);
-    client.set_connection_option("oauth_redirect_uri", &redirect_uri);
-    client.set_connection_option("oauth_authorization_url", &authorization_url);
-    client.set_connection_option("oauth_token_request_url", &token_url);
-    client.set_connection_option_bool("client_store_temporary_credential", false);
+    client.set_connection_option(param_names::USER, &user);
+    client.set_connection_option(param_names::OAUTH_CLIENT_ID, &client_id);
+    client.set_connection_option(param_names::OAUTH_CLIENT_SECRET, &client_secret);
+    client.set_connection_option(param_names::OAUTH_REDIRECT_URI, &redirect_uri);
+    client.set_connection_option(param_names::OAUTH_AUTHORIZATION_URL, &authorization_url);
+    client.set_connection_option(param_names::OAUTH_TOKEN_REQUEST_URL, &token_url);
+    client.set_connection_option_bool(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, false);
 
     // When Trying to Connect through the Okta browser scenario
     let result = client.connect();
@@ -200,9 +201,9 @@ fn should_authenticate_using_authorization_code_with_the_wildcard_snowflake_clie
         .expect("SNOWFLAKE_AUTH_TEST_INTERNAL_OAUTH_SNOWFLAKE_WILDCARDS_CLIENT_SECRET must be set");
 
     set_authorization_code(&client);
-    client.set_connection_option("oauth_client_id", &client_id);
-    client.set_connection_option("oauth_client_secret", &client_secret);
-    client.set_connection_option_bool("client_store_temporary_credential", false);
+    client.set_connection_option(param_names::OAUTH_CLIENT_ID, &client_id);
+    client.set_connection_option(param_names::OAUTH_CLIENT_SECRET, &client_secret);
+    client.set_connection_option_bool(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, false);
 
     // When Trying to Connect through the Snowflake browser scenario
     let result = client.connect();
@@ -268,10 +269,10 @@ fn oauth_should_short_circuit_authorization_code_flow_with_cached_access_token()
         .expect("seed OAuth access token");
 
     set_authorization_code(&client);
-    client.set_connection_option("oauth_client_id", &client_id);
-    client.set_connection_option("oauth_client_secret", &client_secret);
+    client.set_connection_option(param_names::OAUTH_CLIENT_ID, &client_id);
+    client.set_connection_option(param_names::OAUTH_CLIENT_SECRET, &client_secret);
     set_optional_oauth_endpoints(&client);
-    client.set_connection_option_bool("client_store_temporary_credential", true);
+    client.set_connection_option_bool(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, true);
 
     // When Trying to Connect — should NOT spawn a browser; the
     // pre-seeded access token must satisfy the AC short-circuit.
@@ -310,10 +311,10 @@ fn oauth_should_reuse_cached_access_token_without_browser_interaction() {
     );
 
     set_authorization_code(&client);
-    client.set_connection_option("oauth_client_id", &client_id);
-    client.set_connection_option("oauth_client_secret", &client_secret);
+    client.set_connection_option(param_names::OAUTH_CLIENT_ID, &client_id);
+    client.set_connection_option(param_names::OAUTH_CLIENT_SECRET, &client_secret);
     set_optional_oauth_endpoints(&client);
-    client.set_connection_option_bool("client_store_temporary_credential", true);
+    client.set_connection_option_bool(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, true);
 
     // First connection: full browser leg that populates the token cache.
     let result = client.connect();
@@ -353,11 +354,11 @@ fn oauth_should_authenticate_using_client_credentials_flow() {
     };
 
     set_client_credentials(&client);
-    client.set_connection_option("oauth_client_id", &client_id);
-    client.set_connection_option("oauth_client_secret", &client_secret);
-    client.set_connection_option("oauth_token_request_url", &token_url);
+    client.set_connection_option(param_names::OAUTH_CLIENT_ID, &client_id);
+    client.set_connection_option(param_names::OAUTH_CLIENT_SECRET, &client_secret);
+    client.set_connection_option(param_names::OAUTH_TOKEN_REQUEST_URL, &token_url);
     if let Some(scope) = client.parameters.oauth_scope.clone() {
-        client.set_connection_option("oauth_scope", &scope);
+        client.set_connection_option(param_names::OAUTH_SCOPE, &scope);
     }
 
     // When Trying to Connect
@@ -384,10 +385,13 @@ fn oauth_should_fail_authorization_code_flow_with_bad_client_secret() {
         .expect("SNOWFLAKE_TEST_OAUTH_CLIENT_ID must be set for OAuth AC negative E2E test");
 
     set_authorization_code(&client);
-    client.set_connection_option("oauth_client_id", &client_id);
-    client.set_connection_option("oauth_client_secret", "invalid_client_secret_12345"); // pragma: allowlist secret
+    client.set_connection_option(param_names::OAUTH_CLIENT_ID, &client_id);
+    client.set_connection_option(
+        param_names::OAUTH_CLIENT_SECRET,
+        "invalid_client_secret_12345",
+    ); // pragma: allowlist secret
     set_optional_oauth_endpoints(&client);
-    client.set_connection_option_bool("client_store_temporary_credential", false);
+    client.set_connection_option_bool(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, false);
 
     // When Trying to Connect
     let result = client.connect();
@@ -401,19 +405,19 @@ fn oauth_should_fail_authorization_code_flow_with_bad_client_secret() {
 // =============================================================================
 
 fn set_legacy_oauth(client: &SnowflakeTestClient) {
-    client.set_connection_option("authenticator", "OAUTH");
+    client.set_connection_option(param_names::AUTHENTICATOR, "OAUTH");
 }
 
 fn set_authorization_code(client: &SnowflakeTestClient) {
-    client.set_connection_option("authenticator", "OAUTH_AUTHORIZATION_CODE");
+    client.set_connection_option(param_names::AUTHENTICATOR, "OAUTH_AUTHORIZATION_CODE");
 }
 
 fn set_client_credentials(client: &SnowflakeTestClient) {
-    client.set_connection_option("authenticator", "OAUTH_CLIENT_CREDENTIALS");
+    client.set_connection_option(param_names::AUTHENTICATOR, "OAUTH_CLIENT_CREDENTIALS");
 }
 
 fn set_oauth_token(client: &SnowflakeTestClient, token: &str) {
-    client.set_connection_option("token", token);
+    client.set_connection_option(param_names::TOKEN, token);
 }
 
 /// Forward optional AC endpoints (`oauth_authorization_url`,
@@ -423,15 +427,15 @@ fn set_oauth_token(client: &SnowflakeTestClient, token: &str) {
 /// these unset is valid.
 fn set_optional_oauth_endpoints(client: &SnowflakeTestClient) {
     if let Some(url) = client.parameters.oauth_authorization_url.clone() {
-        client.set_connection_option("oauth_authorization_url", &url);
+        client.set_connection_option(param_names::OAUTH_AUTHORIZATION_URL, &url);
     }
     if let Some(url) = client.parameters.oauth_token_request_url.clone() {
-        client.set_connection_option("oauth_token_request_url", &url);
+        client.set_connection_option(param_names::OAUTH_TOKEN_REQUEST_URL, &url);
     }
     if let Some(uri) = client.parameters.oauth_redirect_uri.clone() {
-        client.set_connection_option("oauth_redirect_uri", &uri);
+        client.set_connection_option(param_names::OAUTH_REDIRECT_URI, &uri);
     }
     if let Some(scope) = client.parameters.oauth_scope.clone() {
-        client.set_connection_option("oauth_scope", &scope);
+        client.set_connection_option(param_names::OAUTH_SCOPE, &scope);
     }
 }

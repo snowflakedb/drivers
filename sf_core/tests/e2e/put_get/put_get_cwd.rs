@@ -2,6 +2,7 @@ use crate::common::arrow_result_helper::ArrowResultHelper;
 use crate::common::file_utils::{create_test_file, path_to_sql_uri};
 use crate::common::put_get_common::{ArrowDeserialize, GetResult, PutResult};
 use crate::common::snowflake_test_client::SnowflakeTestClient;
+use sf_core::config::param_names;
 use uuid::Uuid;
 
 fn random_stage_name() -> String {
@@ -9,7 +10,7 @@ fn random_stage_name() -> String {
 }
 
 fn execute_with_cwd<T: ArrowDeserialize>(client: &SnowflakeTestClient, sql: &str, cwd: &str) -> T {
-    let result = client.execute_query_with_statement_params(sql, &[("cwd", cwd)]);
+    let result = client.execute_query_with_statement_params(sql, &[(param_names::CWD, cwd)]);
     let mut helper = ArrowResultHelper::from_result(result);
     helper.fetch_one().expect("query result")
 }

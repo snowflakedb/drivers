@@ -3,6 +3,8 @@ use crate::common::mocks::password;
 use arrow::array::{Array, AsArray};
 use proto_utils::ProtoError;
 use serde_json::{Value, json};
+use sf_core::config::ParamKey;
+use sf_core::config::param_names;
 use sf_core::protobuf::apis::database_driver_v1::{
     DatabaseDriverClient, DriverProviders, WrapperPresets, database_driver_client,
     database_driver_client_with,
@@ -17,7 +19,7 @@ async fn connect(server: &MockServer) -> (DatabaseDriverClient, ConnectionHandle
 
 pub(super) async fn connect_with_options(
     server: &MockServer,
-    overrides: &[(&str, &str)],
+    overrides: &[(ParamKey, &str)],
 ) -> (DatabaseDriverClient, ConnectionHandle, DatabaseHandle) {
     password::login_success().mount(server).await;
     connect_to(&server.uri(), overrides).await
@@ -25,7 +27,7 @@ pub(super) async fn connect_with_options(
 
 pub(super) async fn connect_with_presets(
     server: &MockServer,
-    overrides: &[(&str, &str)],
+    overrides: &[(ParamKey, &str)],
     wrapper_presets: WrapperPresets,
 ) -> (DatabaseDriverClient, ConnectionHandle, DatabaseHandle) {
     password::login_success().mount(server).await;
@@ -38,7 +40,7 @@ pub(super) async fn connect_with_presets(
 
 pub(super) async fn connect_to(
     server_url: &str,
-    overrides: &[(&str, &str)],
+    overrides: &[(ParamKey, &str)],
 ) -> (DatabaseDriverClient, ConnectionHandle, DatabaseHandle) {
     connect_client_to(database_driver_client(), server_url, overrides).await
 }
@@ -46,7 +48,7 @@ pub(super) async fn connect_to(
 async fn connect_client_to(
     client: DatabaseDriverClient,
     server_url: &str,
-    overrides: &[(&str, &str)],
+    overrides: &[(ParamKey, &str)],
 ) -> (DatabaseDriverClient, ConnectionHandle, DatabaseHandle) {
     let db = client
         .database_new(DatabaseNewRequest {})
@@ -70,17 +72,17 @@ async fn connect_client_to(
         .connection_set_options(ConnectionSetOptionsRequest {
             conn_handle: Some(conn),
             options: [
-                ("account", "test_account"),
-                ("user", "test_user"),
-                ("password", "test_password"), // pragma: allowlist secret
-                ("host", "localhost"),
-                ("protocol", "http"),
-                ("server_url", server_url),
+                (param_names::ACCOUNT, "test_account"),
+                (param_names::USER, "test_user"),
+                (param_names::PASSWORD, "test_password"), // pragma: allowlist secret
+                (param_names::HOST, "localhost"),
+                (param_names::PROTOCOL, "http"),
+                (param_names::SERVER_URL, server_url),
             ]
             .into_iter()
             .map(|(key, value)| {
                 (
-                    key.to_string(),
+                    String::from(key),
                     ConfigSetting {
                         value: Some(config_setting::Value::StringValue(value.to_string())),
                     },
@@ -88,7 +90,7 @@ async fn connect_client_to(
             })
             .chain(overrides.iter().map(|(key, value)| {
                 (
-                    key.to_string(),
+                    String::from(*key),
                     ConfigSetting {
                         value: Some(config_setting::Value::StringValue(value.to_string())),
                     },
@@ -258,11 +260,11 @@ async fn metadata_show_keeps_the_final_query_attempt_timeout() {
     let (client, conn, db) = connect_with_options(
         &server,
         &[
-            ("retry_window", "1"),
-            ("retry_timeout", "5"),
-            ("retry_backoff_base_ms", "2000"),
-            ("retry_backoff_jitter", "none"),
-            ("request_timeout", "5"),
+            (param_names::RETRY_WINDOW, "1"),
+            (param_names::RETRY_TIMEOUT, "5"),
+            (param_names::RETRY_BACKOFF_BASE_MS, "2000"),
+            (param_names::RETRY_BACKOFF_JITTER, "none"),
+            (param_names::REQUEST_TIMEOUT, "5"),
         ],
     )
     .await;
@@ -309,8 +311,14 @@ async fn metadata_show_preserves_its_outer_request_budget_and_aborts() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"success": true})))
         .mount(&server)
         .await;
-    let (client, conn, db) =
-        connect_with_options(&server, &[("request_timeout", "1"), ("retry_timeout", "5")]).await;
+    let (client, conn, db) = connect_with_options(
+        &server,
+        &[
+            (param_names::REQUEST_TIMEOUT, "1"),
+            (param_names::RETRY_TIMEOUT, "5"),
+        ],
+    )
+    .await;
     let result = client
         .connection_get_objects(ConnectionGetObjectsRequest {
             conn_handle: Some(conn),
@@ -385,7 +393,8 @@ async fn metadata_show_polling_can_outlive_the_post_request_timeout() {
         .expect(1)
         .mount(&server)
         .await;
-    let (client, conn, db) = connect_with_options(&server, &[("request_timeout", "1")]).await;
+    let (client, conn, db) =
+        connect_with_options(&server, &[(param_names::REQUEST_TIMEOUT, "1")]).await;
     let result = client
         .connection_get_objects(ConnectionGetObjectsRequest {
             conn_handle: Some(conn),

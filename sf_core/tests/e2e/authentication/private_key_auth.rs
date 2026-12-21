@@ -3,6 +3,7 @@ use crate::common::snowflake_test_client::SnowflakeTestClient;
 use base64::{Engine as _, engine::general_purpose};
 use openssl::pkey::PKey;
 use openssl::rsa::Rsa;
+use sf_core::config::param_names;
 use std::fs;
 use tempfile::TempDir;
 
@@ -10,13 +11,16 @@ use tempfile::TempDir;
 fn should_authenticate_using_private_file_with_password() {
     //Given Authentication is set to JWT and private file with password is provided
     let mut client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
 
     let temp_key_file = private_key_helper::get_private_key_from_parameters(&client.parameters)
         .expect("Failed to create private key file");
-    client.set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+    client.set_connection_option(
+        param_names::PRIVATE_KEY_FILE,
+        temp_key_file.path().to_str().unwrap(),
+    );
     if let Some(password) = &client.parameters.private_key_password {
-        client.set_connection_option("private_key_password", password);
+        client.set_connection_option(param_names::PRIVATE_KEY_PASSWORD, password);
     }
     client.set_temp_key_file(temp_key_file);
 
@@ -31,14 +35,14 @@ fn should_authenticate_using_private_file_with_password() {
 fn should_authenticate_using_private_key_as_pem_string() {
     //Given Authentication is set to JWT and private key is provided as plaintext PEM
     let client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
 
     let private_key_pem =
         private_key_helper::get_private_key_pem_from_parameters(&client.parameters)
             .expect("Failed to read private key");
-    client.set_connection_option("private_key", &private_key_pem);
+    client.set_connection_option(param_names::PRIVATE_KEY, &private_key_pem);
     if let Some(password) = &client.parameters.private_key_password {
-        client.set_connection_option("private_key_password", password);
+        client.set_connection_option(param_names::PRIVATE_KEY_PASSWORD, password);
     }
 
     //When Trying to Connect
@@ -52,7 +56,7 @@ fn should_authenticate_using_private_key_as_pem_string() {
 fn should_fail_jwt_authentication_when_invalid_private_key_provided() {
     //Given Authentication is set to JWT and invalid private key file is provided
     let mut client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
     set_invalid_private_key_file(&mut client);
 
     //When Trying to Connect
@@ -66,7 +70,7 @@ fn should_fail_jwt_authentication_when_invalid_private_key_provided() {
 fn should_authenticate_using_private_key_as_bytes() {
     //Given Authentication is set to JWT and private key is provided as bytes
     let mut client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
 
     let temp_key_file = private_key_helper::get_private_key_from_parameters(&client.parameters)
         .expect("Failed to create private key file");
@@ -85,7 +89,7 @@ fn should_authenticate_using_private_key_as_bytes() {
         .expect("Failed to convert private key to DER");
 
     // Send raw DER bytes via set_connection_option_bytes
-    client.set_connection_option_bytes("private_key", &der_bytes);
+    client.set_connection_option_bytes(param_names::PRIVATE_KEY, &der_bytes);
     client.set_temp_key_file(temp_key_file);
 
     //When Trying to Connect
@@ -99,7 +103,7 @@ fn should_authenticate_using_private_key_as_bytes() {
 fn should_authenticate_using_private_key_as_base64_string() {
     //Given Authentication is set to JWT and private key is provided as base64-encoded string
     let mut client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
 
     let temp_key_file = private_key_helper::get_private_key_from_parameters(&client.parameters)
         .expect("Failed to create private key file");
@@ -108,9 +112,9 @@ fn should_authenticate_using_private_key_as_base64_string() {
     let key_contents = fs::read(temp_key_file.path()).expect("Failed to read private key file");
     let key_base64 = general_purpose::STANDARD.encode(&key_contents);
 
-    client.set_connection_option("private_key", &key_base64);
+    client.set_connection_option(param_names::PRIVATE_KEY, &key_base64);
     if let Some(password) = &client.parameters.private_key_password {
-        client.set_connection_option("private_key_password", password);
+        client.set_connection_option(param_names::PRIVATE_KEY_PASSWORD, password);
     }
     client.set_temp_key_file(temp_key_file);
 
@@ -129,9 +133,12 @@ fn should_automatically_update_authenticator_to_jwt_if_key_pair_params_present()
 
     let temp_key_file = private_key_helper::get_private_key_from_parameters(&client.parameters)
         .expect("Failed to create private key file");
-    client.set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+    client.set_connection_option(
+        param_names::PRIVATE_KEY_FILE,
+        temp_key_file.path().to_str().unwrap(),
+    );
     if let Some(password) = &client.parameters.private_key_password {
-        client.set_connection_option("private_key_password", password);
+        client.set_connection_option(param_names::PRIVATE_KEY_PASSWORD, password);
     }
     client.set_temp_key_file(temp_key_file);
 
@@ -146,7 +153,7 @@ fn should_automatically_update_authenticator_to_jwt_if_key_pair_params_present()
 fn should_authenticate_using_unencrypted_private_key_file() {
     //Given Authentication is set to JWT and an unencrypted private key file is provided (no password)
     let mut client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
 
     let temp_key_file = private_key_helper::get_private_key_from_parameters(&client.parameters)
         .expect("Failed to create private key file");
@@ -170,7 +177,10 @@ fn should_authenticate_using_unencrypted_private_key_file() {
     fs::write(&unencrypted_path, &unencrypted_pem).expect("Failed to write unencrypted key");
 
     // Connect using unencrypted key file — no password needed
-    client.set_connection_option("private_key_file", unencrypted_path.to_str().unwrap());
+    client.set_connection_option(
+        param_names::PRIVATE_KEY_FILE,
+        unencrypted_path.to_str().unwrap(),
+    );
     client.set_temp_key_file(temp_key_file);
 
     //When Trying to Connect
@@ -184,11 +194,11 @@ fn should_authenticate_using_unencrypted_private_key_file() {
 fn should_fail_jwt_authentication_when_invalid_private_key_pem_string_provided() {
     //Given Authentication is set to JWT and invalid private_key PEM string is provided
     let mut client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
     let temp_key_file = private_key_helper::get_test_private_key_file()
         .expect("Failed to create test private key file");
     let invalid_pem = fs::read_to_string(temp_key_file.path()).expect("Failed to read invalid key");
-    client.set_connection_option("private_key", &invalid_pem);
+    client.set_connection_option(param_names::PRIVATE_KEY, &invalid_pem);
     client.set_temp_key_file(temp_key_file);
 
     //When Trying to Connect
@@ -201,6 +211,9 @@ fn should_fail_jwt_authentication_when_invalid_private_key_pem_string_provided()
 fn set_invalid_private_key_file(client: &mut SnowflakeTestClient) {
     let temp_key_file = private_key_helper::get_test_private_key_file()
         .expect("Failed to create test private key file");
-    client.set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+    client.set_connection_option(
+        param_names::PRIVATE_KEY_FILE,
+        temp_key_file.path().to_str().unwrap(),
+    );
     client.set_temp_key_file(temp_key_file);
 }

@@ -1,4 +1,5 @@
 use crate::common::snowflake_test_client::SnowflakeTestClient;
+use sf_core::config::param_names;
 
 // Some test accounts (notably GCP) enforce MFA at the account level, which
 // causes plain username+password login to fail with "Multi-factor authentication
@@ -17,7 +18,7 @@ fn should_authenticate_using_username_and_password() {
         eprintln!("SKIPPED: no password configured (environment uses JWT-only auth)");
         return;
     };
-    client.set_connection_option("password", &password);
+    client.set_connection_option(param_names::PASSWORD, &password);
 
     //When Trying to Connect
     let result = client.connect();
@@ -40,8 +41,8 @@ fn should_authenticate_using_explicit_snowflake_authenticator() {
         eprintln!("SKIPPED: no password configured (environment uses JWT-only auth)");
         return;
     };
-    client.set_connection_option("password", &password);
-    client.set_connection_option("authenticator", "snowflake");
+    client.set_connection_option(param_names::PASSWORD, &password);
+    client.set_connection_option(param_names::AUTHENTICATOR, "snowflake");
 
     //When Trying to Connect
     let result = client.connect();
@@ -60,7 +61,10 @@ fn should_authenticate_using_explicit_snowflake_authenticator() {
 fn should_fail_authentication_when_wrong_password_is_provided() {
     //Given Authentication is set to default with valid username and wrong password
     let client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("password", "definitely_not_a_valid_password_12345");
+    client.set_connection_option(
+        param_names::PASSWORD,
+        "definitely_not_a_valid_password_12345",
+    );
 
     //When Trying to Connect
     let result = client.connect();

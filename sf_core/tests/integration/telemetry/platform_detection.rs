@@ -1,3 +1,4 @@
+use sf_core::config::param_names;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -44,7 +45,7 @@ impl PlatformDetectionFixture {
         };
         let client =
             SnowflakeTestClient::with_int_tests_params_using(Some(&mock.http_url()), providers);
-        client.set_connection_option("password", "test_password"); // pragma: allowlist secret
+        client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
         mock.mount(login);
         mock.mount(
             Mock::given(method("POST"))
@@ -146,7 +147,7 @@ fn should_report_the_cached_detection_result_once_per_session() {
             fixture.client.open_another_connection();
             fixture
                 .client
-                .set_connection_option("password", "test_password"); // pragma: allowlist secret
+                .set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
             fixture.connect_and_close();
         });
 
@@ -164,7 +165,7 @@ fn should_report_disabled_when_the_connection_disables_platform_detection() {
         let fixture = PlatformDetectionFixture::jdbc();
         fixture
             .client
-            .set_connection_option("disable_platform_detection", "true");
+            .set_connection_option(param_names::DISABLE_PLATFORM_DETECTION, "true");
 
         fixture.connect_and_close();
 
@@ -193,9 +194,9 @@ fn should_include_detected_platforms_in_the_connection_diagnostic() {
         let fixture = PlatformDetectionFixture::new();
         fixture
             .client
-            .set_connection_option_bool("enable_connection_diag", true);
+            .set_connection_option_bool(param_names::ENABLE_CONNECTION_DIAG, true);
         fixture.client.set_connection_option(
-            "connection_diag_log_path",
+            param_names::CONNECTION_DIAG_LOG_PATH,
             &log_dir.path().to_string_lossy(),
         );
 

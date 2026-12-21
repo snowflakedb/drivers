@@ -783,14 +783,9 @@ fn resolve_from_params_prefers_connection_property_over_env() {
         Some("33"),
         || {
             let mut params = ParamStore::new();
+            params.insert(param_names::PLATFORM_DETECTION_TIMEOUT_MS, Setting::Int(11));
             params.insert(
-                param_names::PLATFORM_DETECTION_TIMEOUT_MS
-                    .as_str()
-                    .to_owned(),
-                Setting::Int(11),
-            );
-            params.insert(
-                param_names::DISABLE_PLATFORM_DETECTION.as_str().to_owned(),
+                param_names::DISABLE_PLATFORM_DETECTION,
                 Setting::String("on".to_string()),
             );
             let resolved = resolve_from_params(&params);
@@ -818,9 +813,7 @@ fn resolve_from_params_clamps_string_timeouts() {
             for (configured, expected_ms) in cases {
                 let mut params = ParamStore::new();
                 params.insert(
-                    param_names::PLATFORM_DETECTION_TIMEOUT_MS
-                        .as_str()
-                        .to_owned(),
+                    param_names::PLATFORM_DETECTION_TIMEOUT_MS,
                     Setting::String(configured.to_string()),
                 );
                 assert_eq!(
@@ -850,7 +843,7 @@ fn resolve_from_params_string_disable_wins_over_env() {
             || {
                 let mut params = ParamStore::new();
                 params.insert(
-                    param_names::DISABLE_PLATFORM_DETECTION.as_str().to_owned(),
+                    param_names::DISABLE_PLATFORM_DETECTION,
                     Setting::String(connection.to_string()),
                 );
                 assert_eq!(
@@ -871,7 +864,7 @@ fn resolve_from_params_unrecognized_disable_falls_through_to_env() {
         || {
             let mut params = ParamStore::new();
             params.insert(
-                param_names::DISABLE_PLATFORM_DETECTION.as_str().to_owned(),
+                param_names::DISABLE_PLATFORM_DETECTION,
                 Setting::String("yes".to_string()),
             );
             assert!(resolve_from_params(&params).disabled);
@@ -883,12 +876,7 @@ fn resolve_from_params_unrecognized_disable_falls_through_to_env() {
 async fn start_with_runs_detection_once_per_detector() {
     let detector = PlatformDetector::new(test_detection_config());
     let mut params = ParamStore::new();
-    params.insert(
-        param_names::PLATFORM_DETECTION_TIMEOUT_MS
-            .as_str()
-            .to_owned(),
-        Setting::Int(0),
-    );
+    params.insert(param_names::PLATFORM_DETECTION_TIMEOUT_MS, Setting::Int(0));
     let metrics = tokio::runtime::Handle::current().metrics();
 
     temp_env::async_with_vars(
@@ -939,12 +927,7 @@ async fn start_with_connection_timeout_zero_skips_endpoint_probes() {
     let detector = PlatformDetector::new(cfg);
 
     let mut params = ParamStore::new();
-    params.insert(
-        param_names::PLATFORM_DETECTION_TIMEOUT_MS
-            .as_str()
-            .to_owned(),
-        Setting::Int(0),
-    );
+    params.insert(param_names::PLATFORM_DETECTION_TIMEOUT_MS, Setting::Int(0));
 
     temp_env::async_with_vars(
         platform_detection_env_vars(&[("LAMBDA_TASK_ROOT", "/var/task")]),
@@ -979,10 +962,7 @@ async fn start_with_disable_reports_disabled_without_probes() {
     let detector = PlatformDetector::new(cfg);
 
     let mut params = ParamStore::new();
-    params.insert(
-        param_names::DISABLE_PLATFORM_DETECTION.as_str().to_owned(),
-        Setting::Bool(true),
-    );
+    params.insert(param_names::DISABLE_PLATFORM_DETECTION, Setting::Bool(true));
 
     temp_env::async_with_vars(
         platform_detection_env_vars(&[("LAMBDA_TASK_ROOT", "/var/task")]),

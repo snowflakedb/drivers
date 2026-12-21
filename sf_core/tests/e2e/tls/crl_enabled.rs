@@ -6,7 +6,7 @@ fn should_connect_and_select_with_crl_enabled() {
     let client = SnowflakeTestClient::with_default_jwt_auth_params();
 
     // And CRL is enabled before the connection is established
-    client.set_connection_option("crl_mode", "ENABLED");
+    client.set_connection_option_raw("crl_mode", "ENABLED");
 
     // Given Snowflake client is logged in
     let connection_result = client.connect();

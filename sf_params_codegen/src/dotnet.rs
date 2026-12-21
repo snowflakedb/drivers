@@ -77,12 +77,12 @@ pub fn resolve(params: &[ParamDef]) -> Result<Vec<DotnetParam>, DotnetResolveErr
         let dotnet_name = dotnet_aliases
             .iter()
             .find(|a| a.wrapper == Some(Wrapper::DotNet))
-            .map_or(param.canonical_name, |a| a.name)
+            .map_or(param.canonical_name.as_str(), |a| a.name)
             .to_ascii_uppercase();
 
         let mut alternative_names: Vec<String> = Vec::new();
-        for name in
-            std::iter::once(param.canonical_name).chain(dotnet_aliases.iter().map(|a| a.name))
+        for name in std::iter::once(param.canonical_name.as_str())
+            .chain(dotnet_aliases.iter().map(|a| a.name))
         {
             let is_new = !name.eq_ignore_ascii_case(&dotnet_name)
                 && !alternative_names
@@ -180,9 +180,9 @@ fn json_string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sf_params_spec::{Alias, ParamScope, VisibleTo};
+    use sf_params_spec::{Alias, ParamKey, ParamScope, VisibleTo, param_names};
 
-    const fn param(canonical_name: &'static str, aliases: &'static [Alias]) -> ParamDef {
+    const fn param(canonical_name: ParamKey, aliases: &'static [Alias]) -> ParamDef {
         ParamDef::builder()
             .canonical_name(canonical_name)
             .aliases(aliases)
@@ -201,14 +201,14 @@ mod tests {
 
     #[test]
     fn upper_cases_canonical_name_without_dotnet_alias() {
-        let params = [param("schema", &[])];
+        let params = [param(param_names::SCHEMA, &[])];
 
         let resolved = resolve(&params).unwrap();
 
         assert_eq!(
             resolved,
             vec![DotnetParam {
-                canonical_name: "schema".to_string(),
+                canonical_name: param_names::SCHEMA.into(),
                 dotnet_name: "SCHEMA".to_string(),
                 alternative_names: vec![],
                 value_type: ValueType::String,
@@ -223,7 +223,10 @@ mod tests {
             Alias::scoped(Wrapper::DotNet, "workload_impersonation_path"),
             Alias::scoped(Wrapper::DotNet, "IMPERSONATION"),
         ];
-        let params = [param("workload_identity_impersonation_path", &ALIASES)];
+        let params = [param(
+            param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
+            &ALIASES,
+        )];
 
         let resolved = resolve(&params).unwrap();
 
@@ -237,7 +240,7 @@ mod tests {
     #[test]
     fn skips_alternative_name_equal_to_dotnet_name_ignoring_case() {
         static ALIASES: [Alias; 1] = [Alias::scoped(Wrapper::DotNet, "PRIVATE_KEY_PWD")];
-        let params = [param("private_key_pwd", &ALIASES)];
+        let params = [param(ParamKey::new("private_key_pwd"), &ALIASES)];
 
         let resolved = resolve(&params).unwrap();
 
@@ -247,14 +250,14 @@ mod tests {
 
     #[test]
     fn leaves_out_params_hidden_from_dotnet_or_ignored() {
-        let visible = param("visible", &[]);
-        let mut hidden = param("hidden", &[]);
+        let visible = param(ParamKey::new("visible"), &[]);
+        let mut hidden = param(ParamKey::new("hidden"), &[]);
         hidden.visible_to = VisibleTo::AllExcept(&[Wrapper::DotNet]);
-        let mut other_wrapper = param("other_wrapper", &[]);
+        let mut other_wrapper = param(ParamKey::new("other_wrapper"), &[]);
         other_wrapper.visible_to = VisibleTo::Only(&[Wrapper::Odbc]);
-        let mut only_dotnet = param("only_dotnet", &[]);
+        let mut only_dotnet = param(ParamKey::new("only_dotnet"), &[]);
         only_dotnet.visible_to = VisibleTo::Only(&[Wrapper::DotNet]);
-        let mut ignored = param("ignored", &[]);
+        let mut ignored = param(ParamKey::new("ignored"), &[]);
         ignored.ignored = true;
         let params = [visible, hidden, other_wrapper, only_dotnet, ignored];
 
@@ -266,7 +269,7 @@ mod tests {
     #[test]
     fn ignores_alias_of_another_wrapper() {
         static ALIASES: [Alias; 1] = [Alias::scoped(Wrapper::NodeJs, "username")];
-        let params = [param("user", &ALIASES)];
+        let params = [param(param_names::USER, &ALIASES)];
 
         let resolved = resolve(&params).unwrap();
 
@@ -276,7 +279,7 @@ mod tests {
     #[test]
     fn rejects_dotnet_alias_with_unit() {
         static ALIASES: [Alias; 1] = [Alias::scoped_millis(Wrapper::DotNet, "TIMEOUT_MS")];
-        let params = [param("timeout", &ALIASES)];
+        let params = [param(ParamKey::new("timeout"), &ALIASES)];
 
         let error = resolve(&params).unwrap_err();
 
@@ -292,7 +295,10 @@ mod tests {
     #[test]
     fn rejects_dotnet_name_shared_by_two_params() {
         static ALIASES: [Alias; 1] = [Alias::scoped(Wrapper::DotNet, "first")];
-        let params = [param("first", &[]), param("second", &ALIASES)];
+        let params = [
+            param(ParamKey::new("first"), &[]),
+            param(ParamKey::new("second"), &ALIASES),
+        ];
 
         let error = resolve(&params).unwrap_err();
 
@@ -308,7 +314,11 @@ mod tests {
 
     #[test]
     fn sorts_by_canonical_name() {
-        let params = [param("b", &[]), param("c", &[]), param("a", &[])];
+        let params = [
+            param(ParamKey::new("b"), &[]),
+            param(ParamKey::new("c"), &[]),
+            param(ParamKey::new("a"), &[]),
+        ];
 
         let resolved = resolve(&params).unwrap();
 
@@ -318,9 +328,9 @@ mod tests {
     #[test]
     fn writes_json_of_resolved_params() {
         static ALIASES: [Alias; 1] = [Alias::scoped(Wrapper::DotNet, "DB")];
-        let mut port = param("port", &[]);
+        let mut port = param(param_names::PORT, &[]);
         port.value_type = ValueType::Int;
-        let params = [port, param("database", &ALIASES)];
+        let params = [port, param(param_names::DATABASE, &ALIASES)];
 
         let json = generate(&params).unwrap();
 

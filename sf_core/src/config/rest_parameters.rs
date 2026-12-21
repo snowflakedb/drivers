@@ -9,7 +9,9 @@ use super::token::{
     read_optional_bearer_token, read_required_bearer_token, read_required_header_bearer_token,
 };
 use crate::config::configured_redirect_uri::ConfiguredRedirectUri;
-use crate::config::param_registry::{DEFAULT_UPLOAD_STREAM_MAX_BUFFER_BYTES, param_names};
+use crate::config::param_registry::{
+    DEFAULT_UPLOAD_STREAM_MAX_BUFFER_BYTES, ParamKey, param_names,
+};
 use crate::config::retry::read_max_attempts;
 use crate::config::settings::Setting;
 use crate::config::settings::Settings;
@@ -24,23 +26,25 @@ use crate::tls::config::{ProxyConfig, TlsConfig};
 use snafu::OptionExt;
 
 fn get_server_url(settings: &dyn Settings) -> Result<String, ConfigError> {
-    if let Some(Setting::String(value)) = settings.get("server_url") {
+    if let Some(Setting::String(value)) = settings.get(param_names::SERVER_URL) {
         return Ok(value.clone());
     }
 
     let protocol = settings
-        .get_string("protocol")
+        .get_string(param_names::PROTOCOL)
         .unwrap_or("https".to_string());
     let host = settings
-        .get_string("host")
-        .context(MissingParameterSnafu { parameter: "host" })?;
+        .get_string(param_names::HOST)
+        .context(MissingParameterSnafu {
+            parameter: param_names::HOST,
+        })?;
     if protocol != "https" && protocol != "http" {
         tracing::warn!("Unexpected protocol specified during server url construction: {protocol}");
     }
 
     // Check if a custom port is specified
     let base_url = format!("{protocol}://{host}");
-    if let Some(port) = settings.get_int("port") {
+    if let Some(port) = settings.get_int(param_names::PORT) {
         return Ok(format!("{base_url}:{port}"));
     }
 
@@ -53,24 +57,24 @@ pub const DEFAULT_LOG_MAX_QUERY_LENGTH: usize = 80;
 /// and fall back to [`DEFAULT_LOG_MAX_QUERY_LENGTH`] when absent.
 pub fn resolve_log_max_query_length(settings: &dyn Settings) -> usize {
     settings
-        .get_int(param_names::LOG_MAX_QUERY_LENGTH.as_str())
+        .get_int(param_names::LOG_MAX_QUERY_LENGTH)
         .map(|v| v.max(0) as usize)
         .unwrap_or(DEFAULT_LOG_MAX_QUERY_LENGTH)
 }
 
 /// Read `log_query_text` from a settings bag, accepting bool/int/string values.
 pub fn resolve_log_query_text(settings: &dyn Settings) -> bool {
-    settings.get_bool_or(param_names::LOG_QUERY_TEXT.as_str(), false)
+    settings.get_bool_or(param_names::LOG_QUERY_TEXT, false)
 }
 
 /// Read `log_query_parameters` from a settings bag, accepting bool/int/string values.
 pub fn resolve_log_query_parameters(settings: &dyn Settings) -> bool {
-    settings.get_bool_or(param_names::LOG_QUERY_PARAMETERS.as_str(), false)
+    settings.get_bool_or(param_names::LOG_QUERY_PARAMETERS, false)
 }
 
 /// Read `include_retry_reason` from a settings bag, accepting bool/int/string values.
 pub fn resolve_include_retry_reason(settings: &dyn Settings) -> bool {
-    settings.get_bool_or(param_names::INCLUDE_RETRY_REASON.as_str(), true)
+    settings.get_bool_or(param_names::INCLUDE_RETRY_REASON, true)
 }
 
 #[derive(Clone)]
@@ -172,19 +176,19 @@ impl ClientInfo {
         let proxy_config = ProxyConfig::from_settings(settings);
 
         let client_app_id = settings
-            .get_string("client_app_id")
+            .get_string(param_names::CLIENT_APP_ID)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "UNIVERSAL_DRIVER".to_string());
         let application = settings
-            .get_string("application")
+            .get_string(param_names::APPLICATION)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| client_app_id.clone());
         let version = settings
-            .get_string("client_app_version")
+            .get_string(param_names::CLIENT_APP_VERSION)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
         let release_type = settings
-            .get_string("client_release_type")
+            .get_string(CLIENT_RELEASE_TYPE)
             .and_then(|s| if s.trim().is_empty() { None } else { Some(s) })
             .or_else(|| release_type_from_version(&version));
         let client_info = ClientInfo {
@@ -194,17 +198,17 @@ impl ClientInfo {
             os: std::env::consts::OS.to_string(),
             os_version: crate::telemetry::environment::detect_os_version(),
             runtime_name: settings
-                .get_string("client_runtime_name")
+                .get_string(CLIENT_RUNTIME_NAME)
                 .and_then(|s| if s.trim().is_empty() { None } else { Some(s) }),
             runtime_version: settings
-                .get_string("client_runtime_version")
+                .get_string(CLIENT_RUNTIME_VERSION)
                 .and_then(|s| if s.trim().is_empty() { None } else { Some(s) }),
             compiler: settings
-                .get_string("client_compiler")
+                .get_string(CLIENT_COMPILER)
                 .and_then(|s| if s.trim().is_empty() { None } else { Some(s) }),
             release_type,
             application_path: settings
-                .get_string("client_application_path")
+                .get_string(CLIENT_APPLICATION_PATH)
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| UNKNOWN_APPLICATION_PATH.to_string()),
             crl_config,
@@ -218,6 +222,14 @@ impl ClientInfo {
 
 /// `CLIENT_ENVIRONMENT.APPLICATION_PATH` when the host path is unset or cannot be read.
 pub const UNKNOWN_APPLICATION_PATH: &str = "UNKNOWN";
+
+/// Wrapper identity keys seeded by `set_wrapper_identity`. They have no
+/// registry entry.
+pub(crate) const CLIENT_RUNTIME_NAME: ParamKey = ParamKey::new("client_runtime_name");
+pub(crate) const CLIENT_RUNTIME_VERSION: ParamKey = ParamKey::new("client_runtime_version");
+pub(crate) const CLIENT_COMPILER: ParamKey = ParamKey::new("client_compiler");
+pub(crate) const CLIENT_RELEASE_TYPE: ParamKey = ParamKey::new("client_release_type");
+pub(crate) const CLIENT_APPLICATION_PATH: ParamKey = ParamKey::new("client_application_path");
 
 /// Derive `CLIENT_ENVIRONMENT.RELEASE_TYPE` from a package version.
 pub(crate) fn release_type_from_version(version: &str) -> Option<String> {
@@ -366,29 +378,29 @@ impl LoginParameters {
     pub fn from_settings(settings: &dyn Settings) -> Result<Self, ConfigError> {
         Ok(Self {
             account_name: {
-                if let Some(value) = settings.get_string("account") {
+                if let Some(value) = settings.get_string(param_names::ACCOUNT) {
                     value
                 } else {
                     MissingParameterSnafu {
-                        parameter: "account",
+                        parameter: param_names::ACCOUNT,
                     }
                     .fail()?
                 }
             },
             login_method: LoginMethod::from_settings(settings)?,
             server_url: get_server_url(settings)?,
-            database: settings.get_string("database"),
-            schema: settings.get_string("schema"),
-            warehouse: settings.get_string("warehouse"),
-            role: settings.get_string("role"),
-            secondary_roles: settings.get_string("secondary_roles"),
+            database: settings.get_string(param_names::DATABASE),
+            schema: settings.get_string(param_names::SCHEMA),
+            warehouse: settings.get_string(param_names::WAREHOUSE),
+            role: settings.get_string(param_names::ROLE),
+            secondary_roles: settings.get_string(param_names::SECONDARY_ROLES),
             client_info: ClientInfo::from_settings(settings)?,
             session_parameters: None,
             spcs_token: None,
             disable_parallel_user_prompt: settings
-                .get_bool_or(param_names::DISABLE_PARALLEL_USER_PROMPT.as_str(), true),
+                .get_bool_or(param_names::DISABLE_PARALLEL_USER_PROMPT, true),
             enable_dpop_bound_session: settings
-                .get_bool_or(param_names::ENABLE_DPOP_BOUND_SESSION.as_str(), false),
+                .get_bool_or(param_names::ENABLE_DPOP_BOUND_SESSION, false),
             validate_session_token: true,
             browser_hooks: BrowserHooks::default(),
         })
@@ -398,7 +410,7 @@ impl LoginParameters {
 pub use super::param_registry::DEFAULT_JWT_TIMEOUT_SECS;
 
 pub(crate) fn jwt_timeout_secs(settings: &dyn Settings) -> Result<i64, ConfigError> {
-    let Some(value) = settings.get(param_names::JWT_TIMEOUT.as_str()) else {
+    let Some(value) = settings.get(param_names::JWT_TIMEOUT) else {
         return Ok(DEFAULT_JWT_TIMEOUT_SECS);
     };
     let seconds = match &value {
@@ -755,25 +767,25 @@ impl WorkloadIdentityConfig {
 
     pub fn from_settings(settings: &dyn Settings) -> Result<Self, ConfigError> {
         let provider_str = settings
-            .get_string("workload_identity_provider")
+            .get_string(param_names::WORKLOAD_IDENTITY_PROVIDER)
             .filter(|s| !s.is_empty())
             .context(MissingParameterSnafu {
-                parameter: "workload_identity_provider",
+                parameter: param_names::WORKLOAD_IDENTITY_PROVIDER,
             })?;
         let provider =
             WifProvider::parse_str(&provider_str).with_context(|| InvalidParameterValueSnafu {
-                parameter: "workload_identity_provider",
+                parameter: param_names::WORKLOAD_IDENTITY_PROVIDER,
                 value: provider_str.clone(),
                 explanation: format!("Allowed values: {}", WifProvider::allowed_values()),
             })?;
         let entra_resource = settings
-            .get_string("workload_identity_entra_resource")
+            .get_string(param_names::WORKLOAD_IDENTITY_ENTRA_RESOURCE)
             .filter(|s| !s.is_empty());
         let azure_client_id = settings
-            .get_string("workload_identity_azure_client_id")
+            .get_string(param_names::WORKLOAD_IDENTITY_AZURE_CLIENT_ID)
             .filter(|s| !s.is_empty());
         let impersonation_path = settings
-            .get_string("workload_identity_impersonation_path")
+            .get_string(param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH)
             .filter(|s| !s.is_empty())
             .map(|s| {
                 s.split(',')
@@ -783,10 +795,8 @@ impl WorkloadIdentityConfig {
             })
             .unwrap_or_default();
         let oidc_token = read_optional_bearer_token(settings)?;
-        let aws_use_outbound_token = settings.get_bool_or(
-            param_names::WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN.as_str(),
-            false,
-        );
+        let aws_use_outbound_token =
+            settings.get_bool_or(param_names::WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN, false);
         Self::new(
             provider,
             entra_resource,
@@ -794,7 +804,7 @@ impl WorkloadIdentityConfig {
             impersonation_path,
             oidc_token,
             aws_use_outbound_token,
-            settings.get_string(param_names::WIF_HOST.as_str()),
+            settings.get_string(param_names::WIF_HOST),
         )
     }
 }
@@ -867,7 +877,7 @@ pub enum LoginMethod {
 
 /// Missing key is `0` (ephemeral). A present value must fit in a TCP port.
 pub(crate) fn parse_browser_redirect_port(settings: &dyn Settings) -> Result<u16, ConfigError> {
-    let key = param_names::BROWSER_REDIRECT_PORT.as_str();
+    let key = param_names::BROWSER_REDIRECT_PORT;
     let Some(value) = settings.get(key) else {
         return Ok(0);
     };
@@ -881,7 +891,7 @@ pub(crate) fn parse_browser_redirect_port(settings: &dyn Settings) -> Result<u16
         })
 }
 
-pub(crate) fn non_empty_string(settings: &dyn Settings, key: &str) -> Option<String> {
+pub(crate) fn non_empty_string(settings: &dyn Settings, key: ParamKey) -> Option<String> {
     settings.get_string(key).filter(|s| !s.is_empty())
 }
 
@@ -905,7 +915,7 @@ const DEFAULT_SESSION_ROLE_SCOPE_PREFIX: &str = "session:role:";
 
 /// Resolve the OAuth `scope` parameter for token/authorize requests.
 pub(crate) fn resolve_oauth_scope(settings: &dyn Settings) -> Option<String> {
-    if let Some(Setting::String(scope)) = settings.get("oauth_scope") {
+    if let Some(Setting::String(scope)) = settings.get(param_names::OAUTH_SCOPE) {
         return if scope.trim().is_empty() {
             None
         } else {
@@ -913,7 +923,7 @@ pub(crate) fn resolve_oauth_scope(settings: &dyn Settings) -> Option<String> {
         };
     }
 
-    let role = settings.get_string("role")?;
+    let role = settings.get_string(param_names::ROLE)?;
     if role.trim().is_empty() {
         return None;
     }
@@ -926,11 +936,7 @@ pub(crate) fn resolve_oauth_scope(settings: &dyn Settings) -> Option<String> {
 /// re-copy the mapping). `source` should be the underlying parse error
 /// (e.g. [`url::ParseError`]) so the message stays terse.
 #[track_caller]
-fn invalid_url_param(
-    key: &'static str,
-    value: String,
-    source: impl std::fmt::Display,
-) -> ConfigError {
+fn invalid_url_param(key: ParamKey, value: String, source: impl std::fmt::Display) -> ConfigError {
     InvalidParameterValueSnafu {
         parameter: key,
         value,
@@ -965,7 +971,7 @@ fn is_loopback_host(url: &Url) -> bool {
 /// deliberately does NOT bound *which* `https` host is contacted. The
 /// token endpoint is a trusted configuration input, and an exhaustive
 /// IdP host allow-list is impractical for arbitrary external IdPs.
-fn require_secure_oauth_endpoint(url: &Url, key: &'static str) -> Result<(), ConfigError> {
+fn require_secure_oauth_endpoint(url: &Url, key: ParamKey) -> Result<(), ConfigError> {
     if url.scheme() == "https" || (url.scheme() == "http" && is_loopback_host(url)) {
         return Ok(());
     }
@@ -985,7 +991,7 @@ fn require_secure_oauth_endpoint(url: &Url, key: &'static str) -> Result<(), Con
 /// empty/missing values resolve to `None`.
 fn parse_optional_redirect_uri(
     settings: &dyn Settings,
-    key: &'static str,
+    key: ParamKey,
 ) -> Result<Option<ConfiguredRedirectUri>, ConfigError> {
     let Some(raw) = non_empty_string(settings, key) else {
         return Ok(None);
@@ -1004,7 +1010,7 @@ fn parse_optional_redirect_uri(
 /// transport via [`require_secure_oauth_endpoint`].
 pub(crate) fn parse_optional_url(
     settings: &dyn Settings,
-    key: &'static str,
+    key: ParamKey,
 ) -> Result<Option<Url>, ConfigError> {
     let Some(raw) = non_empty_string(settings, key) else {
         return Ok(None);
@@ -1020,7 +1026,7 @@ pub(crate) fn parse_optional_url(
 /// transport (see [`require_secure_oauth_endpoint`]).
 pub(crate) fn parse_required_url(
     settings: &dyn Settings,
-    key: &'static str,
+    key: ParamKey,
 ) -> Result<Url, ConfigError> {
     let raw = non_empty_string(settings, key).context(MissingParameterSnafu { parameter: key })?;
     let url = Url::parse(&raw).map_err(|e| invalid_url_param(key, raw, e))?;
@@ -1033,25 +1039,27 @@ impl OAuthAuthorizationCodeConfig {
         // SNOW-3647715: `user` is optional for token-based authenticators —
         // the principal is encoded in the IdP-issued token and resolved by
         // GS at login time. Empty string ⇒ omit `LOGIN_NAME` on the wire.
-        let username = non_empty_string(settings, "user").unwrap_or_default();
+        let username = non_empty_string(settings, param_names::USER).unwrap_or_default();
         // For Snowflake-as-IdP, the default secret is applied only when the
         // client id is unset. Otherwise the secret stays empty, and
         // `build_oauth_client` omits HTTP Basic.
-        let client_id = non_empty_string(settings, "oauth_client_id").unwrap_or_default();
-        let client_secret = non_empty_string(settings, "oauth_client_secret").unwrap_or_default();
-        let authorization_url = parse_optional_url(settings, "oauth_authorization_url")?;
-        let token_url_raw = non_empty_string(settings, "oauth_token_request_url");
-        let token_url = parse_optional_url(settings, "oauth_token_request_url")?;
-        let redirect_uri = parse_optional_redirect_uri(settings, "oauth_redirect_uri")?;
+        let client_id =
+            non_empty_string(settings, param_names::OAUTH_CLIENT_ID).unwrap_or_default();
+        let client_secret =
+            non_empty_string(settings, param_names::OAUTH_CLIENT_SECRET).unwrap_or_default();
+        let authorization_url = parse_optional_url(settings, param_names::OAUTH_AUTHORIZATION_URL)?;
+        let token_url_raw = non_empty_string(settings, param_names::OAUTH_TOKEN_REQUEST_URL);
+        let token_url = parse_optional_url(settings, param_names::OAUTH_TOKEN_REQUEST_URL)?;
+        let redirect_uri = parse_optional_redirect_uri(settings, param_names::OAUTH_REDIRECT_URI)?;
         let scope = resolve_oauth_scope(settings);
         let enable_single_use_refresh_tokens =
-            settings.get_bool_or("oauth_enable_single_use_refresh_tokens", false);
-        let disable_pkce = settings.get_bool_or("oauth_disable_pkce", false);
-        let enable_dpop = settings.get_bool_or("oauth_enable_dpop", false);
+            settings.get_bool_or(param_names::OAUTH_ENABLE_SINGLE_USE_REFRESH_TOKENS, false);
+        let disable_pkce = settings.get_bool_or(param_names::OAUTH_DISABLE_PKCE, false);
+        let enable_dpop = settings.get_bool_or(param_names::OAUTH_ENABLE_DPOP, false);
         let client_store_temporary_credential =
-            settings.get_bool_or("client_store_temporary_credential", true);
+            settings.get_bool_or(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, true);
         let authentication_timeout_secs = settings
-            .get_u64("authentication_timeout")
+            .get_u64(param_names::AUTHENTICATION_TIMEOUT)
             .unwrap_or(DEFAULT_AUTHENTICATION_TIMEOUT_SECS);
 
         // Compile-time conditional default for the browser launcher.
@@ -1102,21 +1110,24 @@ impl OAuthClientCredentialsConfig {
         // SNOW-3647715: `user` is optional — the IdP-issued token's
         // claims identify the Snowflake principal. Empty ⇒ omit
         // `LOGIN_NAME` on the wire.
-        let username = non_empty_string(settings, "user").unwrap_or_default();
-        let client_id =
-            non_empty_string(settings, "oauth_client_id").context(MissingParameterSnafu {
-                parameter: "oauth_client_id",
-            })?;
-        let client_secret =
-            non_empty_string(settings, "oauth_client_secret").context(MissingParameterSnafu {
-                parameter: "oauth_client_secret",
-            })?;
-        let token_url = parse_required_url(settings, "oauth_token_request_url")?;
+        let username = non_empty_string(settings, param_names::USER).unwrap_or_default();
+        let client_id = non_empty_string(settings, param_names::OAUTH_CLIENT_ID).context(
+            MissingParameterSnafu {
+                parameter: param_names::OAUTH_CLIENT_ID,
+            },
+        )?;
+        let client_secret = non_empty_string(settings, param_names::OAUTH_CLIENT_SECRET).context(
+            MissingParameterSnafu {
+                parameter: param_names::OAUTH_CLIENT_SECRET,
+            },
+        )?;
+        let token_url = parse_required_url(settings, param_names::OAUTH_TOKEN_REQUEST_URL)?;
         let scope = resolve_oauth_scope(settings);
-        let credentials_in_body = settings.get_bool_or("oauth_credentials_in_body", false);
-        let enable_dpop = settings.get_bool_or("oauth_enable_dpop", false);
+        let credentials_in_body =
+            settings.get_bool_or(param_names::OAUTH_CREDENTIALS_IN_BODY, false);
+        let enable_dpop = settings.get_bool_or(param_names::OAUTH_ENABLE_DPOP, false);
         let authentication_timeout_secs = settings
-            .get_u64("authentication_timeout")
+            .get_u64(param_names::AUTHENTICATION_TIMEOUT)
             .unwrap_or(DEFAULT_AUTHENTICATION_TIMEOUT_SECS);
 
         Ok(Self {
@@ -1138,19 +1149,23 @@ impl LoginMethod {
     pub fn from_settings(settings: &dyn Settings) -> Result<Self, ConfigError> {
         // Auto-detect session token auth: both session_token and master_token must be present.
         // Checked before authenticator dispatch so it works regardless of the authenticator value.
-        if let Some(session_token) = non_empty_string(settings, "session_token") {
-            let master_token =
-                non_empty_string(settings, "master_token").context(MissingParameterSnafu {
-                    parameter: "master_token",
-                })?;
+        if let Some(session_token) = non_empty_string(settings, param_names::SESSION_TOKEN) {
+            let master_token = non_empty_string(settings, param_names::MASTER_TOKEN).context(
+                MissingParameterSnafu {
+                    parameter: param_names::MASTER_TOKEN,
+                },
+            )?;
             return Ok(Self::SessionToken {
                 session_token: session_token.into(),
                 master_token: master_token.into(),
-                master_validity_in_seconds: settings.get_u64("master_validity_in_seconds"),
+                master_validity_in_seconds: settings
+                    .get_u64(param_names::MASTER_VALIDITY_IN_SECONDS),
             });
         }
 
-        let authenticator = settings.get_string("authenticator").unwrap_or_default();
+        let authenticator = settings
+            .get_string(param_names::AUTHENTICATOR)
+            .unwrap_or_default();
         let auth_upper = authenticator.to_ascii_uppercase();
 
         // Auto-detect JWT authentication if private key params are present
@@ -1160,11 +1175,14 @@ impl LoginMethod {
 
         if use_jwt {
             return Ok(Self::PrivateKey {
-                username: non_empty_string(settings, "user")
-                    .context(MissingParameterSnafu { parameter: "user" })?,
+                username: non_empty_string(settings, param_names::USER).context(
+                    MissingParameterSnafu {
+                        parameter: param_names::USER,
+                    },
+                )?,
                 private_key: read_private_key(settings)?,
                 passphrase: settings
-                    .get_string("private_key_password")
+                    .get_string(param_names::PRIVATE_KEY_PASSWORD)
                     .map(SensitiveString::from),
                 jwt_timeout_secs: jwt_timeout_secs(settings)?,
             });
@@ -1172,31 +1190,37 @@ impl LoginMethod {
 
         match auth_upper.as_str() {
             "SNOWFLAKE" | "SNOWFLAKE_PASSWORD" | "" => Ok(Self::Password {
-                username: non_empty_string(settings, "user")
-                    .context(MissingParameterSnafu { parameter: "user" })?,
-                password: non_empty_string(settings, "password")
+                username: non_empty_string(settings, param_names::USER).context(
+                    MissingParameterSnafu {
+                        parameter: param_names::USER,
+                    },
+                )?,
+                password: non_empty_string(settings, param_names::PASSWORD)
                     .context(MissingParameterSnafu {
-                        parameter: "password",
+                        parameter: param_names::PASSWORD,
                     })?
                     .into(),
-                passcode_in_password: settings.get_bool_or("passcodeInPassword", false),
-                passcode: settings.get_string("passcode").map(SensitiveString::from),
+                passcode_in_password: settings
+                    .get_bool_or(param_names::PASSCODE_IN_PASSWORD, false),
+                passcode: settings
+                    .get_string(param_names::PASSCODE)
+                    .map(SensitiveString::from),
             }),
             "PROGRAMMATIC_ACCESS_TOKEN" => Ok(Self::Pat {
                 // SNOW-3647715: `user` optional for token auth — the PAT
                 // encodes the principal (`ALTER USER … ADD PROGRAMMATIC
                 // ACCESS TOKEN`). Empty ⇒ omit `LOGIN_NAME` on the wire.
-                username: non_empty_string(settings, "user").unwrap_or_default(),
+                username: non_empty_string(settings, param_names::USER).unwrap_or_default(),
                 token: read_required_bearer_token(settings)?,
             }),
             "PAT_WITH_EXTERNAL_SESSION" => Ok(Self::PatWithExternalSession {
-                username: non_empty_string(settings, "user").unwrap_or_default(),
+                username: non_empty_string(settings, param_names::USER).unwrap_or_default(),
                 token: read_required_header_bearer_token(settings)?,
                 external_session_id: SensitiveString::from(require_http_header_value(
-                    "external_session_id",
-                    non_empty_string(settings, "external_session_id").context(
+                    param_names::EXTERNAL_SESSION_ID.as_str(),
+                    non_empty_string(settings, param_names::EXTERNAL_SESSION_ID).context(
                         MissingParameterSnafu {
-                            parameter: "external_session_id",
+                            parameter: param_names::EXTERNAL_SESSION_ID,
                         },
                     )?,
                 )?),
@@ -1207,26 +1231,31 @@ impl LoginMethod {
                 // Validate the URL is well-formed early to provide a clear error message.
                 let okta_url = Url::parse(&authenticator).map_err(|_| {
                     InvalidParameterValueSnafu {
-                        parameter: "authenticator",
+                        parameter: param_names::AUTHENTICATOR,
                         value: authenticator,
                         explanation: "The authenticator URL is not a valid URL",
                     }
                     .build()
                 })?;
 
-                let username = non_empty_string(settings, "user")
-                    .context(MissingParameterSnafu { parameter: "user" })?;
-                let okta_username = settings.get_string("okta_username");
-                let password = settings
-                    .get_string("password")
-                    .context(MissingParameterSnafu {
-                        parameter: "password",
-                    })?;
+                let username = non_empty_string(settings, param_names::USER).context(
+                    MissingParameterSnafu {
+                        parameter: param_names::USER,
+                    },
+                )?;
+                let okta_username = settings.get_string(param_names::OKTA_USERNAME);
+                let password =
+                    settings
+                        .get_string(param_names::PASSWORD)
+                        .context(MissingParameterSnafu {
+                            parameter: param_names::PASSWORD,
+                        })?;
 
-                let disable_saml_url_check = settings.get_bool_or("disable_saml_url_check", false);
+                let disable_saml_url_check =
+                    settings.get_bool_or(param_names::DISABLE_SAML_URL_CHECK, false);
 
                 let authentication_timeout_secs = settings
-                    .get_u64("authentication_timeout")
+                    .get_u64(param_names::AUTHENTICATION_TIMEOUT)
                     .unwrap_or(DEFAULT_AUTHENTICATION_TIMEOUT_SECS);
 
                 Ok(Self::NativeOkta(NativeOktaConfig {
@@ -1243,7 +1272,7 @@ impl LoginMethod {
                 // SNOW-3647715: `user` optional for token auth — the
                 // pre-acquired access token's claims identify the
                 // principal. Empty ⇒ omit `LOGIN_NAME` on the wire.
-                username: non_empty_string(settings, "user").unwrap_or_default(),
+                username: non_empty_string(settings, param_names::USER).unwrap_or_default(),
                 token: read_required_bearer_token(settings)?,
             }),
             "OAUTH_AUTHORIZATION_CODE" => Ok(Self::OAuthAuthorizationCode(Box::new(
@@ -1259,29 +1288,38 @@ impl LoginMethod {
                 OAuthClientCredentialsConfig::from_settings(settings)?,
             )),
             "USERNAME_PASSWORD_MFA" => Ok(Self::UserPasswordMfa {
-                username: non_empty_string(settings, "user")
-                    .context(MissingParameterSnafu { parameter: "user" })?,
-                password: non_empty_string(settings, "password")
+                username: non_empty_string(settings, param_names::USER).context(
+                    MissingParameterSnafu {
+                        parameter: param_names::USER,
+                    },
+                )?,
+                password: non_empty_string(settings, param_names::PASSWORD)
                     .context(MissingParameterSnafu {
-                        parameter: "password",
+                        parameter: param_names::PASSWORD,
                     })?
                     .into(),
-                passcode_in_password: settings.get_bool_or("passcodeInPassword", false),
-                passcode: settings.get_string("passcode").map(SensitiveString::from),
+                passcode_in_password: settings
+                    .get_bool_or(param_names::PASSCODE_IN_PASSWORD, false),
+                passcode: settings
+                    .get_string(param_names::PASSCODE)
+                    .map(SensitiveString::from),
                 client_store_temporary_credential: settings
-                    .get_bool_or("client_store_temporary_credential", true),
+                    .get_bool_or(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, true),
             }),
             "EXTERNALBROWSER" => {
                 let authentication_timeout_secs = settings
-                    .get_u64("authentication_timeout")
+                    .get_u64(param_names::AUTHENTICATION_TIMEOUT)
                     .unwrap_or(DEFAULT_AUTHENTICATION_TIMEOUT_SECS);
 
                 Ok(Self::ExternalBrowser {
-                    username: non_empty_string(settings, "user")
-                        .context(MissingParameterSnafu { parameter: "user" })?,
+                    username: non_empty_string(settings, param_names::USER).context(
+                        MissingParameterSnafu {
+                            parameter: param_names::USER,
+                        },
+                    )?,
                     authentication_timeout_secs,
                     client_store_temporary_credential: settings
-                        .get_bool_or("client_store_temporary_credential", true),
+                        .get_bool_or(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, true),
                     browser_redirect_port: parse_browser_redirect_port(settings)?,
                 })
             }
@@ -1289,7 +1327,7 @@ impl LoginMethod {
                 WorkloadIdentityConfig::from_settings(settings)?,
             )),
             _ => InvalidParameterValueSnafu {
-                parameter: "authenticator",
+                parameter: param_names::AUTHENTICATOR,
                 value: authenticator,
                 explanation: crate::config::AUTHENTICATOR_ALLOWED_VALUES,
             }
@@ -1301,15 +1339,16 @@ impl LoginMethod {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::param_store::ParamStore;
     use crate::config::settings::Setting;
-    use std::collections::HashMap;
     use test_case::test_case;
 
-    fn create_test_settings(options: Vec<(&str, Setting)>) -> HashMap<String, Setting> {
-        options
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect()
+    fn create_test_settings(options: Vec<(ParamKey, Setting)>) -> ParamStore {
+        let mut store = ParamStore::new();
+        for (key, value) in options {
+            store.insert(key, value);
+        }
+        store
     }
 
     #[test_case(None, Ok(128 * 1024 * 1024) ; "unset uses the default")]
@@ -1341,10 +1380,13 @@ mod tests {
     fn wif_host_is_rejected_unless_provider_is_aws() {
         let azure = create_test_settings(vec![
             (
-                "workload_identity_provider",
+                param_names::WORKLOAD_IDENTITY_PROVIDER,
                 Setting::String("AZURE".to_string()),
             ),
-            ("wif_host", Setting::String("sts.example.com".to_string())),
+            (
+                param_names::WIF_HOST,
+                Setting::String("sts.example.com".to_string()),
+            ),
         ]);
         let err = WorkloadIdentityConfig::from_settings(&azure).unwrap_err();
         assert_eq!(
@@ -1354,10 +1396,13 @@ mod tests {
 
         let aws = create_test_settings(vec![
             (
-                "workload_identity_provider",
+                param_names::WORKLOAD_IDENTITY_PROVIDER,
                 Setting::String("AWS".to_string()),
             ),
-            ("wif_host", Setting::String("sts.example.com".to_string())),
+            (
+                param_names::WIF_HOST,
+                Setting::String("sts.example.com".to_string()),
+            ),
         ]);
         let config = WorkloadIdentityConfig::from_settings(&aws).expect("aws wif_host");
         assert_eq!(config.wif_host.as_deref(), Some("sts.example.com"));
@@ -1367,17 +1412,17 @@ mod tests {
     fn test_conflicting_private_key_and_private_key_file_string() {
         // Both private_key (string) and private_key_file are set
         let settings = create_test_settings(vec![
-            ("user", Setting::String("test_user".to_string())),
+            (param_names::USER, Setting::String("test_user".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("SNOWFLAKE_JWT".to_string()),
             ),
             (
-                "private_key",
+                param_names::PRIVATE_KEY,
                 Setting::String("some_base64_key".to_string()),
             ),
             (
-                "private_key_file",
+                param_names::PRIVATE_KEY_FILE,
                 Setting::String("/path/to/key.p8".to_string()),
             ),
         ]);
@@ -1400,14 +1445,14 @@ mod tests {
     fn test_conflicting_private_key_bytes_and_private_key_file() {
         // Both private_key (bytes) and private_key_file are set
         let settings = create_test_settings(vec![
-            ("user", Setting::String("test_user".to_string())),
+            (param_names::USER, Setting::String("test_user".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("SNOWFLAKE_JWT".to_string()),
             ),
-            ("private_key", Setting::Bytes(vec![0x30, 0x82])), // Some DER bytes
+            (param_names::PRIVATE_KEY, Setting::Bytes(vec![0x30, 0x82])), // Some DER bytes
             (
-                "private_key_file",
+                param_names::PRIVATE_KEY_FILE,
                 Setting::String("/path/to/key.p8".to_string()),
             ),
         ]);
@@ -1428,13 +1473,13 @@ mod tests {
         // Note: This will fail because the file doesn't exist, but it should NOT
         // fail with "Conflicting parameters" error
         let settings = create_test_settings(vec![
-            ("user", Setting::String("test_user".to_string())),
+            (param_names::USER, Setting::String("test_user".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("SNOWFLAKE_JWT".to_string()),
             ),
             (
-                "private_key_file",
+                param_names::PRIVATE_KEY_FILE,
                 Setting::String("/nonexistent/path/to/key.p8".to_string()),
             ),
         ]);
@@ -1459,13 +1504,13 @@ mod tests {
         // Only private_key (string) is set - should not fail with conflict error
         // Note: This will fail because of invalid base64/key format, but NOT conflict
         let settings = create_test_settings(vec![
-            ("user", Setting::String("test_user".to_string())),
+            (param_names::USER, Setting::String("test_user".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("SNOWFLAKE_JWT".to_string()),
             ),
             (
-                "private_key",
+                param_names::PRIVATE_KEY,
                 Setting::String("!!!invalid_base64!!!".to_string()),
             ),
         ]);
@@ -1485,8 +1530,11 @@ mod tests {
     fn test_auto_detect_jwt_does_not_conflict_check_when_no_private_key() {
         // No private key params - should fall back to password auth
         let settings = create_test_settings(vec![
-            ("user", Setting::String("test_user".to_string())),
-            ("password", Setting::String("test_password".to_string())),
+            (param_names::USER, Setting::String("test_user".to_string())),
+            (
+                param_names::PASSWORD,
+                Setting::String("test_password".to_string()),
+            ),
         ]);
 
         let result = LoginMethod::from_settings(&settings);
@@ -1505,9 +1553,15 @@ mod tests {
     #[test]
     fn test_snowflake_lowercase_resolves_to_password() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("test_user".to_string())),
-            ("password", Setting::String("test_password".to_string())),
-            ("authenticator", Setting::String("snowflake".to_string())),
+            (param_names::USER, Setting::String("test_user".to_string())),
+            (
+                param_names::PASSWORD,
+                Setting::String("test_password".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("snowflake".to_string()),
+            ),
         ]);
 
         let result = LoginMethod::from_settings(&settings);
@@ -1526,9 +1580,15 @@ mod tests {
     #[test]
     fn test_snowflake_mixed_case_resolves_to_password() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("test_user".to_string())),
-            ("password", Setting::String("test_password".to_string())),
-            ("authenticator", Setting::String("Snowflake".to_string())),
+            (param_names::USER, Setting::String("test_user".to_string())),
+            (
+                param_names::PASSWORD,
+                Setting::String("test_password".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("Snowflake".to_string()),
+            ),
         ]);
 
         let result = LoginMethod::from_settings(&settings);
@@ -1542,10 +1602,13 @@ mod tests {
     #[test]
     fn test_pat_lowercase_resolves_to_pat() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("test_user".to_string())),
-            ("token", Setting::String("test_token".to_string())),
+            (param_names::USER, Setting::String("test_user".to_string())),
             (
-                "authenticator",
+                param_names::TOKEN,
+                Setting::String("test_token".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
                 Setting::String("programmatic_access_token".to_string()),
             ),
         ]);
@@ -1572,13 +1635,13 @@ mod tests {
         token_file.flush().expect("flush token");
 
         let settings = create_test_settings(vec![
-            ("user", Setting::String("test_user".to_string())),
+            (param_names::USER, Setting::String("test_user".to_string())),
             (
-                "token_file_path",
+                param_names::TOKEN_FILE_PATH,
                 Setting::String(token_file.path().to_str().unwrap().to_string()),
             ),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("PROGRAMMATIC_ACCESS_TOKEN".to_string()),
             ),
         ]);
@@ -1595,12 +1658,18 @@ mod tests {
     #[test]
     fn test_pat_with_external_session_resolves() {
         let settings = create_test_settings(vec![
-            ("token", Setting::String("test_token".to_string())),
             (
-                "authenticator",
+                param_names::TOKEN,
+                Setting::String("test_token".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
                 Setting::String("pat_with_external_session".to_string()),
             ),
-            ("external_session_id", Setting::String("ext-id".to_string())),
+            (
+                param_names::EXTERNAL_SESSION_ID,
+                Setting::String("ext-id".to_string()),
+            ),
         ]);
 
         match LoginMethod::from_settings(&settings).unwrap() {
@@ -1620,16 +1689,19 @@ mod tests {
     #[test]
     fn test_pat_with_external_session_missing_id() {
         let settings = create_test_settings(vec![
-            ("token", Setting::String("test_token".to_string())),
             (
-                "authenticator",
+                param_names::TOKEN,
+                Setting::String("test_token".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
                 Setting::String("PAT_WITH_EXTERNAL_SESSION".to_string()),
             ),
         ]);
         let err = LoginMethod::from_settings(&settings).unwrap_err();
         match err {
             ConfigError::MissingParameter { parameter, .. } => {
-                assert_eq!(parameter, "external_session_id");
+                assert_eq!(parameter, param_names::EXTERNAL_SESSION_ID.as_str());
             }
             other => panic!("Expected MissingParameter, got {other:?}"),
         }
@@ -1638,13 +1710,16 @@ mod tests {
     #[test]
     fn test_pat_with_external_session_rejects_header_unsafe_id() {
         let settings = create_test_settings(vec![
-            ("token", Setting::String("test_token".to_string())),
             (
-                "authenticator",
+                param_names::TOKEN,
+                Setting::String("test_token".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
                 Setting::String("PAT_WITH_EXTERNAL_SESSION".to_string()),
             ),
             (
-                "external_session_id",
+                param_names::EXTERNAL_SESSION_ID,
                 Setting::String("ext\nid".to_string()),
             ),
         ]);
@@ -1653,7 +1728,7 @@ mod tests {
             ConfigError::InvalidParameterValue {
                 parameter, value, ..
             } => {
-                assert_eq!(parameter, "external_session_id");
+                assert_eq!(parameter, param_names::EXTERNAL_SESSION_ID.as_str());
                 assert_eq!(value, "****");
             }
             other => panic!("Expected InvalidParameterValue, got {other:?}"),
@@ -1667,10 +1742,13 @@ mod tests {
     #[test]
     fn test_mfa_lowercase_resolves_to_mfa() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("test_user".to_string())),
-            ("password", Setting::String("test_password".to_string())),
+            (param_names::USER, Setting::String("test_user".to_string())),
             (
-                "authenticator",
+                param_names::PASSWORD,
+                Setting::String("test_password".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
                 Setting::String("username_password_mfa".to_string()),
             ),
         ]);
@@ -1683,17 +1761,20 @@ mod tests {
         }
     }
 
-    fn okta_config(extras: Vec<(&str, Setting)>) -> NativeOktaConfig {
+    fn okta_config(extras: Vec<(ParamKey, Setting)>) -> NativeOktaConfig {
         let mut base = vec![
-            ("user", Setting::String("okta_user".to_string())),
-            ("password", Setting::String("okta_pass".to_string())),
+            (param_names::USER, Setting::String("okta_user".to_string())),
             (
-                "host",
+                param_names::PASSWORD,
+                Setting::String("okta_pass".to_string()),
+            ),
+            (
+                param_names::HOST,
                 Setting::String("account.snowflakecomputing.com".to_string()),
             ),
-            ("account", Setting::String("account".to_string())),
+            (param_names::ACCOUNT, Setting::String("account".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("https://myorg.okta.com".to_string()),
             ),
         ];
@@ -1717,7 +1798,7 @@ mod tests {
     #[test]
     fn test_native_okta_custom_authentication_timeout() {
         let cfg = okta_config(vec![(
-            "authentication_timeout",
+            param_names::AUTHENTICATION_TIMEOUT,
             Setting::String("60".to_string()),
         )]);
         assert_eq!(cfg.authentication_timeout_secs, 60);
@@ -1726,7 +1807,7 @@ mod tests {
     #[test]
     fn test_native_okta_invalid_authentication_timeout_uses_default() {
         let cfg = okta_config(vec![(
-            "authentication_timeout",
+            param_names::AUTHENTICATION_TIMEOUT,
             Setting::String("not_a_number".to_string()),
         )]);
         assert_eq!(
@@ -1744,7 +1825,7 @@ mod tests {
     #[test]
     fn test_native_okta_disable_saml_url_check_true() {
         let cfg = okta_config(vec![(
-            "disable_saml_url_check",
+            param_names::DISABLE_SAML_URL_CHECK,
             Setting::String("true".to_string()),
         )]);
         assert!(cfg.disable_saml_url_check);
@@ -1753,8 +1834,11 @@ mod tests {
     #[test]
     fn test_empty_user_returns_missing_parameter_error() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("".to_string())),
-            ("password", Setting::String("test_password".to_string())),
+            (param_names::USER, Setting::String("".to_string())),
+            (
+                param_names::PASSWORD,
+                Setting::String("test_password".to_string()),
+            ),
         ]);
 
         let result = LoginMethod::from_settings(&settings);
@@ -1769,7 +1853,7 @@ mod tests {
     #[test]
     fn test_client_info_uses_defaults_when_no_wrapper_settings() {
         let settings = create_test_settings(vec![(
-            "host",
+            param_names::HOST,
             Setting::String("test.snowflakecomputing.com".to_string()),
         )]);
         let info = ClientInfo::from_settings(&settings).unwrap();
@@ -1786,11 +1870,11 @@ mod tests {
     fn test_client_info_derives_release_type_from_version_suffix() {
         let settings = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("test.snowflakecomputing.com".to_string()),
             ),
             (
-                "client_app_version",
+                param_names::CLIENT_APP_VERSION,
                 Setting::String("4.0.0-rc1".to_string()),
             ),
         ]);
@@ -1803,11 +1887,11 @@ mod tests {
     fn test_client_info_derives_release_type_from_pep440_version() {
         let settings = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("test.snowflakecomputing.com".to_string()),
             ),
             (
-                "client_app_version",
+                param_names::CLIENT_APP_VERSION,
                 Setting::String("5.0.0.dev0".to_string()),
             ),
         ]);
@@ -1819,7 +1903,7 @@ mod tests {
     #[test]
     fn test_client_info_derives_hyphenated_and_metadata_release_type() {
         let hyphenated = create_test_settings(vec![(
-            "client_app_version",
+            param_names::CLIENT_APP_VERSION,
             Setting::String("4.0.0-rc1-dev".to_string()),
         )]);
         assert_eq!(
@@ -1831,7 +1915,7 @@ mod tests {
         );
 
         let with_metadata = create_test_settings(vec![(
-            "client_app_version",
+            param_names::CLIENT_APP_VERSION,
             Setting::String("4.0.0-rc1+abc123".to_string()),
         )]);
         assert_eq!(
@@ -1847,11 +1931,11 @@ mod tests {
     fn test_client_info_release_type_override_wins_over_version_suffix() {
         let settings = create_test_settings(vec![
             (
-                "client_app_version",
+                param_names::CLIENT_APP_VERSION,
                 Setting::String("4.0.0-rc1".to_string()),
             ),
             (
-                "client_release_type",
+                CLIENT_RELEASE_TYPE,
                 Setting::String("custom-rc".to_string()),
             ),
         ]);
@@ -1907,11 +1991,11 @@ mod tests {
     fn test_application_defaults_to_client_app_id_when_unset() {
         let settings = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("test.snowflakecomputing.com".to_string()),
             ),
             (
-                "client_app_id",
+                param_names::CLIENT_APP_ID,
                 Setting::String("PythonConnector".to_string()),
             ),
         ]);
@@ -1927,15 +2011,15 @@ mod tests {
         // independent.
         let settings = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("test.snowflakecomputing.com".to_string()),
             ),
             (
-                "client_app_id",
+                param_names::CLIENT_APP_ID,
                 Setting::String("PythonConnector".to_string()),
             ),
             (
-                "application",
+                param_names::APPLICATION,
                 Setting::String("SNOWCLI.STAGE.COPY".to_string()),
             ),
         ]);
@@ -1948,11 +2032,14 @@ mod tests {
     fn test_application_empty_falls_back_to_client_app_id() {
         let settings = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("test.snowflakecomputing.com".to_string()),
             ),
-            ("client_app_id", Setting::String("JDBC".to_string())),
-            ("application", Setting::String("   ".to_string())),
+            (
+                param_names::CLIENT_APP_ID,
+                Setting::String("JDBC".to_string()),
+            ),
+            (param_names::APPLICATION, Setting::String("   ".to_string())),
         ]);
         let info = ClientInfo::from_settings(&settings).unwrap();
         assert_eq!(info.client_app_id, "JDBC");
@@ -1963,23 +2050,23 @@ mod tests {
     fn test_client_info_with_custom_wrapper_identity() {
         let settings = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("test.snowflakecomputing.com".to_string()),
             ),
-            ("client_app_id", Setting::String("JDBC".to_string())),
-            ("client_app_version", Setting::String("3.21.0".to_string())),
             (
-                "client_runtime_name",
-                Setting::String("OpenJDK".to_string()),
+                param_names::CLIENT_APP_ID,
+                Setting::String("JDBC".to_string()),
             ),
             (
-                "client_runtime_version",
+                param_names::CLIENT_APP_VERSION,
+                Setting::String("3.21.0".to_string()),
+            ),
+            (CLIENT_RUNTIME_NAME, Setting::String("OpenJDK".to_string())),
+            (
+                CLIENT_RUNTIME_VERSION,
                 Setting::String("21.0.1".to_string()),
             ),
-            (
-                "client_compiler",
-                Setting::String("javac 21.0.1".to_string()),
-            ),
+            (CLIENT_COMPILER, Setting::String("javac 21.0.1".to_string())),
         ]);
         let info = ClientInfo::from_settings(&settings).unwrap();
         assert_eq!(info.client_app_id, "JDBC");
@@ -1995,11 +2082,11 @@ mod tests {
     fn test_client_info_application_path_from_setting() {
         let settings = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("test.snowflakecomputing.com".to_string()),
             ),
             (
-                "client_application_path",
+                CLIENT_APPLICATION_PATH,
                 Setting::String("/home/user/app.py".to_string()),
             ),
         ]);
@@ -2010,15 +2097,15 @@ mod tests {
     #[test]
     fn test_client_info_application_path_unset_is_unknown() {
         let missing = create_test_settings(vec![(
-            "host",
+            param_names::HOST,
             Setting::String("test.snowflakecomputing.com".to_string()),
         )]);
         let blank = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("test.snowflakecomputing.com".to_string()),
             ),
-            ("client_application_path", Setting::String("  ".to_string())),
+            (CLIENT_APPLICATION_PATH, Setting::String("  ".to_string())),
         ]);
         assert_eq!(
             ClientInfo::from_settings(&missing)
@@ -2036,12 +2123,12 @@ mod tests {
     fn test_client_info_empty_strings_become_none() {
         let settings = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("test.snowflakecomputing.com".to_string()),
             ),
-            ("client_runtime_name", Setting::String("".to_string())),
-            ("client_runtime_version", Setting::String("  ".to_string())),
-            ("client_compiler", Setting::String(" \t ".to_string())),
+            (CLIENT_RUNTIME_NAME, Setting::String("".to_string())),
+            (CLIENT_RUNTIME_VERSION, Setting::String("  ".to_string())),
+            (CLIENT_COMPILER, Setting::String(" \t ".to_string())),
         ]);
         let info = ClientInfo::from_settings(&settings).unwrap();
         assert!(
@@ -2058,9 +2145,15 @@ mod tests {
     #[test]
     fn test_oauth_legacy_authenticator_resolves_to_oauth_access_token() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("alice".to_string())),
-            ("token", Setting::String("legacy-bearer".to_string())),
-            ("authenticator", Setting::String("OAUTH".to_string())),
+            (param_names::USER, Setting::String("alice".to_string())),
+            (
+                param_names::TOKEN,
+                Setting::String("legacy-bearer".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("OAUTH".to_string()),
+            ),
         ]);
         match LoginMethod::from_settings(&settings).unwrap() {
             LoginMethod::OAuthAccessToken { username, token } => {
@@ -2074,8 +2167,11 @@ mod tests {
     #[test]
     fn test_oauth_legacy_requires_token() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("alice".to_string())),
-            ("authenticator", Setting::String("oauth".to_string())),
+            (param_names::USER, Setting::String("alice".to_string())),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("oauth".to_string()),
+            ),
         ]);
         let err = LoginMethod::from_settings(&settings).unwrap_err();
         let msg = err.to_string();
@@ -2088,40 +2184,46 @@ mod tests {
     #[test]
     fn test_oauth_authorization_code_authenticator_parses_config() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("alice".to_string())),
+            (param_names::USER, Setting::String("alice".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("OAUTH_AUTHORIZATION_CODE".to_string()),
             ),
-            ("oauth_client_id", Setting::String("client-x".to_string())),
             (
-                "oauth_client_secret",
+                param_names::OAUTH_CLIENT_ID,
+                Setting::String("client-x".to_string()),
+            ),
+            (
+                param_names::OAUTH_CLIENT_SECRET,
                 Setting::String("super-secret".to_string()),
             ),
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 Setting::String("https://idp.example.com/oauth/authorize".to_string()),
             ),
             (
-                "oauth_token_request_url",
+                param_names::OAUTH_TOKEN_REQUEST_URL,
                 Setting::String("https://idp.example.com/oauth/token".to_string()),
             ),
             (
-                "oauth_redirect_uri",
+                param_names::OAUTH_REDIRECT_URI,
                 Setting::String("http://127.0.0.1:9090/".to_string()),
             ),
             (
-                "oauth_scope",
+                param_names::OAUTH_SCOPE,
                 Setting::String("session:role:DEV".to_string()),
             ),
             (
-                "oauth_enable_single_use_refresh_tokens",
+                param_names::OAUTH_ENABLE_SINGLE_USE_REFRESH_TOKENS,
                 Setting::Bool(true),
             ),
-            ("oauth_disable_pkce", Setting::Bool(false)),
-            ("oauth_enable_dpop", Setting::Bool(true)),
-            ("client_store_temporary_credential", Setting::Bool(true)),
-            ("authentication_timeout", Setting::Int(45)),
+            (param_names::OAUTH_DISABLE_PKCE, Setting::Bool(false)),
+            (param_names::OAUTH_ENABLE_DPOP, Setting::Bool(true)),
+            (
+                param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL,
+                Setting::Bool(true),
+            ),
+            (param_names::AUTHENTICATION_TIMEOUT, Setting::Int(45)),
         ]);
         match LoginMethod::from_settings(&settings).unwrap() {
             LoginMethod::OAuthAuthorizationCode(cfg) => {
@@ -2160,9 +2262,9 @@ mod tests {
         // client credentials (LOCAL_APPLICATION substitution happens at
         // flow time when Snowflake is the IdP).
         let settings = create_test_settings(vec![
-            ("user", Setting::String("alice".to_string())),
+            (param_names::USER, Setting::String("alice".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("oauth_authorization_code".to_string()),
             ),
         ]);
@@ -2193,13 +2295,13 @@ mod tests {
         // InvalidParameterValue naming that parameter (not a generic
         // failure), so wrappers can map it to a precise diagnostic.
         let settings = create_test_settings(vec![
-            ("user", Setting::String("alice".to_string())),
+            (param_names::USER, Setting::String("alice".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("OAUTH_AUTHORIZATION_CODE".to_string()),
             ),
             (
-                "oauth_redirect_uri",
+                param_names::OAUTH_REDIRECT_URI,
                 Setting::String("not a url".to_string()),
             ),
         ]);
@@ -2208,7 +2310,7 @@ mod tests {
             ConfigError::InvalidParameterValue {
                 parameter, value, ..
             } => {
-                assert_eq!(parameter, "oauth_redirect_uri");
+                assert_eq!(parameter, param_names::OAUTH_REDIRECT_URI.as_str());
                 assert_eq!(value, "not a url");
             }
             other => panic!("expected InvalidParameterValue, got {other:?}"),
@@ -2218,13 +2320,19 @@ mod tests {
     #[test]
     fn test_oauth_client_credentials_requires_token_url() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("alice".to_string())),
+            (param_names::USER, Setting::String("alice".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("OAUTH_CLIENT_CREDENTIALS".to_string()),
             ),
-            ("oauth_client_id", Setting::String("cid".to_string())),
-            ("oauth_client_secret", Setting::String("sss".to_string())),
+            (
+                param_names::OAUTH_CLIENT_ID,
+                Setting::String("cid".to_string()),
+            ),
+            (
+                param_names::OAUTH_CLIENT_SECRET,
+                Setting::String("sss".to_string()),
+            ),
             // oauth_token_request_url intentionally omitted
         ]);
         let err = LoginMethod::from_settings(&settings).unwrap_err();
@@ -2238,22 +2346,34 @@ mod tests {
     #[test]
     fn test_oauth_client_credentials_authenticator_parses_config() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("svc-account".to_string())),
             (
-                "authenticator",
+                param_names::USER,
+                Setting::String("svc-account".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
                 Setting::String("oauth_client_credentials".to_string()),
             ),
-            ("oauth_client_id", Setting::String("cid".to_string())),
-            ("oauth_client_secret", Setting::String("sss".to_string())),
             (
-                "oauth_token_request_url",
+                param_names::OAUTH_CLIENT_ID,
+                Setting::String("cid".to_string()),
+            ),
+            (
+                param_names::OAUTH_CLIENT_SECRET,
+                Setting::String("sss".to_string()),
+            ),
+            (
+                param_names::OAUTH_TOKEN_REQUEST_URL,
                 Setting::String("https://idp.example.com/oauth/token".to_string()),
             ),
             (
-                "oauth_scope",
+                param_names::OAUTH_SCOPE,
                 Setting::String("session:role:READER".to_string()),
             ),
-            ("oauth_enable_dpop", Setting::String("true".to_string())),
+            (
+                param_names::OAUTH_ENABLE_DPOP,
+                Setting::String("true".to_string()),
+            ),
         ]);
         match LoginMethod::from_settings(&settings).unwrap() {
             LoginMethod::OAuthClientCredentials(cfg) => {
@@ -2282,11 +2402,11 @@ mod tests {
     fn test_workload_identity_dispatches_to_login_method() {
         let settings = create_test_settings(vec![
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("WORKLOAD_IDENTITY".to_string()),
             ),
             (
-                "workload_identity_provider",
+                param_names::WORKLOAD_IDENTITY_PROVIDER,
                 Setting::String("AWS".to_string()),
             ),
         ]);
@@ -2301,7 +2421,7 @@ mod tests {
     #[test]
     fn test_workload_identity_requires_provider() {
         let settings = create_test_settings(vec![(
-            "authenticator",
+            param_names::AUTHENTICATOR,
             Setting::String("WORKLOAD_IDENTITY".to_string()),
         )]);
         let err = LoginMethod::from_settings(&settings).unwrap_err();
@@ -2317,11 +2437,11 @@ mod tests {
     fn test_workload_identity_rejects_invalid_provider() {
         let settings = create_test_settings(vec![
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("WORKLOAD_IDENTITY".to_string()),
             ),
             (
-                "workload_identity_provider",
+                param_names::WORKLOAD_IDENTITY_PROVIDER,
                 Setting::String("GCPP".to_string()),
             ),
         ]);
@@ -2330,7 +2450,7 @@ mod tests {
             ConfigError::InvalidParameterValue {
                 parameter, value, ..
             } => {
-                assert_eq!(parameter, "workload_identity_provider");
+                assert_eq!(parameter, param_names::WORKLOAD_IDENTITY_PROVIDER.as_str());
                 assert_eq!(value, "GCPP");
             }
             other => panic!("expected InvalidParameterValue, got {other:?}"),
@@ -2339,7 +2459,10 @@ mod tests {
 
     #[test]
     fn should_derive_oauth_scope_from_role_when_scope_not_set() {
-        let settings = create_test_settings(vec![("role", Setting::String("ANALYST".to_string()))]);
+        let settings = create_test_settings(vec![(
+            param_names::ROLE,
+            Setting::String("ANALYST".to_string()),
+        )]);
         assert_eq!(
             resolve_oauth_scope(&settings).as_deref(),
             Some("session:role:ANALYST")
@@ -2349,9 +2472,9 @@ mod tests {
     #[test]
     fn should_use_explicit_oauth_scope_when_provided() {
         let settings = create_test_settings(vec![
-            ("role", Setting::String("ANALYST".to_string())),
+            (param_names::ROLE, Setting::String("ANALYST".to_string())),
             (
-                "oauth_scope",
+                param_names::OAUTH_SCOPE,
                 Setting::String("some:custom:SCOPE".to_string()),
             ),
         ]);
@@ -2364,8 +2487,8 @@ mod tests {
     #[test]
     fn should_omit_oauth_scope_when_explicit_scope_is_empty() {
         let settings = create_test_settings(vec![
-            ("role", Setting::String("ANALYST".to_string())),
-            ("oauth_scope", Setting::String(String::new())),
+            (param_names::ROLE, Setting::String("ANALYST".to_string())),
+            (param_names::OAUTH_SCOPE, Setting::String(String::new())),
         ]);
         assert!(resolve_oauth_scope(&settings).is_none());
     }
@@ -2373,8 +2496,8 @@ mod tests {
     #[test]
     fn should_omit_oauth_scope_when_explicit_scope_is_blank() {
         let settings = create_test_settings(vec![
-            ("role", Setting::String("ANALYST".to_string())),
-            ("oauth_scope", Setting::String("   ".to_string())),
+            (param_names::ROLE, Setting::String("ANALYST".to_string())),
+            (param_names::OAUTH_SCOPE, Setting::String("   ".to_string())),
         ]);
         assert!(resolve_oauth_scope(&settings).is_none());
     }
@@ -2387,25 +2510,29 @@ mod tests {
 
     #[test]
     fn should_omit_oauth_scope_when_role_is_empty() {
-        let settings = create_test_settings(vec![("role", Setting::String(String::new()))]);
+        let settings =
+            create_test_settings(vec![(param_names::ROLE, Setting::String(String::new()))]);
         assert!(resolve_oauth_scope(&settings).is_none());
     }
 
     #[test]
     fn should_omit_oauth_scope_when_role_is_blank() {
-        let settings = create_test_settings(vec![("role", Setting::String("   ".to_string()))]);
+        let settings = create_test_settings(vec![(
+            param_names::ROLE,
+            Setting::String("   ".to_string()),
+        )]);
         assert!(resolve_oauth_scope(&settings).is_none());
     }
 
     #[test]
     fn should_derive_oauth_scope_for_authorization_code_config() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("alice".to_string())),
+            (param_names::USER, Setting::String("alice".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("OAUTH_AUTHORIZATION_CODE".to_string()),
             ),
-            ("role", Setting::String("DEV".to_string())),
+            (param_names::ROLE, Setting::String("DEV".to_string())),
         ]);
         match LoginMethod::from_settings(&settings).unwrap() {
             LoginMethod::OAuthAuthorizationCode(cfg) => {
@@ -2418,18 +2545,27 @@ mod tests {
     #[test]
     fn should_derive_oauth_scope_for_client_credentials_config() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("svc-account".to_string())),
             (
-                "authenticator",
+                param_names::USER,
+                Setting::String("svc-account".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
                 Setting::String("OAUTH_CLIENT_CREDENTIALS".to_string()),
             ),
-            ("oauth_client_id", Setting::String("cid".to_string())),
-            ("oauth_client_secret", Setting::String("sss".to_string())),
             (
-                "oauth_token_request_url",
+                param_names::OAUTH_CLIENT_ID,
+                Setting::String("cid".to_string()),
+            ),
+            (
+                param_names::OAUTH_CLIENT_SECRET,
+                Setting::String("sss".to_string()),
+            ),
+            (
+                param_names::OAUTH_TOKEN_REQUEST_URL,
                 Setting::String("https://idp.example.com/oauth/token".to_string()),
             ),
-            ("role", Setting::String("READER".to_string())),
+            (param_names::ROLE, Setting::String("READER".to_string())),
         ]);
         match LoginMethod::from_settings(&settings).unwrap() {
             LoginMethod::OAuthClientCredentials(cfg) => {
@@ -2442,13 +2578,13 @@ mod tests {
     #[test]
     fn test_oauth_authenticator_with_invalid_url_fails_fast() {
         let settings = create_test_settings(vec![
-            ("user", Setting::String("alice".to_string())),
+            (param_names::USER, Setting::String("alice".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("OAUTH_AUTHORIZATION_CODE".to_string()),
             ),
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 Setting::String("not a url".to_string()),
             ),
         ]);
@@ -2468,22 +2604,25 @@ mod tests {
         // we don't regress the cross-driver default (PKCE is on for
         // everybody except Python's opt-out, and we are not Python).
         let settings = create_test_settings(vec![
-            ("user", Setting::String("alice".to_string())),
+            (param_names::USER, Setting::String("alice".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("OAUTH_AUTHORIZATION_CODE".to_string()),
             ),
-            ("oauth_client_id", Setting::String("cid".to_string())),
             (
-                "oauth_client_secret",
+                param_names::OAUTH_CLIENT_ID,
+                Setting::String("cid".to_string()),
+            ),
+            (
+                param_names::OAUTH_CLIENT_SECRET,
                 Setting::String("super-secret".to_string()),
             ),
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 Setting::String("https://idp.example.com/oauth/authorize".to_string()),
             ),
             (
-                "oauth_token_request_url",
+                param_names::OAUTH_TOKEN_REQUEST_URL,
                 Setting::String("https://idp.example.com/oauth/token".to_string()),
             ),
             // NOTE: oauth_disable_pkce intentionally omitted.
@@ -2507,16 +2646,19 @@ mod tests {
 
     // ─── External Browser config tests ───────────────────────────────────
 
-    fn external_browser_config(extras: Vec<(&str, Setting)>) -> (String, u64, bool) {
+    fn external_browser_config(extras: Vec<(ParamKey, Setting)>) -> (String, u64, bool) {
         let mut base = vec![
-            ("user", Setting::String("browser_user".to_string())),
             (
-                "host",
+                param_names::USER,
+                Setting::String("browser_user".to_string()),
+            ),
+            (
+                param_names::HOST,
                 Setting::String("account.snowflakecomputing.com".to_string()),
             ),
-            ("account", Setting::String("account".to_string())),
+            (param_names::ACCOUNT, Setting::String("account".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("EXTERNALBROWSER".to_string()),
             ),
         ];
@@ -2549,17 +2691,20 @@ mod tests {
     #[test_case(-1 ; "negative")]
     fn test_external_browser_redirect_port_parsing(port: i64) {
         let err = LoginMethod::from_settings(&create_test_settings(vec![
-            ("user", Setting::String("browser_user".to_string())),
             (
-                "host",
+                param_names::USER,
+                Setting::String("browser_user".to_string()),
+            ),
+            (
+                param_names::HOST,
                 Setting::String("account.snowflakecomputing.com".to_string()),
             ),
-            ("account", Setting::String("account".to_string())),
+            (param_names::ACCOUNT, Setting::String("account".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("EXTERNALBROWSER".to_string()),
             ),
-            ("browser_redirect_port", Setting::Int(port)),
+            (param_names::BROWSER_REDIRECT_PORT, Setting::Int(port)),
         ]))
         .unwrap_err();
         assert!(
@@ -2574,7 +2719,7 @@ mod tests {
     #[test]
     fn test_external_browser_custom_timeout() {
         let (_, timeout, _) = external_browser_config(vec![(
-            "authentication_timeout",
+            param_names::AUTHENTICATION_TIMEOUT,
             Setting::String("30".to_string()),
         )]);
         assert_eq!(timeout, 30);
@@ -2583,7 +2728,7 @@ mod tests {
     #[test]
     fn test_external_browser_invalid_timeout_uses_default() {
         let (_, timeout, _) = external_browser_config(vec![(
-            "authentication_timeout",
+            param_names::AUTHENTICATION_TIMEOUT,
             Setting::String("abc".to_string()),
         )]);
         assert_eq!(timeout, DEFAULT_AUTHENTICATION_TIMEOUT_SECS);
@@ -2592,7 +2737,7 @@ mod tests {
     #[test]
     fn test_external_browser_with_credential_caching_enabled() {
         let (_, _, store_cred) = external_browser_config(vec![(
-            "client_store_temporary_credential",
+            param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL,
             Setting::String("true".to_string()),
         )]);
         assert!(store_cred);
@@ -2602,12 +2747,12 @@ mod tests {
     fn test_external_browser_missing_user_fails() {
         let settings = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("account.snowflakecomputing.com".to_string()),
             ),
-            ("account", Setting::String("account".to_string())),
+            (param_names::ACCOUNT, Setting::String("account".to_string())),
             (
-                "authenticator",
+                param_names::AUTHENTICATOR,
                 Setting::String("EXTERNALBROWSER".to_string()),
             ),
         ]);
@@ -2632,46 +2777,56 @@ mod tests {
 
     #[test]
     fn test_resolve_log_query_text_from_bool() {
-        let settings = create_test_settings(vec![("log_query_text", Setting::Bool(true))]);
+        let settings =
+            create_test_settings(vec![(param_names::LOG_QUERY_TEXT, Setting::Bool(true))]);
         assert!(resolve_log_query_text(&settings));
     }
 
     #[test]
     fn test_resolve_log_query_text_from_string_true() {
-        let settings =
-            create_test_settings(vec![("log_query_text", Setting::String("true".into()))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOG_QUERY_TEXT,
+            Setting::String("true".into()),
+        )]);
         assert!(resolve_log_query_text(&settings));
     }
 
     #[test]
     fn test_resolve_log_query_text_from_string_uppercase() {
-        let settings =
-            create_test_settings(vec![("log_query_text", Setting::String("TRUE".into()))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOG_QUERY_TEXT,
+            Setting::String("TRUE".into()),
+        )]);
         assert!(resolve_log_query_text(&settings));
     }
 
     #[test]
     fn test_resolve_log_query_text_from_string_one() {
-        let settings = create_test_settings(vec![("log_query_text", Setting::String("1".into()))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOG_QUERY_TEXT,
+            Setting::String("1".into()),
+        )]);
         assert!(resolve_log_query_text(&settings));
     }
 
     #[test]
     fn test_resolve_log_query_text_from_string_false() {
-        let settings =
-            create_test_settings(vec![("log_query_text", Setting::String("false".into()))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOG_QUERY_TEXT,
+            Setting::String("false".into()),
+        )]);
         assert!(!resolve_log_query_text(&settings));
     }
 
     #[test]
     fn test_resolve_log_query_text_from_int_one() {
-        let settings = create_test_settings(vec![("log_query_text", Setting::Int(1))]);
+        let settings = create_test_settings(vec![(param_names::LOG_QUERY_TEXT, Setting::Int(1))]);
         assert!(resolve_log_query_text(&settings));
     }
 
     #[test]
     fn test_resolve_log_query_text_from_int_zero() {
-        let settings = create_test_settings(vec![("log_query_text", Setting::Int(0))]);
+        let settings = create_test_settings(vec![(param_names::LOG_QUERY_TEXT, Setting::Int(0))]);
         assert!(!resolve_log_query_text(&settings));
     }
 
@@ -2679,14 +2834,17 @@ mod tests {
 
     #[test]
     fn test_resolve_retry_reason_query_parameters_from_bool() {
-        let settings = create_test_settings(vec![("include_retry_reason", Setting::Bool(true))]);
+        let settings = create_test_settings(vec![(
+            param_names::INCLUDE_RETRY_REASON,
+            Setting::Bool(true),
+        )]);
         assert!(resolve_include_retry_reason(&settings));
     }
 
     #[test]
     fn test_resolve_retry_reason_query_parameters_from_string_true() {
         let settings = create_test_settings(vec![(
-            "include_retry_reason",
+            param_names::INCLUDE_RETRY_REASON,
             Setting::String("true".into()),
         )]);
         assert!(resolve_include_retry_reason(&settings));
@@ -2695,7 +2853,7 @@ mod tests {
     #[test]
     fn test_resolve_retry_reason_query_parameters_from_string_uppercase() {
         let settings = create_test_settings(vec![(
-            "include_retry_reason",
+            param_names::INCLUDE_RETRY_REASON,
             Setting::String("TRUE".into()),
         )]);
         assert!(resolve_include_retry_reason(&settings));
@@ -2703,15 +2861,17 @@ mod tests {
 
     #[test]
     fn test_resolve_retry_reason_query_parameters_from_string_one() {
-        let settings =
-            create_test_settings(vec![("include_retry_reason", Setting::String("1".into()))]);
+        let settings = create_test_settings(vec![(
+            param_names::INCLUDE_RETRY_REASON,
+            Setting::String("1".into()),
+        )]);
         assert!(resolve_include_retry_reason(&settings));
     }
 
     #[test]
     fn test_resolve_retry_reason_query_parameters_from_string_false() {
         let settings = create_test_settings(vec![(
-            "include_retry_reason",
+            param_names::INCLUDE_RETRY_REASON,
             Setting::String("false".into()),
         )]);
         assert!(!resolve_include_retry_reason(&settings));
@@ -2719,26 +2879,34 @@ mod tests {
 
     #[test]
     fn test_resolve_retry_reason_query_parameters_from_int_one() {
-        let settings = create_test_settings(vec![("include_retry_reason", Setting::Int(1))]);
+        let settings =
+            create_test_settings(vec![(param_names::INCLUDE_RETRY_REASON, Setting::Int(1))]);
         assert!(resolve_include_retry_reason(&settings));
     }
 
     #[test]
     fn test_resolve_retry_reason_query_parameters_from_int_zero() {
-        let settings = create_test_settings(vec![("include_retry_reason", Setting::Int(0))]);
+        let settings =
+            create_test_settings(vec![(param_names::INCLUDE_RETRY_REASON, Setting::Int(0))]);
         assert!(!resolve_include_retry_reason(&settings));
     }
 
     #[test]
     fn test_resolve_log_query_parameters_independent_of_text_flag() {
-        let settings = create_test_settings(vec![("log_query_parameters", Setting::Bool(true))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOG_QUERY_PARAMETERS,
+            Setting::Bool(true),
+        )]);
         assert!(resolve_log_query_parameters(&settings));
         assert!(!resolve_log_query_text(&settings));
     }
 
     #[test]
     fn test_resolve_retry_reason_independent_of_other_flags() {
-        let settings = create_test_settings(vec![("include_retry_reason", Setting::Bool(true))]);
+        let settings = create_test_settings(vec![(
+            param_names::INCLUDE_RETRY_REASON,
+            Setting::Bool(true),
+        )]);
         assert!(resolve_include_retry_reason(&settings));
         assert!(!resolve_log_query_parameters(&settings));
         assert!(!resolve_log_query_text(&settings));
@@ -2748,12 +2916,18 @@ mod tests {
     fn test_query_parameters_from_settings_populates_new_flags() {
         let settings = create_test_settings(vec![
             (
-                "host",
+                param_names::HOST,
                 Setting::String("test.snowflakecomputing.com".to_string()),
             ),
-            ("log_query_text", Setting::Bool(true)),
-            ("log_query_parameters", Setting::String("1".into())),
-            ("include_retry_reason", Setting::String("1".into())),
+            (param_names::LOG_QUERY_TEXT, Setting::Bool(true)),
+            (
+                param_names::LOG_QUERY_PARAMETERS,
+                Setting::String("1".into()),
+            ),
+            (
+                param_names::INCLUDE_RETRY_REASON,
+                Setting::String("1".into()),
+            ),
         ]);
         let params = QueryParameters::from_settings(&settings).unwrap();
         assert!(params.log_query_text);
@@ -2769,12 +2943,18 @@ mod tests {
     // tolerated only for loopback so local IdP mocks and tests keep working.
     // -------------------------------------------------------------------------
 
-    fn cc_settings(token_url: &str) -> HashMap<String, Setting> {
+    fn cc_settings(token_url: &str) -> ParamStore {
         create_test_settings(vec![
-            ("oauth_client_id", Setting::String("cid".to_string())),
-            ("oauth_client_secret", Setting::String("shh".to_string())),
             (
-                "oauth_token_request_url",
+                param_names::OAUTH_CLIENT_ID,
+                Setting::String("cid".to_string()),
+            ),
+            (
+                param_names::OAUTH_CLIENT_SECRET,
+                Setting::String("shh".to_string()),
+            ),
+            (
+                param_names::OAUTH_TOKEN_REQUEST_URL,
                 Setting::String(token_url.to_string()),
             ),
         ])
@@ -2836,9 +3016,9 @@ mod tests {
     fn ac_rejects_plaintext_http_authorization_url() {
         // AC endpoints are optional, but when supplied they are validated too.
         let settings = create_test_settings(vec![
-            ("user", Setting::String("alice".to_string())),
+            (param_names::USER, Setting::String("alice".to_string())),
             (
-                "oauth_authorization_url",
+                param_names::OAUTH_AUTHORIZATION_URL,
                 Setting::String("http://idp.example.com/authorize".to_string()),
             ),
         ]);
@@ -2853,8 +3033,14 @@ mod tests {
     #[test]
     fn test_session_token_auth_detected_before_authenticator_dispatch() {
         let settings = create_test_settings(vec![
-            ("session_token", Setting::String("sess_tok".to_string())),
-            ("master_token", Setting::String("mast_tok".to_string())),
+            (
+                param_names::SESSION_TOKEN,
+                Setting::String("sess_tok".to_string()),
+            ),
+            (
+                param_names::MASTER_TOKEN,
+                Setting::String("mast_tok".to_string()),
+            ),
         ]);
         let method = LoginMethod::from_settings(&settings).unwrap();
         assert!(
@@ -2867,7 +3053,10 @@ mod tests {
     fn ac_omitted_endpoints_remain_valid() {
         // Empty/missing AC endpoints fall back to flow-time https defaults, so
         // the validator must not turn the absence of a value into an error.
-        let settings = create_test_settings(vec![("user", Setting::String("alice".to_string()))]);
+        let settings = create_test_settings(vec![(
+            param_names::USER,
+            Setting::String("alice".to_string()),
+        )]);
         let cfg = OAuthAuthorizationCodeConfig::from_settings(&settings)
             .expect("omitted optional endpoints must be allowed");
         assert!(cfg.authorization_url.is_none());
@@ -2877,9 +3066,15 @@ mod tests {
     #[test]
     fn test_session_token_auth_with_validity() {
         let settings = create_test_settings(vec![
-            ("session_token", Setting::String("sess".to_string())),
-            ("master_token", Setting::String("mast".to_string())),
-            ("master_validity_in_seconds", Setting::Int(3600)),
+            (
+                param_names::SESSION_TOKEN,
+                Setting::String("sess".to_string()),
+            ),
+            (
+                param_names::MASTER_TOKEN,
+                Setting::String("mast".to_string()),
+            ),
+            (param_names::MASTER_VALIDITY_IN_SECONDS, Setting::Int(3600)),
         ]);
         let method = LoginMethod::from_settings(&settings).unwrap();
         let LoginMethod::SessionToken {
@@ -2894,8 +3089,10 @@ mod tests {
 
     #[test]
     fn test_session_token_requires_master_token() {
-        let settings =
-            create_test_settings(vec![("session_token", Setting::String("sess".to_string()))]);
+        let settings = create_test_settings(vec![(
+            param_names::SESSION_TOKEN,
+            Setting::String("sess".to_string()),
+        )]);
         let result = LoginMethod::from_settings(&settings);
         assert!(result.is_err(), "expected error when master_token absent");
     }
@@ -2904,9 +3101,18 @@ mod tests {
     fn test_session_token_takes_precedence_over_authenticator() {
         // Even when authenticator is set to something else, session_token wins.
         let settings = create_test_settings(vec![
-            ("session_token", Setting::String("sess".to_string())),
-            ("master_token", Setting::String("mast".to_string())),
-            ("authenticator", Setting::String("snowflake".to_string())),
+            (
+                param_names::SESSION_TOKEN,
+                Setting::String("sess".to_string()),
+            ),
+            (
+                param_names::MASTER_TOKEN,
+                Setting::String("mast".to_string()),
+            ),
+            (
+                param_names::AUTHENTICATOR,
+                Setting::String("snowflake".to_string()),
+            ),
         ]);
         let method = LoginMethod::from_settings(&settings).unwrap();
         assert!(matches!(method, LoginMethod::SessionToken { .. }));

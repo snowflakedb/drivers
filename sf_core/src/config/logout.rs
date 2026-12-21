@@ -6,6 +6,7 @@
 //! used by all existing Snowflake drivers (Python, Go, JDBC, .NET, Node.js).
 
 use crate::apis::database_driver_v1::error::ApiError;
+use crate::config::param_names;
 use crate::config::settings::Settings;
 use std::str::FromStr;
 use std::time::Duration;
@@ -77,14 +78,14 @@ impl LogoutConfig {
     pub fn from_settings(settings: &dyn Settings) -> Result<Self, ConfigError> {
         let mut config = Self::default();
 
-        if let Some(v) = settings.get_string("logout_error_strategy") {
+        if let Some(v) = settings.get_string(param_names::LOGOUT_ERROR_STRATEGY) {
             config.error_strategy = v.parse::<ErrorStrategy>()?;
         }
 
-        if let Some(v) = settings.get_int("logout_total_timeout_seconds") {
+        if let Some(v) = settings.get_int(param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS) {
             if v <= 0 {
                 return InvalidParameterValueSnafu {
-                    parameter: "logout_total_timeout_seconds",
+                    parameter: param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS,
                     value: v.to_string(),
                     explanation: "Must be positive (greater than zero)",
                 }
@@ -93,10 +94,10 @@ impl LogoutConfig {
             config.logout_total_timeout = Duration::from_secs(v as u64);
         }
 
-        if let Some(v) = settings.get_int("logout_max_attempts") {
+        if let Some(v) = settings.get_int(param_names::LOGOUT_MAX_ATTEMPTS) {
             if v <= 0 {
                 return InvalidParameterValueSnafu {
-                    parameter: "logout_max_attempts",
+                    parameter: param_names::LOGOUT_MAX_ATTEMPTS,
                     value: v.to_string(),
                     explanation: "Must be positive (minimum 1 attempt required)",
                 }
@@ -104,7 +105,7 @@ impl LogoutConfig {
             }
             if v > u32::MAX as i64 {
                 return InvalidParameterValueSnafu {
-                    parameter: "logout_max_attempts",
+                    parameter: param_names::LOGOUT_MAX_ATTEMPTS,
                     value: v.to_string(),
                     explanation: "Must not exceed 4294967295 (u32::MAX)",
                 }
@@ -113,10 +114,10 @@ impl LogoutConfig {
             config.max_attempts = Some(v as u32);
         }
 
-        if let Some(v) = settings.get_int("logout_request_timeout_seconds") {
+        if let Some(v) = settings.get_int(param_names::LOGOUT_REQUEST_TIMEOUT_SECONDS) {
             if v <= 0 {
                 return InvalidParameterValueSnafu {
-                    parameter: "logout_request_timeout_seconds",
+                    parameter: param_names::LOGOUT_REQUEST_TIMEOUT_SECONDS,
                     value: v.to_string(),
                     explanation: "Must be positive (greater than zero)",
                 }
@@ -125,9 +126,10 @@ impl LogoutConfig {
             config.logout_request_timeout = Some(Duration::from_secs(v as u64));
         }
 
-        config.server_session_keep_alive = settings.get_bool("server_session_keep_alive");
+        config.server_session_keep_alive =
+            settings.get_bool(param_names::SERVER_SESSION_KEEP_ALIVE);
         config.enable_server_session_keep_alive_auto_detection =
-            settings.get_bool("enable_server_session_keep_alive_auto_detection");
+            settings.get_bool(param_names::ENABLE_SERVER_SESSION_KEEP_ALIVE_AUTO_DETECTION);
 
         Ok(config)
     }
@@ -201,7 +203,7 @@ impl FromStr for ErrorStrategy {
             Self::BEST_EFFORT => Ok(Self::BestEffort),
             Self::STRICT => Ok(Self::Strict),
             _ => InvalidParameterValueSnafu {
-                parameter: "logout_error_strategy",
+                parameter: param_names::LOGOUT_ERROR_STRATEGY,
                 value: value.to_string(),
                 explanation: format!(
                     "Must be {:?} (BestEffort) or {:?} (Strict)",
@@ -217,15 +219,17 @@ impl FromStr for ErrorStrategy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ParamKey;
+    use crate::config::param_store::ParamStore;
     use crate::config::settings::Setting;
     use snafu::Location;
-    use std::collections::HashMap;
 
-    fn create_test_settings(options: Vec<(&str, Setting)>) -> HashMap<String, Setting> {
-        options
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect()
+    fn create_test_settings(options: Vec<(ParamKey, Setting)>) -> ParamStore {
+        let mut store = ParamStore::new();
+        for (key, value) in options {
+            store.insert(key, value);
+        }
+        store
     }
 
     #[test]
@@ -317,7 +321,7 @@ mod tests {
     #[test]
     fn test_from_settings_valid_error_strategy_best_effort() {
         let settings = create_test_settings(vec![(
-            "logout_error_strategy",
+            param_names::LOGOUT_ERROR_STRATEGY,
             Setting::String("best_effort".to_string()),
         )]);
         let config = LogoutConfig::from_settings(&settings).unwrap();
@@ -327,7 +331,7 @@ mod tests {
     #[test]
     fn test_from_settings_valid_error_strategy_strict() {
         let settings = create_test_settings(vec![(
-            "logout_error_strategy",
+            param_names::LOGOUT_ERROR_STRATEGY,
             Setting::String("strict".to_string()),
         )]);
         let config = LogoutConfig::from_settings(&settings).unwrap();
@@ -336,65 +340,80 @@ mod tests {
 
     #[test]
     fn test_from_settings_valid_total_timeout() {
-        let settings =
-            create_test_settings(vec![("logout_total_timeout_seconds", Setting::Int(30))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS,
+            Setting::Int(30),
+        )]);
         let config = LogoutConfig::from_settings(&settings).unwrap();
         assert_eq!(config.logout_total_timeout, Duration::from_secs(30));
     }
 
     #[test]
     fn test_from_settings_valid_max_attempts() {
-        let settings = create_test_settings(vec![("logout_max_attempts", Setting::Int(5))]);
+        let settings =
+            create_test_settings(vec![(param_names::LOGOUT_MAX_ATTEMPTS, Setting::Int(5))]);
         let config = LogoutConfig::from_settings(&settings).unwrap();
         assert_eq!(config.max_attempts, Some(5));
     }
 
     #[test]
     fn test_from_settings_valid_request_timeout() {
-        let settings =
-            create_test_settings(vec![("logout_request_timeout_seconds", Setting::Int(2))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOGOUT_REQUEST_TIMEOUT_SECONDS,
+            Setting::Int(2),
+        )]);
         let config = LogoutConfig::from_settings(&settings).unwrap();
         assert_eq!(config.logout_request_timeout, Some(Duration::from_secs(2)));
     }
 
     #[test]
     fn test_from_settings_rejects_zero_total_timeout() {
-        let settings =
-            create_test_settings(vec![("logout_total_timeout_seconds", Setting::Int(0))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS,
+            Setting::Int(0),
+        )]);
         assert!(LogoutConfig::from_settings(&settings).is_err());
     }
 
     #[test]
     fn test_from_settings_rejects_negative_total_timeout() {
-        let settings =
-            create_test_settings(vec![("logout_total_timeout_seconds", Setting::Int(-1))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS,
+            Setting::Int(-1),
+        )]);
         assert!(LogoutConfig::from_settings(&settings).is_err());
     }
 
     #[test]
     fn test_from_settings_rejects_zero_max_attempts() {
-        let settings = create_test_settings(vec![("logout_max_attempts", Setting::Int(0))]);
+        let settings =
+            create_test_settings(vec![(param_names::LOGOUT_MAX_ATTEMPTS, Setting::Int(0))]);
         assert!(LogoutConfig::from_settings(&settings).is_err());
     }
 
     #[test]
     fn test_from_settings_rejects_oversize_max_attempts() {
         let oversize = u32::MAX as i64 + 1;
-        let settings = create_test_settings(vec![("logout_max_attempts", Setting::Int(oversize))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOGOUT_MAX_ATTEMPTS,
+            Setting::Int(oversize),
+        )]);
         assert!(LogoutConfig::from_settings(&settings).is_err());
     }
 
     #[test]
     fn test_from_settings_rejects_zero_request_timeout() {
-        let settings =
-            create_test_settings(vec![("logout_request_timeout_seconds", Setting::Int(0))]);
+        let settings = create_test_settings(vec![(
+            param_names::LOGOUT_REQUEST_TIMEOUT_SECONDS,
+            Setting::Int(0),
+        )]);
         assert!(LogoutConfig::from_settings(&settings).is_err());
     }
 
     #[test]
     fn test_from_settings_rejects_invalid_error_strategy() {
         let settings = create_test_settings(vec![(
-            "logout_error_strategy",
+            param_names::LOGOUT_ERROR_STRATEGY,
             Setting::String("bad".to_string()),
         )]);
         assert!(LogoutConfig::from_settings(&settings).is_err());

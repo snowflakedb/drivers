@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use sf_params_spec::DefaultValue;
+use super::param_registry::{DefaultValue, ParamKey};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Setting {
@@ -110,31 +110,31 @@ impl Setting {
 }
 
 pub trait Settings {
-    fn get(&self, key: &str) -> Option<Setting>;
-    fn get_string(&self, key: &str) -> Option<String> {
+    fn get(&self, key: ParamKey) -> Option<Setting>;
+    fn get_string(&self, key: ParamKey) -> Option<String> {
         let setting = self.get(key)?;
         setting.as_string().cloned()
     }
-    fn get_int(&self, key: &str) -> Option<i64> {
+    fn get_int(&self, key: ParamKey) -> Option<i64> {
         let setting = self.get(key)?;
         setting.as_int().cloned()
     }
     /// Get a value as u64, trying integer first, then parsing string.
-    fn get_u64(&self, key: &str) -> Option<u64> {
+    fn get_u64(&self, key: ParamKey) -> Option<u64> {
         self.get_int(key)
             .and_then(|v| u64::try_from(v).ok())
             .or_else(|| self.get_string(key).and_then(|s| s.parse::<u64>().ok()))
     }
 
-    fn get_double(&self, key: &str) -> Option<f64> {
+    fn get_double(&self, key: ParamKey) -> Option<f64> {
         let setting = self.get(key)?;
         setting.as_double().cloned()
     }
-    fn get_bytes(&self, key: &str) -> Option<Vec<u8>> {
+    fn get_bytes(&self, key: ParamKey) -> Option<Vec<u8>> {
         let setting = self.get(key)?;
         setting.as_bytes().cloned()
     }
-    fn get_bool(&self, key: &str) -> Option<bool> {
+    fn get_bool(&self, key: ParamKey) -> Option<bool> {
         let setting = self.get(key)?;
         setting.as_bool().copied()
     }
@@ -146,35 +146,35 @@ pub trait Settings {
     /// `Setting::Bool`, this is the right accessor on `&dyn Settings`/`&str`
     /// paths where the value may arrive as a string or int — matching the
     /// coercion `resolve_options` applies and `ParamStore::get_bool` performs.
-    fn get_bool_or(&self, key: &str, default: bool) -> bool {
+    fn get_bool_or(&self, key: ParamKey, default: bool) -> bool {
         self.get(key)
             .and_then(|s| s.coerce_bool())
             .unwrap_or(default)
     }
-    fn set(&mut self, key: &str, value: Setting);
-    fn set_string(&mut self, key: &str, value: String) {
+    fn set(&mut self, key: ParamKey, value: Setting);
+    fn set_string(&mut self, key: ParamKey, value: String) {
         self.set(key, Setting::String(value));
     }
-    fn set_int(&mut self, key: &str, value: i64) {
+    fn set_int(&mut self, key: ParamKey, value: i64) {
         self.set(key, Setting::Int(value));
     }
-    fn set_double(&mut self, key: &str, value: f64) {
+    fn set_double(&mut self, key: ParamKey, value: f64) {
         self.set(key, Setting::Double(value));
     }
-    fn set_bytes(&mut self, key: &str, value: Vec<u8>) {
+    fn set_bytes(&mut self, key: ParamKey, value: Vec<u8>) {
         self.set(key, Setting::Bytes(value));
     }
-    fn set_bool(&mut self, key: &str, value: bool) {
+    fn set_bool(&mut self, key: ParamKey, value: bool) {
         self.set(key, Setting::Bool(value));
     }
 }
 
 impl Settings for HashMap<String, Setting> {
-    fn get(&self, key: &str) -> Option<Setting> {
-        self.get(key).cloned()
+    fn get(&self, key: ParamKey) -> Option<Setting> {
+        self.get(key.as_str()).cloned()
     }
 
-    fn set(&mut self, key: &str, value: Setting) {
-        self.insert(key.to_string(), value);
+    fn set(&mut self, key: ParamKey, value: Setting) {
+        self.insert(key.into(), value);
     }
 }

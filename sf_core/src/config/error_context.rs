@@ -111,16 +111,17 @@ impl ConfigError {
 mod tests {
     use super::*;
     use crate::config::connection_config::ValidationSeverity;
+    use crate::config::{ParamKey, param_names};
     use snafu::Location;
 
     fn loc() -> Location {
         Location::new("test", 0, 0)
     }
 
-    fn issue(parameter: &str, code: ValidationCode) -> ValidationIssue {
+    fn issue(parameter: ParamKey, code: ValidationCode) -> ValidationIssue {
         ValidationIssue {
             severity: ValidationSeverity::Error,
-            parameter: parameter.to_owned(),
+            parameter: parameter.into(),
             message: "test".to_owned(),
             code,
         }
@@ -129,7 +130,7 @@ mod tests {
     #[test]
     fn invalid_parameter_value_copies_name_and_value() {
         let err = ConfigError::InvalidParameterValue {
-            parameter: "authenticator".to_owned(),
+            parameter: param_names::AUTHENTICATOR.into(),
             value: "BAD".to_owned(),
             explanation: "nope".to_owned(),
             location: loc(),
@@ -137,7 +138,7 @@ mod tests {
         assert_eq!(
             err.exception_context(),
             ConfigErrorContext {
-                parameter: Some("authenticator".to_owned()),
+                parameter: Some(param_names::AUTHENTICATOR.into()),
                 parameter_value: Some("BAD".to_owned()),
                 validation_code: None,
                 class: ConfigErrorClass::InvalidParameterValue,
@@ -149,13 +150,16 @@ mod tests {
     fn missing_required_issue_wins_and_omits_validation_code() {
         let err = ConfigError::Validation {
             issues: vec![
-                issue("token", ValidationCode::InvalidValue),
-                issue("account", ValidationCode::MissingRequired),
+                issue(param_names::TOKEN, ValidationCode::InvalidValue),
+                issue(param_names::ACCOUNT, ValidationCode::MissingRequired),
             ],
             location: loc(),
         };
         let error_ctx = err.exception_context();
-        assert_eq!(error_ctx.parameter.as_deref(), Some("account"));
+        assert_eq!(
+            error_ctx.parameter.as_deref(),
+            Some(param_names::ACCOUNT.as_str())
+        );
         assert_eq!(error_ctx.validation_code, None);
         assert_eq!(error_ctx.class, ConfigErrorClass::MissingParameter);
     }
@@ -164,9 +168,12 @@ mod tests {
     fn wif_conflict_wins_over_earlier_unrelated_issue() {
         let err = ConfigError::Validation {
             issues: vec![
-                issue("some_unrelated_param", ValidationCode::InvalidValue),
                 issue(
-                    "workload_identity_provider",
+                    ParamKey::new("some_unrelated_param"),
+                    ValidationCode::InvalidValue,
+                ),
+                issue(
+                    param_names::WORKLOAD_IDENTITY_PROVIDER,
                     ValidationCode::ConflictingWifParameters,
                 ),
             ],
@@ -175,7 +182,7 @@ mod tests {
         let error_ctx = err.exception_context();
         assert_eq!(
             error_ctx.parameter.as_deref(),
-            Some("workload_identity_provider")
+            Some(param_names::WORKLOAD_IDENTITY_PROVIDER.as_str())
         );
         assert_eq!(
             error_ctx.validation_code,

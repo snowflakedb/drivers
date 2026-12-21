@@ -7,6 +7,7 @@ use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
 use openssl::pkey::{PKey, Private};
 use openssl::sign::Verifier;
+use sf_core::config::param_names;
 
 use crate::common::mocks::auth;
 use crate::common::private_key_helper;
@@ -26,9 +27,12 @@ fn should_sign_jwt_with_the_algorithm_matching_the_ecdsa_key_curve() {
         let pem = String::from_utf8(key.private_key_to_pem_pkcs8().unwrap()).unwrap();
         let mock = MockServerWithTls::start();
         let mut client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+        client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
         let key_file = private_key_helper::private_key_file_from_pem(&pem).unwrap();
-        client.set_connection_option("private_key_file", key_file.path().to_str().unwrap());
+        client.set_connection_option(
+            param_names::PRIVATE_KEY_FILE,
+            key_file.path().to_str().unwrap(),
+        );
         client.set_temp_key_file(key_file);
         mock.mount(auth::login_success_jwt());
 
@@ -94,7 +98,7 @@ fn assert_login_jwt_verifies(
 fn should_fail_jwt_authentication_when_no_private_file_provided() {
     //Given Authentication is set to JWT
     let client = SnowflakeTestClient::with_int_tests_params(None);
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
 
     //When Trying to Connect with no private file provided
     let result = client.connect();
@@ -108,10 +112,13 @@ fn should_surface_jwt_credential_rejection_code() {
     //Given Authentication is set to JWT and the backend is configured to reject the JWT as invalid
     let mock = MockServerWithTls::start();
     let mut client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-    client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+    client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
     let temp_key_file =
         private_key_helper::get_test_private_key_file().expect("Failed to create private key file");
-    client.set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+    client.set_connection_option(
+        param_names::PRIVATE_KEY_FILE,
+        temp_key_file.path().to_str().unwrap(),
+    );
     client.set_temp_key_file(temp_key_file);
     mock.mount(auth::login_failure_jwt_token_invalid());
 

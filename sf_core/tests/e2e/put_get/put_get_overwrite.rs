@@ -107,6 +107,7 @@ fn assert_stage_content(
 fn should_skip_upload_when_content_matches_under_overwrite_true_on_gcs_encryption_type() {
     use crate::common::put_get_common::build_put_command;
     use crate::common::snowflake_test_client::{CloudProvider, unwrap_single_rs_handle};
+    use sf_core::config::param_names;
     use sf_core::protobuf::generated::database_driver_v1::ConfigSetting;
 
     let client = SnowflakeTestClient::connect_with_default_auth();
@@ -146,7 +147,7 @@ fn should_skip_upload_when_content_matches_under_overwrite_true_on_gcs_encryptio
         );
         client.set_statement_option(
             &stmt,
-            "skip_upload_on_content_match",
+            param_names::SKIP_UPLOAD_ON_CONTENT_MATCH,
             ConfigSetting::from(true),
         );
         let result = client.execute_statement_query(&stmt);

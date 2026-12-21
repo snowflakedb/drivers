@@ -12,6 +12,7 @@ use crate::common::test_server::{
 };
 use serde_json::json;
 use sf_core::config::logout::{ErrorStrategy, LogoutConfig};
+use sf_core::config::param_names;
 use sf_core::config::rest_parameters::ClientInfo;
 use sf_core::config::retry::{BackoffConfig, Jitter, RetryPolicy};
 use sf_core::http::retry::HttpError;
@@ -255,13 +256,16 @@ async fn should_not_send_logout_when_server_session_keep_alive_is_explicitly_tru
         let mut client = SnowflakeTestClient::with_int_tests_params(Some(&server_uri));
 
         // Configure JWT authentication
-        client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+        client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
         let temp_key_file = private_key_helper::get_test_private_key_file()
             .expect("Failed to create test private key file");
-        client.set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+        client.set_connection_option(
+            param_names::PRIVATE_KEY_FILE,
+            temp_key_file.path().to_str().unwrap(),
+        );
 
         // Configure logout behavior BEFORE connection_init
-        client.set_connection_option_bool("server_session_keep_alive", true);
+        client.set_connection_option_bool(param_names::SERVER_SESSION_KEEP_ALIVE, true);
 
         // Initialize connection
         client.connection_init_blocking().unwrap();
@@ -327,13 +331,16 @@ async fn should_send_logout_when_server_session_keep_alive_is_explicitly_false()
         let mut client = SnowflakeTestClient::with_int_tests_params(Some(&server_uri));
 
         // Configure JWT authentication
-        client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+        client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
         let temp_key_file = private_key_helper::get_test_private_key_file()
             .expect("Failed to create test private key file");
-        client.set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+        client.set_connection_option(
+            param_names::PRIVATE_KEY_FILE,
+            temp_key_file.path().to_str().unwrap(),
+        );
 
         // Configure logout behavior BEFORE connection_init
-        client.set_connection_option_bool("server_session_keep_alive", false);
+        client.set_connection_option_bool(param_names::SERVER_SESSION_KEEP_ALIVE, false);
 
         // Initialize connection
         client.connection_init_blocking().unwrap();
@@ -897,16 +904,18 @@ async fn should_attempt_token_refresh_on_390112_when_retries_allowed_for_each_st
         let client = tokio::task::spawn_blocking(move || {
             let mut client = SnowflakeTestClient::with_int_tests_params(Some(&server_uri));
 
-            client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+            client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
             let temp_key_file = private_key_helper::get_test_private_key_file()
                 .expect("Failed to create test private key file");
-            client
-                .set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+            client.set_connection_option(
+                param_names::PRIVATE_KEY_FILE,
+                temp_key_file.path().to_str().unwrap(),
+            );
 
-            client.set_connection_option_bool("server_session_keep_alive", false);
+            client.set_connection_option_bool(param_names::SERVER_SESSION_KEEP_ALIVE, false);
             client.set_logout_error_strategy(error_strategy);
-            client.set_connection_option_int("logout_total_timeout_seconds", 30);
-            client.set_connection_option_int("logout_max_attempts", 1); // Token refresh retry is "free"
+            client.set_connection_option_int(param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS, 30);
+            client.set_connection_option_int(param_names::LOGOUT_MAX_ATTEMPTS, 1); // Token refresh retry is "free"
 
             client.connection_init_blocking().unwrap();
 
@@ -1017,17 +1026,19 @@ async fn should_fail_gracefully_when_token_refresh_fails_on_390112_for_each_stra
             let mut client = SnowflakeTestClient::with_int_tests_params(Some(&server_uri));
 
             // Configure JWT authentication
-            client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+            client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
             let temp_key_file = private_key_helper::get_test_private_key_file()
                 .expect("Failed to create test private key file");
-            client
-                .set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+            client.set_connection_option(
+                param_names::PRIVATE_KEY_FILE,
+                temp_key_file.path().to_str().unwrap(),
+            );
 
             // Configure logout behavior BEFORE connection_init
-            client.set_connection_option_bool("server_session_keep_alive", false);
+            client.set_connection_option_bool(param_names::SERVER_SESSION_KEEP_ALIVE, false);
             client.set_logout_error_strategy(error_strategy);
-            client.set_connection_option_int("logout_total_timeout_seconds", 30);
-            client.set_connection_option_int("logout_max_attempts", 1); // 1 attempt (0 retries)
+            client.set_connection_option_int(param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS, 30);
+            client.set_connection_option_int(param_names::LOGOUT_MAX_ATTEMPTS, 1); // 1 attempt (0 retries)
 
             // Initialize connection
             client.connection_init_blocking().unwrap();
@@ -1382,16 +1393,21 @@ async fn should_throw_after_exhausted_retries_with_strict_strategy() {
         let server_uri = server.uri();
         let client = tokio::task::spawn_blocking(move || {
             let mut client = SnowflakeTestClient::with_int_tests_params(Some(&server_uri));
-            client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+            client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
             let temp_key_file = private_key_helper::get_test_private_key_file()
                 .expect("Failed to create test private key file");
-            client
-                .set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+            client.set_connection_option(
+                param_names::PRIVATE_KEY_FILE,
+                temp_key_file.path().to_str().unwrap(),
+            );
 
-            client.set_connection_option_bool("server_session_keep_alive", false);
+            client.set_connection_option_bool(param_names::SERVER_SESSION_KEEP_ALIVE, false);
             client.set_logout_error_strategy(error_strategy);
-            client.set_connection_option_int("logout_total_timeout_seconds", 30);
-            client.set_connection_option_int("logout_max_attempts", configured_max_attempts);
+            client.set_connection_option_int(param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS, 30);
+            client.set_connection_option_int(
+                param_names::LOGOUT_MAX_ATTEMPTS,
+                configured_max_attempts,
+            );
 
             client.connection_init_blocking().unwrap();
 
@@ -1480,16 +1496,21 @@ async fn should_log_warn_and_succeed_after_exhausted_retries_with_best_effort_st
         let server_uri = server.uri();
         let client = tokio::task::spawn_blocking(move || {
             let mut client = SnowflakeTestClient::with_int_tests_params(Some(&server_uri));
-            client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+            client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
             let temp_key_file = private_key_helper::get_test_private_key_file()
                 .expect("Failed to create test private key file");
-            client
-                .set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+            client.set_connection_option(
+                param_names::PRIVATE_KEY_FILE,
+                temp_key_file.path().to_str().unwrap(),
+            );
 
-            client.set_connection_option_bool("server_session_keep_alive", false);
+            client.set_connection_option_bool(param_names::SERVER_SESSION_KEEP_ALIVE, false);
             client.set_logout_error_strategy(error_strategy);
-            client.set_connection_option_int("logout_total_timeout_seconds", 30);
-            client.set_connection_option_int("logout_max_attempts", configured_max_attempts);
+            client.set_connection_option_int(param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS, 30);
+            client.set_connection_option_int(
+                param_names::LOGOUT_MAX_ATTEMPTS,
+                configured_max_attempts,
+            );
 
             client.connection_init_blocking().unwrap();
 
@@ -1597,16 +1618,18 @@ async fn should_throw_on_non_retryable_error_code_in_strict_strategy() {
         let server_uri = server.uri();
         let client = tokio::task::spawn_blocking(move || {
             let mut client = SnowflakeTestClient::with_int_tests_params(Some(&server_uri));
-            client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+            client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
             let temp_key_file = private_key_helper::get_test_private_key_file()
                 .expect("Failed to create test private key file");
-            client
-                .set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+            client.set_connection_option(
+                param_names::PRIVATE_KEY_FILE,
+                temp_key_file.path().to_str().unwrap(),
+            );
 
-            client.set_connection_option_bool("server_session_keep_alive", false);
+            client.set_connection_option_bool(param_names::SERVER_SESSION_KEEP_ALIVE, false);
             client.set_logout_error_strategy(ErrorStrategy::Strict);
-            client.set_connection_option_int("logout_total_timeout_seconds", 30);
-            client.set_connection_option_int("logout_max_attempts", 3);
+            client.set_connection_option_int(param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS, 30);
+            client.set_connection_option_int(param_names::LOGOUT_MAX_ATTEMPTS, 3);
 
             client.connection_init_blocking().unwrap();
 
@@ -1703,16 +1726,18 @@ async fn should_log_and_suppress_non_retryable_error_code_in_best_effort_strateg
         let server_uri = server.uri();
         let client = tokio::task::spawn_blocking(move || {
             let mut client = SnowflakeTestClient::with_int_tests_params(Some(&server_uri));
-            client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+            client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
             let temp_key_file = private_key_helper::get_test_private_key_file()
                 .expect("Failed to create test private key file");
-            client
-                .set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+            client.set_connection_option(
+                param_names::PRIVATE_KEY_FILE,
+                temp_key_file.path().to_str().unwrap(),
+            );
 
-            client.set_connection_option_bool("server_session_keep_alive", false);
+            client.set_connection_option_bool(param_names::SERVER_SESSION_KEEP_ALIVE, false);
             client.set_logout_error_strategy(ErrorStrategy::BestEffort);
-            client.set_connection_option_int("logout_total_timeout_seconds", 30);
-            client.set_connection_option_int("logout_max_attempts", 3);
+            client.set_connection_option_int(param_names::LOGOUT_TOTAL_TIMEOUT_SECONDS, 30);
+            client.set_connection_option_int(param_names::LOGOUT_MAX_ATTEMPTS, 3);
 
             client.connection_init_blocking().unwrap();
 

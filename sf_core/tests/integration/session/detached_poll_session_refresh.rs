@@ -19,6 +19,7 @@ use crate::common::mocks::password;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
 use serde_json::json;
+use sf_core::config::param_names;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, Respond, ResponseTemplate};
@@ -35,7 +36,7 @@ impl DetachedPollHarness {
     ) -> Self {
         let mock = MockServerWithTls::start();
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("password", "test_password"); // pragma: allowlist secret
+        client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
 
         mock.mount(password::login_success());
         mock.mount(

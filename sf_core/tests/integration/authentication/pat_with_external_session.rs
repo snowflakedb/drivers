@@ -1,4 +1,5 @@
 use serde_json::json;
+use sf_core::config::param_names;
 use wiremock::matchers::{header, method, path_regex};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -14,9 +15,9 @@ impl PatWithExternalSessionFixture {
     fn new() -> Self {
         let mock = MockServerWithTls::start();
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("authenticator", "PAT_WITH_EXTERNAL_SESSION");
-        client.set_connection_option("token", "pat-token");
-        client.set_connection_option("external_session_id", "ext-session-1");
+        client.set_connection_option(param_names::AUTHENTICATOR, "PAT_WITH_EXTERNAL_SESSION");
+        client.set_connection_option(param_names::TOKEN, "pat-token");
+        client.set_connection_option(param_names::EXTERNAL_SESSION_ID, "ext-session-1");
         Self { mock, client }
     }
 }

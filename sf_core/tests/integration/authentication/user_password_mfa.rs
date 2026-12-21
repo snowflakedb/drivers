@@ -1,6 +1,7 @@
 use crate::common::mocks::mfa;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
+use sf_core::config::{ParamKey, param_names};
 
 // =============================================================================
 // Test Fixture - Reduces boilerplate for MFA integration tests
@@ -20,14 +21,14 @@ impl MfaTestFixture {
         let mock = MockServerWithTls::start();
 
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("authenticator", "USERNAME_PASSWORD_MFA");
-        client.set_connection_option("user", user);
-        client.set_connection_option("password", "test_password"); // pragma: allowlist secret
+        client.set_connection_option(param_names::AUTHENTICATOR, "USERNAME_PASSWORD_MFA");
+        client.set_connection_option(param_names::USER, user);
+        client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
 
         Self { mock, client }
     }
 
-    fn set_option(&self, key: &str, value: &str) -> &Self {
+    fn set_option(&self, key: ParamKey, value: &str) -> &Self {
         self.client.set_connection_option(key, value);
         self
     }
@@ -76,7 +77,7 @@ fn should_authenticate_with_mfa_totp_passcode_via_wiremock() {
     let fixture = MfaTestFixture::new();
 
     // And Snowflake client is configured for USERNAME_PASSWORD_MFA with passcode
-    fixture.set_option("passcode", "123456");
+    fixture.set_option(param_names::PASSCODE, "123456");
     fixture.mock.mount(mfa::login_success_with_passcode());
 
     // When Trying to Connect
@@ -96,8 +97,8 @@ fn should_authenticate_with_mfa_passcode_in_password_via_wiremock() {
     let fixture = MfaTestFixture::new();
 
     // And Snowflake client is configured with passcodeInPassword=true and passcode appended to password
-    fixture.set_option("password", "test_password123456"); // pragma: allowlist secret
-    fixture.set_option("passcodeInPassword", "true");
+    fixture.set_option(param_names::PASSWORD, "test_password123456"); // pragma: allowlist secret
+    fixture.set_option(param_names::PASSCODE_IN_PASSWORD, "true");
     fixture
         .mock
         .mount(mfa::login_success_passcode_in_password());
@@ -119,7 +120,7 @@ fn should_fail_mfa_authentication_when_wrong_password_is_provided_via_wiremock()
     let fixture = MfaTestFixture::new();
 
     // And Snowflake client is configured for USERNAME_PASSWORD_MFA with invalid password
-    fixture.set_option("password", "wrong_password"); // pragma: allowlist secret
+    fixture.set_option(param_names::PASSWORD, "wrong_password"); // pragma: allowlist secret
     fixture.mock.mount(mfa::login_failure());
 
     // When Trying to Connect
@@ -148,9 +149,9 @@ fn should_fail_mfa_authentication_when_wrong_password_is_provided_via_wiremock()
 fn should_fail_authentication_when_user_is_not_provided() {
     //Given Authentication is set to username_password_mfa and user is not provided
     let client = SnowflakeTestClient::with_int_tests_params(None);
-    client.set_connection_option("authenticator", "USERNAME_PASSWORD_MFA");
-    client.set_connection_option("user", "");
-    client.set_connection_option("password", "dummy_password"); // pragma: allowlist secret
+    client.set_connection_option(param_names::AUTHENTICATOR, "USERNAME_PASSWORD_MFA");
+    client.set_connection_option(param_names::USER, "");
+    client.set_connection_option(param_names::PASSWORD, "dummy_password"); // pragma: allowlist secret
 
     //When Trying to Connect
     let result = client.connect();
@@ -163,7 +164,7 @@ fn should_fail_authentication_when_user_is_not_provided() {
 fn should_fail_authentication_when_password_is_implicitly_unset() {
     //Given Authentication is set to username_password_mfa and password is not provided
     let client = SnowflakeTestClient::with_int_tests_params(None);
-    client.set_connection_option("authenticator", "USERNAME_PASSWORD_MFA");
+    client.set_connection_option(param_names::AUTHENTICATOR, "USERNAME_PASSWORD_MFA");
 
     //When Trying to Connect
     let result = client.connect();
@@ -176,8 +177,8 @@ fn should_fail_authentication_when_password_is_implicitly_unset() {
 fn should_fail_authentication_when_password_is_explicitly_empty() {
     //Given Authentication is set to username_password_mfa and password is explicitly set to empty
     let client = SnowflakeTestClient::with_int_tests_params(None);
-    client.set_connection_option("authenticator", "USERNAME_PASSWORD_MFA");
-    client.set_connection_option("password", ""); // pragma: allowlist secret
+    client.set_connection_option(param_names::AUTHENTICATOR, "USERNAME_PASSWORD_MFA");
+    client.set_connection_option(param_names::PASSWORD, ""); // pragma: allowlist secret
 
     //When Trying to Connect
     let result = client.connect();
@@ -192,7 +193,7 @@ fn should_fail_authentication_when_passcode_in_password_is_not_set_but_passcode_
     //Given Authentication is set to username_password_mfa and user, password with appended passcode are provided and passcodeInPassword is not set
     let fixture = MfaTestFixture::new();
     let password_with_passcode = "test_password123456"; // pragma: allowlist secret
-    fixture.set_option("password", password_with_passcode);
+    fixture.set_option(param_names::PASSWORD, password_with_passcode);
     fixture.mock.mount(mfa::login_failure());
 
     //When Trying to Connect
@@ -218,7 +219,7 @@ fn should_fail_authentication_when_passcode_in_password_is_set_but_passcode_is_n
  {
     //Given Authentication is set to username_password_mfa and user, password are provided and passcodeInPassword is set but passcode is not appended to password
     let fixture = MfaTestFixture::new();
-    fixture.set_option("passcodeInPassword", "true");
+    fixture.set_option(param_names::PASSCODE_IN_PASSWORD, "true");
     fixture.mock.mount(mfa::login_failure());
 
     //When Trying to Connect

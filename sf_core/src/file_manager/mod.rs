@@ -93,7 +93,7 @@ pub mod internal {
         use crate::config::settings::Setting;
         let mut params = crate::config::param_store::ParamStore::new();
         params.insert(
-            param_names::PUT_GET_MAX_ATTEMPTS.as_str().to_string(),
+            param_names::PUT_GET_MAX_ATTEMPTS,
             Setting::Int(max_attempts as i64),
         );
         params

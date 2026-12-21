@@ -24,6 +24,7 @@
 
 use crate::common::arrow_result_helper::ArrowResultHelper;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
+use sf_core::config::param_names;
 use sf_core::config::rest_parameters::WifProvider;
 
 // ---------------------------------------------------------------------------
@@ -37,8 +38,8 @@ fn should_authenticate_with_cloud_identity_using_wif() {
     let Some(provider) = require_wif_provider(&client) else {
         return;
     };
-    client.set_connection_option("authenticator", "WORKLOAD_IDENTITY");
-    client.set_connection_option("workload_identity_provider", &provider);
+    client.set_connection_option(param_names::AUTHENTICATOR, "WORKLOAD_IDENTITY");
+    client.set_connection_option(param_names::WORKLOAD_IDENTITY_PROVIDER, &provider);
     apply_optional_wif_params(&client);
 
     //When Trying to Connect
@@ -55,8 +56,8 @@ fn should_authenticate_with_wif_using_lowercase_authenticator() {
     let Some(provider) = require_wif_provider(&client) else {
         return;
     };
-    client.set_connection_option("authenticator", "workload_identity");
-    client.set_connection_option("workload_identity_provider", &provider);
+    client.set_connection_option(param_names::AUTHENTICATOR, "workload_identity");
+    client.set_connection_option(param_names::WORKLOAD_IDENTITY_PROVIDER, &provider);
     apply_optional_wif_params(&client);
 
     //When Trying to Connect
@@ -88,9 +89,12 @@ fn should_authenticate_with_wif_using_impersonation() {
         .clone()
         .filter(|user| !user.is_empty())
         .expect("SNOWFLAKE_TEST_WIF_USERNAME_IMPERSONATION not set");
-    client.set_connection_option("authenticator", "WORKLOAD_IDENTITY");
-    client.set_connection_option("workload_identity_provider", &provider);
-    client.set_connection_option("workload_identity_impersonation_path", &impersonation_path);
+    client.set_connection_option(param_names::AUTHENTICATOR, "WORKLOAD_IDENTITY");
+    client.set_connection_option(param_names::WORKLOAD_IDENTITY_PROVIDER, &provider);
+    client.set_connection_option(
+        param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
+        &impersonation_path,
+    );
 
     //When Trying to Connect
     let result = client.connect();
@@ -113,8 +117,8 @@ fn should_authenticate_aws_wif_using_pre_signed_get_caller_identity_by_default()
     };
     //And SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN is not set
     temp_env::with_var_unset("SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN", || {
-        client.set_connection_option("authenticator", "WORKLOAD_IDENTITY");
-        client.set_connection_option("workload_identity_provider", &provider);
+        client.set_connection_option(param_names::AUTHENTICATOR, "WORKLOAD_IDENTITY");
+        client.set_connection_option(param_names::WORKLOAD_IDENTITY_PROVIDER, &provider);
 
         //When Trying to Connect
         let result = client.connect();
@@ -136,8 +140,8 @@ fn should_authenticate_aws_wif_using_get_web_identity_token_when_opted_in() {
         "SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN",
         Some("true"),
         || {
-            client.set_connection_option("authenticator", "WORKLOAD_IDENTITY");
-            client.set_connection_option("workload_identity_provider", &provider);
+            client.set_connection_option(param_names::AUTHENTICATOR, "WORKLOAD_IDENTITY");
+            client.set_connection_option(param_names::WORKLOAD_IDENTITY_PROVIDER, &provider);
 
             //When Trying to Connect
             let result = client.connect();
@@ -158,10 +162,13 @@ fn should_authenticate_aws_wif_using_get_web_identity_token_when_workload_identi
     };
     //And SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN is not set
     temp_env::with_var_unset("SNOWFLAKE_ENABLE_AWS_WIF_OUTBOUND_TOKEN", || {
-        client.set_connection_option("authenticator", "WORKLOAD_IDENTITY");
-        client.set_connection_option("workload_identity_provider", &provider);
+        client.set_connection_option(param_names::AUTHENTICATOR, "WORKLOAD_IDENTITY");
+        client.set_connection_option(param_names::WORKLOAD_IDENTITY_PROVIDER, &provider);
         //And workload_identity_aws_use_outbound_token is set to true
-        client.set_connection_option_bool("workload_identity_aws_use_outbound_token", true);
+        client.set_connection_option_bool(
+            param_names::WORKLOAD_IDENTITY_AWS_USE_OUTBOUND_TOKEN,
+            true,
+        );
 
         //When Trying to Connect
         let result = client.connect();
@@ -179,7 +186,7 @@ fn should_authenticate_aws_wif_using_get_web_identity_token_when_workload_identi
 fn should_fail_workload_identity_when_provider_is_missing() {
     //Given Authentication is set to WORKLOAD_IDENTITY but WORKLOAD_IDENTITY_PROVIDER is absent
     let client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "WORKLOAD_IDENTITY");
+    client.set_connection_option(param_names::AUTHENTICATOR, "WORKLOAD_IDENTITY");
     // Provider deliberately NOT set.
 
     //When Trying to Connect
@@ -193,22 +200,22 @@ fn should_fail_workload_identity_when_provider_is_missing() {
 fn should_fail_workload_identity_when_provider_is_an_invalid_value() {
     //Given Authentication is set to WORKLOAD_IDENTITY and WORKLOAD_IDENTITY_PROVIDER is an invalid value
     let client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "WORKLOAD_IDENTITY");
-    client.set_connection_option("workload_identity_provider", "INVALID_CLOUD");
+    client.set_connection_option(param_names::AUTHENTICATOR, "WORKLOAD_IDENTITY");
+    client.set_connection_option(param_names::WORKLOAD_IDENTITY_PROVIDER, "INVALID_CLOUD");
 
     //When Trying to Connect
     let result = client.connect();
 
     //Then Connection fails with an invalid-parameter error citing workload_identity_provider
-    client.assert_invalid_parameter_error(result, "workload_identity_provider");
+    client.assert_invalid_parameter_error(result, param_names::WORKLOAD_IDENTITY_PROVIDER);
 }
 
 #[test]
 fn should_fail_oidc_wif_when_token_is_missing() {
     //Given Authentication is set to WORKLOAD_IDENTITY and WORKLOAD_IDENTITY_PROVIDER is OIDC but token is absent
     let client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "WORKLOAD_IDENTITY");
-    client.set_connection_option("workload_identity_provider", "OIDC");
+    client.set_connection_option(param_names::AUTHENTICATOR, "WORKLOAD_IDENTITY");
+    client.set_connection_option(param_names::WORKLOAD_IDENTITY_PROVIDER, "OIDC");
 
     //When Trying to Connect
     let result = client.connect();
@@ -221,10 +228,10 @@ fn should_fail_oidc_wif_when_token_is_missing() {
 fn should_fail_oidc_wif_when_token_is_malformed() {
     //Given Authentication is set to WORKLOAD_IDENTITY and WORKLOAD_IDENTITY_PROVIDER is OIDC
     let client = SnowflakeTestClient::with_default_params();
-    client.set_connection_option("authenticator", "WORKLOAD_IDENTITY");
-    client.set_connection_option("workload_identity_provider", "OIDC");
+    client.set_connection_option(param_names::AUTHENTICATOR, "WORKLOAD_IDENTITY");
+    client.set_connection_option(param_names::WORKLOAD_IDENTITY_PROVIDER, "OIDC");
     //And Token is set to a malformed value that is not a valid JWT
-    client.set_connection_option("token", "not-a-valid-jwt");
+    client.set_connection_option(param_names::TOKEN, "not-a-valid-jwt");
 
     //When Trying to Connect
     let result = client.connect();
@@ -248,12 +255,12 @@ fn build_wif_client() -> SnowflakeTestClient {
     if let Some(account) = client.parameters.wif_account.clone()
         && !account.is_empty()
     {
-        client.set_connection_option("account", &account);
+        client.set_connection_option(param_names::ACCOUNT, &account);
     }
     if let Some(user) = client.parameters.wif_user.clone()
         && !user.is_empty()
     {
-        client.set_connection_option("user", &user);
+        client.set_connection_option(param_names::USER, &user);
     }
     client
 }
@@ -298,6 +305,6 @@ fn apply_optional_wif_params(client: &SnowflakeTestClient) {
     if let Some(ref r) = client.parameters.wif_entra_resource.clone()
         && !r.is_empty()
     {
-        client.set_connection_option("workload_identity_entra_resource", r);
+        client.set_connection_option(param_names::WORKLOAD_IDENTITY_ENTRA_RESOURCE, r);
     }
 }

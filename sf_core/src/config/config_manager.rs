@@ -83,7 +83,7 @@ pub fn load_connection_config_for_wrapper(
                 settings.extend(raw.map(|(key, setting)| {
                     let canonical = registry
                         .resolve_toml_option_for(flavor, &key)
-                        .map(|resolved| resolved.def.canonical_name.to_owned())
+                        .map(|resolved| resolved.def.canonical_name.into())
                         .unwrap_or(key);
                     (canonical, setting)
                 }));
@@ -424,6 +424,7 @@ fn toml_value_to_json(value: &toml::Value) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::param_names;
     use crate::config::path_resolver::ConfigPaths;
     use std::fs;
     use tempfile::TempDir;
@@ -511,57 +512,59 @@ client_session_keep_alive = true
 
         let settings = load_nodejs_profile(&temp_dir).unwrap();
 
-        assert!(matches!(settings.get("user"), Some(Setting::String(v)) if v == "alice"));
+        assert!(
+            matches!(settings.get(param_names::USER.as_str()), Some(Setting::String(v)) if v == "alice")
+        );
         assert!(matches!(
-            settings.get("private_key_file"),
+            settings.get(param_names::PRIVATE_KEY_FILE.as_str()),
             Some(Setting::String(v)) if v == "/tmp/key.p8"
         ));
         assert!(matches!(
-            settings.get("jwt_timeout"),
+            settings.get(param_names::JWT_TIMEOUT.as_str()),
             Some(Setting::Int(30))
         ));
         assert!(matches!(
-            settings.get("authentication_timeout"),
+            settings.get(param_names::AUTHENTICATION_TIMEOUT.as_str()),
             Some(Setting::Int(120))
         ));
         assert!(matches!(
-            settings.get("retry_timeout"),
+            settings.get(param_names::RETRY_TIMEOUT.as_str()),
             Some(Setting::Int(1))
         ));
         assert!(matches!(
-            settings.get("crl_http_timeout"),
+            settings.get(param_names::CRL_HTTP_TIMEOUT.as_str()),
             Some(Setting::Int(3))
         ));
         assert!(matches!(
-            settings.get("crl_validity_time"),
+            settings.get(param_names::CRL_VALIDITY_TIME.as_str()),
             Some(Setting::Int(86400))
         ));
         assert!(matches!(
-            settings.get("private_key_password"),
+            settings.get(param_names::PRIVATE_KEY_PASSWORD.as_str()),
             Some(Setting::String(v)) if v == "secret"
         ));
         assert!(matches!(
-            settings.get("disable_saml_url_check"),
+            settings.get(param_names::DISABLE_SAML_URL_CHECK.as_str()),
             Some(Setting::Bool(true))
         ));
         assert!(matches!(
-            settings.get("crl_allow_certificates_without_crl_url"),
+            settings.get(param_names::CRL_ALLOW_CERTIFICATES_WITHOUT_CRL_URL.as_str()),
             Some(Setting::Bool(true))
         ));
         assert!(matches!(
-            settings.get("server_url"),
+            settings.get(param_names::SERVER_URL.as_str()),
             Some(Setting::String(v)) if v == "https://acct.snowflakecomputing.com"
         ));
         assert!(matches!(
-            settings.get("oauth_client_id"),
+            settings.get(param_names::OAUTH_CLIENT_ID.as_str()),
             Some(Setting::String(v)) if v == "cid"
         ));
         assert!(matches!(
-            settings.get("workload_identity_provider"),
+            settings.get(param_names::WORKLOAD_IDENTITY_PROVIDER.as_str()),
             Some(Setting::String(v)) if v == "AWS"
         ));
         assert!(matches!(
-            settings.get("CLIENT_SESSION_KEEP_ALIVE"),
+            settings.get(param_names::CLIENT_SESSION_KEEP_ALIVE.as_str()),
             Some(Setting::Bool(true))
         ));
     }
@@ -584,15 +587,15 @@ disable_saml_url_check = "true"
         let settings = load_nodejs_profile(&temp_dir).unwrap();
 
         assert!(matches!(
-            settings.get("jwt_timeout"),
+            settings.get(param_names::JWT_TIMEOUT.as_str()),
             Some(Setting::Int(30))
         ));
         assert!(matches!(
-            settings.get("authentication_timeout"),
+            settings.get(param_names::AUTHENTICATION_TIMEOUT.as_str()),
             Some(Setting::Int(120))
         ));
         assert!(matches!(
-            settings.get("disable_saml_url_check"),
+            settings.get(param_names::DISABLE_SAML_URL_CHECK.as_str()),
             Some(Setting::Bool(true))
         ));
     }
@@ -624,21 +627,23 @@ clientSessionKeepAlive = true
 
         let settings = load_nodejs_profile(&temp_dir).unwrap();
 
-        assert!(matches!(settings.get("account"), Some(Setting::String(v)) if v == "acct"));
+        assert!(
+            matches!(settings.get(param_names::ACCOUNT.as_str()), Some(Setting::String(v)) if v == "acct")
+        );
         assert!(matches!(
-            settings.get("user"),
+            settings.get(param_names::USER.as_str()),
             Some(Setting::String(v)) if v == "from_connections"
         ));
         assert!(matches!(
-            settings.get("private_key_file"),
+            settings.get(param_names::PRIVATE_KEY_FILE.as_str()),
             Some(Setting::String(v)) if v == "/from_connections.p8"
         ));
         assert!(matches!(
-            settings.get("jwt_timeout"),
+            settings.get(param_names::JWT_TIMEOUT.as_str()),
             Some(Setting::Int(30))
         ));
         assert!(matches!(
-            settings.get("CLIENT_SESSION_KEEP_ALIVE"),
+            settings.get(param_names::CLIENT_SESSION_KEEP_ALIVE.as_str()),
             Some(Setting::Bool(true))
         ));
     }
@@ -655,7 +660,7 @@ clientSessionKeepAlive = true
             let settings = load_nodejs_profile(&temp_dir).unwrap();
 
             assert!(matches!(
-                settings.get("private_key_file"),
+                settings.get(param_names::PRIVATE_KEY_FILE.as_str()),
                 Some(Setting::String(v)) if v == "/b.p8"
             ));
         }
@@ -683,7 +688,7 @@ Private_Key_Pass = "mixed-case"
         let settings = load_nodejs_profile(&temp_dir).unwrap();
 
         assert_eq!(settings.len(), 1);
-        assert!(settings.contains_key("account"));
+        assert!(settings.contains_key(param_names::ACCOUNT.as_str()));
     }
 
     #[test]
@@ -711,7 +716,7 @@ private_key_file_pwd = "python-spelling"
         let warnings = logged_warnings(|| {
             let settings = load_nodejs_profile(&temp_dir).unwrap();
             assert!(matches!(
-                settings.get("account"),
+                settings.get(param_names::ACCOUNT.as_str()),
                 Some(Setting::String(value)) if value == "from-connections"
             ));
             assert!(!settings.contains_key("not_a_real_option"));
@@ -801,14 +806,14 @@ privateKeyPath = "/untouched.p8"
 
             assert!(settings.contains_key("notARealOption"));
             assert!(matches!(
-                settings.get("private_key_password"),
+                settings.get(param_names::PRIVATE_KEY_PASSWORD.as_str()),
                 Some(Setting::String(v)) if v == "secret"
             ));
             assert!(matches!(
                 settings.get("privateKeyPath"),
                 Some(Setting::String(v)) if v == "/untouched.p8"
             ));
-            assert!(!settings.contains_key("private_key_file"));
+            assert!(!settings.contains_key(param_names::PRIVATE_KEY_FILE.as_str()));
         }
     }
 
@@ -840,7 +845,7 @@ privateKeyPath = "/untouched.p8"
         );
         let settings = load_nodejs_profile(&temp_dir).unwrap();
         assert_eq!(settings.len(), 1);
-        assert!(settings.contains_key("account"));
+        assert!(settings.contains_key(param_names::ACCOUNT.as_str()));
     }
 
     #[test]
@@ -933,8 +938,14 @@ password = "mypass"
         assert!(result.is_ok());
 
         let settings = result.unwrap();
-        assert!(matches!(settings.get("account"), Some(Setting::String(_))));
-        assert!(matches!(settings.get("user"), Some(Setting::String(_))));
+        assert!(matches!(
+            settings.get(param_names::ACCOUNT.as_str()),
+            Some(Setting::String(_))
+        ));
+        assert!(matches!(
+            settings.get(param_names::USER.as_str()),
+            Some(Setting::String(_))
+        ));
     }
 
     #[test]
@@ -975,13 +986,13 @@ account = "connections_account"
         assert!(result.is_ok());
 
         let settings = result.unwrap();
-        if let Some(Setting::String(account)) = settings.get("account") {
+        if let Some(Setting::String(account)) = settings.get(param_names::ACCOUNT.as_str()) {
             assert_eq!(account, "connections_account");
         } else {
             panic!("Expected account setting");
         }
 
-        if let Some(Setting::String(user)) = settings.get("user") {
+        if let Some(Setting::String(user)) = settings.get(param_names::USER.as_str()) {
             assert_eq!(user, "config_user");
         } else {
             panic!("Expected user setting");
@@ -1392,7 +1403,7 @@ database = "overridden_database"
             !connections["default"]
                 .as_table()
                 .unwrap()
-                .contains_key("schema"),
+                .contains_key(param_names::SCHEMA.as_str()),
             "config.toml settings must not leak into connections.toml connection"
         );
 
@@ -1607,7 +1618,7 @@ private_key_file_pwd = "supersecret"
         let settings = result.unwrap();
         // The alias `private_key_file_pwd` must be stored under the canonical name.
         assert!(
-            settings.contains_key("private_key_password"),
+            settings.contains_key(param_names::PRIVATE_KEY_PASSWORD.as_str()),
             "canonical key `private_key_password` must be present; got keys: {:?}",
             settings.keys().collect::<Vec<_>>()
         );
@@ -1616,7 +1627,7 @@ private_key_file_pwd = "supersecret"
             "alias key `private_key_file_pwd` must not be stored verbatim"
         );
         assert!(
-            matches!(settings.get("private_key_password"), Some(Setting::String(s)) if s == "supersecret")
+            matches!(settings.get(param_names::PRIVATE_KEY_PASSWORD.as_str()), Some(Setting::String(s)) if s == "supersecret")
         );
     }
 
@@ -1649,7 +1660,7 @@ passcode_in_password = true
             settings.keys().collect::<Vec<_>>()
         );
         assert!(matches!(
-            settings.get("passcodeInPassword"),
+            settings.get(param_names::PASSCODE_IN_PASSWORD.as_str()),
             Some(Setting::Bool(true))
         ));
     }
@@ -1678,11 +1689,11 @@ private_key_password = "supersecret"
 
         let settings = result.unwrap();
         assert!(
-            matches!(settings.get("private_key_password"), Some(Setting::String(s)) if s == "supersecret"),
+            matches!(settings.get(param_names::PRIVATE_KEY_PASSWORD.as_str()), Some(Setting::String(s)) if s == "supersecret"),
             "canonical key `private_key_password` must be preserved as-is"
         );
         assert!(
-            matches!(settings.get("account"), Some(Setting::String(s)) if s == "myaccount"),
+            matches!(settings.get(param_names::ACCOUNT.as_str()), Some(Setting::String(s)) if s == "myaccount"),
             "other canonical keys must be preserved unchanged"
         );
     }

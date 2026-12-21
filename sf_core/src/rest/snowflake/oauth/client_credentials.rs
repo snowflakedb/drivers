@@ -463,19 +463,13 @@ mod tests {
     fn policy_with_attempts(attempts: u32) -> RetryPolicy {
         let mut params = ParamStore::new();
         params.insert(
-            param_names::RETRY_MAX_ATTEMPTS.as_str().to_string(),
+            param_names::RETRY_MAX_ATTEMPTS,
             Setting::Int(attempts as i64),
         );
+        params.insert(param_names::RETRY_BACKOFF_BASE_MS, Setting::Int(0));
+        params.insert(param_names::RETRY_BACKOFF_CAP_MS, Setting::Int(0));
         params.insert(
-            param_names::RETRY_BACKOFF_BASE_MS.as_str().to_string(),
-            Setting::Int(0),
-        );
-        params.insert(
-            param_names::RETRY_BACKOFF_CAP_MS.as_str().to_string(),
-            Setting::Int(0),
-        );
-        params.insert(
-            param_names::RETRY_BACKOFF_JITTER.as_str().to_string(),
+            param_names::RETRY_BACKOFF_JITTER,
             Setting::String("none".into()),
         );
         RetryPolicy::login(&params)

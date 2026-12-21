@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod integration_tests {
+    use crate::config::param_names;
     use crate::config::rest_parameters::ClientInfo;
     use crate::config::rest_parameters::test_fixtures::test_client_info;
     use crate::crl::config::{CertRevocationCheckMode, CrlConfig};
@@ -62,16 +63,22 @@ mod integration_tests {
 
         let mut settings = ParamStore::with_registry_defaults();
         for (k, v) in [
-            ("account", Setting::String("test_account".into())),
-            ("user", Setting::String("test_user".into())),
-            ("password", Setting::String("test_password".into())),
+            (param_names::ACCOUNT, Setting::String("test_account".into())),
+            (param_names::USER, Setting::String("test_user".into())),
             (
-                "host",
+                param_names::PASSWORD,
+                Setting::String("test_password".into()),
+            ),
+            (
+                param_names::HOST,
                 Setting::String("test_account.snowflakecomputing.com".into()),
             ),
-            ("crl_check_mode", Setting::String("ENABLED".into())),
+            (
+                param_names::CRL_CHECK_MODE,
+                Setting::String("ENABLED".into()),
+            ),
         ] {
-            settings.insert(k.to_string(), v);
+            settings.insert(k, v);
         }
 
         let config = ConnectionConfig::build(&settings).unwrap();

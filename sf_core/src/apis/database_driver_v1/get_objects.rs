@@ -40,8 +40,9 @@ use super::query_submit::{
 };
 use super::session_refresh::with_valid_session;
 use crate::apis::operation_ctx::OperationCtx;
+use crate::config::param_registry::param_names;
 use crate::config::retry::RetryPolicy;
-use crate::config::settings::Settings;
+use crate::config::settings::Setting;
 use crate::handle_manager::Handle;
 use crate::rest::snowflake::{
     DetachableQueryOutcome, OBJECT_NOT_FOUND, QueryInput, QueryOptions,
@@ -314,7 +315,14 @@ async fn apply_connection_context(
 ) -> (Option<String>, Option<String>) {
     let use_ctx = {
         let cache = conn.session_parameters.read().await;
-        cache.get_bool_or("CLIENT_METADATA_REQUEST_USE_CONNECTION_CTX", false)
+        cache
+            .get(
+                &param_names::CLIENT_METADATA_REQUEST_USE_CONNECTION_CTX
+                    .as_str()
+                    .to_ascii_uppercase(),
+            )
+            .and_then(Setting::coerce_bool)
+            .unwrap_or(false)
     };
 
     if !use_ctx {

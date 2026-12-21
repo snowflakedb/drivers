@@ -1,6 +1,6 @@
 use proto_utils::ProtoError;
 use sf_core::config::logout::ErrorStrategy;
-use sf_core::config::param_names;
+use sf_core::config::{ParamKey, param_names};
 use sf_core::protobuf::apis::database_driver_v1::{
     DatabaseDriverClient, DatabaseDriverClientBlockingExt, DriverProviders, database_driver_client,
     database_driver_client_with,
@@ -106,8 +106,8 @@ impl SnowflakeTestClient {
         };
 
         test_client.set_options_from_parameters();
-        test_client.set_connection_option("client_app_id", "PythonConnector");
-        test_client.set_connection_option("client_app_version", "5.0.0");
+        test_client.set_connection_option(param_names::CLIENT_APP_ID, "PythonConnector");
+        test_client.set_connection_option(param_names::CLIENT_APP_VERSION, "5.0.0");
         test_client
     }
 
@@ -173,7 +173,7 @@ impl SnowflakeTestClient {
         };
 
         test_client.set_options_from_parameters();
-        test_client.set_connection_option("client_store_temporary_credential", "false");
+        test_client.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "false");
         test_client
     }
 
@@ -187,11 +187,13 @@ impl SnowflakeTestClient {
     ) -> Self {
         let mut test_client = Self::with_int_tests_params(server_url);
 
-        test_client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+        test_client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
         let temp_key_file = private_key_helper::get_test_private_key_file()
             .expect("Failed to create test private key file");
-        test_client
-            .set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
+        test_client.set_connection_option(
+            param_names::PRIVATE_KEY_FILE,
+            temp_key_file.path().to_str().unwrap(),
+        );
 
         configure(&test_client);
 
@@ -245,11 +247,16 @@ impl SnowflakeTestClient {
     }
 
     /// Set a single per-statement option via the proto/FFI client.
-    pub fn set_statement_option(&self, stmt: &StatementHandle, key: &str, value: ConfigSetting) {
+    pub fn set_statement_option(
+        &self,
+        stmt: &StatementHandle,
+        key: ParamKey,
+        value: ConfigSetting,
+    ) {
         self.client
             .statement_set_options_blocking(StatementSetOptionsRequest {
                 stmt_handle: Some(*stmt),
-                options: [(key.to_string(), value)].into_iter().collect(),
+                options: [(key.into(), value)].into_iter().collect(),
             })
             .unwrap();
     }
@@ -548,12 +555,12 @@ impl SnowflakeTestClient {
     pub fn execute_query_with_statement_params(
         &self,
         sql: &str,
-        statement_params: &[(&str, &str)],
+        statement_params: &[(ParamKey, &str)],
     ) -> ResultSetGetStreamResponse {
         let stmt_handle = self.new_statement();
         self.set_sql_query(&stmt_handle, sql);
         for (key, value) in statement_params {
-            self.set_statement_option(&stmt_handle, key, ConfigSetting::from(*value));
+            self.set_statement_option(&stmt_handle, *key, ConfigSetting::from(*value));
         }
         let result = self.execute_statement_query(&stmt_handle);
         let rs_handle = unwrap_single_rs_handle(&result);
@@ -838,7 +845,7 @@ impl SnowflakeTestClient {
             .statement_set_options_blocking(StatementSetOptionsRequest {
                 stmt_handle: Some(stmt_handle),
                 options: [(
-                    "multi_statement_count".to_string(),
+                    param_names::MULTI_STATEMENT_COUNT.into(),
                     ConfigSetting::from(count),
                 )]
                 .into_iter()
@@ -862,7 +869,7 @@ impl SnowflakeTestClient {
             .statement_set_options_blocking(StatementSetOptionsRequest {
                 stmt_handle: Some(stmt_handle),
                 options: [(
-                    "multi_statement_count".to_string(),
+                    param_names::MULTI_STATEMENT_COUNT.into(),
                     ConfigSetting::from(count),
                 )]
                 .into_iter()
@@ -941,16 +948,22 @@ impl SnowflakeTestClient {
         self.set_options_from_parameters();
     }
 
-    pub fn set_connection_option(&self, option_name: &str, option_value: &str) {
+    pub fn set_connection_option(&self, option: ParamKey, option_value: &str) {
+        self.set_connection_option_raw(option.as_str(), option_value);
+    }
+
+    /// Sends `option_name` exactly as spelled, for tests of aliases, casing,
+    /// and keys without a `param_names` constant.
+    pub fn set_connection_option_raw(&self, option_name: &str, option_value: &str) {
         self.set_connection_config_setting(option_name, option_value.to_string().into());
     }
 
-    pub fn set_connection_option_int(&self, option_name: &str, option_value: i64) {
-        self.set_connection_config_setting(option_name, option_value.into());
+    pub fn set_connection_option_int(&self, option: ParamKey, option_value: i64) {
+        self.set_connection_config_setting(option.as_str(), option_value.into());
     }
 
-    pub fn set_connection_option_bool(&self, option_name: &str, option_value: bool) {
-        self.set_connection_config_setting(option_name, option_value.into());
+    pub fn set_connection_option_bool(&self, option: ParamKey, option_value: bool) {
+        self.set_connection_config_setting(option.as_str(), option_value.into());
     }
 
     pub fn set_session_parameter(&self, name: &str, value: &str) {
@@ -964,11 +977,11 @@ impl SnowflakeTestClient {
             .unwrap();
     }
 
-    pub fn set_connection_option_bytes(&self, option_name: &str, option_value: &[u8]) {
+    pub fn set_connection_option_bytes(&self, option: ParamKey, option_value: &[u8]) {
         self.client
             .connection_set_options_blocking(ConnectionSetOptionsRequest {
                 conn_handle: Some(self.conn_handle),
-                options: [(option_name.to_string(), option_value.to_vec().into())]
+                options: [(option.into(), option_value.to_vec().into())]
                     .into_iter()
                     .collect(),
                 no_connection_details: false,
@@ -982,7 +995,7 @@ impl SnowflakeTestClient {
             .statement_set_options_blocking(StatementSetOptionsRequest {
                 stmt_handle: Some(*stmt),
                 options: [(
-                    param_names::ASYNC_EXECUTION.as_str().to_string(),
+                    param_names::ASYNC_EXECUTION.into(),
                     ConfigSetting::from(enabled),
                 )]
                 .into_iter()
@@ -1041,12 +1054,12 @@ impl SnowflakeTestClient {
         assert!(!error_msg.is_empty(), "Error message should not be empty");
     }
 
-    pub fn assert_invalid_parameter_error(&self, result: Result<(), String>, parameter: &str) {
+    pub fn assert_invalid_parameter_error(&self, result: Result<(), String>, parameter: ParamKey) {
         let error_msg = result.expect_err("Expected error");
 
         assert!(
             (error_msg.contains("InvalidParameterValue") || error_msg.contains("Invalid"))
-                && error_msg.contains(parameter),
+                && error_msg.contains(parameter.as_str()),
             "Error message should report an invalid {parameter} value: {error_msg}"
         );
         assert!(!error_msg.is_empty(), "Error message should not be empty");
@@ -1054,51 +1067,54 @@ impl SnowflakeTestClient {
 
     /// Sets up JWT authentication configuration, passing the PEM directly (no temp file)
     fn setup_jwt_auth(&mut self) {
-        self.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+        self.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
         let private_key_pem =
             private_key_helper::get_private_key_pem_from_parameters(&self.parameters)
                 .expect("Failed to read private key");
-        self.set_connection_option("private_key", &private_key_pem);
+        self.set_connection_option(param_names::PRIVATE_KEY, &private_key_pem);
         if let Some(password) = &self.parameters.private_key_password {
-            self.set_connection_option("private_key_password", password);
+            self.set_connection_option(param_names::PRIVATE_KEY_PASSWORD, password);
         }
     }
 
     fn set_options_from_parameters(&self) {
-        self.set_connection_option("account", &self.parameters.account_name.clone().unwrap());
-        self.set_connection_option("user", &self.parameters.user.clone().unwrap());
+        self.set_connection_option(
+            param_names::ACCOUNT,
+            &self.parameters.account_name.clone().unwrap(),
+        );
+        self.set_connection_option(param_names::USER, &self.parameters.user.clone().unwrap());
 
         // Set optional parameters if specified
         if let Some(database) = &self.parameters.database {
-            self.set_connection_option("database", database);
+            self.set_connection_option(param_names::DATABASE, database);
         }
 
         if let Some(schema) = &self.parameters.schema {
-            self.set_connection_option("schema", schema);
+            self.set_connection_option(param_names::SCHEMA, schema);
         }
 
         if let Some(warehouse) = &self.parameters.warehouse() {
-            self.set_connection_option("warehouse", warehouse);
+            self.set_connection_option(param_names::WAREHOUSE, warehouse);
         }
 
         if let Some(host) = &self.parameters.host {
-            self.set_connection_option("host", host);
+            self.set_connection_option(param_names::HOST, host);
         }
 
         if let Some(role) = &self.parameters.role {
-            self.set_connection_option("role", role);
+            self.set_connection_option(param_names::ROLE, role);
         }
 
         if let Some(server_url) = &self.parameters.server_url {
-            self.set_connection_option("server_url", server_url);
+            self.set_connection_option(param_names::SERVER_URL, server_url);
         }
 
         if let Some(port) = self.parameters.port {
-            self.set_connection_option_int("port", port);
+            self.set_connection_option_int(param_names::PORT, port);
         }
 
         if let Some(protocol) = &self.parameters.protocol {
-            self.set_connection_option("protocol", protocol);
+            self.set_connection_option(param_names::PROTOCOL, protocol);
         }
     }
 
@@ -1115,7 +1131,7 @@ impl SnowflakeTestClient {
     }
 
     pub fn set_logout_error_strategy(&self, strategy: ErrorStrategy) {
-        self.set_connection_option("logout_error_strategy", strategy.as_str());
+        self.set_connection_option(param_names::LOGOUT_ERROR_STRATEGY, strategy.as_str());
     }
 
     /// Close this connection (logout + release).

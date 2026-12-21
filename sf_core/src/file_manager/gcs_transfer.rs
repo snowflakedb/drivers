@@ -2702,7 +2702,7 @@ mod tests {
         // must survive the GCS-specific additions rather than being replaced.
         let mut params = ParamStore::new();
         params.insert(
-            param_names::RETRY_EXTRA_STATUS_CODES.as_str().to_string(),
+            param_names::RETRY_EXTRA_STATUS_CODES,
             Setting::String("404".to_string()),
         );
         let policy = gcs_retry_policy(true, &RetryPolicy::put_get(&params));

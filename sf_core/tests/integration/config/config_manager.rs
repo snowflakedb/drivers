@@ -2,11 +2,11 @@ use sf_core::apis::database_driver_v1::Setting;
 use sf_core::config::config_manager::{
     load_all_config_merged_toml_with_paths, load_config_section_with_paths,
 };
-use sf_core::config::param_names;
 use sf_core::config::param_store::ParamStore;
 use sf_core::config::path_resolver::ConfigPaths;
 use sf_core::config::resolver;
 use sf_core::config::toml_loader::FilePermissionCheck;
+use sf_core::config::{ParamKey, param_names};
 use std::fs;
 use tempfile::TempDir;
 
@@ -27,10 +27,10 @@ fn write_config(dir: &TempDir, filename: &str, content: &str) {
     }
 }
 
-fn make_explicit(pairs: &[(&str, &str)]) -> ParamStore {
+fn make_explicit(pairs: &[(ParamKey, &str)]) -> ParamStore {
     let mut store = ParamStore::new();
     for (k, v) in pairs {
-        store.insert(k.to_string(), Setting::String(v.to_string()));
+        store.insert(*k, Setting::String(v.to_string()));
     }
     store
 }
@@ -52,7 +52,7 @@ warehouse = "mywarehouse"
     );
 
     // When sf_core loads the connection config
-    let explicit = make_explicit(&[("connection_name", "testconn")]);
+    let explicit = make_explicit(&[(param_names::CONNECTION_NAME, "testconn")]);
     let resolved = resolver::resolve_with_paths(&explicit, &paths, false).unwrap();
 
     // Then The connection settings should be loaded
@@ -87,8 +87,8 @@ user = "config_user"
 
     // And An explicit account setting on the connection
     let explicit = make_explicit(&[
-        ("connection_name", "testconn"),
-        ("account", "explicit_account"),
+        (param_names::CONNECTION_NAME, "testconn"),
+        (param_names::ACCOUNT, "explicit_account"),
     ]);
 
     // When sf_core loads the connection config
@@ -111,7 +111,7 @@ fn connection_not_found_in_config() {
     let paths = make_paths(&temp_dir);
 
     // When sf_core loads connection named nonexistent
-    let explicit = make_explicit(&[("connection_name", "nonexistent")]);
+    let explicit = make_explicit(&[(param_names::CONNECTION_NAME, "nonexistent")]);
     let result = resolver::resolve_with_paths(&explicit, &paths, false);
 
     // Then ConnectionNotFound error should be returned
@@ -147,7 +147,7 @@ warehouse = "connections_wh"
     );
 
     // When sf_core loads the connection config
-    let explicit = make_explicit(&[("connection_name", "testconn")]);
+    let explicit = make_explicit(&[(param_names::CONNECTION_NAME, "testconn")]);
     let result = resolver::resolve_with_paths(&explicit, &paths, false);
 
     // Then connections.toml values should override config.toml
@@ -180,7 +180,7 @@ account = "myaccount"
     fs::set_permissions(&connections_file, fs::Permissions::from_mode(0o666)).unwrap();
 
     // When sf_core loads the connection config
-    let explicit = make_explicit(&[("connection_name", "testconn")]);
+    let explicit = make_explicit(&[(param_names::CONNECTION_NAME, "testconn")]);
     let result = resolver::resolve_with_paths(&explicit, &paths, false);
 
     // Then An insecure permissions error should be returned
@@ -206,7 +206,7 @@ validate_certs = true
     );
 
     // When sf_core loads the connection config
-    let explicit = make_explicit(&[("connection_name", "testconn")]);
+    let explicit = make_explicit(&[(param_names::CONNECTION_NAME, "testconn")]);
     let result = resolver::resolve_with_paths(&explicit, &paths, false);
 
     // Then Each value should be parsed to the correct Setting type
@@ -222,7 +222,7 @@ fn empty_config_files() {
     write_config(&temp_dir, "config.toml", "");
 
     // When sf_core loads connection named testconn
-    let explicit = make_explicit(&[("connection_name", "testconn")]);
+    let explicit = make_explicit(&[(param_names::CONNECTION_NAME, "testconn")]);
     let result = resolver::resolve_with_paths(&explicit, &paths, false);
 
     // Then ConnectionNotFound error should be returned
@@ -250,7 +250,7 @@ retry_backoff_factor = 2.2
     );
 
     // When sf_core loads the connection config
-    let explicit = make_explicit(&[("connection_name", "testconn")]);
+    let explicit = make_explicit(&[(param_names::CONNECTION_NAME, "testconn")]);
     let resolved = resolver::resolve_with_paths(&explicit, &paths, false).unwrap();
 
     // Then values stay natively typed rather than being stringified
@@ -289,7 +289,7 @@ Private_key_file_pwd = "keypass"
     );
 
     // When sf_core loads the connection config
-    let explicit = make_explicit(&[("connection_name", "testconn")]);
+    let explicit = make_explicit(&[(param_names::CONNECTION_NAME, "testconn")]);
     let resolved = resolver::resolve_with_paths(&explicit, &paths, false).unwrap();
 
     // Then every alias resolves to the canonical parameter name
@@ -337,7 +337,7 @@ SCHEMA = "myschema"
     );
 
     // When sf_core loads the connection config
-    let explicit = make_explicit(&[("connection_name", "testconn")]);
+    let explicit = make_explicit(&[(param_names::CONNECTION_NAME, "testconn")]);
     let resolved = resolver::resolve_with_paths(&explicit, &paths, false).unwrap();
 
     // Then ODBC-scoped aliases (SERVER/UID/PWD) are not recognized from TOML:

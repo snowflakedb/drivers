@@ -793,6 +793,7 @@ mod tests {
     use crate::apis::database_driver_v1::ApiError;
     use crate::apis::database_driver_v1::error::ConfigError;
     use crate::apis::database_driver_v1::error::RestError;
+    use crate::config::{ParamKey, param_names};
     use crate::rest::snowflake::{
         GS_CODE_UNAVAILABLE, MASTER_TOKEN_EXPIRED, QueryIds, SESSION_TOKEN_EXPIRED,
         SQLSTATE_CONNECTION_WAS_NOT_ESTABLISHED,
@@ -1016,19 +1017,19 @@ mod tests {
         }
     }
 
-    fn conflicting_parameters_issue(parameter: &str, message: &str) -> CoreValidationIssue {
+    fn conflicting_parameters_issue(parameter: ParamKey, message: &str) -> CoreValidationIssue {
         CoreValidationIssue {
             severity: CoreValidationSeverity::Error,
-            parameter: parameter.to_owned(),
+            parameter: parameter.into(),
             message: message.to_owned(),
             code: CoreValidationCode::ConflictingParameters,
         }
     }
 
-    fn conflicting_wif_parameters_issue(parameter: &str, message: &str) -> CoreValidationIssue {
+    fn conflicting_wif_parameters_issue(parameter: ParamKey, message: &str) -> CoreValidationIssue {
         CoreValidationIssue {
             severity: CoreValidationSeverity::Error,
-            parameter: parameter.to_owned(),
+            parameter: parameter.into(),
             message: message.to_owned(),
             code: CoreValidationCode::ConflictingWifParameters,
         }
@@ -1039,11 +1040,14 @@ mod tests {
         // The WIF cross-param guards must surface their dedicated ValidationCode
         // so wrappers can discriminate without substring-matching the message.
         let err = validation_error(vec![conflicting_wif_parameters_issue(
-            "workload_identity_provider",
+            param_names::WORKLOAD_IDENTITY_PROVIDER,
             "workload_identity_provider was set but authenticator was not set to WORKLOAD_IDENTITY",
         )]);
         let exc = to_driver_exception(err);
-        assert_eq!(exc.parameter.as_deref(), Some("workload_identity_provider"));
+        assert_eq!(
+            exc.parameter.as_deref(),
+            Some(param_names::WORKLOAD_IDENTITY_PROVIDER.as_str())
+        );
         assert_eq!(
             exc.validation_code,
             Some(ValidationCode::ConflictingWifParameters as i32)
@@ -1058,12 +1062,12 @@ mod tests {
         // for the ordering-sensitive case this guards against.
         let err = validation_error(vec![
             conflicting_wif_parameters_issue(
-                "workload_identity_impersonation_path",
+                param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH,
                 "unsupported for OIDC",
             ),
             CoreValidationIssue {
                 severity: CoreValidationSeverity::Error,
-                parameter: "token".to_owned(),
+                parameter: param_names::TOKEN.into(),
                 message: "Missing required parameter 'token'".to_owned(),
                 code: CoreValidationCode::InvalidValue,
             },
@@ -1071,7 +1075,7 @@ mod tests {
         let exc = to_driver_exception(err);
         assert_eq!(
             exc.parameter.as_deref(),
-            Some("workload_identity_impersonation_path")
+            Some(param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH.as_str())
         );
         assert_eq!(
             exc.validation_code,
@@ -1099,12 +1103,15 @@ mod tests {
                 code: CoreValidationCode::InvalidValue,
             },
             conflicting_wif_parameters_issue(
-                "workload_identity_provider",
+                param_names::WORKLOAD_IDENTITY_PROVIDER,
                 "workload_identity_provider was set but authenticator was not WORKLOAD_IDENTITY",
             ),
         ]);
         let exc = to_driver_exception(err);
-        assert_eq!(exc.parameter.as_deref(), Some("workload_identity_provider"));
+        assert_eq!(
+            exc.parameter.as_deref(),
+            Some(param_names::WORKLOAD_IDENTITY_PROVIDER.as_str())
+        );
         assert_eq!(
             exc.validation_code,
             Some(ValidationCode::ConflictingWifParameters as i32)
@@ -1117,11 +1124,14 @@ mod tests {
         // shares the abstract bucket with the WIF guards but must NOT be
         // remapped to the WIF-specific code (no false positive).
         let err = validation_error(vec![conflicting_parameters_issue(
-            "private_key",
+            param_names::PRIVATE_KEY,
             "Both 'private_key' and 'private_key_file' are set. Please provide only one.",
         )]);
         let exc = to_driver_exception(err);
-        assert_eq!(exc.parameter.as_deref(), Some("private_key"));
+        assert_eq!(
+            exc.parameter.as_deref(),
+            Some(param_names::PRIVATE_KEY.as_str())
+        );
         assert_eq!(
             exc.validation_code,
             Some(ValidationCode::ConflictingParameters as i32)
@@ -1134,17 +1144,20 @@ mod tests {
         // instead of InvalidParameterValue, regardless of ValidationCode on other
         // issues. MissingParameter carries no validation_code.
         let err = validation_error(vec![
-            conflicting_parameters_issue("workload_identity_provider", "conflict"),
+            conflicting_parameters_issue(param_names::WORKLOAD_IDENTITY_PROVIDER, "conflict"),
             CoreValidationIssue {
                 severity: CoreValidationSeverity::Error,
-                parameter: "account".to_owned(),
+                parameter: param_names::ACCOUNT.into(),
                 message: "Missing required parameter 'account'".to_owned(),
                 code: CoreValidationCode::MissingRequired,
             },
         ]);
         let exc = to_driver_exception(err);
         assert_eq!(exc.kind, ErrorKind::MissingParameter as i32);
-        assert_eq!(exc.parameter.as_deref(), Some("account"));
+        assert_eq!(
+            exc.parameter.as_deref(),
+            Some(param_names::ACCOUNT.as_str())
+        );
         assert_eq!(exc.validation_code, None);
     }
 
@@ -1205,14 +1218,17 @@ mod tests {
         let err = ApiError::Configuration {
             location: loc(),
             source: Box::from(ConfigError::InvalidParameterValue {
-                parameter: "authenticator".to_owned(),
+                parameter: param_names::AUTHENTICATOR.into(),
                 value: "BAD".to_owned(),
                 explanation: "not supported".to_owned(),
                 location: loc(),
             }),
         };
         let exc = to_driver_exception(err);
-        assert_eq!(exc.parameter.as_deref(), Some("authenticator"));
+        assert_eq!(
+            exc.parameter.as_deref(),
+            Some(param_names::AUTHENTICATOR.as_str())
+        );
         assert_eq!(exc.parameter_value.as_deref(), Some("BAD"));
         assert_eq!(exc.validation_code, None);
     }
@@ -1222,7 +1238,7 @@ mod tests {
         let err = ApiError::Configuration {
             location: loc(),
             source: Box::from(ConfigError::ConflictingParameters {
-                parameter: "private_key".to_owned(),
+                parameter: param_names::PRIVATE_KEY.into(),
                 value: "private_key_file".to_owned(),
                 explanation:
                     "Both 'private_key' and 'private_key_file' are set. Please provide only one."
@@ -1232,7 +1248,10 @@ mod tests {
         };
         let exc = to_driver_exception(err);
         assert_eq!(exc.kind, ErrorKind::InvalidParameterValue as i32);
-        assert_eq!(exc.parameter.as_deref(), Some("private_key"));
+        assert_eq!(
+            exc.parameter.as_deref(),
+            Some(param_names::PRIVATE_KEY.as_str())
+        );
         assert_eq!(exc.parameter_value.as_deref(), Some("private_key_file"));
         assert_eq!(exc.validation_code, None);
     }

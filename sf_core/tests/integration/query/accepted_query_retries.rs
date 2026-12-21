@@ -2,6 +2,8 @@ use super::get_objects::{connect_to, connect_with_options, connect_with_presets,
 use crate::common::test_server::run_with_virtual_time;
 use proto_utils::ProtoError;
 use serde_json::json;
+use sf_core::config::ParamKey;
+use sf_core::config::param_names;
 use sf_core::protobuf::apis::database_driver_v1::{DatabaseDriverClient, WrapperPresets};
 use sf_core::protobuf::generated::database_driver_v1::*;
 use std::sync::Arc;
@@ -22,7 +24,7 @@ const RESULT: &str = "/queries/mock-query/result";
 
 async fn statement_request(
     server: &MockServer,
-    options: &[(&str, &str)],
+    options: &[(ParamKey, &str)],
     timeout_seconds: Option<u32>,
     async_execution: bool,
 ) -> (DatabaseDriverClient, StatementExecuteQueryRequest) {
@@ -34,7 +36,7 @@ async fn statement_request(
 async fn preset_statement_request(
     wrapper_presets: WrapperPresets,
     server: &MockServer,
-    options: &[(&str, &str)],
+    options: &[(ParamKey, &str)],
     timeout_seconds: Option<u32>,
 ) -> (DatabaseDriverClient, StatementExecuteQueryRequest) {
     let (client, conn, _) = connect_with_presets(server, options, wrapper_presets).await;
@@ -67,7 +69,7 @@ async fn new_statement(
             .statement_set_options(StatementSetOptionsRequest {
                 stmt_handle: stmt,
                 options: [(
-                    "async_execution".to_owned(),
+                    param_names::ASYNC_EXECUTION.into(),
                     ConfigSetting {
                         value: Some(config_setting::Value::BoolValue(true)),
                     },
@@ -141,15 +143,15 @@ async fn mount_accepted(server: &MockServer) {
 #[test_case::test_case("POST", SUBMIT, false, None, 60; "sync_submit")]
 #[test_case::test_case("POST", SUBMIT, true, None, 60; "async_submit")]
 #[test_case::test_case("GET", RESULT, false, None, 60; "result_poll")]
-#[test_case::test_case("GET", RESULT, false, Some(("query_read_timeout", "90")), 90; "explicit_read_timeout")]
-#[test_case::test_case("GET", RESULT, false, Some(("retry_timeout", "90")), 60; "read_timeout_with_attempt_timeout")]
-#[test_case::test_case("GET", RESULT, false, Some(("retry_timeout", "30")), 30; "shorter_attempt_timeout")]
+#[test_case::test_case("GET", RESULT, false, Some((param_names::QUERY_READ_TIMEOUT, "90")), 90; "explicit_read_timeout")]
+#[test_case::test_case("GET", RESULT, false, Some((param_names::RETRY_TIMEOUT, "90")), 60; "read_timeout_with_attempt_timeout")]
+#[test_case::test_case("GET", RESULT, false, Some((param_names::RETRY_TIMEOUT, "30")), 30; "shorter_attempt_timeout")]
 #[tokio::test]
 async fn should_retry_query_attempts_that_receive_no_response_headers(
     verb: &str,
     endpoint: &str,
     async_execution: bool,
-    override_option: Option<(&str, &str)>,
+    override_option: Option<(ParamKey, &str)>,
     expected_seconds: u64,
 ) {
     let server = MockServer::start().await;
@@ -212,9 +214,9 @@ async fn should_recover_an_accepted_statement_from_ten_minutes_of_poll_failures(
     let (client, request) = statement_request(
         &server,
         &[
-            ("query_timeout", "720"),
-            ("retry_window", "2"),
-            ("retry_max_attempts", "1"),
+            (param_names::QUERY_TIMEOUT, "720"),
+            (param_names::RETRY_WINDOW, "2"),
+            (param_names::RETRY_MAX_ATTEMPTS, "1"),
         ],
         None,
         false,
@@ -246,7 +248,7 @@ async fn should_stop_an_accepted_statement_on_a_nonretryable_poll_error() {
         .mount(&server)
         .await;
     let (client, request) =
-        statement_request(&server, &[("query_timeout", "30")], None, false).await;
+        statement_request(&server, &[(param_names::QUERY_TIMEOUT, "30")], None, false).await;
     let error = run_with_virtual_time(
         async move { client.statement_execute_query(request).await.unwrap_err() },
         10,
@@ -311,9 +313,9 @@ async fn should_abort_an_accepted_statement_at_its_client_deadline(
     let (client, request) = statement_request(
         &server,
         &[
-            ("query_timeout", query_timeout),
-            ("retry_window", "1"),
-            ("retry_max_attempts", "1"),
+            (param_names::QUERY_TIMEOUT, query_timeout),
+            (param_names::RETRY_WINDOW, "1"),
+            (param_names::RETRY_MAX_ATTEMPTS, "1"),
         ],
         timeout_seconds,
         false,
@@ -364,10 +366,10 @@ async fn should_report_the_abort_outcome_when_the_client_deadline_expires(
     let (client, request) = statement_request(
         &server,
         &[
-            ("query_timeout", "8"),
-            ("retry_window", "1"),
-            ("retry_max_attempts", "1"),
-            ("cleanup_wait", cleanup_wait),
+            (param_names::QUERY_TIMEOUT, "8"),
+            (param_names::RETRY_WINDOW, "1"),
+            (param_names::RETRY_MAX_ATTEMPTS, "1"),
+            (param_names::CLEANUP_WAIT, cleanup_wait),
         ],
         None,
         false,
@@ -404,7 +406,10 @@ async fn should_abort_an_accepted_statement_when_cancelled_during_a_poll_outage(
     let (polled, aborted) = mount_poll_outage(&server, abort_acknowledged()).await;
     let (client, request) = statement_request(
         &server,
-        &[("retry_window", "1"), ("retry_max_attempts", "1")],
+        &[
+            (param_names::RETRY_WINDOW, "1"),
+            (param_names::RETRY_MAX_ATTEMPTS, "1"),
+        ],
         None,
         false,
     )
@@ -449,12 +454,12 @@ async fn aborted_request_ids(server: &MockServer) -> Vec<String> {
         .collect()
 }
 
-#[test_case::test_case(QueryPath::UntimedStatement, "query_timeout"; "statement")]
-#[test_case::test_case(QueryPath::MetadataShow, "request_timeout"; "metadata_show")]
+#[test_case::test_case(QueryPath::UntimedStatement, param_names::QUERY_TIMEOUT; "statement")]
+#[test_case::test_case(QueryPath::MetadataShow, param_names::REQUEST_TIMEOUT; "metadata_show")]
 #[tokio::test]
 async fn should_report_the_client_deadline_when_cancelled_while_its_abort_is_pending(
     query_path: QueryPath,
-    deadline_option: &str,
+    deadline_option: ParamKey,
 ) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -473,8 +478,11 @@ async fn should_report_the_client_deadline_when_cancelled_while_its_abort_is_pen
         .expect(1)
         .mount(&server)
         .await;
-    let (client, conn, _) =
-        connect_with_options(&server, &[(deadline_option, "8"), ("cleanup_wait", "10")]).await;
+    let (client, conn, _) = connect_with_options(
+        &server,
+        &[(deadline_option, "8"), (param_names::CLEANUP_WAIT, "10")],
+    )
+    .await;
     let operation = client.register_operation();
 
     let (result, elapsed) = run_with_virtual_time(
@@ -533,12 +541,12 @@ async fn should_report_the_client_deadline_when_cancelled_while_its_abort_is_pen
     server.verify().await;
 }
 
-#[test_case::test_case(QueryPath::UntimedStatement, "query_timeout"; "statement")]
-#[test_case::test_case(QueryPath::MetadataShow, "request_timeout"; "metadata_show")]
+#[test_case::test_case(QueryPath::UntimedStatement, param_names::QUERY_TIMEOUT; "statement")]
+#[test_case::test_case(QueryPath::MetadataShow, param_names::REQUEST_TIMEOUT; "metadata_show")]
 #[tokio::test]
 async fn should_send_one_abort_when_a_cancel_lands_before_the_expired_deadline_is_polled(
     query_path: QueryPath,
-    deadline_option: &str,
+    deadline_option: ParamKey,
 ) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -552,8 +560,11 @@ async fn should_send_one_abort_when_a_cancel_lands_before_the_expired_deadline_i
         .expect(1)
         .mount(&server)
         .await;
-    let (client, conn, _) =
-        connect_with_options(&server, &[(deadline_option, "8"), ("cleanup_wait", "10")]).await;
+    let (client, conn, _) = connect_with_options(
+        &server,
+        &[(deadline_option, "8"), (param_names::CLEANUP_WAIT, "10")],
+    )
+    .await;
     let statement = match query_path {
         QueryPath::MetadataShow => None,
         QueryPath::UntimedStatement | QueryPath::FetchByQueryId => {
@@ -764,8 +775,14 @@ async fn should_report_the_first_metadata_timeout_by_its_cutoff_when_a_cancel_ar
     .await;
     let mut aborts = mount_aborts_by_sql(&server, &[], 2).await;
     let cleanup_wait = Duration::from_secs(10);
-    let (client, conn, _) =
-        connect_with_options(&server, &[("request_timeout", "8"), ("cleanup_wait", "10")]).await;
+    let (client, conn, _) = connect_with_options(
+        &server,
+        &[
+            (param_names::REQUEST_TIMEOUT, "8"),
+            (param_names::CLEANUP_WAIT, "10"),
+        ],
+    )
+    .await;
     let operation = client.register_operation();
 
     let (result, first_abort, finished, aborted) = run_with_virtual_time(
@@ -831,8 +848,14 @@ async fn should_report_a_metadata_timeout_listed_after_a_polling_show_with_its_o
     )
     .await;
     let mut aborts = mount_aborts_by_sql(&server, &[schema_show(acknowledged)], 2).await;
-    let (client, conn, _) =
-        connect_with_options(&server, &[("request_timeout", "8"), ("cleanup_wait", "10")]).await;
+    let (client, conn, _) = connect_with_options(
+        &server,
+        &[
+            (param_names::REQUEST_TIMEOUT, "8"),
+            (param_names::CLEANUP_WAIT, "10"),
+        ],
+    )
+    .await;
     let operation = client.register_operation();
 
     let (result, waited, aborted) = run_with_virtual_time(
@@ -905,7 +928,8 @@ async fn should_return_a_failed_metadata_show_at_once_and_abort_the_sibling_it_l
     )
     .await;
     let mut aborts = mount_aborts_by_sql(&server, &[schema_show("RUNNING")], 1).await;
-    let (client, conn, _) = connect_with_options(&server, &[("cleanup_wait", cleanup_wait)]).await;
+    let (client, conn, _) =
+        connect_with_options(&server, &[(param_names::CLEANUP_WAIT, cleanup_wait)]).await;
 
     let (result, elapsed, aborted) = run_with_virtual_time(
         async move {
@@ -956,7 +980,10 @@ async fn should_return_a_failed_metadata_show_at_once_when_a_slower_show_is_list
     let mut aborts = mount_aborts_by_sql(&server, &[], 1).await;
     let (client, conn, _) = connect_with_options(
         &server,
-        &[("request_timeout", "20"), ("cleanup_wait", cleanup_wait)],
+        &[
+            (param_names::REQUEST_TIMEOUT, "20"),
+            (param_names::CLEANUP_WAIT, cleanup_wait),
+        ],
     )
     .await;
 
@@ -1016,7 +1043,10 @@ async fn should_keep_a_serialized_session_until_a_timed_out_commit_settles_its_a
     let mut aborts = mount_aborts_by_sql(&server, &[], 1).await;
     let (client, conn, _) = connect_with_presets(
         &server,
-        &[("request_timeout", "8"), ("cleanup_wait", "10")],
+        &[
+            (param_names::REQUEST_TIMEOUT, "8"),
+            (param_names::CLEANUP_WAIT, "10"),
+        ],
         WrapperPresets {
             serialize_session_operations: true,
             ..WrapperPresets::default()
@@ -1107,7 +1137,10 @@ async fn should_keep_a_serialized_session_until_the_abort_of_a_show_the_metadata
     let cleanup_wait = Duration::from_secs(10);
     let (client, conn, _) = connect_with_presets(
         &server,
-        &[("request_timeout", "8"), ("cleanup_wait", "10")],
+        &[
+            (param_names::REQUEST_TIMEOUT, "8"),
+            (param_names::CLEANUP_WAIT, "10"),
+        ],
         WrapperPresets {
             serialize_session_operations: true,
             ..WrapperPresets::default()
@@ -1201,7 +1234,10 @@ async fn should_return_a_metadata_timeout_once_its_abort_answers_and_abort_every
     .await;
     let (client, conn, _) = connect_with_options(
         &server,
-        &[("request_timeout", "8"), ("cleanup_wait", cleanup_wait)],
+        &[
+            (param_names::REQUEST_TIMEOUT, "8"),
+            (param_names::CLEANUP_WAIT, cleanup_wait),
+        ],
     )
     .await;
 
@@ -1258,7 +1294,10 @@ async fn should_keep_the_per_poll_window_without_a_statement_deadline(query_path
         .expect(1)
         .mount(&server)
         .await;
-    let options = [("retry_window", "2"), ("retry_max_attempts", "2")];
+    let options = [
+        (param_names::RETRY_WINDOW, "2"),
+        (param_names::RETRY_MAX_ATTEMPTS, "2"),
+    ];
     let error = match query_path {
         QueryPath::FetchByQueryId => {
             let (client, conn, _) = connect_with_options(&server, &options).await;
@@ -1301,12 +1340,12 @@ async fn should_keep_the_per_poll_window_without_a_statement_deadline(query_path
     server.verify().await;
 }
 
-#[test_case::test_case(&[("retry_window", "0")], false; "disabled_retry_window")]
+#[test_case::test_case(&[(param_names::RETRY_WINDOW, "0")], false; "disabled_retry_window")]
 #[test_case::test_case(&[], false; "python_default")]
-#[test_case::test_case(&[("retry_window", "0")], true; "execute_async")]
+#[test_case::test_case(&[(param_names::RETRY_WINDOW, "0")], true; "execute_async")]
 #[tokio::test]
 async fn should_retry_a_silent_submit_past_the_default_attempt_limit_without_a_retry_window(
-    window: &[(&str, &str)],
+    window: &[(ParamKey, &str)],
     execute_async: bool,
 ) {
     let server = MockServer::start().await;
@@ -1327,7 +1366,7 @@ async fn should_retry_a_silent_submit_past_the_default_attempt_limit_without_a_r
     let options: Vec<_> = window
         .iter()
         .copied()
-        .chain([("retry_timeout", "10")])
+        .chain([(param_names::RETRY_TIMEOUT, "10")])
         .collect();
     let (client, request) = statement_request(&server, &options, None, false).await;
 
@@ -1371,10 +1410,10 @@ async fn should_stop_a_python_default_submit_at_an_explicit_attempt_limit() {
     let (client, request) = statement_request(
         &server,
         &[
-            ("retry_max_attempts", "5"),
-            ("retry_backoff_base_ms", "1000"),
-            ("retry_backoff_cap_ms", "1000"),
-            ("retry_backoff_jitter", "none"),
+            (param_names::RETRY_MAX_ATTEMPTS, "5"),
+            (param_names::RETRY_BACKOFF_BASE_MS, "1000"),
+            (param_names::RETRY_BACKOFF_CAP_MS, "1000"),
+            (param_names::RETRY_BACKOFF_JITTER, "none"),
         ],
         None,
         false,
@@ -1395,17 +1434,17 @@ async fn should_stop_a_python_default_submit_at_an_explicit_attempt_limit() {
 
 #[test_case::test_case(WrapperPresets::jdbc(), &[], None, 300; "default_window")]
 #[test_case::test_case(
-    WrapperPresets::python(), &[("retry_window", "60"), ("query_timeout", "600")], None, 60;
+    WrapperPresets::python(), &[(param_names::RETRY_WINDOW, "60"), (param_names::QUERY_TIMEOUT, "600")], None, 60;
     "explicit_window_with_a_longer_query_timeout"
 )]
 #[test_case::test_case(
-    WrapperPresets::python(), &[("retry_window", "60")], Some(600), 60;
+    WrapperPresets::python(), &[(param_names::RETRY_WINDOW, "60")], Some(600), 60;
     "explicit_window_with_a_longer_statement_timeout"
 )]
 #[tokio::test]
 async fn should_fail_a_silent_submit_when_the_retry_window_closes(
     wrapper_presets: WrapperPresets,
-    window: &[(&str, &str)],
+    window: &[(ParamKey, &str)],
     timeout_seconds: Option<u32>,
     window_secs: u64,
 ) {
@@ -1418,7 +1457,7 @@ async fn should_fail_a_silent_submit_when_the_retry_window_closes(
     let options: Vec<_> = window
         .iter()
         .copied()
-        .chain([("retry_timeout", "10")])
+        .chain([(param_names::RETRY_TIMEOUT, "10")])
         .collect();
     let (client, request) =
         preset_statement_request(wrapper_presets, &server, &options, timeout_seconds).await;
@@ -1487,7 +1526,10 @@ async fn should_keep_retrying_a_silent_submit_until_the_client_deadline(
     let (client, request) = preset_statement_request(
         WrapperPresets::jdbc(),
         &server,
-        &[("query_timeout", query_timeout), ("retry_timeout", "10")],
+        &[
+            (param_names::QUERY_TIMEOUT, query_timeout),
+            (param_names::RETRY_TIMEOUT, "10"),
+        ],
         timeout_seconds,
     )
     .await;
@@ -1567,10 +1609,10 @@ async fn should_stop_result_retries_at_the_default_attempt_limit_without_a_retry
     let (client, conn, _) = connect_with_options(
         &server,
         &[
-            ("retry_window", "0"),
-            ("retry_backoff_base_ms", "1000"),
-            ("retry_backoff_cap_ms", "1000"),
-            ("retry_backoff_jitter", "none"),
+            (param_names::RETRY_WINDOW, "0"),
+            (param_names::RETRY_BACKOFF_BASE_MS, "1000"),
+            (param_names::RETRY_BACKOFF_CAP_MS, "1000"),
+            (param_names::RETRY_BACKOFF_JITTER, "none"),
         ],
     )
     .await;
@@ -1584,26 +1626,26 @@ async fn should_stop_result_retries_at_the_default_attempt_limit_without_a_retry
 }
 
 #[test_case::test_case(
-    QueryPath::FetchByQueryId, WrapperPresets::python(), &[("request_timeout", "60")], 60;
+    QueryPath::FetchByQueryId, WrapperPresets::python(), &[(param_names::REQUEST_TIMEOUT, "60")], 60;
     "fetch_by_query_id_python_default"
 )]
 #[test_case::test_case(
-    QueryPath::FetchByQueryId, WrapperPresets::jdbc(), &[("request_timeout", "60")], 60;
+    QueryPath::FetchByQueryId, WrapperPresets::jdbc(), &[(param_names::REQUEST_TIMEOUT, "60")], 60;
     "fetch_by_query_id_shorter_request_timeout_than_the_default_window"
 )]
 #[test_case::test_case(
-    QueryPath::FetchByQueryId, WrapperPresets::python(), &[("retry_window", "30")], 30;
+    QueryPath::FetchByQueryId, WrapperPresets::python(), &[(param_names::RETRY_WINDOW, "30")], 30;
     "fetch_by_query_id_shorter_explicit_retry_window"
 )]
 #[test_case::test_case(
-    QueryPath::MetadataShow, WrapperPresets::python(), &[("request_timeout", "60")], 60;
+    QueryPath::MetadataShow, WrapperPresets::python(), &[(param_names::REQUEST_TIMEOUT, "60")], 60;
     "metadata_show_python_default"
 )]
 #[tokio::test]
 async fn should_stop_result_retries_when_the_request_timeout_closes(
     query_path: QueryPath,
     wrapper_presets: WrapperPresets,
-    settings: &[(&str, &str)],
+    settings: &[(ParamKey, &str)],
     window_secs: u64,
 ) {
     let server = MockServer::start().await;
@@ -1619,9 +1661,9 @@ async fn should_stop_result_retries_when_the_request_timeout_closes(
         .iter()
         .copied()
         .chain([
-            ("retry_backoff_base_ms", "10000"),
-            ("retry_backoff_cap_ms", "10000"),
-            ("retry_backoff_jitter", "none"),
+            (param_names::RETRY_BACKOFF_BASE_MS, "10000"),
+            (param_names::RETRY_BACKOFF_CAP_MS, "10000"),
+            (param_names::RETRY_BACKOFF_JITTER, "none"),
         ])
         .collect();
     let (client, conn, _) = connect_with_presets(&server, &options, wrapper_presets).await;
@@ -1817,11 +1859,11 @@ async fn run_held_result_poll(
     let (client, conn, _) = connect_to(
         &server.url,
         &[
-            ("retry_window", "2"),
-            ("retry_timeout", "60"),
-            ("retry_backoff_base_ms", "250"),
-            ("retry_backoff_cap_ms", "250"),
-            ("retry_backoff_jitter", "none"),
+            (param_names::RETRY_WINDOW, "2"),
+            (param_names::RETRY_TIMEOUT, "60"),
+            (param_names::RETRY_BACKOFF_BASE_MS, "250"),
+            (param_names::RETRY_BACKOFF_CAP_MS, "250"),
+            (param_names::RETRY_BACKOFF_JITTER, "none"),
         ],
     )
     .await;

@@ -1,5 +1,6 @@
 //! Integration tests for the per-connection heartbeat background task.
 
+use sf_core::config::param_names;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -514,12 +515,17 @@ async fn assert_login_heartbeat_frequency_is_clamped(requested: i64, expected: i
     let server_uri = server.uri();
     let result = tokio::task::spawn_blocking(move || {
         let mut client = SnowflakeTestClient::with_int_tests_params(Some(&server_uri));
-        client.set_connection_option("authenticator", "SNOWFLAKE_JWT");
+        client.set_connection_option(param_names::AUTHENTICATOR, "SNOWFLAKE_JWT");
         let temp_key_file = private_key_helper::get_test_private_key_file()
             .expect("failed to create test private key file");
-        client.set_connection_option("private_key_file", temp_key_file.path().to_str().unwrap());
-        client
-            .set_connection_option_int("CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY", requested);
+        client.set_connection_option(
+            param_names::PRIVATE_KEY_FILE,
+            temp_key_file.path().to_str().unwrap(),
+        );
+        client.set_connection_option_int(
+            param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY,
+            requested,
+        );
         let result = client.connection_init_blocking();
         client.set_temp_key_file(temp_key_file);
         result
@@ -731,13 +737,13 @@ async fn adopt_session(server: &MockServer, keep_alive: KeepAlive) -> SnowflakeT
             ..Default::default()
         };
         let client = SnowflakeTestClient::with_int_tests_params_using(Some(&server_uri), providers);
-        client.set_connection_option("session_token", "adopted-session-token");
-        client.set_connection_option("master_token", "adopted-master-token");
-        client.set_connection_option_int("master_validity_in_seconds", 1);
+        client.set_connection_option(param_names::SESSION_TOKEN, "adopted-session-token");
+        client.set_connection_option(param_names::MASTER_TOKEN, "adopted-master-token");
+        client.set_connection_option_int(param_names::MASTER_VALIDITY_IN_SECONDS, 1);
         match keep_alive {
             KeepAlive::Omitted => {}
             KeepAlive::Option(value) => {
-                client.set_connection_option_bool("CLIENT_SESSION_KEEP_ALIVE", value);
+                client.set_connection_option_bool(param_names::CLIENT_SESSION_KEEP_ALIVE, value);
             }
             KeepAlive::SessionParameter(value) => {
                 client.set_session_parameter("CLIENT_SESSION_KEEP_ALIVE", &value.to_string());

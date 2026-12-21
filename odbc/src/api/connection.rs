@@ -52,7 +52,7 @@ use crate::api::{
 use crate::conversion::NumericSettings;
 use crate::conversion::warning::{Warning, Warnings};
 use odbc_sys as sql;
-use sf_core::config::param_registry::{Deprecation, Wrapper, param_names};
+use sf_core::config::param_registry::{Deprecation, ParamKey, Wrapper, param_names};
 use sf_core::config::rest_parameters::UNKNOWN_APPLICATION_PATH;
 use sf_core::protobuf::generated::database_driver_v1::*;
 use sf_core::sensitive::SensitiveString;
@@ -169,10 +169,7 @@ fn normalize_connection_string_options(
         .collect::<HashMap<String, ConfigSetting>>();
 
     if let Some(value) = resolved_put_get_max_attempts {
-        options.insert(
-            param_names::PUT_GET_MAX_ATTEMPTS.as_str().to_owned(),
-            value.into(),
-        );
+        options.insert(param_names::PUT_GET_MAX_ATTEMPTS.into(), value.into());
     }
 
     options
@@ -260,10 +257,9 @@ fn normalize_connection_string_option(
     // 4.x registry default (10 seconds). A canonical `crl_http_timeout=0` stays
     // `0`. Any other `CRL_DOWNLOAD_TIMEOUT` value is forwarded unchanged.
     let value = match def.canonical_name {
-        name if name == param_names::CRL_CHECK_MODE.as_str() => normalize_crl_value(&upper, value),
-        name if name == param_names::CRL_HTTP_TIMEOUT.as_str()
-            && upper.eq_ignore_ascii_case("CRL_DOWNLOAD_TIMEOUT")
-            && value.trim() == "0" =>
+        param_names::CRL_CHECK_MODE => normalize_crl_value(&upper, value),
+        param_names::CRL_HTTP_TIMEOUT
+            if upper.eq_ignore_ascii_case("CRL_DOWNLOAD_TIMEOUT") && value.trim() == "0" =>
         {
             match def.default {
                 Some(sf_core::config::param_registry::DefaultValue::Int(n)) => n.to_string(),
@@ -272,7 +268,7 @@ fn normalize_connection_string_option(
         }
         _ => value,
     };
-    Some((def.canonical_name.to_owned(), value.into()))
+    Some((def.canonical_name.into(), value.into()))
 }
 
 const SF_GLOBAL_SSL_VERSION_ENV: &str = "SF_GLOBAL_SSL_VERSION";
@@ -316,7 +312,7 @@ fn resolve_global_ssl_version(raw: &str) -> Result<Option<&'static str>, String>
 /// the removed key is normally just `canonical` itself; routing the check
 /// through the registry keeps a pre-connection override authoritative no matter
 /// which alias or letter-case the connection string originally used.
-fn remove_options_resolving_to(options: &mut HashMap<String, ConfigSetting>, canonical: &str) {
+fn remove_options_resolving_to(options: &mut HashMap<String, ConfigSetting>, canonical: ParamKey) {
     let registry = sf_core::config::param_registry::registry();
     options.retain(|key, _| registry.canonical_name(key.as_str()) != Some(canonical));
 }
@@ -326,10 +322,16 @@ fn remove_options_resolving_to(options: &mut HashMap<String, ConfigSetting>, can
 /// the `sf_core` registry so every alias and case is caught) so the global pin
 /// is the single source of truth.
 fn pin_tls_version(options: &mut HashMap<String, ConfigSetting>, version: &str) {
-    remove_options_resolving_to(options, "min_tls_version");
-    remove_options_resolving_to(options, "max_tls_version");
-    options.insert("min_tls_version".to_owned(), version.to_owned().into());
-    options.insert("max_tls_version".to_owned(), version.to_owned().into());
+    remove_options_resolving_to(options, param_names::MIN_TLS_VERSION);
+    remove_options_resolving_to(options, param_names::MAX_TLS_VERSION);
+    options.insert(
+        param_names::MIN_TLS_VERSION.into(),
+        version.to_owned().into(),
+    );
+    options.insert(
+        param_names::MAX_TLS_VERSION.into(),
+        version.to_owned().into(),
+    );
 }
 
 /// Apply the `SF_GLOBAL_SSL_VERSION` override (if the env var is set to a usable
@@ -726,13 +728,13 @@ fn connect_with_params(
     let mut options = normalize_connection_string_options(params);
     apply_global_ssl_version_override(&mut options)?;
     if let Some(config_setting::Value::StringValue(raw_port)) = options
-        .get("port")
+        .get(param_names::PORT.as_str())
         .and_then(|setting| setting.value.as_ref())
     {
         let port_int: i64 = raw_port.parse().context(InvalidPortSnafu {
             port: raw_port.clone(),
         })?;
-        options.insert("port".to_owned(), port_int.into());
+        options.insert(param_names::PORT.into(), port_int.into());
     }
 
     // Legacy ODBC silently swallows all logout errors (destructor catch-all).
@@ -901,33 +903,36 @@ fn apply_pre_connection_overrides(
     if let Some(content) = attrs.get(&ConnectionAttribute::PrivKeyContent) {
         use base64::{Engine as _, engine::general_purpose};
         let encoded = general_purpose::STANDARD.encode(content.as_bytes());
-        remove_options_resolving_to(options, "private_key");
-        remove_options_resolving_to(options, "private_key_file");
-        options.insert("private_key".to_owned(), encoded.into());
+        remove_options_resolving_to(options, param_names::PRIVATE_KEY);
+        remove_options_resolving_to(options, param_names::PRIVATE_KEY_FILE);
+        options.insert(param_names::PRIVATE_KEY.into(), encoded.into());
     } else if let Some(b64) = attrs.get(&ConnectionAttribute::PrivKeyBase64) {
-        remove_options_resolving_to(options, "private_key");
-        remove_options_resolving_to(options, "private_key_file");
-        options.insert("private_key".to_owned(), b64.clone().into());
+        remove_options_resolving_to(options, param_names::PRIVATE_KEY);
+        remove_options_resolving_to(options, param_names::PRIVATE_KEY_FILE);
+        options.insert(param_names::PRIVATE_KEY.into(), b64.clone().into());
     }
 
     // PrivKeyPassword overrides connection-string password keys.
     if let Some(pwd) = attrs.get(&ConnectionAttribute::PrivKeyPassword) {
-        remove_options_resolving_to(options, "private_key_password");
-        options.insert("private_key_password".to_owned(), pwd.clone().into());
+        remove_options_resolving_to(options, param_names::PRIVATE_KEY_PASSWORD);
+        options.insert(param_names::PRIVATE_KEY_PASSWORD.into(), pwd.clone().into());
     }
 
     // SQL_SF_CONN_ATTR_APPLICATION → CLIENT_ENVIRONMENT.APPLICATION via the
     // canonical ``application`` setting. CLIENT_APP_ID stays as the
     // wrapper-injected driver name (matches the old ODBC driver).
     if let Some(app) = attrs.get(&ConnectionAttribute::Application) {
-        remove_options_resolving_to(options, "application");
-        options.insert("application".to_owned(), app.clone().into());
+        remove_options_resolving_to(options, param_names::APPLICATION);
+        options.insert(param_names::APPLICATION.into(), app.clone().into());
     }
 
     // LoginTimeout -> authentication_timeout (matches old driver: used as Okta SAML budget)
     if let Some(timeout) = attrs.get(&ConnectionAttribute::LoginTimeout) {
-        remove_options_resolving_to(options, "authentication_timeout");
-        options.insert("authentication_timeout".to_owned(), timeout.clone().into());
+        remove_options_resolving_to(options, param_names::AUTHENTICATION_TIMEOUT);
+        options.insert(
+            param_names::AUTHENTICATION_TIMEOUT.into(),
+            timeout.clone().into(),
+        );
     }
 }
 
@@ -2921,11 +2926,8 @@ mod tests {
     use sf_core::protobuf::generated::database_driver_v1::config_setting;
     use test_case::test_case;
 
-    fn config_string<'a>(
-        options: &'a HashMap<String, ConfigSetting>,
-        key: &str,
-    ) -> Option<&'a str> {
-        match options.get(key)?.value.as_ref()? {
+    fn config_string(options: &HashMap<String, ConfigSetting>, key: ParamKey) -> Option<&str> {
+        match options.get(key.as_str())?.value.as_ref()? {
             config_setting::Value::StringValue(value) => Some(value.as_str()),
             _ => None,
         }
@@ -2939,7 +2941,7 @@ mod tests {
         )]));
 
         assert_eq!(
-            config_string(&options, "authentication_timeout"),
+            config_string(&options, param_names::AUTHENTICATION_TIMEOUT),
             Some("42")
         );
         assert!(!options.contains_key("LOGIN_TIMEOUT"));
@@ -2958,7 +2960,7 @@ mod tests {
             )]));
 
             assert_eq!(
-                config_string(&options, "authentication_timeout"),
+                config_string(&options, param_names::AUTHENTICATION_TIMEOUT),
                 Some("42"),
                 "{spelling} should normalize to the canonical key"
             );
@@ -2975,7 +2977,10 @@ mod tests {
             "None".to_owned(),
         )]));
 
-        assert_eq!(config_string(&options, "secondary_roles"), Some("None"));
+        assert_eq!(
+            config_string(&options, param_names::SECONDARY_ROLES),
+            Some("None")
+        );
         assert!(!options.contains_key("SECONDARYROLES"));
     }
 
@@ -2987,10 +2992,13 @@ mod tests {
         ]));
 
         assert_eq!(
-            config_string(&options, "authentication_timeout"),
+            config_string(&options, param_names::AUTHENTICATION_TIMEOUT),
             Some("99")
         );
-        assert_eq!(config_string(&options, "private_key"), Some("dsn-key"));
+        assert_eq!(
+            config_string(&options, param_names::PRIVATE_KEY),
+            Some("dsn-key")
+        );
     }
 
     #[test]
@@ -3005,7 +3013,7 @@ mod tests {
                 value.to_owned(),
             )]));
             assert_eq!(
-                config_string(&options, "crl_check_mode"),
+                config_string(&options, param_names::CRL_CHECK_MODE),
                 Some(expected),
                 "{key}={value}"
             );
@@ -3032,18 +3040,24 @@ mod tests {
         ]);
         let options = normalize_connection_string_options(params.clone());
         assert_eq!(
-            config_string(&options, "crl_allow_certificates_without_crl_url"),
+            config_string(
+                &options,
+                param_names::CRL_ALLOW_CERTIFICATES_WITHOUT_CRL_URL
+            ),
             Some("true")
         );
         assert_eq!(
-            config_string(&options, "crl_enable_disk_caching"),
+            config_string(&options, param_names::CRL_ENABLE_DISK_CACHING),
             Some("false")
         );
         assert_eq!(
-            config_string(&options, "crl_enable_memory_caching"),
+            config_string(&options, param_names::CRL_ENABLE_MEMORY_CACHING),
             Some("false")
         );
-        assert_eq!(config_string(&options, "crl_http_timeout"), Some("45"));
+        assert_eq!(
+            config_string(&options, param_names::CRL_HTTP_TIMEOUT),
+            Some("45")
+        );
         assert!(deprecated_registry_param_warnings(&params).is_empty());
     }
 
@@ -3053,7 +3067,10 @@ mod tests {
             "CRL_DOWNLOAD_TIMEOUT".to_owned(),
             "0".to_owned(),
         )]));
-        assert_eq!(config_string(&options, "crl_http_timeout"), Some("10"));
+        assert_eq!(
+            config_string(&options, param_names::CRL_HTTP_TIMEOUT),
+            Some("10")
+        );
     }
 
     #[test]
@@ -3067,8 +3084,14 @@ mod tests {
             ("MAX_TLS_VERSION".to_owned(), "tls13".to_owned()),
         ]));
 
-        assert_eq!(config_string(&options, "min_tls_version"), Some("tls12"));
-        assert_eq!(config_string(&options, "max_tls_version"), Some("tls13"));
+        assert_eq!(
+            config_string(&options, param_names::MIN_TLS_VERSION),
+            Some("tls12")
+        );
+        assert_eq!(
+            config_string(&options, param_names::MAX_TLS_VERSION),
+            Some("tls13")
+        );
         assert!(!options.contains_key("MIN_TLS_VERSION"));
         assert!(!options.contains_key("MAX_TLS_VERSION"));
     }
@@ -3124,8 +3147,14 @@ mod tests {
             ("MAX_TLS_VERSION".to_owned(), "tls12".to_owned()),
         ]));
         pin_tls_version(&mut options, "tls13");
-        assert_eq!(config_string(&options, "min_tls_version"), Some("tls13"));
-        assert_eq!(config_string(&options, "max_tls_version"), Some("tls13"));
+        assert_eq!(
+            config_string(&options, param_names::MIN_TLS_VERSION),
+            Some("tls13")
+        );
+        assert_eq!(
+            config_string(&options, param_names::MAX_TLS_VERSION),
+            Some("tls13")
+        );
         assert!(!options.contains_key("MIN_TLS_VERSION"));
         assert!(!options.contains_key("MAX_TLS_VERSION"));
     }
@@ -3139,8 +3168,11 @@ mod tests {
             ("UID".to_owned(), "u".to_owned()),
         ]));
 
-        assert_eq!(config_string(&options, "host"), Some("example.com"));
-        assert_eq!(config_string(&options, "user"), Some("u"));
+        assert_eq!(
+            config_string(&options, param_names::HOST),
+            Some("example.com")
+        );
+        assert_eq!(config_string(&options, param_names::USER), Some("u"));
         assert!(!options.contains_key("SERVER"));
         assert!(!options.contains_key("UID"));
     }
@@ -3158,12 +3190,24 @@ mod tests {
             ("NO_PROXY".to_owned(), "internal,*.local".to_owned()),
         ]));
 
-        assert_eq!(config_string(&options, "proxy_host"), Some("p.example.com"));
-        assert_eq!(config_string(&options, "proxy_port"), Some("8080"));
-        assert_eq!(config_string(&options, "proxy_user"), Some("puser"));
-        assert_eq!(config_string(&options, "proxy_password"), Some("ppass"));
         assert_eq!(
-            config_string(&options, "no_proxy"),
+            config_string(&options, param_names::PROXY_HOST),
+            Some("p.example.com")
+        );
+        assert_eq!(
+            config_string(&options, param_names::PROXY_PORT),
+            Some("8080")
+        );
+        assert_eq!(
+            config_string(&options, param_names::PROXY_USER),
+            Some("puser")
+        );
+        assert_eq!(
+            config_string(&options, param_names::PROXY_PASSWORD),
+            Some("ppass")
+        );
+        assert_eq!(
+            config_string(&options, param_names::NO_PROXY),
             Some("internal,*.local")
         );
         assert!(!options.contains_key("PROXY_HOST"));
@@ -3181,7 +3225,7 @@ mod tests {
         )]));
 
         assert_eq!(
-            config_string(&options, "proxy"),
+            config_string(&options, param_names::PROXY),
             Some("http://user:pass@p.example.com:8080")
         );
     }
@@ -3198,9 +3242,18 @@ mod tests {
             ("PROXYWITHENV".to_owned(), "true".to_owned()),
             ("ALLOWEMPTYPROXY".to_owned(), "false".to_owned()),
         ]));
-        assert_eq!(config_string(&options, "no_proxy"), Some("*.corp"));
-        assert_eq!(config_string(&options, "use_proxy_env"), Some("true"));
-        assert_eq!(config_string(&options, "allow_empty_proxy"), Some("false"));
+        assert_eq!(
+            config_string(&options, param_names::NO_PROXY),
+            Some("*.corp")
+        );
+        assert_eq!(
+            config_string(&options, param_names::USE_PROXY_ENV),
+            Some("true")
+        );
+        assert_eq!(
+            config_string(&options, param_names::ALLOW_EMPTY_PROXY),
+            Some("false")
+        );
     }
 
     #[test]
@@ -3215,7 +3268,7 @@ mod tests {
                 "true".to_owned(),
             )]));
             assert_eq!(
-                config_string(&options, "use_current_catalog"),
+                config_string(&options, param_names::USE_CURRENT_CATALOG),
                 Some("true"),
                 "{spelling} should normalize to the canonical key"
             );
@@ -3235,7 +3288,7 @@ mod tests {
                 "8000".to_owned(),
             )]));
             assert_eq!(
-                config_string(&options, "map_to_long_varchar"),
+                config_string(&options, param_names::MAP_TO_LONG_VARCHAR),
                 Some("8000"),
                 "{spelling} should normalize to the canonical key"
             );
@@ -3268,12 +3321,12 @@ mod tests {
     #[test]
     fn normalize_connection_string_options_maps_default_size_keys() {
         for (spelling, canonical) in [
-            ("DEFAULT_VARCHAR_SIZE", "default_varchar_size"),
-            ("default_varchar_size", "default_varchar_size"),
-            ("DEFAULTVARCHARSIZE", "default_varchar_size"),
-            ("DEFAULT_BINARY_SIZE", "default_binary_size"),
-            ("default_binary_size", "default_binary_size"),
-            ("DEFAULTBINARYSIZE", "default_binary_size"),
+            ("DEFAULT_VARCHAR_SIZE", param_names::DEFAULT_VARCHAR_SIZE),
+            ("default_varchar_size", param_names::DEFAULT_VARCHAR_SIZE),
+            ("DEFAULTVARCHARSIZE", param_names::DEFAULT_VARCHAR_SIZE),
+            ("DEFAULT_BINARY_SIZE", param_names::DEFAULT_BINARY_SIZE),
+            ("default_binary_size", param_names::DEFAULT_BINARY_SIZE),
+            ("DEFAULTBINARYSIZE", param_names::DEFAULT_BINARY_SIZE),
         ] {
             let options = normalize_connection_string_options(HashMap::from([(
                 spelling.to_owned(),
@@ -3290,8 +3343,8 @@ mod tests {
     #[test]
     fn parse_default_size_int_values() {
         for (key, canonical) in [
-            ("DEFAULT_VARCHAR_SIZE", "default_varchar_size"),
-            ("DEFAULT_BINARY_SIZE", "default_binary_size"),
+            ("DEFAULT_VARCHAR_SIZE", param_names::DEFAULT_VARCHAR_SIZE),
+            ("DEFAULT_BINARY_SIZE", param_names::DEFAULT_BINARY_SIZE),
         ] {
             for (raw, expected) in [("2000", Some(2000)), ("-1", Some(-1)), ("garbage", None)] {
                 let options = normalize_connection_string_options(HashMap::from([(
@@ -3299,7 +3352,7 @@ mod tests {
                     raw.to_owned(),
                 )]));
                 assert_eq!(
-                    options.get(canonical).and_then(config_setting_i64),
+                    options.get(canonical.as_str()).and_then(config_setting_i64),
                     expected,
                     "{key}={raw}"
                 );
@@ -3323,7 +3376,7 @@ mod tests {
             )]));
             assert_eq!(
                 options
-                    .get("use_current_catalog")
+                    .get(param_names::USE_CURRENT_CATALOG.as_str())
                     .is_some_and(config_setting_bool),
                 expected,
                 "{raw}"
@@ -3338,7 +3391,10 @@ mod tests {
             "true".to_owned(),
         )]));
 
-        assert_eq!(config_string(&options, "passcodeInPassword"), Some("true"));
+        assert_eq!(
+            config_string(&options, param_names::PASSCODE_IN_PASSWORD),
+            Some("true")
+        );
         assert!(!options.contains_key("PASSCODEINPASSWORD"));
     }
 
@@ -3350,7 +3406,7 @@ mod tests {
         )]));
 
         assert_eq!(
-            config_string(&options, "client_store_temporary_credential"),
+            config_string(&options, param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL),
             Some("true")
         );
         assert!(!options.contains_key("CLIENT_STORE_TEMPORARY_CREDENTIAL"));
@@ -3365,7 +3421,7 @@ mod tests {
             )]));
 
             assert_eq!(
-                config_string(&options, "disable_parallel_user_prompt"),
+                config_string(&options, param_names::DISABLE_PARALLEL_USER_PROMPT),
                 Some(input_value),
                 "value {input_value:?} should pass through unchanged"
             );
@@ -3386,7 +3442,7 @@ mod tests {
             )]));
 
             assert_eq!(
-                config_string(&options, "put_get_max_attempts"),
+                config_string(&options, param_names::PUT_GET_MAX_ATTEMPTS),
                 Some("3"),
                 "{spelling} should normalize to put_get_max_attempts"
             );
@@ -3406,7 +3462,7 @@ mod tests {
             )]));
 
             assert_eq!(
-                config_string(&options, "retry_max_attempts"),
+                config_string(&options, param_names::RETRY_MAX_ATTEMPTS),
                 Some("10"),
                 "{spelling} should normalize to retry_max_attempts"
             );
@@ -3428,7 +3484,10 @@ mod tests {
             ("PUT_MAXRETRIES".to_owned(), "3".to_owned()),
             ("GET_MAXRETRIES".to_owned(), "7".to_owned()),
         ]));
-        assert_eq!(config_string(&options, "put_get_max_attempts"), Some("5"));
+        assert_eq!(
+            config_string(&options, param_names::PUT_GET_MAX_ATTEMPTS),
+            Some("5")
+        );
     }
 
     #[test]
@@ -3437,7 +3496,10 @@ mod tests {
             ("PUT_MAXRETRIES".to_owned(), "3".to_owned()),
             ("GET_MAXRETRIES".to_owned(), "7".to_owned()),
         ]));
-        assert_eq!(config_string(&options, "put_get_max_attempts"), Some("7"));
+        assert_eq!(
+            config_string(&options, param_names::PUT_GET_MAX_ATTEMPTS),
+            Some("7")
+        );
     }
 
     #[test]
@@ -3446,7 +3508,10 @@ mod tests {
             ("PUT_MAXRETRIES".to_owned(), "3".to_owned()),
             ("put_get_max_attempts".to_owned(), "9".to_owned()),
         ]));
-        assert_eq!(config_string(&options, "put_get_max_attempts"), Some("9"));
+        assert_eq!(
+            config_string(&options, param_names::PUT_GET_MAX_ATTEMPTS),
+            Some("9")
+        );
     }
 
     #[test]
@@ -3683,16 +3748,19 @@ mod tests {
         // OAuth keys must be forwarded with their lowercase `sf_core`
         // canonical name (not the original SCREAMING_SNAKE form).
         assert_eq!(
-            config_string(&options, "oauth_client_id"),
+            config_string(&options, param_names::OAUTH_CLIENT_ID),
             Some("client-123")
         );
-        assert_eq!(config_string(&options, "oauth_client_secret"), Some("shhh"));
         assert_eq!(
-            config_string(&options, "oauth_redirect_uri"),
+            config_string(&options, param_names::OAUTH_CLIENT_SECRET),
+            Some("shhh")
+        );
+        assert_eq!(
+            config_string(&options, param_names::OAUTH_REDIRECT_URI),
             Some("http://127.0.0.1:0")
         );
         assert_eq!(
-            config_string(&options, "oauth_scope"),
+            config_string(&options, param_names::OAUTH_SCOPE),
             Some("session:role:R")
         );
         for upper in [
@@ -3734,8 +3802,8 @@ mod tests {
         sf_core::config::param_registry::registry()
             .all_params()
             .iter()
-            .filter(|p| p.canonical_name.starts_with("oauth_"))
-            .map(|p| p.canonical_name.to_ascii_uppercase())
+            .filter(|p| p.canonical_name.as_str().starts_with("oauth_"))
+            .map(|p| p.canonical_name.as_str().to_ascii_uppercase())
             .collect()
     }
 
@@ -3824,14 +3892,23 @@ mod tests {
             ("OAUTH_DISABLE_PKCE".to_owned(), "true".to_owned()),
         ]));
 
-        assert_eq!(config_string(&options, "port"), Some("9000"));
-        assert_eq!(config_string(&options, "crl_check_mode"), Some("ENABLED"));
-        assert_eq!(config_string(&options, "oauth_client_id"), Some("abc"));
+        assert_eq!(config_string(&options, param_names::PORT), Some("9000"));
         assert_eq!(
-            config_string(&options, "client_store_temporary_credential"),
+            config_string(&options, param_names::CRL_CHECK_MODE),
+            Some("ENABLED")
+        );
+        assert_eq!(
+            config_string(&options, param_names::OAUTH_CLIENT_ID),
+            Some("abc")
+        );
+        assert_eq!(
+            config_string(&options, param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL),
             Some("true")
         );
-        assert_eq!(config_string(&options, "oauth_disable_pkce"), Some("true"));
+        assert_eq!(
+            config_string(&options, param_names::OAUTH_DISABLE_PKCE),
+            Some("true")
+        );
     }
 
     /// Wiring guard for `connect_with_params` redaction: building the
@@ -3935,32 +4012,38 @@ mod tests {
         let options = normalize_connection_string_options(parsed);
 
         assert_eq!(
-            config_string(&options, "authenticator"),
+            config_string(&options, param_names::AUTHENTICATOR),
             Some("OAUTH_AUTHORIZATION_CODE")
         );
-        assert_eq!(config_string(&options, "oauth_client_id"), Some("cid-1"));
         assert_eq!(
-            config_string(&options, "oauth_client_secret"),
+            config_string(&options, param_names::OAUTH_CLIENT_ID),
+            Some("cid-1")
+        );
+        assert_eq!(
+            config_string(&options, param_names::OAUTH_CLIENT_SECRET),
             Some("secret-shhh")
         );
         assert_eq!(
-            config_string(&options, "oauth_authorization_url"),
+            config_string(&options, param_names::OAUTH_AUTHORIZATION_URL),
             Some("https://idp.example.com/oauth/authorize")
         );
         assert_eq!(
-            config_string(&options, "oauth_token_request_url"),
+            config_string(&options, param_names::OAUTH_TOKEN_REQUEST_URL),
             Some("https://idp.example.com/oauth/token")
         );
         assert_eq!(
-            config_string(&options, "oauth_redirect_uri"),
+            config_string(&options, param_names::OAUTH_REDIRECT_URI),
             Some("http://127.0.0.1:0/cb")
         );
         assert_eq!(
-            config_string(&options, "oauth_scope"),
+            config_string(&options, param_names::OAUTH_SCOPE),
             Some("session:role:R")
         );
         assert_eq!(
-            config_string(&options, "oauth_enable_single_use_refresh_tokens"),
+            config_string(
+                &options,
+                param_names::OAUTH_ENABLE_SINGLE_USE_REFRESH_TOKENS
+            ),
             Some("true")
         );
         for upper in [
@@ -3994,7 +4077,7 @@ mod tests {
         let parsed = parse_connection_string(conn_str).expect("parse OK");
         let options = normalize_connection_string_options(parsed);
         assert_eq!(
-            config_string(&options, "oauth_token_request_url"),
+            config_string(&options, param_names::OAUTH_TOKEN_REQUEST_URL),
             Some("https://idp/token?a=1;b=2")
         );
     }
@@ -4008,11 +4091,11 @@ mod tests {
         let parsed = parse_connection_string(conn_str).expect("parse OK");
         let options = normalize_connection_string_options(parsed);
 
-        assert_eq!(config_string(&options, "host"), Some("h"));
-        assert_eq!(config_string(&options, "user"), Some("joe"));
-        assert_eq!(config_string(&options, "password"), Some("p"));
+        assert_eq!(config_string(&options, param_names::HOST), Some("h"));
+        assert_eq!(config_string(&options, param_names::USER), Some("joe"));
+        assert_eq!(config_string(&options, param_names::PASSWORD), Some("p"));
         assert_eq!(
-            config_string(&options, "authenticator"),
+            config_string(&options, param_names::AUTHENTICATOR),
             Some("SNOWFLAKE_JWT")
         );
     }
@@ -4036,8 +4119,14 @@ mod tests {
             Some("****")
         );
         let options = normalize_connection_string_options(raw_params);
-        assert_eq!(config_string(&options, "token"), Some("header.payload.sig"));
-        assert_eq!(config_string(&options, "authenticator"), Some("OAUTH"));
+        assert_eq!(
+            config_string(&options, param_names::TOKEN),
+            Some("header.payload.sig")
+        );
+        assert_eq!(
+            config_string(&options, param_names::AUTHENTICATOR),
+            Some("OAUTH")
+        );
     }
 
     #[test]
@@ -4134,13 +4223,16 @@ mod tests {
         ]));
 
         for (key, expected) in [
-            ("timezone", "Europe/Warsaw"),
-            ("autocommit", "false"),
-            ("client_timestamp_type_mapping", "TIMESTAMP_TZ"),
-            ("client_metadata_request_use_connection_ctx", "true"),
-            ("service_name", "service"),
-            ("gcs_use_downscoped_credential", "true"),
-            ("client_out_of_band_telemetry_enabled", "false"),
+            (param_names::TIMEZONE, "Europe/Warsaw"),
+            (param_names::AUTOCOMMIT, "false"),
+            (param_names::CLIENT_TIMESTAMP_TYPE_MAPPING, "TIMESTAMP_TZ"),
+            (
+                param_names::CLIENT_METADATA_REQUEST_USE_CONNECTION_CTX,
+                "true",
+            ),
+            (param_names::SERVICE_NAME, "service"),
+            (param_names::GCS_USE_DOWNSCOPED_CREDENTIAL, "true"),
+            (param_names::CLIENT_OUT_OF_BAND_TELEMETRY_ENABLED, "false"),
         ] {
             assert_eq!(config_string(&options, key), Some(expected), "{key}");
         }
@@ -4154,7 +4246,7 @@ mod tests {
         )]));
 
         assert_eq!(
-            config_string(&options, "odbc_query_result_format"),
+            config_string(&options, param_names::ODBC_QUERY_RESULT_FORMAT),
             Some("JSON")
         );
     }
@@ -4177,7 +4269,10 @@ mod tests {
             ("SERVER".to_owned(), "example.com".to_owned()),
         ]));
 
-        assert_eq!(config_string(&options, "host"), Some("example.com"));
+        assert_eq!(
+            config_string(&options, param_names::HOST),
+            Some("example.com")
+        );
         assert_eq!(
             options.len(),
             1,
@@ -4194,7 +4289,10 @@ mod tests {
             "from-odbc".to_owned(),
         )]));
 
-        assert_eq!(config_string(&options, "query_tag"), Some("from-odbc"));
+        assert_eq!(
+            config_string(&options, param_names::QUERY_TAG),
+            Some("from-odbc")
+        );
         assert!(!options.contains_key("QUERY_TAG"));
     }
 
@@ -4217,15 +4315,15 @@ mod tests {
         ]));
 
         assert_eq!(
-            config_string(&options, "enable_connection_diag"),
+            config_string(&options, param_names::ENABLE_CONNECTION_DIAG),
             Some("true")
         );
         assert_eq!(
-            config_string(&options, "connection_diag_log_path"),
+            config_string(&options, param_names::CONNECTION_DIAG_LOG_PATH),
             Some("/var/log/sfdiag")
         );
         assert_eq!(
-            config_string(&options, "connection_diag_allowlist_path"),
+            config_string(&options, param_names::CONNECTION_DIAG_ALLOWLIST_PATH),
             Some("/var/snowflake/allowlist.json")
         );
     }
@@ -4239,11 +4337,17 @@ mod tests {
     fn connection_diag_keys_resolve_via_sf_core_param_registry() {
         let registry = sf_core::config::param_registry::registry();
         for (key, expected_canonical) in [
-            ("ENABLE_CONNECTION_DIAG", "enable_connection_diag"),
-            ("CONNECTION_DIAG_LOG_PATH", "connection_diag_log_path"),
+            (
+                "ENABLE_CONNECTION_DIAG",
+                param_names::ENABLE_CONNECTION_DIAG,
+            ),
+            (
+                "CONNECTION_DIAG_LOG_PATH",
+                param_names::CONNECTION_DIAG_LOG_PATH,
+            ),
             (
                 "CONNECTION_DIAG_ALLOWLIST_PATH",
-                "connection_diag_allowlist_path",
+                param_names::CONNECTION_DIAG_ALLOWLIST_PATH,
             ),
         ] {
             let resolved = registry
@@ -4264,11 +4368,14 @@ mod tests {
         ]));
 
         assert_eq!(
-            config_string(&options, "CLIENT_SESSION_KEEP_ALIVE"),
+            config_string(&options, param_names::CLIENT_SESSION_KEEP_ALIVE),
             Some("true")
         );
         assert_eq!(
-            config_string(&options, "CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY"),
+            config_string(
+                &options,
+                param_names::CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY
+            ),
             Some("1800")
         );
     }
@@ -4285,9 +4392,12 @@ mod tests {
             "Tableau".to_owned(),
         )]));
 
-        assert_eq!(config_string(&options, "application"), Some("Tableau"));
+        assert_eq!(
+            config_string(&options, param_names::APPLICATION),
+            Some("Tableau")
+        );
         assert!(!options.contains_key("APPLICATION"));
-        assert!(!options.contains_key("client_app_id"));
+        assert!(!options.contains_key(param_names::CLIENT_APP_ID.as_str()));
     }
 
     fn login(database: Option<&str>, schema: Option<&str>) -> LoginNamespace {
@@ -4351,8 +4461,11 @@ mod tests {
 
         apply_pre_connection_overrides(&attrs, &mut options);
 
-        assert_eq!(config_string(&options, "application"), Some("PowerBI"));
-        assert!(!options.contains_key("client_app_id"));
+        assert_eq!(
+            config_string(&options, param_names::APPLICATION),
+            Some("PowerBI")
+        );
+        assert!(!options.contains_key(param_names::CLIENT_APP_ID.as_str()));
     }
 
     #[test]
@@ -4367,7 +4480,10 @@ mod tests {
 
         apply_pre_connection_overrides(&attrs, &mut options);
 
-        assert_eq!(config_string(&options, "application"), Some("FromAttr"));
+        assert_eq!(
+            config_string(&options, param_names::APPLICATION),
+            Some("FromAttr")
+        );
     }
 
     #[test]
@@ -4380,8 +4496,11 @@ mod tests {
 
         apply_pre_connection_overrides(&attrs, &mut options);
 
-        assert_eq!(config_string(&options, "private_key"), Some("attr-key"));
-        assert!(!options.contains_key("private_key_file"));
+        assert_eq!(
+            config_string(&options, param_names::PRIVATE_KEY),
+            Some("attr-key")
+        );
+        assert!(!options.contains_key(param_names::PRIVATE_KEY_FILE.as_str()));
     }
 
     #[test]

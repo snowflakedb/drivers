@@ -1,4 +1,5 @@
 use crate::common::snowflake_test_client::SnowflakeTestClient;
+use sf_core::config::param_names;
 
 // Native Okta E2E tests require VPN access to preprod Snowflake account.
 // Skipped in GH Actions (no VPN), run on Jenkins or locally with:
@@ -36,13 +37,13 @@ fn vpn_should_authenticate_using_native_okta() {
         .expect("SNOWFLAKE_TEST_OKTA_HOST must be set for Okta E2E tests");
 
     // Use the Okta-enabled Snowflake account with its specific settings
-    client.set_connection_option("account", &okta_account);
-    client.set_connection_option("host", &okta_host);
-    client.set_connection_option("authenticator", &okta_url);
-    client.set_connection_option("user", &okta_user);
-    client.set_connection_option("password", &okta_password);
+    client.set_connection_option(param_names::ACCOUNT, &okta_account);
+    client.set_connection_option(param_names::HOST, &okta_host);
+    client.set_connection_option(param_names::AUTHENTICATOR, &okta_url);
+    client.set_connection_option(param_names::USER, &okta_user);
+    client.set_connection_option(param_names::PASSWORD, &okta_password);
     // Use PUBLIC role to avoid role mismatch errors
-    client.set_connection_option("role", "PUBLIC");
+    client.set_connection_option(param_names::ROLE, "PUBLIC");
 
     // When Trying to Connect
     let result = client.connect();
@@ -78,12 +79,12 @@ fn vpn_should_fail_native_okta_authentication_with_wrong_credentials() {
         .expect("SNOWFLAKE_TEST_OKTA_HOST must be set for Okta E2E tests");
 
     // Use the Okta-enabled Snowflake account with its specific settings
-    client.set_connection_option("account", &okta_account);
-    client.set_connection_option("host", &okta_host);
-    client.set_connection_option("authenticator", &okta_url);
-    client.set_connection_option("user", &okta_user);
-    client.set_connection_option("password", "wrong_password_12345");
-    client.set_connection_option("role", "PUBLIC");
+    client.set_connection_option(param_names::ACCOUNT, &okta_account);
+    client.set_connection_option(param_names::HOST, &okta_host);
+    client.set_connection_option(param_names::AUTHENTICATOR, &okta_url);
+    client.set_connection_option(param_names::USER, &okta_user);
+    client.set_connection_option(param_names::PASSWORD, "wrong_password_12345");
+    client.set_connection_option(param_names::ROLE, "PUBLIC");
 
     // When Trying to Connect
     let result = client.connect();
@@ -119,12 +120,12 @@ fn vpn_should_fail_native_okta_authentication_with_wrong_okta_url() {
         .expect("SNOWFLAKE_TEST_OKTA_HOST must be set for Okta E2E tests");
 
     // Use the Okta-enabled Snowflake account with invalid Okta URL
-    client.set_connection_option("account", &okta_account);
-    client.set_connection_option("host", &okta_host);
-    client.set_connection_option("authenticator", "https://invalid.okta.com");
-    client.set_connection_option("user", &okta_user);
-    client.set_connection_option("password", &okta_password);
-    client.set_connection_option("role", "PUBLIC");
+    client.set_connection_option(param_names::ACCOUNT, &okta_account);
+    client.set_connection_option(param_names::HOST, &okta_host);
+    client.set_connection_option(param_names::AUTHENTICATOR, "https://invalid.okta.com");
+    client.set_connection_option(param_names::USER, &okta_user);
+    client.set_connection_option(param_names::PASSWORD, &okta_password);
+    client.set_connection_option(param_names::ROLE, "PUBLIC");
 
     // When Trying to Connect
     let result = client.connect();

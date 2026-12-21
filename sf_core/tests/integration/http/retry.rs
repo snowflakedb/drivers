@@ -1,5 +1,6 @@
 use crate::common::test_server::run_with_virtual_time;
 use reqwest::{Method, StatusCode};
+use sf_core::config::param_names;
 use sf_core::config::param_store::ParamStore;
 use sf_core::config::retry::{BackoffConfig, HttpPolicy, Jitter, RetryPolicy};
 use sf_core::http::retry::{
@@ -375,7 +376,7 @@ async fn should_use_a_longer_existing_request_timeout_for_query_recovery() {
         async move {
             let mut settings = ParamStore::new();
             settings.insert(
-                "request_timeout".to_owned(),
+                param_names::REQUEST_TIMEOUT,
                 sf_core::config::settings::Setting::Int(600),
             );
             let policy = RetryPolicy::query(&settings);
@@ -415,7 +416,7 @@ async fn should_not_send_a_final_attempt_after_a_shorter_request_timeout() {
         async move {
             let mut settings = ParamStore::new();
             settings.insert(
-                "request_timeout".to_owned(),
+                param_names::REQUEST_TIMEOUT,
                 sf_core::config::settings::Setting::Int(30),
             );
             let mut policy = RetryPolicy::http(&settings);
@@ -471,7 +472,7 @@ async fn should_give_the_final_request_its_configured_per_attempt_timeout() {
         async move {
             let mut settings = ParamStore::new();
             settings.insert(
-                "retry_window".to_owned(),
+                param_names::RETRY_WINDOW,
                 sf_core::config::settings::Setting::Int(3),
             );
             let mut policy = RetryPolicy::query(&settings);
@@ -519,7 +520,7 @@ async fn should_allow_a_query_response_after_a_short_retry_window() {
         async move {
             let mut settings = ParamStore::new();
             settings.insert(
-                "retry_window".to_owned(),
+                param_names::RETRY_WINDOW,
                 sf_core::config::settings::Setting::Int(30),
             );
             let policy = RetryPolicy::query(&settings);

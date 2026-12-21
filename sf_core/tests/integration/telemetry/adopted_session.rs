@@ -1,3 +1,4 @@
+use sf_core::config::param_names;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -40,8 +41,8 @@ fn should_send_telemetry_of_an_adopted_session_with_its_token_and_without_a_sess
         };
         let client =
             SnowflakeTestClient::with_int_tests_params_using(Some(&mock.http_url()), providers);
-        client.set_connection_option("session_token", "adopted-session-token");
-        client.set_connection_option("master_token", "adopted-master-token");
+        client.set_connection_option(param_names::SESSION_TOKEN, "adopted-session-token");
+        client.set_connection_option(param_names::MASTER_TOKEN, "adopted-master-token");
 
         client.connect().expect("adopting tokens should succeed");
         assert!(

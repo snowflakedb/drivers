@@ -70,6 +70,7 @@
 // }
 
 use sf_core::{
+    config::param_names,
     protobuf::apis::database_driver_v1::{DatabaseDriverClientBlockingExt, database_driver_client},
     protobuf::config_setting_ext::config_option,
     protobuf::generated::database_driver_v1::{
@@ -98,13 +99,13 @@ fn smoke_connection_set_tls_config() {
         .connection_set_options_blocking(ConnectionSetOptionsRequest {
             conn_handle: Some(conn),
             options: vec![
-                config_option("verify_hostname", "true"),
-                config_option("verify_certificates", "true"),
-                config_option("crl_mode", "ENABLED"),
-                config_option("crl_http_timeout", 30_i64),
-                config_option("crl_connection_timeout", 10_i64),
-                config_option("min_tls_version", "tls12"),
-                config_option("max_tls_version", "tls13"),
+                config_option(param_names::VERIFY_HOSTNAME, "true"),
+                config_option(param_names::VERIFY_CERTIFICATES, "true"),
+                config_option(param_names::CRL_CHECK_MODE, "ENABLED"),
+                config_option(param_names::CRL_HTTP_TIMEOUT, 30_i64),
+                config_option(param_names::CRL_CONNECTION_TIMEOUT, 10_i64),
+                config_option(param_names::MIN_TLS_VERSION, "tls12"),
+                config_option(param_names::MAX_TLS_VERSION, "tls13"),
             ]
             .into_iter()
             .collect(),

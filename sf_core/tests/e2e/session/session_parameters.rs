@@ -5,7 +5,7 @@ use crate::common::snowflake_test_client::SnowflakeTestClient;
 fn should_forward_unrecognized_connection_option_as_session_parameter() {
     // Given Snowflake client is logged in with connection option TIMEZONE set to "Europe/Warsaw"
     let client = SnowflakeTestClient::with_default_jwt_auth_params();
-    client.set_connection_option("TIMEZONE", "Europe/Warsaw");
+    client.set_connection_option_raw("TIMEZONE", "Europe/Warsaw");
     client.connect().unwrap();
 
     // When Query "SHOW PARAMETERS LIKE 'TIMEZONE'" is executed

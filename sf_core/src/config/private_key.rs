@@ -2,7 +2,7 @@ use std::fs;
 
 use base64::{Engine as _, engine::general_purpose};
 
-use crate::config::param_names::{PRIVATE_KEY, PRIVATE_KEY_FILE};
+use crate::config::param_names::{self, PRIVATE_KEY, PRIVATE_KEY_FILE};
 use crate::config::settings::{Setting, Settings};
 use crate::config::toml_loader::{FilePermissionCheck, check_file_permissions};
 use crate::config::{
@@ -33,7 +33,7 @@ use crate::sensitive::SensitiveString;
 pub(super) fn der_to_pem(der_bytes: &[u8]) -> Result<SensitiveString, ConfigError> {
     let label = crate::crypto::private_key::der_pem_label(der_bytes).map_err(|e| {
         InvalidParameterValueSnafu {
-            parameter: "private_key".to_string(),
+            parameter: param_names::PRIVATE_KEY,
             value: "(binary data)".to_string(),
             explanation: format!("Could not parse DER private key: {e}"),
         }
@@ -65,13 +65,13 @@ pub(super) fn der_to_pem(der_bytes: &[u8]) -> Result<SensitiveString, ConfigErro
 /// `private_key_file` is accepted as an alternative: the file is read and returned verbatim.
 /// Setting both `private_key` and `private_key_file` is an error.
 pub(super) fn read_private_key(settings: &dyn Settings) -> Result<SensitiveString, ConfigError> {
-    let has_private_key = settings.get("private_key").is_some();
-    let has_private_key_file = settings.get_string("private_key_file").is_some();
+    let has_private_key = settings.get(param_names::PRIVATE_KEY).is_some();
+    let has_private_key_file = settings.get_string(param_names::PRIVATE_KEY_FILE).is_some();
 
     if has_private_key && has_private_key_file {
         return ConflictingParametersSnafu {
-            parameter: "private_key",
-            value: "private_key_file",
+            parameter: param_names::PRIVATE_KEY,
+            value: param_names::PRIVATE_KEY_FILE,
             explanation:
                 "Both 'private_key' and 'private_key_file' are set. Please provide only one.",
         }
@@ -79,12 +79,12 @@ pub(super) fn read_private_key(settings: &dyn Settings) -> Result<SensitiveStrin
     }
 
     // Bytes (DER from Python)
-    if let Some(Setting::Bytes(private_key_bytes)) = settings.get("private_key") {
+    if let Some(Setting::Bytes(private_key_bytes)) = settings.get(param_names::PRIVATE_KEY) {
         return der_to_pem(&private_key_bytes);
     }
 
     // String: plaintext PEM (starts with `-----BEGIN`), or base64-encoded PEM/DER.
-    if let Some(private_key_str) = settings.get_string("private_key") {
+    if let Some(private_key_str) = settings.get_string(param_names::PRIVATE_KEY) {
         if private_key_str.trim_start().starts_with("-----BEGIN") {
             return Ok(SensitiveString::from(private_key_str));
         }
@@ -94,7 +94,7 @@ pub(super) fn read_private_key(settings: &dyn Settings) -> Result<SensitiveStrin
                 .decode(&private_key_str)
                 .map_err(|e| {
                     InvalidParameterValueSnafu {
-                        parameter: "private_key".to_string(),
+                        parameter: param_names::PRIVATE_KEY,
                         value: "(redacted)".to_string(),
                         explanation: format!("Could not decode base64 private key: {e}"),
                     }
@@ -106,7 +106,7 @@ pub(super) fn read_private_key(settings: &dyn Settings) -> Result<SensitiveStrin
                 .map(SensitiveString::from)
                 .map_err(|e| {
                     InvalidParameterValueSnafu {
-                        parameter: "private_key".to_string(),
+                        parameter: param_names::PRIVATE_KEY,
                         value: "(redacted)".to_string(),
                         explanation: format!("Private key is not valid UTF-8: {e}"),
                     }
@@ -121,7 +121,7 @@ pub(super) fn read_private_key(settings: &dyn Settings) -> Result<SensitiveStrin
     // actual problem instead of falling through to "missing parameter". Print only the
     // type name, never the value: if a future change to the branches above ever let a
     // String/Bytes payload reach this arm, we must not risk formatting a secret.
-    if let Some(other) = settings.get("private_key") {
+    if let Some(other) = settings.get(param_names::PRIVATE_KEY) {
         let type_name = match other {
             Setting::String(_) => "string",
             Setting::Bytes(_) => "bytes",
@@ -130,7 +130,7 @@ pub(super) fn read_private_key(settings: &dyn Settings) -> Result<SensitiveStrin
             Setting::Bool(_) => "bool",
         };
         return InvalidParameterValueSnafu {
-            parameter: "private_key".to_string(),
+            parameter: param_names::PRIVATE_KEY,
             value: format!("(type: {type_name})"),
             explanation: "private_key must be a string or bytes value".to_string(),
         }
@@ -138,15 +138,17 @@ pub(super) fn read_private_key(settings: &dyn Settings) -> Result<SensitiveStrin
     }
 
     // File path
-    if let Some(private_key_file) = settings.get_string("private_key_file") {
+    if let Some(private_key_file) = settings.get_string(param_names::PRIVATE_KEY_FILE) {
         // Gate the read on the same file-permission check that protects other
         // credential-bearing config files, honoring the unsafe opt-out.
-        let permission_check =
-            if settings.get_bool("unsafe_skip_config_file_permissions_check") == Some(true) {
-                FilePermissionCheck::UnsafeDisabled
-            } else {
-                FilePermissionCheck::Enabled
-            };
+        let permission_check = if settings
+            .get_bool(param_names::UNSAFE_SKIP_CONFIG_FILE_PERMISSIONS_CHECK)
+            == Some(true)
+        {
+            FilePermissionCheck::UnsafeDisabled
+        } else {
+            FilePermissionCheck::Enabled
+        };
 
         let path = std::path::Path::new(&private_key_file);
         // The permission gate only guards files that actually exist — the same
@@ -160,7 +162,7 @@ pub(super) fn read_private_key(settings: &dyn Settings) -> Result<SensitiveStrin
 
         let private_key = fs::read_to_string(path).map_err(|e| {
             InvalidParameterValueSnafu {
-                parameter: "private_key_file".to_string(),
+                parameter: param_names::PRIVATE_KEY_FILE,
                 value: private_key_file,
                 explanation: format!("Could not read private key file: {e}"),
             }
@@ -177,19 +179,21 @@ pub(super) fn read_private_key(settings: &dyn Settings) -> Result<SensitiveStrin
 }
 
 pub(super) fn has_private_key_params(settings: &dyn Settings) -> bool {
-    settings.get("private_key").is_some() || settings.get_string("private_key_file").is_some()
+    settings.get(param_names::PRIVATE_KEY).is_some()
+        || settings.get_string(param_names::PRIVATE_KEY_FILE).is_some()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ParamKey;
     use crate::config::param_store::ParamStore;
     use base64::engine::general_purpose::STANDARD;
 
-    fn settings_with(pairs: &[(&str, Setting)]) -> ParamStore {
+    fn settings_with(pairs: &[(ParamKey, Setting)]) -> ParamStore {
         let mut store = ParamStore::with_registry_defaults();
         for (key, value) in pairs {
-            store.insert((*key).to_string(), value.clone());
+            store.insert(*key, value.clone());
         }
         store
     }
@@ -199,7 +203,7 @@ mod tests {
     #[test]
     fn read_private_key_accepts_plaintext_pem_with_leading_whitespace() {
         let pem = "\n  -----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFake\n-----END ENCRYPTED PRIVATE KEY-----\n";
-        let settings = settings_with(&[("private_key", Setting::String(pem.into()))]);
+        let settings = settings_with(&[(param_names::PRIVATE_KEY, Setting::String(pem.into()))]);
         assert_eq!(read_private_key(&settings).unwrap().reveal(), pem);
     }
 
@@ -207,7 +211,7 @@ mod tests {
     fn read_private_key_accepts_base64_encoded_pem() {
         let pem = "-----BEGIN PRIVATE KEY-----\nMIIFake\n-----END PRIVATE KEY-----\n";
         let b64 = STANDARD.encode(pem.as_bytes());
-        let settings = settings_with(&[("private_key", Setting::String(b64))]);
+        let settings = settings_with(&[(param_names::PRIVATE_KEY, Setting::String(b64))]);
         assert_eq!(read_private_key(&settings).unwrap().reveal(), pem);
     }
 
@@ -215,7 +219,7 @@ mod tests {
     fn read_private_key_rejects_base64_encoded_non_pem_der() {
         // base64(non-PEM bytes) → reaches der_to_pem → OpenSSL rejects malformed DER
         let b64 = STANDARD.encode(b"\x30\x82\x00\x00fake");
-        let settings = settings_with(&[("private_key", Setting::String(b64))]);
+        let settings = settings_with(&[(param_names::PRIVATE_KEY, Setting::String(b64))]);
         let err = read_private_key(&settings).unwrap_err();
         assert!(
             matches!(err, ConfigError::InvalidParameterValue { ref explanation, .. }
@@ -228,7 +232,7 @@ mod tests {
     fn read_private_key_bytes_der_reaches_der_to_pem() {
         // Setting::Bytes (Python DER path) → der_to_pem → OpenSSL rejects malformed DER
         let fake_der = b"\x30\x82\x00\x00fake".to_vec();
-        let settings = settings_with(&[("private_key", Setting::Bytes(fake_der))]);
+        let settings = settings_with(&[(param_names::PRIVATE_KEY, Setting::Bytes(fake_der))]);
         let err = read_private_key(&settings).unwrap_err();
         assert!(
             matches!(err, ConfigError::InvalidParameterValue { ref explanation, .. }
@@ -239,8 +243,10 @@ mod tests {
 
     #[test]
     fn read_private_key_rejects_invalid_base64() {
-        let settings =
-            settings_with(&[("private_key", Setting::String("not-valid-base64!!!".into()))]);
+        let settings = settings_with(&[(
+            param_names::PRIVATE_KEY,
+            Setting::String("not-valid-base64!!!".into()),
+        )]);
         let err = read_private_key(&settings).unwrap_err();
         assert!(
             matches!(err, ConfigError::InvalidParameterValue { ref explanation, .. }
@@ -253,7 +259,7 @@ mod tests {
     fn read_private_key_rejects_wrong_type() {
         // private_key set to a non-String/non-Bytes value should report the actual
         // problem, not fall through to "missing parameter".
-        let settings = settings_with(&[("private_key", Setting::Int(42))]);
+        let settings = settings_with(&[(param_names::PRIVATE_KEY, Setting::Int(42))]);
         let err = read_private_key(&settings).unwrap_err();
         assert!(
             matches!(err, ConfigError::InvalidParameterValue { ref explanation, .. }
@@ -271,7 +277,7 @@ mod tests {
         let pkey = PKey::from_rsa(rsa).expect("pkey from rsa");
         let der = pkey.private_key_to_der().expect("encode der");
 
-        let settings = settings_with(&[("private_key", Setting::Bytes(der))]);
+        let settings = settings_with(&[(param_names::PRIVATE_KEY, Setting::Bytes(der))]);
         let pem = read_private_key(&settings).expect("should decode DER to PEM");
         // The label reflects the DER's actual format rather than a fixed
         // guess; `PKey::private_key_to_der` emits PKCS#1 for an RSA key.
@@ -301,7 +307,7 @@ mod tests {
         let der = pkey.private_key_to_der().expect("encode der");
         let b64 = STANDARD.encode(&der);
 
-        let settings = settings_with(&[("private_key", Setting::String(b64))]);
+        let settings = settings_with(&[(param_names::PRIVATE_KEY, Setting::String(b64))]);
         let pem = read_private_key(&settings).expect("should decode base64(DER) to PEM");
         assert!(
             pem.reveal().starts_with("-----BEGIN RSA PRIVATE KEY-----")
@@ -328,7 +334,7 @@ mod tests {
             .private_key_to_der()
             .expect("sec1 der");
 
-        let settings = settings_with(&[("private_key", Setting::Bytes(der))]);
+        let settings = settings_with(&[(param_names::PRIVATE_KEY, Setting::Bytes(der))]);
         let pem = read_private_key(&settings).expect("armour SEC1 DER");
         assert!(
             pem.reveal().starts_with("-----BEGIN EC PRIVATE KEY-----"),
@@ -352,7 +358,7 @@ mod tests {
             .private_key_to_pkcs8_passphrase(openssl::symm::Cipher::aes_256_cbc(), PASS.as_bytes())
             .expect("encrypted der");
 
-        let settings = settings_with(&[("private_key", Setting::Bytes(der))]);
+        let settings = settings_with(&[(param_names::PRIVATE_KEY, Setting::Bytes(der))]);
         let pem = read_private_key(&settings).expect("armour encrypted DER");
         assert!(
             pem.reveal()
@@ -370,12 +376,15 @@ mod tests {
     fn read_private_key_rejects_conflict() {
         let settings = settings_with(&[
             (
-                "private_key",
+                param_names::PRIVATE_KEY,
                 Setting::String(
                     "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----\n".into(),
                 ),
             ),
-            ("private_key_file", Setting::String("/some/path".into())),
+            (
+                param_names::PRIVATE_KEY_FILE,
+                Setting::String("/some/path".into()),
+            ),
         ]);
         let err = read_private_key(&settings).unwrap_err();
         assert!(
@@ -385,7 +394,7 @@ mod tests {
                     ref parameter,
                     ref value,
                     ..
-                } if parameter == "private_key" && value == "private_key_file"
+                } if parameter == param_names::PRIVATE_KEY.as_str() && value == "private_key_file"
             ),
             "expected ConflictingParameters with parameter/value from construction, got: {err:?}"
         );
@@ -408,7 +417,7 @@ mod tests {
         // before-read ordering: the JDBC/Python "invalid private key" e2e tests
         // match on the "Could not read private key file" substring.
         let settings = settings_with(&[(
-            "private_key_file",
+            param_names::PRIVATE_KEY_FILE,
             Setting::String("/nonexistent/definitely_missing_key.p8".into()),
         )]);
         let err = read_private_key(&settings).unwrap_err();
@@ -423,19 +432,22 @@ mod tests {
 
     #[test]
     fn has_private_key_params_with_string() {
-        let s = settings_with(&[("private_key", Setting::String("any".into()))]);
+        let s = settings_with(&[(param_names::PRIVATE_KEY, Setting::String("any".into()))]);
         assert!(has_private_key_params(&s));
     }
 
     #[test]
     fn has_private_key_params_with_bytes() {
-        let s = settings_with(&[("private_key", Setting::Bytes(vec![1, 2, 3]))]);
+        let s = settings_with(&[(param_names::PRIVATE_KEY, Setting::Bytes(vec![1, 2, 3]))]);
         assert!(has_private_key_params(&s));
     }
 
     #[test]
     fn has_private_key_params_with_file() {
-        let s = settings_with(&[("private_key_file", Setting::String("/path/to/key".into()))]);
+        let s = settings_with(&[(
+            param_names::PRIVATE_KEY_FILE,
+            Setting::String("/path/to/key".into()),
+        )]);
         assert!(has_private_key_params(&s));
     }
 
@@ -467,7 +479,7 @@ mod tests {
             fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o666)).unwrap();
 
             let settings = settings_with(&[(
-                "private_key_file",
+                param_names::PRIVATE_KEY_FILE,
                 Setting::String(tmp.path().to_str().unwrap().into()),
             )]);
             let err = read_private_key(&settings).unwrap_err();
@@ -484,7 +496,7 @@ mod tests {
             fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o600)).unwrap();
 
             let settings = settings_with(&[(
-                "private_key_file",
+                param_names::PRIVATE_KEY_FILE,
                 Setting::String(tmp.path().to_str().unwrap().into()),
             )]);
             let result = read_private_key(&settings).unwrap();
@@ -500,11 +512,11 @@ mod tests {
 
             let settings = settings_with(&[
                 (
-                    "private_key_file",
+                    param_names::PRIVATE_KEY_FILE,
                     Setting::String(tmp.path().to_str().unwrap().into()),
                 ),
                 (
-                    "unsafe_skip_config_file_permissions_check",
+                    param_names::UNSAFE_SKIP_CONFIG_FILE_PERMISSIONS_CHECK,
                     Setting::Bool(true),
                 ),
             ]);

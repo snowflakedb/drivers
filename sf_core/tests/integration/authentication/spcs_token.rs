@@ -1,3 +1,4 @@
+use sf_core::config::param_names;
 use std::sync::Arc;
 
 use crate::common::mocks::password;
@@ -22,7 +23,7 @@ impl SpcsTokenTestContext {
         let mock = MockServerWithTls::start();
         let client =
             SnowflakeTestClient::with_int_tests_params_using(Some(&mock.http_url()), providers);
-        client.set_connection_option("password", "test_password"); // pragma: allowlist secret
+        client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
         Self { mock, client }
     }
 }

@@ -101,7 +101,9 @@ fn connection_timeout_ms(setting: Option<&Setting>) -> Option<i64> {
     let setting = setting?;
     match setting {
         Setting::Int(value) => Some(*value),
-        Setting::String(value) => parse_timeout_text(value, "platform_detection_timeout_ms"),
+        Setting::String(value) => {
+            parse_timeout_text(value, param_names::PLATFORM_DETECTION_TIMEOUT_MS.as_str())
+        }
         _ => None,
     }
 }
@@ -150,7 +152,7 @@ fn resolve_timeout(connection_timeout_ms: Option<i64>, timeout_env: Option<&str>
     if let Some(timeout_ms) = connection_timeout_ms {
         return Duration::from_millis(clamp_timeout_ms(
             timeout_ms,
-            "platform_detection_timeout_ms",
+            param_names::PLATFORM_DETECTION_TIMEOUT_MS.as_str(),
         ));
     }
     if let Some(value) = timeout_env

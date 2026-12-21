@@ -2,7 +2,7 @@
 //! here so the only trace of the backend in [`crate::apis::database_driver_v1`]
 //! is the one line calling [`seed_settings_for_host_backend`].
 
-use crate::config::param_registry::param_names;
+use crate::config::param_registry::{ParamKey, param_names};
 use crate::config::settings::Settings;
 
 /// Distinctive so that if one escapes into a request or a log, its origin is
@@ -34,35 +34,27 @@ pub(crate) fn seed_settings_for_host_backend(settings: &mut dyn Settings, runnin
 }
 
 fn seed_placeholders(settings: &mut dyn Settings) {
-    fill_if_unset(settings, param_names::ACCOUNT.as_str(), PLACEHOLDER_ACCOUNT);
+    fill_if_unset(settings, param_names::ACCOUNT, PLACEHOLDER_ACCOUNT);
     // A real session_token without a master_token is a misconfiguration;
     // inventing a placeholder master would pair them and pass `build_auth_config`.
-    if is_unset(settings, param_names::SESSION_TOKEN.as_str())
-        && is_unset(settings, param_names::MASTER_TOKEN.as_str())
+    if is_unset(settings, param_names::SESSION_TOKEN)
+        && is_unset(settings, param_names::MASTER_TOKEN)
     {
-        fill_if_unset(
-            settings,
-            param_names::SESSION_TOKEN.as_str(),
-            PLACEHOLDER_TOKEN,
-        );
-        fill_if_unset(
-            settings,
-            param_names::MASTER_TOKEN.as_str(),
-            PLACEHOLDER_TOKEN,
-        );
+        fill_if_unset(settings, param_names::SESSION_TOKEN, PLACEHOLDER_TOKEN);
+        fill_if_unset(settings, param_names::MASTER_TOKEN, PLACEHOLDER_TOKEN);
     }
-    if is_unset(settings, param_names::SERVER_URL.as_str()) {
-        fill_if_unset(settings, param_names::HOST.as_str(), PLACEHOLDER_HOST);
+    if is_unset(settings, param_names::SERVER_URL) {
+        fill_if_unset(settings, param_names::HOST, PLACEHOLDER_HOST);
     }
 }
 
-fn is_unset(settings: &dyn Settings, key: &str) -> bool {
+fn is_unset(settings: &dyn Settings, key: ParamKey) -> bool {
     settings
         .get_string(key)
         .is_none_or(|existing| existing.is_empty())
 }
 
-fn fill_if_unset(settings: &mut dyn Settings, key: &str, value: &str) {
+fn fill_if_unset(settings: &mut dyn Settings, key: ParamKey, value: &str) {
     if is_unset(settings, key) {
         settings.set_string(key, value.to_string());
     }
@@ -95,40 +87,40 @@ mod tests {
     fn placeholders_never_overwrite_real_settings() {
         let mut settings: HashMap<String, Setting> = HashMap::new();
         settings.insert(
-            "account".to_string(),
+            param_names::ACCOUNT.into(),
             Setting::String("realaccount".to_string()),
         );
         settings.insert(
-            "host".to_string(),
+            param_names::HOST.into(),
             Setting::String("realaccount.snowflakecomputing.com".to_string()),
         );
         settings.insert(
-            "session_token".to_string(),
+            param_names::SESSION_TOKEN.into(),
             Setting::String("real-token".to_string()),
         );
         settings.insert(
-            "master_token".to_string(),
+            param_names::MASTER_TOKEN.into(),
             Setting::String("real-master".to_string()),
         );
 
         seed_placeholders(&mut settings);
 
         assert_eq!(
-            Settings::get(&settings, "account"),
+            Settings::get(&settings, param_names::ACCOUNT),
             Some(Setting::String("realaccount".to_string()))
         );
         assert_eq!(
-            Settings::get(&settings, "host"),
+            Settings::get(&settings, param_names::HOST),
             Some(Setting::String(
                 "realaccount.snowflakecomputing.com".to_string()
             ))
         );
         assert_eq!(
-            Settings::get(&settings, "session_token"),
+            Settings::get(&settings, param_names::SESSION_TOKEN),
             Some(Setting::String("real-token".to_string()))
         );
         assert_eq!(
-            Settings::get(&settings, "master_token"),
+            Settings::get(&settings, param_names::MASTER_TOKEN),
             Some(Setting::String("real-master".to_string()))
         );
     }
@@ -137,30 +129,30 @@ mod tests {
     fn a_real_session_token_does_not_get_a_placeholder_master() {
         let mut settings: HashMap<String, Setting> = HashMap::new();
         settings.insert(
-            "session_token".to_string(),
+            param_names::SESSION_TOKEN.into(),
             Setting::String("real-token".to_string()),
         );
 
         seed_placeholders(&mut settings);
 
         assert_eq!(
-            Settings::get(&settings, "session_token"),
+            Settings::get(&settings, param_names::SESSION_TOKEN),
             Some(Setting::String("real-token".to_string()))
         );
-        assert_eq!(Settings::get(&settings, "master_token"), None);
+        assert_eq!(Settings::get(&settings, param_names::MASTER_TOKEN), None);
     }
 
     #[test]
     fn a_supplied_server_url_suppresses_the_placeholder_host() {
         let mut settings: HashMap<String, Setting> = HashMap::new();
         settings.insert(
-            "server_url".to_string(),
+            param_names::SERVER_URL.into(),
             Setting::String("https://real.snowflakecomputing.com".to_string()),
         );
 
         seed_placeholders(&mut settings);
 
-        assert_eq!(Settings::get(&settings, "host"), None);
+        assert_eq!(Settings::get(&settings, param_names::HOST), None);
     }
 
     #[test]

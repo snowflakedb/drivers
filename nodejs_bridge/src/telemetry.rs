@@ -20,10 +20,7 @@ impl TelemetryIdentity {
             .unwrap_or_default();
         let application = BRIDGE
             .driver
-            .connection_get_parameter(
-                connection_handle,
-                param_names::APPLICATION.as_str().to_string(),
-            )
+            .connection_get_parameter(connection_handle, param_names::APPLICATION.into())
             .await?;
         let source = resolve_source(application, &identity.driver_name);
         Ok(Self {

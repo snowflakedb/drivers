@@ -1,3 +1,4 @@
+use sf_core::config::param_names;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -25,9 +26,9 @@ impl ExternalBrowserTestFixture {
         let mock = MockServerWithTls::start();
 
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("authenticator", "EXTERNALBROWSER");
-        client.set_connection_option("user", "test_user");
-        client.set_connection_option("authentication_timeout", "10");
+        client.set_connection_option(param_names::AUTHENTICATOR, "EXTERNALBROWSER");
+        client.set_connection_option(param_names::USER, "test_user");
+        client.set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "10");
 
         Self { mock, client }
     }
@@ -194,9 +195,13 @@ async fn should_login_with_external_browser_through_injected_opener() {
     });
 
     // When Trying to Connect
-    connect_with_opener(&server, &[("authenticator", "EXTERNALBROWSER")], opener)
-        .await
-        .expect("external browser login through injected opener");
+    connect_with_opener(
+        &server,
+        &[(param_names::AUTHENTICATOR, "EXTERNALBROWSER")],
+        opener,
+    )
+    .await
+    .expect("external browser login through injected opener");
 
     // Then The injected opener receives the SSO URL and login is successful
     let seen_url = seen.lock().expect("seen").clone().expect("opener called");
@@ -293,7 +298,7 @@ fn should_fail_with_timeout_when_no_browser_callback_arrives() {
     // And Authentication timeout is set to 2 seconds
     fixture
         .client
-        .set_connection_option("authentication_timeout", "2");
+        .set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "2");
 
     // When Trying to Connect without any browser callback
     let result = fixture.connect();
@@ -383,7 +388,7 @@ fn should_validate_browser_url() {
     // error and not a timeout.
     fixture
         .client
-        .set_connection_option("authentication_timeout", "30");
+        .set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "30");
 
     // When Trying to Connect
     let result = fixture.connect();

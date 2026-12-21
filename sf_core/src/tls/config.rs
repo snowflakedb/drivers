@@ -1,5 +1,7 @@
 use crate::config::ConfigError;
 use crate::config::InvalidParameterValueSnafu;
+use crate::config::ParamKey;
+use crate::config::param_names;
 use crate::config::param_names::{
     CUSTOM_ROOT_STORE_PATH, EXTRA_ROOT_STORE_PATH, MAX_TLS_VERSION, MIN_TLS_VERSION,
     TLS_PREFER_POST_QUANTUM, TLS_SKIP_VERIFY, VERIFY_CERTIFICATES, VERIFY_HOSTNAME,
@@ -16,7 +18,10 @@ pub enum TlsVersion {
 }
 
 impl TlsVersion {
-    pub(crate) fn parse(value: &str, parameter: &str) -> Result<Self, crate::config::ConfigError> {
+    pub(crate) fn parse(
+        value: &str,
+        parameter: ParamKey,
+    ) -> Result<Self, crate::config::ConfigError> {
         match value.trim().to_ascii_lowercase().as_str() {
             "tls12" => Ok(Self::Tls12),
             "tls13" => Ok(Self::Tls13),
@@ -81,14 +86,14 @@ impl TlsVersions {
     pub(crate) fn from_settings(
         settings: &dyn crate::config::settings::Settings,
     ) -> Result<Self, crate::config::ConfigError> {
-        let min_raw = settings.get_string(MIN_TLS_VERSION.as_str());
-        let max_raw = settings.get_string(MAX_TLS_VERSION.as_str());
+        let min_raw = settings.get_string(MIN_TLS_VERSION);
+        let max_raw = settings.get_string(MAX_TLS_VERSION);
         let min = match min_raw.as_deref() {
-            Some(v) => TlsVersion::parse(v, MIN_TLS_VERSION.as_str())?,
+            Some(v) => TlsVersion::parse(v, MIN_TLS_VERSION)?,
             None => TlsVersion::Tls12,
         };
         let max = match max_raw.as_deref() {
-            Some(v) => TlsVersion::parse(v, MAX_TLS_VERSION.as_str())?,
+            Some(v) => TlsVersion::parse(v, MAX_TLS_VERSION)?,
             None => TlsVersion::Tls13,
         };
         if min > max {
@@ -224,9 +229,9 @@ impl ProxyConfig {
     /// `proxy_scheme`/`proxy_user`/`proxy_password` fields.  Individual fields
     /// override URL components when both are set.
     pub fn from_settings(settings: &dyn crate::config::settings::Settings) -> Self {
-        let allow_empty_proxy = settings.get_bool_or("allow_empty_proxy", true);
-        let use_proxy_env = settings.get_bool_or("use_proxy_env", false);
-        let raw_url = settings.get_string("proxy");
+        let allow_empty_proxy = settings.get_bool_or(param_names::ALLOW_EMPTY_PROXY, true);
+        let use_proxy_env = settings.get_bool_or(param_names::USE_PROXY_ENV, false);
+        let raw_url = settings.get_string(param_names::PROXY);
 
         let explicitly_disabled = matches!(&raw_url, Some(s) if s.is_empty()) && allow_empty_proxy;
 
@@ -236,27 +241,27 @@ impl ProxyConfig {
             .and_then(parse_legacy_proxy_url);
 
         let host = settings
-            .get_string("proxy_host")
+            .get_string(param_names::PROXY_HOST)
             .or_else(|| parsed.as_ref().and_then(|p| p.host.clone()));
         // proxy_port may arrive as a string from TOML/DSN strings; coerce.
         let port = settings
-            .get_int("proxy_port")
+            .get_int(param_names::PROXY_PORT)
             .or_else(|| {
                 settings
-                    .get_string("proxy_port")
+                    .get_string(param_names::PROXY_PORT)
                     .and_then(|s| s.parse::<i64>().ok())
             })
             .or_else(|| parsed.as_ref().and_then(|p| p.port));
         let scheme = settings
-            .get_string("proxy_scheme")
+            .get_string(param_names::PROXY_SCHEME)
             .map(|s| ProxyScheme::parse(&s))
             .or_else(|| parsed.as_ref().map(|p| p.scheme))
             .unwrap_or(ProxyScheme::Http);
         let user = settings
-            .get_string("proxy_user")
+            .get_string(param_names::PROXY_USER)
             .or_else(|| parsed.as_ref().and_then(|p| p.user.clone()));
         let password = settings
-            .get_string("proxy_password")
+            .get_string(param_names::PROXY_PASSWORD)
             .map(SensitiveString::from)
             .or_else(|| parsed.as_ref().and_then(|p| p.password.clone()));
 
@@ -266,7 +271,7 @@ impl ProxyConfig {
             scheme,
             user,
             password,
-            no_proxy: settings.get_string("no_proxy"),
+            no_proxy: settings.get_string(param_names::NO_PROXY),
             use_proxy_env,
             allow_empty_proxy,
             explicitly_disabled,
@@ -338,14 +343,12 @@ impl TlsConfig {
 
     pub fn from_settings(settings: &dyn Settings) -> Result<Self, ConfigError> {
         let crl_config = CrlConfig::from_settings(settings)?;
-        let custom_root_store_path =
-            optional_path_setting(settings, CUSTOM_ROOT_STORE_PATH.as_str());
-        let extra_root_store_path = optional_path_setting(settings, EXTRA_ROOT_STORE_PATH.as_str());
-        let skip_tls_verify = settings.get_bool_or(TLS_SKIP_VERIFY.as_str(), false);
-        let verify_hostname =
-            !skip_tls_verify && settings.get_bool_or(VERIFY_HOSTNAME.as_str(), true);
+        let custom_root_store_path = optional_path_setting(settings, CUSTOM_ROOT_STORE_PATH);
+        let extra_root_store_path = optional_path_setting(settings, EXTRA_ROOT_STORE_PATH);
+        let skip_tls_verify = settings.get_bool_or(TLS_SKIP_VERIFY, false);
+        let verify_hostname = !skip_tls_verify && settings.get_bool_or(VERIFY_HOSTNAME, true);
         let verify_certificates =
-            !skip_tls_verify && settings.get_bool_or(VERIFY_CERTIFICATES.as_str(), true);
+            !skip_tls_verify && settings.get_bool_or(VERIFY_CERTIFICATES, true);
         #[cfg(feature = "fips")]
         if !verify_certificates {
             let (parameter, value) = if skip_tls_verify {
@@ -372,7 +375,7 @@ impl TlsConfig {
         // effective default (1.2..=1.3), so behaviour is unchanged unless the
         // caller opts in; a bad spelling or inverted window fails here.
         let versions = TlsVersions::from_settings(settings)?;
-        let prefer_post_quantum = settings.get_bool_or(TLS_PREFER_POST_QUANTUM.as_str(), false);
+        let prefer_post_quantum = settings.get_bool_or(TLS_PREFER_POST_QUANTUM, false);
         tracing::debug!(prefer_post_quantum, "TLS key share order");
 
         Ok(Self {
@@ -387,7 +390,7 @@ impl TlsConfig {
     }
 }
 
-fn optional_path_setting(settings: &dyn Settings, key: &str) -> Option<PathBuf> {
+fn optional_path_setting(settings: &dyn Settings, key: ParamKey) -> Option<PathBuf> {
     settings
         .get(key)
         .and_then(|s| match s {
@@ -421,14 +424,14 @@ mod tests {
     #[test]
     fn fips_rejects_disabled_certificate_verification() {
         for verify in [Setting::Bool(false), Setting::String("false".into())] {
-            let settings = HashMap::from([("verify_certificates".into(), verify)]);
+            let settings = HashMap::from([(param_names::VERIFY_CERTIFICATES.into(), verify)]);
 
             let result = TlsConfig::from_settings(&settings);
 
             assert!(matches!(
                 result,
                 Err(ConfigError::InvalidParameterValue { parameter, .. })
-                    if parameter == "verify_certificates"
+                    if parameter == param_names::VERIFY_CERTIFICATES.as_str()
             ));
         }
     }
@@ -438,9 +441,9 @@ mod tests {
     fn fips_rejects_skip_verify_even_when_verification_is_explicitly_enabled() {
         for skip in [Setting::Bool(true), Setting::String("true".into())] {
             let settings = HashMap::from([
-                ("tls_skip_verify".into(), skip),
-                ("verify_certificates".into(), Setting::Bool(true)),
-                ("verify_hostname".into(), Setting::Bool(true)),
+                (param_names::TLS_SKIP_VERIFY.into(), skip),
+                (param_names::VERIFY_CERTIFICATES.into(), Setting::Bool(true)),
+                (param_names::VERIFY_HOSTNAME.into(), Setting::Bool(true)),
             ]);
 
             let result = TlsConfig::from_settings(&settings);
@@ -448,14 +451,14 @@ mod tests {
             assert!(matches!(
                 result,
                 Err(ConfigError::InvalidParameterValue { parameter, .. })
-                    if parameter == "tls_skip_verify"
+                    if parameter == param_names::TLS_SKIP_VERIFY.as_str()
             ));
         }
     }
 
     #[test]
     fn from_settings_allows_disabled_hostname_verification() {
-        let settings = HashMap::from([("verify_hostname".into(), Setting::Bool(false))]);
+        let settings = HashMap::from([(param_names::VERIFY_HOSTNAME.into(), Setting::Bool(false))]);
 
         let config = TlsConfig::from_settings(&settings).expect("hostname-only bypass is allowed");
 
@@ -466,7 +469,10 @@ mod tests {
     #[cfg(not(feature = "fips"))]
     #[test]
     fn from_settings_allows_disabled_certificate_verification() {
-        let settings = HashMap::from([("verify_certificates".into(), Setting::Bool(false))]);
+        let settings = HashMap::from([(
+            param_names::VERIFY_CERTIFICATES.into(),
+            Setting::Bool(false),
+        )]);
 
         let config = TlsConfig::from_settings(&settings).expect("non-FIPS insecure config");
 
@@ -479,10 +485,10 @@ mod tests {
     fn from_settings_skip_disables_both_for_bool_and_string() {
         for skip in [Setting::Bool(true), Setting::String("true".into())] {
             let mut s: HashMap<String, Setting> = HashMap::new();
-            s.insert("tls_skip_verify".into(), skip);
+            s.insert(param_names::TLS_SKIP_VERIFY.into(), skip);
             // Skip wins even when the individual flags are explicitly enabled.
-            s.insert("verify_hostname".into(), Setting::Bool(true));
-            s.insert("verify_certificates".into(), Setting::Bool(true));
+            s.insert(param_names::VERIFY_HOSTNAME.into(), Setting::Bool(true));
+            s.insert(param_names::VERIFY_CERTIFICATES.into(), Setting::Bool(true));
 
             let cfg = TlsConfig::from_settings(&s).unwrap();
             assert!(!cfg.verify_hostname);
@@ -506,7 +512,7 @@ mod tests {
             (Setting::Bool(true), true),
             (Setting::Bool(false), false),
         ] {
-            let settings = HashMap::from([("tls_prefer_post_quantum".to_string(), setting)]);
+            let settings = HashMap::from([(param_names::TLS_PREFER_POST_QUANTUM.into(), setting)]);
             assert_eq!(
                 TlsConfig::from_settings(&settings)
                     .unwrap()
@@ -539,10 +545,10 @@ mod tls_version_tests {
     use crate::config::settings::Setting;
     use std::collections::HashMap;
 
-    fn settings(pairs: &[(&str, &str)]) -> HashMap<String, Setting> {
+    fn settings(pairs: &[(ParamKey, &str)]) -> HashMap<String, Setting> {
         pairs
             .iter()
-            .map(|(k, v)| (k.to_string(), Setting::String(v.to_string())))
+            .map(|(k, v)| ((*k).into(), Setting::String(v.to_string())))
             .collect()
     }
 
@@ -550,14 +556,14 @@ mod tls_version_tests {
     fn should_parse_tls12_and_tls13_case_insensitively() {
         for v in ["tls12", "TLS12"] {
             assert_eq!(
-                TlsVersion::parse(v, "min_tls_version").unwrap(),
+                TlsVersion::parse(v, param_names::MIN_TLS_VERSION).unwrap(),
                 TlsVersion::Tls12,
                 "spelling {v:?} should parse as Tls12"
             );
         }
         for v in ["tls13", "TLS13"] {
             assert_eq!(
-                TlsVersion::parse(v, "max_tls_version").unwrap(),
+                TlsVersion::parse(v, param_names::MAX_TLS_VERSION).unwrap(),
                 TlsVersion::Tls13,
                 "spelling {v:?} should parse as Tls13"
             );
@@ -567,7 +573,7 @@ mod tls_version_tests {
     #[test]
     fn should_reject_sub_1_2_version_with_floor_message() {
         for v in ["tls11", "tls10", "TLS11", "TLs10"] {
-            let err = TlsVersion::parse(v, "min_tls_version").unwrap_err();
+            let err = TlsVersion::parse(v, param_names::MIN_TLS_VERSION).unwrap_err();
             assert!(
                 err.to_string().contains("below 1.2"),
                 "value {v:?} should be rejected as below the TLS 1.2 floor, got: {err}"
@@ -577,7 +583,7 @@ mod tls_version_tests {
 
     #[test]
     fn should_reject_unrecognized_version() {
-        let err = TlsVersion::parse("tls99", "min_tls_version").unwrap_err();
+        let err = TlsVersion::parse("tls99", param_names::MIN_TLS_VERSION).unwrap_err();
         assert!(err.to_string().contains("min_tls_version"));
     }
 
@@ -591,8 +597,8 @@ mod tls_version_tests {
     #[test]
     fn should_parse_window_from_settings() {
         let cfg = TlsConfig::from_settings(&settings(&[
-            ("min_tls_version", "tls13"),
-            ("max_tls_version", "tls13"),
+            (param_names::MIN_TLS_VERSION, "tls13"),
+            (param_names::MAX_TLS_VERSION, "tls13"),
         ]))
         .unwrap();
         assert_eq!(cfg.versions.min, TlsVersion::Tls13);
@@ -602,8 +608,8 @@ mod tls_version_tests {
     #[test]
     fn should_reject_window_when_min_exceeds_max() {
         let err = TlsConfig::from_settings(&settings(&[
-            ("min_tls_version", "tls13"),
-            ("max_tls_version", "tls12"),
+            (param_names::MIN_TLS_VERSION, "tls13"),
+            (param_names::MAX_TLS_VERSION, "tls12"),
         ]))
         .unwrap_err();
         assert!(
@@ -667,10 +673,10 @@ mod proxy_scheme_tests {
     use crate::config::settings::Setting;
     use std::collections::HashMap;
 
-    fn settings(pairs: &[(&str, &str)]) -> HashMap<String, Setting> {
+    fn settings(pairs: &[(ParamKey, &str)]) -> HashMap<String, Setting> {
         pairs
             .iter()
-            .map(|(k, v)| (k.to_string(), Setting::String(v.to_string())))
+            .map(|(k, v)| ((*k).into(), Setting::String(v.to_string())))
             .collect()
     }
 
@@ -682,8 +688,10 @@ mod proxy_scheme_tests {
 
     #[test]
     fn should_preserve_https_scheme_from_proxy_url() {
-        let cfg =
-            ProxyConfig::from_settings(&settings(&[("proxy", "https://proxy.example.com:8443")]));
+        let cfg = ProxyConfig::from_settings(&settings(&[(
+            param_names::PROXY,
+            "https://proxy.example.com:8443",
+        )]));
         assert_eq!(cfg.host.as_deref(), Some("proxy.example.com"));
         assert_eq!(cfg.port, Some(8443));
         assert_eq!(cfg.scheme, ProxyScheme::Https);
@@ -692,9 +700,9 @@ mod proxy_scheme_tests {
     #[test]
     fn should_honour_proxy_scheme_field() {
         let cfg = ProxyConfig::from_settings(&settings(&[
-            ("proxy_host", "proxy.example.com"),
-            ("proxy_port", "8443"),
-            ("proxy_scheme", "HTTPS"),
+            (param_names::PROXY_HOST, "proxy.example.com"),
+            (param_names::PROXY_PORT, "8443"),
+            (param_names::PROXY_SCHEME, "HTTPS"),
         ]));
         assert_eq!(cfg.scheme, ProxyScheme::Https);
     }
@@ -702,16 +710,18 @@ mod proxy_scheme_tests {
     #[test]
     fn should_let_proxy_scheme_override_url_scheme() {
         let cfg = ProxyConfig::from_settings(&settings(&[
-            ("proxy", "https://proxy.example.com:8443"),
-            ("proxy_scheme", "http"),
+            (param_names::PROXY, "https://proxy.example.com:8443"),
+            (param_names::PROXY_SCHEME, "http"),
         ]));
         assert_eq!(cfg.scheme, ProxyScheme::Http);
     }
 
     #[test]
     fn should_treat_non_https_url_scheme_as_http() {
-        let cfg =
-            ProxyConfig::from_settings(&settings(&[("proxy", "socks5://proxy.example.com:1081")]));
+        let cfg = ProxyConfig::from_settings(&settings(&[(
+            param_names::PROXY,
+            "socks5://proxy.example.com:1081",
+        )]));
         assert_eq!(cfg.host.as_deref(), Some("proxy.example.com"));
         assert_eq!(cfg.port, Some(1081));
         assert_eq!(cfg.scheme, ProxyScheme::Http);

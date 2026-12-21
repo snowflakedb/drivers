@@ -7,6 +7,7 @@ use crate::common::arrow_result_helper::ArrowResultHelper;
 use crate::common::mocks;
 use crate::common::put_get_common::PutResult;
 use crate::common::snowflake_test_client::{SnowflakeTestClient, unwrap_single_rs_handle};
+use sf_core::config::param_names;
 use sf_core::protobuf::generated::database_driver_v1::{ConfigSetting, ResultSetGetStreamResponse};
 use std::io::Write;
 use wiremock::matchers::method;
@@ -29,7 +30,7 @@ fn run_put_with_kwarg(
     client.set_sql_query(&stmt, sql);
     client.set_statement_option(
         &stmt,
-        "skip_upload_on_content_match",
+        param_names::SKIP_UPLOAD_ON_CONTENT_MATCH,
         ConfigSetting::from(skip_upload_on_content_match),
     );
     let result = client.execute_statement_query(&stmt);

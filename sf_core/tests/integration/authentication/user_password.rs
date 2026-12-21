@@ -1,6 +1,7 @@
 use crate::common::mocks::password;
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
+use sf_core::config::param_names;
 
 struct PasswordTestFixture {
     mock: MockServerWithTls,
@@ -11,7 +12,7 @@ impl PasswordTestFixture {
     fn new() -> Self {
         let mock = MockServerWithTls::start();
         let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        client.set_connection_option("password", "test_password"); // pragma: allowlist secret
+        client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
         Self { mock, client }
     }
 }
@@ -40,7 +41,7 @@ fn should_fail_authentication_when_wrong_credentials_are_provided() {
     //And Snowflake client is configured for password authentication with wrong password
     fixture
         .client
-        .set_connection_option("password", "wrong_password"); // pragma: allowlist secret
+        .set_connection_option(param_names::PASSWORD, "wrong_password"); // pragma: allowlist secret
     fixture
         .mock
         .mount(password::login_failure_wrong_credentials());
@@ -62,8 +63,8 @@ fn should_fail_authentication_when_user_is_not_provided() {
     let mock = MockServerWithTls::start();
     let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
     //And Snowflake client is configured for password authentication without user
-    client.set_connection_option("user", "");
-    client.set_connection_option("password", "test_password"); // pragma: allowlist secret
+    client.set_connection_option(param_names::USER, "");
+    client.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
     mock.mount(password::login_success());
 
     //When Trying to Connect
@@ -94,7 +95,7 @@ fn should_fail_authentication_when_password_is_empty() {
     let mock = MockServerWithTls::start();
     let client = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
     //And Snowflake client is configured for password authentication with empty password
-    client.set_connection_option("password", ""); // pragma: allowlist secret
+    client.set_connection_option(param_names::PASSWORD, ""); // pragma: allowlist secret
     mock.mount(password::login_success());
 
     //When Trying to Connect

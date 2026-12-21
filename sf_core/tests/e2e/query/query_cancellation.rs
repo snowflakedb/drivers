@@ -243,7 +243,7 @@ fn should_abort_query_on_server_when_statement_is_cancelled() {
 fn should_abort_query_on_server_when_client_side_query_timeout_fires() {
     // Given a connection whose client-side QUERY_TIMEOUT is shorter than the query
     let client = SnowflakeTestClient::with_default_jwt_auth_params();
-    client.set_connection_option("QUERY_TIMEOUT", &TIMEOUT_SECONDS.to_string());
+    client.set_connection_option_raw("QUERY_TIMEOUT", &TIMEOUT_SECONDS.to_string());
     client.connect().unwrap();
 
     let table = unique_table_name("timeout_server_side");

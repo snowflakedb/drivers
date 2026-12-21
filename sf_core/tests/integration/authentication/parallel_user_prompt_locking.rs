@@ -8,6 +8,7 @@
 //!
 //! Feature: parallel_user_prompt_locking.feature
 
+use sf_core::config::param_names;
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,20 +75,20 @@ fn simulate_browser_callback(mock: &MockServerWithTls, token: &str) {
 /// Build a fresh `SnowflakeTestClient` pointing at `mock` with EB auth + caching.
 fn eb_client_with_caching(mock: &MockServerWithTls, user: &str) -> SnowflakeTestClient {
     let c = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-    c.set_connection_option("authenticator", "EXTERNALBROWSER");
-    c.set_connection_option("user", user);
-    c.set_connection_option("authentication_timeout", "30");
-    c.set_connection_option("client_store_temporary_credential", "true");
+    c.set_connection_option(param_names::AUTHENTICATOR, "EXTERNALBROWSER");
+    c.set_connection_option(param_names::USER, user);
+    c.set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "30");
+    c.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
     c
 }
 
 /// Build a fresh `SnowflakeTestClient` pointing at `mock` with EB auth, no caching.
 fn eb_client_no_caching(mock: &MockServerWithTls, user: &str) -> SnowflakeTestClient {
     let c = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-    c.set_connection_option("authenticator", "EXTERNALBROWSER");
-    c.set_connection_option("user", user);
-    c.set_connection_option("authentication_timeout", "30");
-    c.set_connection_option("client_store_temporary_credential", "false");
+    c.set_connection_option(param_names::AUTHENTICATOR, "EXTERNALBROWSER");
+    c.set_connection_option(param_names::USER, user);
+    c.set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "30");
+    c.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "false");
     c
 }
 
@@ -121,10 +122,10 @@ fn eb_client_with_shared_locks(
     let db_client = make_db_client_with_shared_locks(shared_locks);
     let c =
         SnowflakeTestClient::with_int_tests_params_and_client(Some(&mock.http_url()), db_client);
-    c.set_connection_option("authenticator", "EXTERNALBROWSER");
-    c.set_connection_option("user", user);
-    c.set_connection_option("authentication_timeout", "30");
-    c.set_connection_option("client_store_temporary_credential", "true");
+    c.set_connection_option(param_names::AUTHENTICATOR, "EXTERNALBROWSER");
+    c.set_connection_option(param_names::USER, user);
+    c.set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "30");
+    c.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
     c
 }
 
@@ -263,10 +264,10 @@ fn should_show_only_one_mfa_prompt_when_multiple_connections_authenticate_concur
             Some(&mock.http_url()),
             db_client,
         );
-        c.set_connection_option("authenticator", "USERNAME_PASSWORD_MFA");
-        c.set_connection_option("user", user);
-        c.set_connection_option("password", "test_password"); // pragma: allowlist secret
-        c.set_connection_option("client_store_temporary_credential", "true");
+        c.set_connection_option(param_names::AUTHENTICATOR, "USERNAME_PASSWORD_MFA");
+        c.set_connection_option(param_names::USER, user);
+        c.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
+        c.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
         c
     };
     let client2 = {
@@ -275,10 +276,10 @@ fn should_show_only_one_mfa_prompt_when_multiple_connections_authenticate_concur
             Some(&mock.http_url()),
             db_client,
         );
-        c.set_connection_option("authenticator", "USERNAME_PASSWORD_MFA");
-        c.set_connection_option("user", user);
-        c.set_connection_option("password", "test_password"); // pragma: allowlist secret
-        c.set_connection_option("client_store_temporary_credential", "true");
+        c.set_connection_option(param_names::AUTHENTICATOR, "USERNAME_PASSWORD_MFA");
+        c.set_connection_option(param_names::USER, user);
+        c.set_connection_option(param_names::PASSWORD, "test_password"); // pragma: allowlist secret
+        c.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
         c
     };
 
@@ -354,11 +355,11 @@ fn should_show_independent_prompts_when_disable_parallel_user_prompt_is_false() 
 
     let make_client = |mock: &MockServerWithTls| {
         let c = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        c.set_connection_option("authenticator", "EXTERNALBROWSER");
-        c.set_connection_option("user", user);
-        c.set_connection_option("authentication_timeout", "30");
-        c.set_connection_option("client_store_temporary_credential", "true");
-        c.set_connection_option("DISABLE_PARALLEL_USER_PROMPT", "false");
+        c.set_connection_option(param_names::AUTHENTICATOR, "EXTERNALBROWSER");
+        c.set_connection_option(param_names::USER, user);
+        c.set_connection_option(param_names::AUTHENTICATION_TIMEOUT, "30");
+        c.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
+        c.set_connection_option_raw("DISABLE_PARALLEL_USER_PROMPT", "false");
         c
     };
 
@@ -566,17 +567,17 @@ fn should_show_only_one_oauth_authorization_code_idp_exchange_when_multiple_conn
             Some(&mock.http_url()),
             db_client,
         );
-        c.set_connection_option("authenticator", "OAUTH_AUTHORIZATION_CODE");
-        c.set_connection_option("user", user);
-        c.set_connection_option("oauth_client_id", "test-oauth-client-id");
+        c.set_connection_option(param_names::AUTHENTICATOR, "OAUTH_AUTHORIZATION_CODE");
+        c.set_connection_option(param_names::USER, user);
+        c.set_connection_option(param_names::OAUTH_CLIENT_ID, "test-oauth-client-id");
         c.set_connection_option(
-            "oauth_client_secret",
+            param_names::OAUTH_CLIENT_SECRET,
             "test-oauth-client-secret", // pragma: allowlist secret
         );
-        c.set_connection_option("oauth_token_request_url", &token_url);
-        c.set_connection_option("oauth_authorization_url", &auth_url);
-        c.set_connection_option("oauth_scope", "session:role:test_role");
-        c.set_connection_option("client_store_temporary_credential", "true");
+        c.set_connection_option(param_names::OAUTH_TOKEN_REQUEST_URL, &token_url);
+        c.set_connection_option(param_names::OAUTH_AUTHORIZATION_URL, &auth_url);
+        c.set_connection_option(param_names::OAUTH_SCOPE, "session:role:test_role");
+        c.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
         c
     };
 
@@ -799,10 +800,10 @@ fn should_release_the_lock_when_the_browser_callback_times_out_so_the_waiting_co
 
     let make_client = |mock: &MockServerWithTls| {
         let c = SnowflakeTestClient::with_int_tests_params(Some(&mock.http_url()));
-        c.set_connection_option("authenticator", "EXTERNALBROWSER");
-        c.set_connection_option("user", user);
-        c.set_connection_option("authentication_timeout", timeout_secs);
-        c.set_connection_option("client_store_temporary_credential", "true");
+        c.set_connection_option(param_names::AUTHENTICATOR, "EXTERNALBROWSER");
+        c.set_connection_option(param_names::USER, user);
+        c.set_connection_option(param_names::AUTHENTICATION_TIMEOUT, timeout_secs);
+        c.set_connection_option(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "true");
         c
     };
     let client1 = make_client(&mock);
