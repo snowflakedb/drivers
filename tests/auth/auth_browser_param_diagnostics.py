@@ -22,10 +22,7 @@ from typing import Any, Dict, List, Tuple
 # Keys the auth-browser suites actually read. A key absent from this tuple is
 # absent from the report, so a missing overlay key looks the same as a decode
 # failure. Extend here when a new flow (e.g. OAuth client-credentials external
-# client id) adds a parameter to those tests; the
-# `ud-auth-browser-diagnostics-keys` rule in
-# .ai/review/universal-driver-auth-browser-diagnostics.yaml flags PRs that
-# forget to.
+# client id) adds a parameter to those tests.
 KEYS: Tuple[str, ...] = (
     "SNOWFLAKE_TEST_ACCOUNT",
     "SNOWFLAKE_TEST_HOST",
