@@ -177,6 +177,56 @@ internal static class GetterMatrix
     }
 
     /// <summary>
+    /// <c>GetString</c> and <c>GetTextReader</c> on a column 0 read as BINARY. The new driver's default returns
+    /// <paramref name="hex"/>. Old values return <paramref name="hex"/> on a JSON result and <c>System.Byte[]</c> on an
+    /// Arrow result.
+    /// </summary>
+    internal static void AssertBinaryText(DbDataReader reader, string hex)
+    {
+        var expected = (BehaviorDifference.NewDriverOnly("BD#binary-get-string-hex") && !OldConversionsFlag.IsEnabled) || ResultFormatLane.IsJson
+            ? hex
+            : "System.Byte[]";
+        Assert.Equal(expected, reader.GetString(0));
+        using var text = reader.GetTextReader(0);
+        Assert.Equal(expected, text.ReadToEnd());
+    }
+
+    /// <summary>
+    /// <see cref="AssertChars"/> on a column 0 read as BINARY. The new driver's default copies <paramref name="hex"/>.
+    /// Old values copy <paramref name="utf8"/> on a JSON result and <paramref name="arrow"/> on an Arrow result.
+    /// </summary>
+    internal static void AssertBinaryChars(DbDataReader reader, string hex, string utf8, string arrow)
+    {
+        if (BehaviorDifference.NewDriverOnly("BD#binary-get-chars-hex") && !OldConversionsFlag.IsEnabled)
+            AssertChars(reader, 0, hex);
+        else
+            AssertChars(reader, 0, ResultFormatLane.IsJson ? utf8 : arrow);
+    }
+
+    /// <summary>
+    /// A getter that parses the hex text of a BINARY value. The new driver throws 270003 unless old values apply to a
+    /// JSON result and <paramref name="oldJsonThrows"/> is false. Otherwise an Arrow result throws
+    /// <see cref="InvalidCastException"/> and a JSON result runs <paramref name="oldJson"/>.
+    /// </summary>
+    internal static void AssertHexNumber<T>(Func<T> read, Action oldJson, bool oldJsonThrows = false)
+    {
+        if (BehaviorDifference.NewDriverOnly("BD#binary-hex-text-not-a-number")
+            && !(OldConversionsFlag.IsEnabled && ResultFormatLane.IsJson && !oldJsonThrows))
+        {
+            Assert.Equal(InvalidDataConversion, Assert.Throws<SnowflakeDataConversionException>(() => read()).ErrorCode);
+            return;
+        }
+
+        if (!ResultFormatLane.IsJson)
+        {
+            Assert.Throws<InvalidCastException>(() => read());
+            return;
+        }
+
+        oldJson();
+    }
+
+    /// <summary>
     /// The <see cref="decimal"/> Apache Arrow's <see cref="Decimal128Array"/> returns for <paramref name="digits"/> at
     /// <paramref name="scale"/>, which is what an old Arrow result holds. Above scale 28 it depends on the runtime.
     /// </summary>

@@ -164,7 +164,7 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
     {
         await GetterMatrix.OnRowAsync(_fixture, _output, expression, reader =>
         {
-            AssertText(reader, hex);
+            GetterMatrix.AssertBinaryText(reader, hex);
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
@@ -173,7 +173,7 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
     public async Task CharsFollowTheConversionModeAsync(string expression, string hex)
     {
         var bytes = FromHex(hex);
-        await GetterMatrix.OnRowAsync(_fixture, _output, expression, reader => AssertChars(reader, hex, Encoding.UTF8.GetString(bytes), ByteChars(bytes)), TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await GetterMatrix.OnRowAsync(_fixture, _output, expression, reader => GetterMatrix.AssertBinaryChars(reader, hex, Encoding.UTF8.GetString(bytes), ByteChars(bytes)), TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeTheory]
@@ -200,8 +200,8 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
             }
 
             var hex = new string(hexChars);
-            AssertChars(reader, hex, new string('\uFFFD', expected.Length), new string('\u00AB', expected.Length));
-            AssertText(reader, hex);
+            GetterMatrix.AssertBinaryChars(reader, hex, new string('\uFFFD', expected.Length), new string('\u00AB', expected.Length));
+            GetterMatrix.AssertBinaryText(reader, hex);
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
@@ -237,11 +237,11 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
         {
             if (hex.Length == 0)
             {
-                AssertHexNumber(() => reader.GetBoolean(0), () => Assert.Throws<IndexOutOfRangeException>(() => reader.GetBoolean(0)), oldJsonThrows: true);
+                GetterMatrix.AssertHexNumber(() => reader.GetBoolean(0), () => Assert.Throws<IndexOutOfRangeException>(() => reader.GetBoolean(0)), oldJsonThrows: true);
                 return;
             }
 
-            AssertHexNumber(() => reader.GetBoolean(0), () => Assert.Equal(hex[0] == '1', reader.GetBoolean(0)));
+            GetterMatrix.AssertHexNumber(() => reader.GetBoolean(0), () => Assert.Equal(hex[0] == '1', reader.GetBoolean(0)));
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
@@ -253,11 +253,11 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
         {
             if (hex.Length == 0)
             {
-                AssertHexNumber(() => reader.GetChar(0), () => Assert.Throws<IndexOutOfRangeException>(() => reader.GetChar(0)), oldJsonThrows: true);
+                GetterMatrix.AssertHexNumber(() => reader.GetChar(0), () => Assert.Throws<IndexOutOfRangeException>(() => reader.GetChar(0)), oldJsonThrows: true);
                 return;
             }
 
-            AssertHexNumber(() => reader.GetChar(0), () => Assert.Equal(hex[0], reader.GetChar(0)));
+            GetterMatrix.AssertHexNumber(() => reader.GetChar(0), () => Assert.Equal(hex[0], reader.GetChar(0)));
         }, TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
@@ -291,12 +291,12 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
             {
                 case "value":
                     var text = hex.Length == 0 ? "0" : hex;
-                    AssertHexNumber(
+                    GetterMatrix.AssertHexNumber(
                         () => reader.GetDecimal(0),
                         () => Assert.Equal(decimal.Parse(text, CultureInfo.InvariantCulture), reader.GetDecimal(0)));
                     break;
                 case "format":
-                    AssertHexNumber(
+                    GetterMatrix.AssertHexNumber(
                         () => reader.GetDecimal(0),
                         () => Assert.Throws<FormatException>(() => reader.GetDecimal(0)),
                         oldJsonThrows: true);
@@ -313,7 +313,7 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
     public async Task DoubleParsesTheHexTextAsync(string expression, string hex)
     {
         var expected = double.Parse(hex, CultureInfo.InvariantCulture);
-        await GetterMatrix.OnRowAsync(_fixture, _output, expression, reader => AssertHexNumber(() => reader.GetDouble(0), () => Assert.Equal(expected, reader.GetDouble(0))), TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await GetterMatrix.OnRowAsync(_fixture, _output, expression, reader => GetterMatrix.AssertHexNumber(() => reader.GetDouble(0), () => Assert.Equal(expected, reader.GetDouble(0))), TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeTheory]
@@ -321,7 +321,7 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
     public async Task DoubleRejectsHexThatIsNotANumberAsync(string expression)
     {
         await GetterMatrix.OnRowAsync(_fixture, _output, expression, reader =>
-            AssertHexNumber(() => reader.GetDouble(0), () => Assert.Throws<FormatException>(() => reader.GetDouble(0)), oldJsonThrows: true), TestContext.Current.CancellationToken).ConfigureAwait(false);
+            GetterMatrix.AssertHexNumber(() => reader.GetDouble(0), () => Assert.Throws<FormatException>(() => reader.GetDouble(0)), oldJsonThrows: true), TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeTheory]
@@ -329,7 +329,7 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
     public async Task FloatIsTheHexTextParsedAsADoubleAsync(string expression, string hex)
     {
         var expected = (float)double.Parse(hex, CultureInfo.InvariantCulture);
-        await GetterMatrix.OnRowAsync(_fixture, _output, expression, reader => AssertHexNumber(() => reader.GetFloat(0), () => Assert.Equal(expected, reader.GetFloat(0))), TestContext.Current.CancellationToken).ConfigureAwait(false);
+        await GetterMatrix.OnRowAsync(_fixture, _output, expression, reader => GetterMatrix.AssertHexNumber(() => reader.GetFloat(0), () => Assert.Equal(expected, reader.GetFloat(0))), TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeTheory]
@@ -337,7 +337,7 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
     public async Task FloatRejectsHexThatIsNotANumberAsync(string expression)
     {
         await GetterMatrix.OnRowAsync(_fixture, _output, expression, reader =>
-            AssertHexNumber(() => reader.GetFloat(0), () => Assert.Throws<FormatException>(() => reader.GetFloat(0)), oldJsonThrows: true), TestContext.Current.CancellationToken).ConfigureAwait(false);
+            GetterMatrix.AssertHexNumber(() => reader.GetFloat(0), () => Assert.Throws<FormatException>(() => reader.GetFloat(0)), oldJsonThrows: true), TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
@@ -477,64 +477,19 @@ public abstract class BinaryGetterMatrixTestBase : IClassFixture<ITFixture>
             {
                 case "value":
                     var text = hex.Length == 0 ? "0" : hex;
-                    AssertHexNumber(() => read(reader), () => Assert.Equal(parse(text), read(reader)));
+                    GetterMatrix.AssertHexNumber(() => read(reader), () => Assert.Equal(parse(text), read(reader)));
                     break;
                 case "format":
-                    AssertHexNumber(() => read(reader), () => Assert.Throws<FormatException>(() => read(reader)), oldJsonThrows: true);
+                    GetterMatrix.AssertHexNumber(() => read(reader), () => Assert.Throws<FormatException>(() => read(reader)), oldJsonThrows: true);
                     break;
                 case "overflow":
-                    AssertHexNumber(() => read(reader), () => Assert.Throws<OverflowException>(() => read(reader)), oldJsonThrows: true);
+                    GetterMatrix.AssertHexNumber(() => read(reader), () => Assert.Throws<OverflowException>(() => read(reader)), oldJsonThrows: true);
                     break;
                 default:
                     Assert.Fail(kind);
                     break;
             }
         }, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static void AssertText(DbDataReader reader, string hex)
-    {
-        if (BehaviorDifference.NewDriverOnly("BD#binary-get-string-hex") && !OldConversionsFlag.IsEnabled)
-        {
-            Assert.Equal(hex, reader.GetString(0));
-            using var text = reader.GetTextReader(0);
-            Assert.Equal(hex, text.ReadToEnd());
-            return;
-        }
-
-        var expected = ResultFormatLane.IsJson ? hex : "System.Byte[]";
-        Assert.Equal(expected, reader.GetString(0));
-        using var old = reader.GetTextReader(0);
-        Assert.Equal(expected, old.ReadToEnd());
-    }
-
-    private static void AssertChars(DbDataReader reader, string hex, string utf8, string arrow)
-    {
-        if (BehaviorDifference.NewDriverOnly("BD#binary-get-chars-hex") && !OldConversionsFlag.IsEnabled)
-        {
-            GetterMatrix.AssertChars(reader, 0, hex);
-            return;
-        }
-
-        GetterMatrix.AssertChars(reader, 0, ResultFormatLane.IsJson ? utf8 : arrow);
-    }
-
-    private static void AssertHexNumber<T>(Func<T> read, Action oldJson, bool oldJsonThrows = false)
-    {
-        if (BehaviorDifference.NewDriverOnly("BD#binary-hex-text-not-a-number")
-            && !(OldConversionsFlag.IsEnabled && ResultFormatLane.IsJson && !oldJsonThrows))
-        {
-            Assert.Equal(270003, Assert.Throws<SnowflakeDataConversionException>(() => read()).ErrorCode);
-            return;
-        }
-
-        if (!ResultFormatLane.IsJson)
-        {
-            Assert.Throws<InvalidCastException>(() => read());
-            return;
-        }
-
-        oldJson();
     }
 
     private static void ReadTimeSpan(DbDataReader reader)

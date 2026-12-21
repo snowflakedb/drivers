@@ -57,6 +57,24 @@ public sealed class ColumnConverterFactoryTest
         Assert.IsType<BinaryColumnConverter>(converter);
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("object", typeof(SemiStructuredColumnConverter), "OBJECT", typeof(string))]
+    [InlineData("text", typeof(TextColumnConverter), "TEXT", typeof(string))]
+    [InlineData("binary", typeof(BinaryColumnConverter), "BINARY", typeof(byte[]))]
+    public void GeographyColumnsGetTheConverterOfTheirOutputFormatType(string type, Type converterType, string snowflakeType, Type fieldType)
+    {
+        var column = UnitBatches.Column("C1", type);
+        column.ExtColTypeName = "GEOGRAPHY";
+        var options = new ConversionOptions(true, ResultShape.Arrow);
+
+        var converter = ColumnConverterFactory.Instance.Create(column, options);
+
+        Assert.IsType(converterType, converter);
+        Assert.Equal(snowflakeType, converter.SnowflakeType);
+        Assert.Equal(fieldType, converter.FieldType);
+        Assert.Equal(options, converter.Options);
+    }
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void TimestampNtzColumnsGetTheTimestampNtzConverter()
     {
