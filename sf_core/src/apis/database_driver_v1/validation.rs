@@ -6,6 +6,7 @@ use crate::config::param_registry::{
     self, AliasUnit, ResolvedOption, SendAsSessionParameter, ValueType, Wrapper, param_names,
 };
 use crate::config::settings::{Setting, Settings};
+use crate::logging::sanitize_config_url_for_log;
 
 pub use crate::config::connection_config::{ValidationCode, ValidationIssue, ValidationSeverity};
 
@@ -362,7 +363,11 @@ pub(crate) fn normalize_host_underscores(settings: &mut dyn Settings) {
                 prefix.replace('_', "-"),
                 &host_part[account.len()..]
             );
-            tracing::debug!(old = %url, new = %new_url, "Replaced underscores with hyphens in server_url");
+            tracing::debug!(
+                old = %sanitize_config_url_for_log(&url),
+                new = %sanitize_config_url_for_log(&new_url),
+                "Replaced underscores with hyphens in server_url"
+            );
             settings.set(param_names::SERVER_URL.as_str(), Setting::String(new_url));
         }
     }
@@ -1166,6 +1171,42 @@ mod tests {
             Settings::get(&settings, "account"),
             Some(Setting::String(account.to_string())),
         );
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn server_url_normalization_log_omits_query_fragment_and_password() {
+        let mut settings = ParamStore::new();
+        settings.insert("account".into(), Setting::String("redact_acct".into()));
+        settings.insert(
+            "server_url".into(),
+            Setting::String(
+                "https://redact_acct.example.com/?token=query-canary#fragment-canary".into(),
+            ),
+        );
+
+        normalize_host_underscores(&mut settings);
+
+        assert!(logs_contain(
+            "Replaced underscores with hyphens in server_url"
+        ));
+        assert!(logs_contain("redact-acct.example.com"));
+        assert!(!logs_contain("query-canary"));
+        assert!(!logs_contain("fragment-canary"));
+        assert_eq!(
+            settings.get_string(param_names::SERVER_URL).as_deref(),
+            Some("https://redact-acct.example.com/?token=query-canary#fragment-canary"),
+        );
+
+        // A user name beginning with the account label can also reach the log.
+        settings.insert(
+            "server_url".into(),
+            Setting::String("https://redact_acct:password-canary@other.example.com/".into()),
+        );
+        normalize_host_underscores(&mut settings);
+
+        assert!(logs_contain("other.example.com"));
+        assert!(!logs_contain("password-canary"));
     }
 
     #[test_case("myaccount", Some("myaccount.snowflakecomputing.com"), None ; "no underscore in account")]
