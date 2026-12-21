@@ -36,7 +36,8 @@ echo "--- :aix: AIX toolchain check"
 set -euo pipefail
 export PATH="/opt/freeware/bin:$HOME/.cargo/bin:$PATH"
 fail=0
-probe_dir="$(mktemp -d)"
+probe_dir="${TMPDIR:-/tmp}/aix-toolchain-probe.$$"
+mkdir -m 700 "$probe_dir"
 trap 'rm -rf "$probe_dir"' EXIT
 echo "=== uname ==="
 uname -a
