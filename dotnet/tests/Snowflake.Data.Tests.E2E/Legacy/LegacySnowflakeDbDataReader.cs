@@ -79,7 +79,7 @@ public sealed class LegacySnowflakeDbDataReader : ISnowflakeDbDataReader
 
     public T GetObject<T>(int ordinal) where T : class, new() => _snowflakeDbDataReaderImplementation.GetObject<T>(ordinal);
 
-    public T[] GetArray<T>(int ordinal) => _snowflakeDbDataReaderImplementation.GetArray<T>(ordinal);
+    public T[]? GetArray<T>(int ordinal) => _snowflakeDbDataReaderImplementation.GetArray<T>(ordinal);
 
     public Dictionary<TKey, TValue> GetMap<TKey, TValue>(int ordinal) where TKey : notnull => _snowflakeDbDataReaderImplementation.GetMap<TKey, TValue>(ordinal);
 

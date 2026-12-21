@@ -1,0 +1,18 @@
+name: "GetArray is declared to return a nullable array"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  `GetArray<T>` is declared as returning `T[]`. On a NULL structured ARRAY or NULL VECTOR value
+  it returns null, for both result formats, so the declaration says an array is always
+  returned while the call can return null.
+new_driver_behavior: |
+  `GetArray<T>` on `ISnowflakeDbDataReader` and `SnowflakeDbDataReader` is declared as returning
+  `T[]?`. The values returned at run time are the same as the old driver's, so a NULL structured
+  ARRAY or NULL VECTOR value returns null. A caller compiled with nullable reference types
+  enabled gets a warning when it uses the result without a null check.
+rationale: |
+  The declaration states what the method already returns on a NULL structured ARRAY or VECTOR
+  value. Returning null keeps the values the old driver returns instead of throwing.

@@ -294,6 +294,23 @@ public sealed class SnowflakeDbDataReaderTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void GetArrayOfANullStructuredArrayOrVectorIsNullWithoutReadingTheValue()
+    {
+        _resultSet.GetDataTypeName(2).Returns("ARRAY");
+        _resultSet.HasNestedFields(2).Returns(true);
+        _resultSet.IsDBNull(2).Returns(true);
+        _resultSet.GetDataTypeName(4).Returns("VECTOR");
+        _resultSet.IsDBNull(4).Returns(true);
+
+        Assert.Null(_reader.GetArray<int>(2));
+        Assert.Null(_reader.GetArray<decimal>(2));
+        Assert.Null(_reader.GetArray<int>(4));
+        Assert.Null(_reader.GetArray<decimal>(4));
+        _resultSet.DidNotReceiveWithAnyArgs().GetFieldValue<int[]>(default);
+        _resultSet.DidNotReceiveWithAnyArgs().GetFieldValue<decimal[]>(default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void StructuredGettersOnAColumnOfAnotherTypeAreStructuredTypeReadErrors()
     {
         _resultSet.GetDataTypeName(0).Returns("TEXT");

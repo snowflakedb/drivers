@@ -47,7 +47,7 @@ internal interface ISnowflakeDbDataReader
     T GetObject<T>(int ordinal)
         where T : class, new();
 
-    T[] GetArray<T>(int ordinal);
+    T[]? GetArray<T>(int ordinal);
 
     Dictionary<TKey, TValue> GetMap<TKey, TValue>(int ordinal)
         where TKey : notnull;

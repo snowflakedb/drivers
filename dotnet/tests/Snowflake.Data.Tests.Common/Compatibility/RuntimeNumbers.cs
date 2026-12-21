@@ -26,6 +26,21 @@ public static class RuntimeNumbers
         && NegativeZero.ToString("R", CultureInfo.InvariantCulture) == "-0";
 
     /// <summary>
+    /// True when the invariant <c>"F"</c> text of a <see cref="double"/> has every digit of its exact binary value,
+    /// rounded half to even, as on .NET Core 3.0 and later. .NET Framework keeps 15 significant digits.
+    /// </summary>
+    public static bool FixedFormatIsExact { get; } =
+        1e23.ToString("F0", CultureInfo.InvariantCulture) == "99999999999999991611392"
+        && 0.125.ToString("F2", CultureInfo.InvariantCulture) == "0.12";
+
+    /// <summary>
+    /// True when the default text of a <see cref="float"/> is the shortest text that parses back to it, as on
+    /// .NET Core 3.0 and later. .NET Framework writes seven significant digits and switches to an exponent past them.
+    /// </summary>
+    public static bool SingleTextIsShortest { get; } =
+        16777216f.ToString(CultureInfo.InvariantCulture) == "16777216";
+
+    /// <summary>
     /// The text of negative zero in <paramref name="culture"/>: the culture's negative sign and <c>0</c> where the
     /// runtime keeps the sign of zero, and <c>0</c> on .NET Framework, which drops it.
     /// </summary>

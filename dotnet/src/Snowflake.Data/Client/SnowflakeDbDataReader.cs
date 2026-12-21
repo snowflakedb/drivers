@@ -165,13 +165,13 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
                 ? resultSet.GetFieldValue<T>(column)
                 : throw NotStructured("when getting an object", $"Method GetObject<{typeof(T)}> can be used only for structured object"))!;
 
-    /// <summary>The value of a structured ARRAY or VECTOR column.</summary>
+    /// <summary>The value of a structured ARRAY or VECTOR column. A NULL value is null for every <typeparamref name="T"/>.</summary>
     /// <exception cref="SnowflakeDataConversionException">The column is not a structured ARRAY or a VECTOR (<see cref="SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR"/>).</exception>
-    public T[] GetArray<T>(int ordinal) =>
+    public T[]? GetArray<T>(int ordinal) =>
         Run(ordinal, static (resultSet, column) =>
             IsStructuredColumnOf(resultSet, column, nameof(SFDataType.ARRAY)) || IsColumnOf(resultSet, column, nameof(SFDataType.VECTOR))
-                ? resultSet.GetFieldValue<T[]>(column)
-                : throw NotStructured("when getting an array", $"Method GetArray<{typeof(T)}> can be used only for structured array or vector types"))!;
+                ? resultSet.IsDBNull(column) ? null : resultSet.GetFieldValue<T[]>(column)
+                : throw NotStructured("when getting an array", $"Method GetArray<{typeof(T)}> can be used only for structured array or vector types"));
 
     /// <summary>The value of a structured MAP column.</summary>
     /// <exception cref="SnowflakeDataConversionException">The column is not a MAP (<see cref="SFError.STRUCTURED_TYPE_READ_DETAILED_ERROR"/>).</exception>
