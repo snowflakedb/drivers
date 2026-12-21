@@ -1,11 +1,9 @@
-using System.Text.Json;
+using System.Globalization;
 using Snowflake.Data.Tests.Compatibility;
 
 namespace Snowflake.Data.Tests.E2E;
 
-[Trait("Category", "E2E")]
-[Trait("Category", "Conversion")]
-public class GeometryTest : IClassFixture<ITFixture>
+public abstract class GeometryTestBase : IClassFixture<ITFixture>
 {
     protected readonly ITestOutputHelper Output;
     protected readonly ITFixture Fixture;
@@ -13,14 +11,14 @@ public class GeometryTest : IClassFixture<ITFixture>
     private static readonly byte[] PointWkb = new byte[] { 0x01, 0x01, 0x00, 0x00, 0x00, 0x14, 0xAE, 0x47, 0xE1, 0x7A, 0x70, 0x9C, 0x40, 0x14, 0xAE, 0x47, 0xE1, 0x7A, 0xD4, 0x8B, 0x40 };
     private static readonly byte[] PointEwkb = new byte[] { 0x01, 0x01, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x14, 0xAE, 0x47, 0xE1, 0x7A, 0x70, 0x9C, 0x40, 0x14, 0xAE, 0x47, 0xE1, 0x7A, 0xD4, 0x8B, 0x40 };
 
-    public GeometryTest(ITFixture fixture, ITestOutputHelper output)
+    protected GeometryTestBase(ITFixture fixture, ITestOutputHelper output)
     {
         Fixture = fixture;
         Output = output;
     }
 
     // Scenario Outline: should select <shape> geometry literal
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("Point", "TO_GEOMETRY('POINT(1820.12 890.56)')", "[1820.12,890.56]")]
     [InlineData("LineString", "TO_GEOMETRY('LINESTRING(0 0, 1 1, 2 2)')", "[[0,0],[1,1],[2,2]]")]
     [InlineData("Polygon", "TO_GEOMETRY('POLYGON((0 0, 4 0, 4 3, 0 3, 0 0))')", "[[[0,0],[4,0],[4,3],[0,3],[0,0]]]")]
@@ -31,6 +29,7 @@ public class GeometryTest : IClassFixture<ITFixture>
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync(ct).ConfigureAwait(false);
+        connection.PreventPooling();
 
         using var altCmd = connection.CreateCommand();
         altCmd.CommandText = "ALTER SESSION SET GEOMETRY_OUTPUT_FORMAT = 'GeoJSON'";
@@ -43,12 +42,12 @@ public class GeometryTest : IClassFixture<ITFixture>
 
         // Then Result should contain a GeoJSON <shape> value
         Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected one row");
-        AssertGeoJson(reader.GetString(0), shape, expectedCoordinatesJson);
+        GeoJsonAssert.Shape(reader.GetString(0), shape, expectedCoordinatesJson);
         Assert.False(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected exactly one row");
     }
 
     // Scenario Outline: should cast geometry to <expected_type> for <format> output format
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("GeoJSON", "str")]
     [InlineData("WKT", "str")]
     [InlineData("WKB", "bytearray")]
@@ -61,6 +60,7 @@ public class GeometryTest : IClassFixture<ITFixture>
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync(ct).ConfigureAwait(false);
+        connection.PreventPooling();
 
         // And Session parameter GEOMETRY_OUTPUT_FORMAT is set to <format>
         using var altCmd = connection.CreateCommand();
@@ -81,7 +81,7 @@ public class GeometryTest : IClassFixture<ITFixture>
         switch (format)
         {
             case "GeoJSON":
-                AssertGeoJson((string)value, "Point", "[1820.12,890.56]");
+                GeoJsonAssert.Shape((string)value, "Point", "[1820.12,890.56]");
                 break;
             case "WKT":
                 Assert.Equal("POINT(1820.12 890.56)", (string)value);
@@ -95,12 +95,15 @@ public class GeometryTest : IClassFixture<ITFixture>
             case "EWKB":
                 Assert.Equal(PointEwkb, (byte[])value);
                 break;
+            default:
+                Assert.Fail(format);
+                break;
         }
         Assert.False(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected exactly one row");
     }
 
     // Scenario: should select geometry values from table
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldSelectGeometryValuesFromTableAsync()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -108,13 +111,14 @@ public class GeometryTest : IClassFixture<ITFixture>
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync(ct).ConfigureAwait(false);
+        connection.PreventPooling();
 
         using var altCmd = connection.CreateCommand();
         altCmd.CommandText = "ALTER SESSION SET GEOMETRY_OUTPUT_FORMAT = 'GeoJSON'";
         await altCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
         // And Table with GEOMETRY column exists with WKT values
-        var tableName = $"UD_GEOM_TBL_{Guid.NewGuid():N}".Substring(0, 30);
+        var tableName = $"UD_GEOM_TBL_{Guid.NewGuid():N}";
         using var createCmd = connection.CreateCommand();
         createCmd.CommandText = $"CREATE TEMPORARY TABLE {tableName} (id INT, geom GEOMETRY)";
         await createCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -134,21 +138,21 @@ public class GeometryTest : IClassFixture<ITFixture>
         // Then Result should contain the expected GeoJSON values
         Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected row 1");
         Assert.Equal(1, reader.GetInt32(0));
-        AssertGeoJson(reader.GetString(1), "Point", "[1820.12,890.56]");
+        GeoJsonAssert.Shape(reader.GetString(1), "Point", "[1820.12,890.56]");
 
         Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected row 2");
         Assert.Equal(2, reader.GetInt32(0));
-        AssertGeoJson(reader.GetString(1), "LineString", "[[0,0],[1,1],[2,2]]");
+        GeoJsonAssert.Shape(reader.GetString(1), "LineString", "[[0,0],[1,1],[2,2]]");
 
         Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected row 3");
         Assert.Equal(3, reader.GetInt32(0));
-        AssertGeoJson(reader.GetString(1), "Polygon", "[[[0,0],[4,0],[4,3],[0,3],[0,0]]]");
+        GeoJsonAssert.Shape(reader.GetString(1), "Polygon", "[[[0,0],[4,0],[4,3],[0,3],[0,0]]]");
 
         Assert.False(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected exactly three rows");
     }
 
     // Scenario: should handle NULL geometry values from table
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldHandleNullGeometryValuesFromTableAsync()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -156,13 +160,14 @@ public class GeometryTest : IClassFixture<ITFixture>
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync(ct).ConfigureAwait(false);
+        connection.PreventPooling();
 
         using var altCmd = connection.CreateCommand();
         altCmd.CommandText = "ALTER SESSION SET GEOMETRY_OUTPUT_FORMAT = 'GeoJSON'";
         await altCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
         // And Table with GEOMETRY column exists containing NULLs and values
-        var tableName = $"UD_GEOM_NUL_{Guid.NewGuid():N}".Substring(0, 30);
+        var tableName = $"UD_GEOM_NUL_{Guid.NewGuid():N}";
         using var createCmd = connection.CreateCommand();
         createCmd.CommandText = $"CREATE TEMPORARY TABLE {tableName} (id INT, geom GEOMETRY)";
         await createCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -181,17 +186,19 @@ public class GeometryTest : IClassFixture<ITFixture>
         // Then Result should contain [GeoJSON Point, NULL]
         Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected row 1");
         Assert.Equal(1, reader.GetInt32(0));
-        AssertGeoJson(reader.GetString(1), "Point", "[1820.12,890.56]");
+        GeoJsonAssert.Shape(reader.GetString(1), "Point", "[1820.12,890.56]");
 
         Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected row 2");
         Assert.Equal(2, reader.GetInt32(0));
         Assert.True(reader.IsDBNull(1), "Expected NULL at row 2");
+        Assert.Same(DBNull.Value, reader.GetValue(1));
+        Assert.Null(reader.GetString(1));
 
         Assert.False(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected exactly two rows");
     }
 
     // Scenario: should download geometry data in multiple chunks
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldDownloadGeometryDataInMultipleChunksAsync()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -201,6 +208,7 @@ public class GeometryTest : IClassFixture<ITFixture>
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync(ct).ConfigureAwait(false);
+        connection.PreventPooling();
 
         using var altCmd = connection.CreateCommand();
         altCmd.CommandText = "ALTER SESSION SET GEOMETRY_OUTPUT_FORMAT = 'GeoJSON'";
@@ -218,34 +226,26 @@ public class GeometryTest : IClassFixture<ITFixture>
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
             Assert.Equal(count, reader.GetInt64(0));
-
-            var geoJson = reader.GetString(1);
-            using var doc = JsonDocument.Parse(geoJson);
-            var geo = doc.RootElement;
-            Assert.Equal("Point", geo.GetProperty("type").GetString());
-            var coordinates = geo.GetProperty("coordinates");
-            Assert.Equal(2, coordinates.GetArrayLength());
-            Assert.Equal(count, coordinates[0].GetDouble(), 9);
-            Assert.Equal(count, coordinates[1].GetDouble(), 9);
-
+            var coordinate = count.ToString(CultureInfo.InvariantCulture);
+            GeoJsonAssert.Shape(reader.GetString(1), "Point", $"[{coordinate},{coordinate}]");
             count++;
         }
         Assert.Equal(rowCount, count);
     }
 
     // Scenario Outline: should select geometry using parameter binding with <input_type> value
-    [SnowflakeTheory(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeTheory]
     [InlineData("WKT string", "POINT(1820.12 890.56)", false)]
     [InlineData("NULL", null, true)]
     public async Task ShouldSelectGeometryUsingParameterBindingWithInputTypeValueAsync(string inputType, string? boundValue, bool expectNull)
     {
         _ = inputType;
-        Skip.FutureMilestone("Commands with bound parameters are not implemented (SNOW-4382583)");
         var ct = TestContext.Current.CancellationToken;
 
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync(ct).ConfigureAwait(false);
+        connection.PreventPooling();
 
         using var altCmd = connection.CreateCommand();
         altCmd.CommandText = "ALTER SESSION SET GEOMETRY_OUTPUT_FORMAT = 'GeoJSON'";
@@ -269,16 +269,15 @@ public class GeometryTest : IClassFixture<ITFixture>
         }
         else
         {
-            AssertGeoJson(reader.GetString(0), "Point", "[1820.12,890.56]");
+            GeoJsonAssert.Shape(reader.GetString(0), "Point", "[1820.12,890.56]");
         }
         Assert.False(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected exactly one row");
     }
 
     // Scenario: should insert geometry using parameter binding
-    [SnowflakeFact(Skip = "TODO SNOW-4483010 future milestone DataConversionNotImplemented")]
+    [SnowflakeFact]
     public async Task ShouldInsertGeometryUsingParameterBindingAsync()
     {
-        Skip.FutureMilestone("Commands with bound parameters are not implemented (SNOW-4382583)");
         var ct = TestContext.Current.CancellationToken;
 
         string[] wktValues = ["POINT(1820.12 890.56)", "LINESTRING(0 0, 1 1, 2 2)", "POLYGON((0 0, 4 0, 4 3, 0 3, 0 0))"];
@@ -286,13 +285,14 @@ public class GeometryTest : IClassFixture<ITFixture>
         // Given Snowflake client is logged in
         using var connection = Fixture.Factory.Create(Output);
         await connection.OpenAsync(ct).ConfigureAwait(false);
+        connection.PreventPooling();
 
         using var altCmd = connection.CreateCommand();
         altCmd.CommandText = "ALTER SESSION SET GEOMETRY_OUTPUT_FORMAT = 'GeoJSON'";
         await altCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
         // And Table with GEOMETRY column exists
-        var tableName = $"UD_GEOM_BND_{Guid.NewGuid():N}".Substring(0, 30);
+        var tableName = $"UD_GEOM_BND_{Guid.NewGuid():N}";
         using var createCmd = connection.CreateCommand();
         createCmd.CommandText = $"CREATE TEMPORARY TABLE {tableName} (id INT, geom GEOMETRY)";
         await createCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -307,7 +307,7 @@ public class GeometryTest : IClassFixture<ITFixture>
             param.DbType = DbType.String;
             param.Value = wktValues[i];
             insertCmd.Parameters.Add(param);
-            await insertCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            Assert.Equal(1, await insertCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false));
         }
 
         // Then SELECT should return the inserted GeoJSON values
@@ -316,44 +316,42 @@ public class GeometryTest : IClassFixture<ITFixture>
         using var reader = await selectCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
 
         Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
-        AssertGeoJson(reader.GetString(1), "Point", "[1820.12,890.56]");
+        Assert.Equal(1, reader.GetInt32(0));
+        GeoJsonAssert.Shape(reader.GetString(1), "Point", "[1820.12,890.56]");
 
         Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
-        AssertGeoJson(reader.GetString(1), "LineString", "[[0,0],[1,1],[2,2]]");
+        Assert.Equal(2, reader.GetInt32(0));
+        GeoJsonAssert.Shape(reader.GetString(1), "LineString", "[[0,0],[1,1],[2,2]]");
 
         Assert.True(await reader.ReadAsync(ct).ConfigureAwait(false));
-        AssertGeoJson(reader.GetString(1), "Polygon", "[[[0,0],[4,0],[4,3],[0,3],[0,0]]]");
+        Assert.Equal(3, reader.GetInt32(0));
+        GeoJsonAssert.Shape(reader.GetString(1), "Polygon", "[[[0,0],[4,0],[4,3],[0,3],[0,0]]]");
 
         Assert.False(await reader.ReadAsync(ct).ConfigureAwait(false), "Expected exactly three rows");
     }
+}
 
-    private static void AssertGeoJson(string value, string expectedType, string expectedCoordinatesJson)
+[Trait("Category", "E2E")]
+[Trait("Category", "Conversion")]
+public sealed class GeometryTest : GeometryTestBase
+{
+    public GeometryTest(ITFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
     {
-        using var doc = JsonDocument.Parse(value);
-        var geo = doc.RootElement;
-        Assert.Equal(expectedType, geo.GetProperty("type").GetString());
+    }
+}
 
-        using var expectedDoc = JsonDocument.Parse(expectedCoordinatesJson);
-        AssertCoordinatesEqual(expectedDoc.RootElement, geo.GetProperty("coordinates"));
+[Collection(OldConversionsCollection.Name)]
+[Trait("Category", "E2E")]
+[Trait("Category", "Conversion")]
+public sealed class GeometryOldConversionsTest : GeometryTestBase, IDisposable
+{
+    private readonly IDisposable _flag = OldConversionsFlag.Enable();
+
+    public GeometryOldConversionsTest(ITFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 
-    private static void AssertCoordinatesEqual(JsonElement expected, JsonElement actual)
-    {
-        Assert.Equal(expected.GetArrayLength(), actual.GetArrayLength());
-        for (var i = 0; i < expected.GetArrayLength(); i++)
-        {
-            var expectedItem = expected[i];
-            var actualItem = actual[i];
-            if (expectedItem.ValueKind == JsonValueKind.Array)
-            {
-                Assert.Equal(JsonValueKind.Array, actualItem.ValueKind);
-                AssertCoordinatesEqual(expectedItem, actualItem);
-            }
-            else
-            {
-                Assert.Equal(JsonValueKind.Number, actualItem.ValueKind);
-                Assert.Equal(expectedItem.GetDouble(), actualItem.GetDouble(), 9);
-            }
-        }
-    }
+    public void Dispose() => _flag.Dispose();
 }

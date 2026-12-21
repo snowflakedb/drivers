@@ -265,6 +265,22 @@ public sealed class ColumnConverterFactoryTest
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("object", typeof(SemiStructuredColumnConverter), "OBJECT", typeof(string))]
+    [InlineData("text", typeof(TextColumnConverter), "TEXT", typeof(string))]
+    [InlineData("binary", typeof(BinaryColumnConverter), "BINARY", typeof(byte[]))]
+    public void GeometryColumnsGetTheConverterOfTheirOutputFormatType(string type, Type converterType, string snowflakeType, Type fieldType)
+    {
+        var column = UnitBatches.Column("C1", type);
+        column.ExtColTypeName = "GEOMETRY";
+
+        var converter = ColumnConverterFactory.Instance.Create(column, ConversionOptions.Default);
+
+        Assert.IsType(converterType, converter);
+        Assert.Equal(snowflakeType, converter.SnowflakeType);
+        Assert.Equal(fieldType, converter.FieldType);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("geography")]
     [InlineData("a_type_the_driver_has_never_seen")]
     public void EveryOtherTypeGetsTheStub(string type)
