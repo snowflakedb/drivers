@@ -1594,7 +1594,7 @@ class SkipCellsTests(unittest.TestCase):
         result = self.cli("--driver", "core", "--event", event, "--labels", "", "--emit-active", "--skip-cells", skip)
         self.assertEqual(result.returncode, 0, result.stderr)
         pairs = [line.split("=", 1) for line in result.stdout.splitlines()]
-        self.assertEqual([k for k, _ in pairs], ["test_cells", "matrix"], result.stdout)
+        self.assertEqual([k for k, _ in pairs], ["test_cells", "unskipped_rows", "matrix"], result.stdout)
         return dict(pairs)
 
     def emitted(self, event: str, skip: str) -> list[dict]:
@@ -1640,6 +1640,18 @@ class SkipCellsTests(unittest.TestCase):
                 self.assertGreater(len(rows), 0)
                 self.assertEqual(self.outputs(event, "")["test_cells"], str(len(rows)))
                 self.assertEqual(self.outputs(event, gm.CELL_NAME["core"](rows[0]))["test_cells"], str(len(rows)))
+
+    def test_unskipped_rows_is_the_active_matrix_before_the_skip(self) -> None:
+        for event, level in (("pull_request", "pr"), ("schedule", "nightly")):
+            with self.subTest(event=event):
+                active = gm.filter_active(self.gha, level)
+                skip = gm.CELL_NAME["core"](self.job_rows(level)[0])
+                outputs = self.outputs(event, skip)
+                self.assertEqual(json.loads(outputs["unskipped_rows"]), active)
+                self.assertEqual(len(json.loads(outputs["matrix"])), len(active) - 1)
+        # Callers that split the output on "matrix=" must find only the matrix line.
+        result = self.cli("--driver", "core", "--event", "pull_request", "--labels", "", "--emit-active")
+        self.assertEqual(result.stdout.count("matrix="), 1, result.stdout)
 
     def test_windows_cells_are_errors(self) -> None:
         # At schedule scope each Windows platform has a row per cloud and its job

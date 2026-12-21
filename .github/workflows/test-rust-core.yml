@@ -84,9 +84,11 @@ jobs:
       nightly-coverage-eligible: ${{ steps.coverage-plan.outputs.nightly-eligible }}
     steps:
       - uses: actions/checkout@v7
-      # Rows skip_cells names are left out here, so the test job and the
-      # coverage plan below see only the cells that run. test_cells counts the
-      # test job's rows before the skip; a Windows cell name fails this step.
+      # Rows skip_cells names are left out of `matrix`, so the test job sees
+      # only the cells that run. The coverage plan below reads
+      # `unskipped_rows`, so a skipped coverage cell stays in the plan and its
+      # missing report fails the Codecov upload. test_cells counts the test
+      # job's rows before the skip; a Windows cell name fails this step.
       - id: read
         env:
           CI_EVENT: ${{ inputs.ci_event || github.event_name }}
@@ -119,7 +121,7 @@ jobs:
       - id: coverage-plan
         if: inputs.run_rust_core
         env:
-          ACTIVE_MATRIX: ${{ steps.read.outputs.matrix }}
+          ACTIVE_MATRIX: ${{ steps.read.outputs.unskipped_rows }}
         run: |
           python ci/test_matrix/rust_coverage_plan.py \
             "$RUNNER_TEMP/rust-coverage-plan.json" \

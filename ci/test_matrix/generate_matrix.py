@@ -917,7 +917,7 @@ def emit_active(
     Rows whose cell name (CELL_NAME) is in `skip` are left out; a name of a row
     that is not SKIPPABLE exits with an error. For a driver in CELL_NAME,
     `test_cells=<n>` also prints the number of active SKIPPABLE rows before the
-    skip.
+    skip, and `unskipped_rows=<json>` the active rows before the skip.
     """
     model_path = MODELS_DIR / f"{driver}.py"
     gha_rows = generate(model_path, driver)
@@ -928,6 +928,7 @@ def emit_active(
         if unskippable:
             sys.exit(f"--skip-cells: {', '.join(unskippable)} are not cells of the test job and cannot be skipped")
         print(f"test_cells={sum(1 for r in active if SKIPPABLE[driver](r))}")
+        print(f"unskipped_rows={json.dumps(active)}")
     print(f"matrix={json.dumps(skip_cells(driver, active, skip or set()))}")
 
 
