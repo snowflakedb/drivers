@@ -4,10 +4,11 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Connection } from '../../types/sdk-types.js';
 import { createConsoleCapture } from '../../utils/fixtures.js';
 import { stubEnv } from '../utils/env.js';
-import { createTempDir } from '../utils/fixtures.js';
+import { createTempDir, createTemporaryTable } from '../utils/fixtures.js';
 import {
   connectAsyncWithErrorBD,
   destroyConnectionAsync,
+  executeAsync,
   isRunningNewDriverWithBD,
   snowflake,
   TEST_CONNECTION_OPTIONS,
@@ -280,6 +281,94 @@ describe('Connection profile keys', () => {
     });
   });
 });
+
+describe('Options the JavaScript layer handles in a profile', () => {
+  it('should apply row decoding options from a profile', async () => {
+    const stdout = createConsoleCapture();
+    createConnectionsToml({
+      default: {
+        ...createValidProfile(),
+        fetchAsString: ['Boolean'],
+        representNullAsStringNull: false,
+        rowMode: 'array',
+        jsTreatIntegerAsBigInt: true,
+      },
+    });
+    const connection = await createBareConnection();
+    const { rows } = await executeAsync(connection, 'SELECT TRUE AS B, NULL::BOOLEAN AS N');
+    const { rows: parameterRows } = await executeAsync(
+      connection,
+      "SHOW PARAMETERS LIKE 'JS_TREAT_INTEGER_AS_BIGINT'",
+      { rowMode: 'object' },
+    );
+    if (isRunningNewDriverWithBD('BD#196')) {
+      expect(rows).toEqual([{ B: true, N: null }]);
+      expect(parameterRows).toMatchObject([{ value: 'false' }]);
+      await expectUnknownParameterWarnings(stdout, [
+        'fetchAsString',
+        'representNullAsStringNull',
+        'rowMode',
+        'jsTreatIntegerAsBigInt',
+      ]);
+    } else {
+      expect(rows).toEqual([['TRUE', null]]);
+      expect(parameterRows).toMatchObject([{ value: 'true' }]);
+    }
+  });
+
+  it('should apply statement options from a profile', async () => {
+    const stdout = createConsoleCapture();
+    createConnectionsToml({
+      default: {
+        ...createValidProfile(),
+        streamResult: true,
+        rowStreamHighWaterMark: 25,
+        arrayBindingThreshold: 2,
+      },
+    });
+    const connection = await createBareConnection();
+    const tableName = await createTemporaryTable(connection, 'ID NUMBER');
+    await executeAsync(connection, `INSERT INTO ${tableName} (ID) VALUES (?)`, {
+      binds: [[1], [2], [3]],
+    });
+
+    const selectIds = `SELECT ID FROM ${tableName} ORDER BY ID`;
+    const { rows } = await executeAsync(connection, selectIds);
+    const { statement } = await executeAsync(connection, selectIds, { streamResult: true });
+    const stream = statement.streamRows();
+    const highWaterMark = stream.readableHighWaterMark;
+    expect(await stream.toArray()).toEqual([{ ID: 1 }, { ID: 2 }, { ID: 3 }]);
+
+    if (isRunningNewDriverWithBD('BD#196')) {
+      expect(rows).toEqual([{ ID: 1 }, { ID: 2 }, { ID: 3 }]);
+      expect(highWaterMark).toBe(10);
+      await expectUnknownParameterWarnings(stdout, [
+        'streamResult',
+        'rowStreamHighWaterMark',
+        'arrayBindingThreshold',
+      ]);
+    } else {
+      expect(rows).toBeUndefined();
+      expect(highWaterMark).toBe(25);
+      const { rows: bindStageFiles } = await executeAsync(connection, 'LIST @SYSTEM$BIND', {
+        streamResult: false,
+      });
+      expect(bindStageFiles.length).toBeGreaterThanOrEqual(1);
+    }
+  });
+});
+
+async function expectUnknownParameterWarnings(stdout: string[], keys: string[]): Promise<void> {
+  await vi.waitFor(
+    () => {
+      const output = stdout.join('');
+      for (const key of keys) {
+        expect(output).toContain(`Unknown parameter '${key}'`);
+      }
+    },
+    { timeout: 2000 },
+  );
+}
 
 async function expectProfileLoadFailure(
   createConnection: () => Connection,

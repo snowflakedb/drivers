@@ -4611,3 +4611,37 @@ behavior_differences:
       once. Code that needs a fast failure sets a small retryTimeout.
     status_rationale: |
       The difference is valid. Further investigation is tracked in SNOW-4756280.
+
+  196:
+    name: 'A TOML profile ignores every connection option that the JavaScript layer handles itself'
+    status: unknown
+    type: bug
+    reviewed: false
+    is_breaking_change: true
+    impact: medium
+    old_driver_behavior: |
+      A connections.toml profile accepts every connection option. The connection uses each
+      one as if it was passed to createConnection.
+    new_driver_behavior: |
+      A profile in connections.toml or config.toml ignores every connection option that the
+      JavaScript layer handles itself and does not pass to the core. connect() logs
+      "Unknown parameter '<key>'" for each one, and the connection uses the default value.
+      The same options passed to createConnection work.
+
+      Today these options are:
+      - fetchAsString
+      - rowMode
+      - representNullAsStringNull
+      - jsTreatIntegerAsBigInt
+      - streamResult
+      - rowStreamHighWaterMark
+      - arrayBindingThreshold
+      - resultPrefetch
+    description: |
+      The bug is in how the two layers split the work, not in any one option.
+      ConnectionImpl takes these options out of the createConnection options in JavaScript
+      and sends only the rest to the core. A profile is loaded later, inside the core,
+      during connect(). The core does not know the options that JavaScript handles, so it
+      drops them with the warning, and a value from a profile never gets back to
+      JavaScript. Any option that is later handled in JavaScript instead of the core has
+      the same problem.
