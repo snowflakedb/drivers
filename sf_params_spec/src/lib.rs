@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// A parameter's static default value.
 ///
@@ -682,6 +682,10 @@ pub struct ParamDef {
     /// via [`ParamRegistry::resolve_for`] for that wrapper.
     pub aliases: &'static [Alias],
 
+    /// Exact query key accepted in a Snowflake connection URL. This is not a
+    /// wrapper alias and does not participate in TOML or programmatic lookup.
+    pub connection_url_key: Option<&'static str>,
+
     /// Primary expected value type.
     pub value_type: ValueType,
 
@@ -811,6 +815,7 @@ impl ParamDef {
             sensitive: None,
             auth: None,
             aliases: &[],
+            connection_url_key: None,
             additional_value_type: None,
             required: Required::Never,
             default: None,
@@ -890,6 +895,7 @@ pub struct ParamDefBuilder {
     sensitive: Option<bool>,
     auth: Option<bool>,
     aliases: &'static [Alias],
+    connection_url_key: Option<&'static str>,
     additional_value_type: Option<ValueType>,
     required: Required,
     default: Option<DefaultValue>,
@@ -930,6 +936,11 @@ impl ParamDefBuilder {
 
     pub const fn aliases(mut self, value: &'static [Alias]) -> Self {
         self.aliases = value;
+        self
+    }
+
+    pub const fn connection_url_key(mut self, value: &'static str) -> Self {
+        self.connection_url_key = Some(value);
         self
     }
 
@@ -1029,6 +1040,7 @@ impl ParamDefBuilder {
                 None => panic!("ParamDef::builder() requires auth"),
             },
             aliases: self.aliases,
+            connection_url_key: self.connection_url_key,
             additional_value_type: self.additional_value_type,
             required: self.required,
             default: self.default,
@@ -1047,6 +1059,7 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Server ──────────────────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::ACCOUNT.as_str())
+        .connection_url_key("account")
         .value_type(ValueType::String)
         .required(Required::Always)
         .sensitive(false)
@@ -1080,6 +1093,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROTOCOL.as_str())
+        .connection_url_key("protocol")
         .aliases(&[Alias::scoped(Wrapper::DotNet, "SCHEME")])
         .value_type(ValueType::String)
         .sensitive(false)
@@ -1176,6 +1190,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::AUTHENTICATOR.as_str())
+        .connection_url_key("authenticator")
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(true)
@@ -1186,6 +1201,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PRIVATE_KEY.as_str())
+        .connection_url_key("privateKey")
         // `PRIV_KEY_BASE64` is the legacy ODBC DSN key (`Snowflake.h`
         // `SF_PRIV_KEY_BASE64_KEY`); `private_key_base64` is the JDBC property
         // (`SFSessionProperty.PRIVATE_KEY_BASE64`) — legacy ODBC never accepted
@@ -1252,6 +1268,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::TOKEN.as_str())
+        .connection_url_key("token")
         .value_type(ValueType::String)
         .required(Required::WhenAuthMethod("PROGRAMMATIC_ACCESS_TOKEN"))
         .sensitive(true)
@@ -1323,6 +1340,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PASSCODE.as_str())
+        .connection_url_key("passcode")
         .value_type(ValueType::String)
         .sensitive(true)
         .auth(false)
@@ -1332,6 +1350,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PASSCODE_IN_PASSWORD.as_str())
+        .connection_url_key("passcodeInPassword")
         // `PASSCODE_IN_PASSWORD` is the legacy snowflake-connector-python kwarg
         // spelling. It needs `Python` scope for the TOML loader: the canonical
         // camelCase name does *not* match `passcode_in_password`
@@ -1353,6 +1372,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL.as_str())
+        .connection_url_key("clientStoreTemporaryCredential")
         // JDBC-only camelCase property.
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "clientStoreTemporaryCredential"),
@@ -1387,6 +1407,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::DISABLE_PARALLEL_USER_PROMPT.as_str())
+        .connection_url_key("singleAuthenticationPrompt")
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::Bool)
         .default(DefaultValue::Bool(true))
@@ -1529,6 +1550,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::DISABLE_SAML_URL_CHECK.as_str())
+        .connection_url_key("disableSamlURLCheck")
         .aliases(&[Alias::scoped(Wrapper::NodeJs, "disableSamlURLCheck")])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
@@ -1561,6 +1583,7 @@ static PARAM_DEFS: &[ParamDef] = &[
     // by case, but each wrapper resolves its own scoped spelling.
     ParamDef::builder()
         .canonical_name(param_names::OAUTH_CLIENT_ID.as_str())
+        .connection_url_key("oauthClientId")
         // `OAUTH_CLIENT_ID` is the canonical spelling (case-insensitive match);
         // the camelCase form is the JDBC `SFSessionProperty` key.
         .aliases(&[
@@ -1578,6 +1601,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::OAUTH_CLIENT_SECRET.as_str())
+        .connection_url_key("oauthClientSecret")
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthClientSecret"),
             Alias::scoped(Wrapper::DotNet, "OAUTHCLIENTSECRET"),
@@ -1593,6 +1617,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::OAUTH_AUTHORIZATION_URL.as_str())
+        .connection_url_key("oauthAuthorizationUrl")
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthAuthorizationUrl"),
             Alias::scoped(Wrapper::DotNet, "OAUTHAUTHORIZATIONURL"),
@@ -1609,6 +1634,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::OAUTH_TOKEN_REQUEST_URL.as_str())
+        .connection_url_key("oauthTokenRequestUrl")
         // `OAUTH_TOKEN_REQUEST_URL` matches the canonical name case-insensitively,
         // which is also the legacy Python kwarg and the legacy ODBC DSN key
         // (`Snowflake.h` `SF_OAUTH_TOKEN_REQUEST_URL_KEY`). The camelCase JDBC
@@ -1632,6 +1658,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::OAUTH_REDIRECT_URI.as_str())
+        .connection_url_key("oauthRedirectUri")
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthRedirectUri"),
             Alias::scoped(Wrapper::DotNet, "OAUTHREDIRECTURI"),
@@ -1648,6 +1675,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::OAUTH_SCOPE.as_str())
+        .connection_url_key("oauthScope")
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthScope"),
             Alias::scoped(Wrapper::DotNet, "OAUTHSCOPE"),
@@ -1663,6 +1691,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::OAUTH_ENABLE_SINGLE_USE_REFRESH_TOKENS.as_str())
+        .connection_url_key("enableSingleUseRefreshTokens")
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "oauthEnableSingleUseRefreshTokens"),
             Alias::scoped(Wrapper::DotNet, "OAUTHENABLESINGLEUSEREFRESHTOKENS"),
@@ -1715,6 +1744,7 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Session ─────────────────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::DATABASE.as_str())
+        .connection_url_key("database")
         .aliases(&[Alias::scoped(Wrapper::DotNet, "DB")])
         .value_type(ValueType::String)
         .sensitive(false)
@@ -1725,6 +1755,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::SCHEMA.as_str())
+        .connection_url_key("schema")
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -1734,6 +1765,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::WAREHOUSE.as_str())
+        .connection_url_key("warehouse")
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -1743,6 +1775,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::ROLE.as_str())
+        .connection_url_key("role")
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -1967,6 +2000,7 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── CRL ─────────────────────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::CRL_CHECK_MODE.as_str())
+        .connection_url_key("certRevocationCheckMode")
         // Current ODBC DSN spellings. The 3.x pair `CRL_CHECK` / `CRL_ADVISORY`
         // cannot 1:1-alias this enum (two keys, last write wins), so those are
         // ODBC-only deprecated params the driver accepts and does not apply.
@@ -1993,6 +2027,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CRL_ENABLE_DISK_CACHING.as_str())
+        .connection_url_key("crlOnDiskCacheDisabled")
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_DISK_CACHING"),
             Alias::scoped(Wrapper::NodeJs, "crlOnDiskCache"),
@@ -2009,6 +2044,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CRL_ENABLE_MEMORY_CACHING.as_str())
+        .connection_url_key("crlInMemoryCacheDisabled")
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_MEMORY_CACHING"),
             Alias::scoped(Wrapper::NodeJs, "crlInMemoryCache"),
@@ -2036,6 +2072,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CRL_MAX_DOWNLOAD_SIZE.as_str())
+        .connection_url_key("crlDownloadMaxSize")
         .aliases(&[
             Alias::scoped(Wrapper::NodeJs, "crlDownloadMaxSize"),
             Alias::scoped(Wrapper::DotNet, "CRLDOWNLOADMAXSIZE"),
@@ -2107,6 +2144,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CRL_ALLOW_CERTIFICATES_WITHOUT_CRL_URL.as_str())
+        .connection_url_key("crlAllowCertificatesWithoutCrlURL")
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_ALLOW_NO_CRL"),
             Alias::scoped(Wrapper::NodeJs, "crlAllowCertificatesWithoutCrlURL"),
@@ -2123,6 +2161,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CRL_HTTP_TIMEOUT.as_str())
+        .connection_url_key("crlHttpClientTimeout")
         .aliases(&[
             Alias::scoped(Wrapper::Odbc, "CRL_DOWNLOAD_TIMEOUT"),
             Alias::scoped_millis(Wrapper::NodeJs, "crlDownloadTimeout"),
@@ -2173,6 +2212,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::LOG_QUERY_TEXT.as_str())
+        .connection_url_key("logQueryText")
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::Bool)
         .additional_value_type(ValueType::String)
@@ -2185,6 +2225,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::LOG_QUERY_PARAMETERS.as_str())
+        .connection_url_key("logQueryParameters")
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::Bool)
         .additional_value_type(ValueType::String)
@@ -2198,6 +2239,7 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Logout ────────────────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::SERVER_SESSION_KEEP_ALIVE.as_str())
+        .connection_url_key("serverSessionKeepAlive")
         .aliases(&[Alias::scoped(Wrapper::NodeJs, "serverSessionKeepAlive")])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         .value_type(ValueType::Bool)
@@ -2361,6 +2403,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::LOGIN_TIMEOUT.as_str())
+        .connection_url_key("loginTimeout")
         // `LOGIN_TIMEOUT` matches this canonical case-insensitively for every
         // wrapper except ODBC, where it is scoped to `authentication_timeout`
         // (see that param's `Alias::scoped(Wrapper::Odbc, "LOGIN_TIMEOUT")`).
@@ -2390,6 +2433,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::QUERY_TIMEOUT.as_str())
+        .connection_url_key("requestTimeout")
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::Int)
         .default(DefaultValue::Int(DEFAULT_QUERY_TIMEOUT_SECS as i64))
@@ -2567,6 +2611,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::APPLICATION.as_str())
+        .connection_url_key("application")
         .value_type(ValueType::String)
         .sensitive(false)
         .auth(false)
@@ -2763,6 +2808,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::VALIDATE_DEFAULT_PARAMETERS.as_str())
+        .connection_url_key("validateDefaultParameters")
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::Bool)
         .sensitive(false)
@@ -2788,6 +2834,7 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Proxy ──────────────────────────────────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::PROXY_HOST.as_str())
+        .connection_url_key("proxyHost")
         .aliases(&[
             Alias::scoped(Wrapper::NodeJs, "proxyHost"),
             Alias::scoped(Wrapper::DotNet, "PROXYHOST"),
@@ -2806,6 +2853,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROXY_PORT.as_str())
+        .connection_url_key("proxyPort")
         .aliases(&[
             Alias::scoped(Wrapper::NodeJs, "proxyPort"),
             Alias::scoped(Wrapper::DotNet, "PROXYPORT"),
@@ -2831,6 +2879,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROXY_USER.as_str())
+        .connection_url_key("proxyUser")
         .aliases(&[
             Alias::scoped(Wrapper::NodeJs, "proxyUser"),
             Alias::scoped(Wrapper::DotNet, "PROXYUSER"),
@@ -2845,6 +2894,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::PROXY_PASSWORD.as_str())
+        .connection_url_key("proxyPassword")
         .aliases(&[
             Alias::scoped(Wrapper::NodeJs, "proxyPassword"),
             Alias::scoped(Wrapper::DotNet, "PROXYPASSWORD"),
@@ -2859,6 +2909,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::NO_PROXY.as_str())
+        .connection_url_key("noProxy")
         .aliases(&[Alias::scoped(Wrapper::NodeJs, "noProxy")])
         .exclude_canonical_name_for(&[Wrapper::NodeJs])
         // No alias: legacy ODBC's DSN key is `NO_PROXY` (`Snowflake.h`
@@ -2875,6 +2926,7 @@ static PARAM_DEFS: &[ParamDef] = &[
     // ── Workload Identity Federation (WIF) ────────────────────────────
     ParamDef::builder()
         .canonical_name(param_names::WORKLOAD_IDENTITY_PROVIDER.as_str())
+        .connection_url_key("workloadIdentityProvider")
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "workloadIdentityProvider"),
             Alias::scoped(Wrapper::NodeJs, "workloadIdentityProvider"),
@@ -2890,6 +2942,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::WORKLOAD_IDENTITY_ENTRA_RESOURCE.as_str())
+        .connection_url_key("workloadIdentityEntraResource")
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "workloadIdentityEntraResource"),
             Alias::scoped(Wrapper::NodeJs, "workloadIdentityAzureEntraIdResource"),
@@ -2917,6 +2970,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::WORKLOAD_IDENTITY_IMPERSONATION_PATH.as_str())
+        .connection_url_key("workloadIdentityImpersonationPath")
         .aliases(&[
             Alias::scoped(Wrapper::Jdbc, "workloadIdentityImpersonationPath"),
             Alias::scoped(Wrapper::NodeJs, "workloadIdentityImpersonationPath"),
@@ -3088,6 +3142,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::ENABLE_CONNECTION_DIAG.as_str())
+        .connection_url_key("connectionDiagnosticsEnabled")
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::Bool)
         // No registry default: the consumer uses `.unwrap_or(false)`.  Omitting
@@ -3113,6 +3168,7 @@ static PARAM_DEFS: &[ParamDef] = &[
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::CONNECTION_DIAG_ALLOWLIST_PATH.as_str())
+        .connection_url_key("connectionDiagnosticsAllowlistFile")
         .visible_to(all_except!(NodeJs))
         .value_type(ValueType::String)
         .sensitive(false)
@@ -3344,6 +3400,7 @@ pub struct ParamRegistry {
     /// Restricted canonicals map to `None`.
     wrapper_alias_index: HashMap<(Wrapper, String), (usize, Option<AliasUnit>)>,
     toml_alias_index: HashMap<(Wrapper, String), (usize, AliasUnit)>,
+    connection_url_index: OnceLock<HashMap<&'static str, usize>>,
     /// Lowercased canonical names of every registered parameter, including
     /// wrapper-restricted ones. Backs [`Self::is_known`].
     canonicals: HashSet<String>,
@@ -3391,6 +3448,7 @@ impl ParamRegistry {
             alias_index,
             wrapper_alias_index,
             toml_alias_index,
+            connection_url_index: OnceLock::new(),
             canonicals,
         }
     }
@@ -3446,6 +3504,18 @@ impl ParamRegistry {
             def,
             unit: AliasUnit::Native,
         })
+    }
+
+    /// Resolve an exact query key from a Snowflake connection URL.
+    pub fn resolve_connection_url_option(&self, key: &str) -> Option<&ParamDef> {
+        let index = self.connection_url_index.get_or_init(|| {
+            self.params
+                .iter()
+                .enumerate()
+                .filter_map(|(i, def)| def.connection_url_key.map(|name| (name, i)))
+                .collect()
+        });
+        index.get(key).map(|&i| &self.params[i])
     }
 
     pub fn normalize_nodejs_option_key<'a>(&self, key: &'a str) -> Cow<'a, str> {
@@ -3589,6 +3659,41 @@ pub fn registry() -> &'static ParamRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_url_keys_are_unique_and_isolated() {
+        let r = registry();
+        let mut url_keys = HashSet::new();
+        for def in r.all_params() {
+            if let Some(key) = def.connection_url_key {
+                assert!(url_keys.insert(key), "duplicate connection URL key {key}");
+                assert!(
+                    r.resolve_connection_url_option(key)
+                        .is_some_and(|resolved| std::ptr::eq(resolved, def)),
+                    "connection URL key {key} must resolve to {}",
+                    def.canonical_name
+                );
+            }
+        }
+
+        let url_only = "singleAuthenticationPrompt";
+        assert_eq!(
+            r.resolve_connection_url_option(url_only)
+                .map(|d| d.canonical_name),
+            Some(param_names::DISABLE_PARALLEL_USER_PROMPT.as_str())
+        );
+        assert!(r.resolve(url_only).is_none());
+        for wrapper in [
+            Wrapper::Odbc,
+            Wrapper::Jdbc,
+            Wrapper::Python,
+            Wrapper::NodeJs,
+            Wrapper::DotNet,
+        ] {
+            assert!(r.resolve_connection_option_for(wrapper, url_only).is_none());
+            assert!(r.resolve_toml_option_for(wrapper, url_only).is_none());
+        }
+    }
 
     #[test]
     fn canonical_names_resolve_for_every_wrapper() {
