@@ -521,7 +521,7 @@ describe('Workload identity wrapper rules', () => {
   });
 });
 
-function stubAwsRegionFallbackEnv(): void {
+function stubMissingAwsRegionEnv(): void {
   stubEnv({
     AWS_REGION: undefined,
     AWS_DEFAULT_REGION: undefined,
@@ -535,7 +535,7 @@ function stubAwsRegionFallbackEnv(): void {
   });
 }
 
-describe('AWS WIF region fallback', () => {
+describe('AWS WIF region discovery', () => {
   let wiremock: WiremockServer;
 
   beforeAll(async () => {
@@ -550,8 +550,8 @@ describe('AWS WIF region fallback', () => {
     await wiremock.destroy();
   });
 
-  it('should fall back to us-east-1 when AWS metadata has no region', async () => {
-    stubAwsRegionFallbackEnv();
+  it('should fail when AWS metadata has no region', async () => {
+    stubMissingAwsRegionEnv();
     await wiremock.stub([loginSuccess(), logoutSuccess()]);
 
     const connection = snowflake.createConnection({
@@ -561,25 +561,24 @@ describe('AWS WIF region fallback', () => {
       ...wiremock.connectionOptions,
     });
 
-    if (isRunningNewDriverWithBD('BD#139')) {
-      await connection.connectAsync();
-      onTestFinished(async () => {
-        await destroyConnectionAsync(connection);
-      });
-      const [loginRequest] = await wiremock.findRequests('/session/v1/login-request.*');
-      const token = JSON.parse(
-        Buffer.from(JSON.parse(loginRequest.body).data.TOKEN, 'base64').toString('utf8'),
-      ) as { url: string };
-      expect(token.url).toBe(
-        'https://sts.us-east-1.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15',
-      );
-    } else {
-      await expect(connectAsyncWithErrorBD(connection)).rejects.toMatchObject({
-        name: 'Error',
-        message:
-          'Error making request to the metadata service: Error: connect ECONNREFUSED 127.0.0.1:1',
-      });
-      expect(await wiremock.findRequests('/session/v1/login-request.*')).toHaveLength(0);
-    }
+    await expect(connectAsyncWithErrorBD(connection)).rejects.toMatchObject(
+      isRunningNewDriverWithBD('BD#191')
+        ? {
+            name: 'Error',
+            code: undefined,
+            isFatal: true,
+            message:
+              'Failed to login: Workload Identity Federation attestation failed: AWS attestation failed',
+            cause: {
+              message: 'No AWS region was found',
+            },
+          }
+        : {
+            name: 'Error',
+            message:
+              'Error making request to the metadata service: Error: connect ECONNREFUSED 127.0.0.1:1',
+          },
+    );
+    expect(await wiremock.findRequests('/session/v1/login-request.*')).toHaveLength(0);
   });
 });

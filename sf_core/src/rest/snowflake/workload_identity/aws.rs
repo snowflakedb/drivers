@@ -17,7 +17,9 @@
 //! 1. `AWS_REGION` environment variable.
 //! 2. `AWS_DEFAULT_REGION` environment variable.
 //! 3. EC2 instance metadata (IMDS) `placement/region`.
-//! 4. Falls back to `us-east-1` if none of the above are set.
+//!
+//! Returns [`AwsAttestationError::RegionNotFound`] if none of the above
+//! provides a region.
 
 use aws_config::{BehaviorVersion, Region};
 use aws_credential_types::Credentials;
@@ -115,6 +117,11 @@ pub enum AwsAttestationError {
         #[snafu(implicit)]
         location: Location,
     },
+    #[snafu(display("No AWS region was found"))]
+    RegionNotFound {
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 /// Primary AWS WIF entry point.
@@ -154,7 +161,7 @@ async fn get_caller_identity_token(
     config: &WorkloadIdentityConfig,
     endpoints: &AttestationEndpoints,
 ) -> Result<String, AwsAttestationError> {
-    let region = resolve_region(endpoints).await;
+    let region = resolve_region(endpoints).await?;
     let credentials = resolve_credentials(sdk_http, config, &region).await?;
 
     let now = chrono::Utc::now();
@@ -267,7 +274,7 @@ async fn get_web_identity_token(
     config: &WorkloadIdentityConfig,
     endpoints: &AttestationEndpoints,
 ) -> Result<String, AwsAttestationError> {
-    let region = resolve_region(endpoints).await;
+    let region = resolve_region(endpoints).await?;
     let sts_endpoint = aws_sts_endpoint_for(&region, config.wif_host.as_deref())?;
     let sdk_config =
         sdk_config_with_shared_transport(sdk_http, &region, None, Some(&sts_endpoint)).await;
@@ -509,22 +516,22 @@ async fn chain_assume_role_via(
 
 /// Resolve the AWS region.
 ///
-/// Priority: `AWS_REGION` → `AWS_DEFAULT_REGION` → IMDS → `us-east-1`.
-async fn resolve_region(endpoints: &AttestationEndpoints) -> String {
-    if let Ok(r) = std::env::var("AWS_REGION")
+/// Priority: `AWS_REGION` → `AWS_DEFAULT_REGION` → IMDS.
+async fn resolve_region(endpoints: &AttestationEndpoints) -> Result<String, AwsAttestationError> {
+    if let Ok(r) = std::env::var(crate::env_vars::AWS_REGION)
         && !r.is_empty()
     {
-        return r;
+        return Ok(r);
     }
-    if let Ok(r) = std::env::var("AWS_DEFAULT_REGION")
+    if let Ok(r) = std::env::var(crate::env_vars::AWS_DEFAULT_REGION)
         && !r.is_empty()
     {
-        return r;
+        return Ok(r);
     }
     if let Some(r) = try_imds_region(&endpoints.aws_imds_base_url).await {
-        return r;
+        return Ok(r);
     }
-    "us-east-1".to_string()
+    RegionNotFoundSnafu.fail()
 }
 
 async fn try_imds_region(imds_base_url: &str) -> Option<String> {
@@ -575,7 +582,12 @@ async fn try_imds_region(imds_base_url: &str) -> Option<String> {
     tracing::debug!(status = region_resp.status().as_u16(), "HTTP response");
 
     if region_resp.status().is_success() {
-        region_resp.text().await.ok()
+        region_resp
+            .text()
+            .await
+            .ok()
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
     } else {
         None
     }
@@ -1011,7 +1023,7 @@ mod tests {
                 ("AWS_DEFAULT_REGION", None::<&str>),
             ],
             async {
-                let region = resolve_region(&endpoints).await;
+                let region = resolve_region(&endpoints).await.expect("IMDS region");
                 assert_eq!(region, "us-west-2");
             },
         )
@@ -1047,7 +1059,7 @@ mod tests {
                 ("AWS_DEFAULT_REGION", None::<&str>),
             ],
             async {
-                let region = resolve_region(&endpoints).await;
+                let region = resolve_region(&endpoints).await.expect("IMDS region");
                 assert_eq!(region, "us-west-2");
             },
         )
@@ -1097,7 +1109,7 @@ mod tests {
                 ("AWS_DEFAULT_REGION", None::<&str>),
             ],
             async {
-                let region = resolve_region(&endpoints).await;
+                let region = resolve_region(&endpoints).await.expect("AWS_REGION");
                 assert_eq!(region, "eu-west-1");
             },
         )
@@ -1119,7 +1131,9 @@ mod tests {
                 ("AWS_DEFAULT_REGION", Some("ap-southeast-2")),
             ],
             async {
-                let region = resolve_region(&endpoints).await;
+                let region = resolve_region(&endpoints)
+                    .await
+                    .expect("AWS_DEFAULT_REGION");
                 assert_eq!(region, "ap-southeast-2");
             },
         )
@@ -1142,7 +1156,7 @@ mod tests {
                 ("AWS_DEFAULT_REGION", Some("eu-central-1")),
             ],
             async {
-                let region = resolve_region(&endpoints).await;
+                let region = resolve_region(&endpoints).await.expect("AWS_REGION");
                 assert_eq!(
                     region, "us-west-2",
                     "AWS_REGION must take precedence over AWS_DEFAULT_REGION"
@@ -1152,11 +1166,8 @@ mod tests {
         .await;
     }
 
-    /// Final fallback: when neither env var is set and IMDS is unreachable,
-    /// `resolve_region` must still return a usable region (`us-east-1`)
-    /// instead of propagating the IMDS connection failure.
     #[tokio::test]
-    async fn resolve_region_falls_back_to_us_east_1_when_no_env_var_and_imds_unreachable() {
+    async fn resolve_region_fails_when_no_env_var_and_imds_unreachable() {
         let endpoints = AttestationEndpoints {
             aws_imds_base_url: "http://127.0.0.1:1".to_string(),
             ..Default::default()
@@ -1168,8 +1179,50 @@ mod tests {
                 ("AWS_DEFAULT_REGION", None::<&str>),
             ],
             async {
-                let region = resolve_region(&endpoints).await;
-                assert_eq!(region, "us-east-1");
+                let err = resolve_region(&endpoints)
+                    .await
+                    .expect_err("missing region must fail closed");
+                assert!(
+                    matches!(err, AwsAttestationError::RegionNotFound { .. }),
+                    "expected RegionNotFound, got: {err:?}"
+                );
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn resolve_region_fails_when_imds_returns_empty_body() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/latest/api/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("imds-token"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/latest/meta-data/placement/region"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("   \n"))
+            .mount(&server)
+            .await;
+
+        let endpoints = AttestationEndpoints {
+            aws_imds_base_url: server.uri(),
+            ..Default::default()
+        };
+
+        temp_env::async_with_vars(
+            [
+                ("AWS_REGION", None::<&str>),
+                ("AWS_DEFAULT_REGION", None::<&str>),
+            ],
+            async {
+                let err = resolve_region(&endpoints)
+                    .await
+                    .expect_err("empty IMDS region must fail closed");
+                assert!(
+                    matches!(err, AwsAttestationError::RegionNotFound { .. }),
+                    "expected RegionNotFound, got: {err:?}"
+                );
             },
         )
         .await;

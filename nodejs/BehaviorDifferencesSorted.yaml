@@ -309,24 +309,6 @@ behavior_differences:
     status_rationale: |
       The difference is valid. Further investigation is tracked in SNOW-4756280.
 
-  139:
-    name: 'AWS WIF defaults to us-east-1 when region discovery fails'
-    status: todo
-    type: bug
-    reviewed: false
-    is_breaking_change: false
-    impact: low
-    old_driver_behavior: |
-      Without AWS_REGION, a failure to read the region from EC2 metadata rejects
-      WIF authentication with the metadata error.
-    new_driver_behavior: |
-      Region resolution checks AWS_REGION, AWS_DEFAULT_REGION, and EC2 metadata.
-      AWS_EC2_METADATA_SERVICE_ENDPOINT overrides the metadata address. If none
-      provides a region, authentication continues with us-east-1.
-    status_rationale: |
-      SNOW-4356822 resolves this: fail authentication when region discovery
-      finds nothing, instead of continuing with us-east-1.
-
   144:
     name: 'A successful single-use refresh that omits the refresh token deletes the cached one'
     status: unknown

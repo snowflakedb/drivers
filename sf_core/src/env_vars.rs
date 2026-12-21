@@ -135,6 +135,12 @@ pub const SNOWFLAKE_TLS_CIPHERS: &str = "SNOWFLAKE_TLS_CIPHERS";
 /// Unset or empty keeps `http://169.254.169.254`.
 pub const AWS_EC2_METADATA_SERVICE_ENDPOINT: &str = "AWS_EC2_METADATA_SERVICE_ENDPOINT";
 
+/// AWS region used for AWS Workload Identity Federation attestation.
+pub const AWS_REGION: &str = "AWS_REGION";
+
+/// Fallback AWS region environment variable checked when `AWS_REGION` is unset.
+pub const AWS_DEFAULT_REGION: &str = "AWS_DEFAULT_REGION";
+
 /// OTLP export timeout in milliseconds. Applies when the signal-specific
 /// timeout below is unset. The OpenTelemetry default is 10000.
 pub const OTEL_EXPORTER_OTLP_TIMEOUT: &str = "OTEL_EXPORTER_OTLP_TIMEOUT";
