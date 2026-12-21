@@ -8,7 +8,7 @@ namespace Snowflake.Data.Interop;
 /// Registers a custom DLL import resolver that locates the sf_core native library.
 /// Resolution order:
 ///   1. SF_CORE_LIB_PATH environment variable (explicit path to directory or file)
-///   2. Assembly output directory
+///   2. The directory of the assembly that imports sf_core
 ///   3. Default OS search (LD_LIBRARY_PATH, DYLD_LIBRARY_PATH, PATH, etc.)
 /// </summary>
 internal class SfCoreLibraryLoader : ISfCoreLibraryLoader
@@ -30,7 +30,10 @@ internal class SfCoreLibraryLoader : ISfCoreLibraryLoader
     /// The <see cref="DllImportResolver"/> <see cref="Register"/> installs: loads sf_core in the resolution order above.
     /// </summary>
     /// <returns>The loaded library's handle; zero for any other library, or when sf_core is not found, so the runtime falls back to its default search.</returns>
-    internal static nint ResolveLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
+    internal static nint ResolveLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath) =>
+        ResolveLibrary(libraryName, AssemblyDirectory(assembly));
+
+    internal static nint ResolveLibrary(string libraryName, string? assemblyDirectory)
     {
         if (libraryName != SFCore)
             return nint.Zero;
@@ -38,19 +41,15 @@ internal class SfCoreLibraryLoader : ISfCoreLibraryLoader
         if (TryResolveFromEnvVar(out var resolveLibrary))
             return resolveLibrary;
 
-        if (TryResolveFromOutputDir(out resolveLibrary))
+        if (assemblyDirectory is not null && TryResolveFromPath(assemblyDirectory, out resolveLibrary))
             return resolveLibrary;
 
         return nint.Zero;
     }
 
-    private static bool TryResolveFromOutputDir(out nint resolveLibrary)
-    {
-        resolveLibrary = nint.Zero;
-        // TODO GetCurrentDirectory() returns the process working directory, not the directory where the assembly (.dll) was deployed. If tests or the host app are launched from a different CWD, this fallback silently searches the wrong location. Use the assembly's own directory
-        var assemblyDir = Directory.GetCurrentDirectory();
-        return TryResolveFromPath(assemblyDir, out resolveLibrary);
-    }
+    /// <remarks>An assembly bundled in a single-file app has an empty <see cref="Assembly.Location"/>.</remarks>
+    private static string? AssemblyDirectory(Assembly assembly) =>
+        string.IsNullOrEmpty(assembly.Location) ? null : Path.GetDirectoryName(assembly.Location);
 
     private static bool TryResolveFromEnvVar(out nint resolveLibrary)
     {

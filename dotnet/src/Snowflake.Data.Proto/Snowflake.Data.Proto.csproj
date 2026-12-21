@@ -6,8 +6,10 @@
     <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
-    <InternalsVisibleTo Include="Snowflake.Data.UD" />
+    <PackageReference Include="Google.Protobuf" Version="$(SfGoogleProtobufVersion)" />
+    <InternalsVisibleTo Include="$(SfDriverAssemblyName)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SfReleaseBuild)' != 'true'">
     <InternalsVisibleTo Include="Snowflake.Data.Tests.Unit" />
     <InternalsVisibleTo Include="Snowflake.Data.Tests.Common" />
     <InternalsVisibleTo Include="Snowflake.Data.Tests.E2E" />

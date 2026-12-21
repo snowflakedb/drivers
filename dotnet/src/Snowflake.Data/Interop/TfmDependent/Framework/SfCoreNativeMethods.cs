@@ -68,6 +68,7 @@ internal unsafe class SfCoreNativeMethods : ISfCoreInterop
 
     public bool Initialize()
     {
+        SfCoreLibraryLoader.Instance.Register();
         var result = sf_core_init_dotnet(LogCallbackPtr);
 
         if (result.Status != 0)

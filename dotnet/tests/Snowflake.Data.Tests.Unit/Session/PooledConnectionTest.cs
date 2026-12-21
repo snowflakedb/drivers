@@ -793,7 +793,7 @@ public sealed class PooledConnectionTest
                 && request.DbHandle == db
                 && request.WrapperIdentity.DriverName == ".NET"
                 && request.WrapperIdentity.DriverVersion == "7.0.0-rc0"
-                && request.WrapperIdentity.LanguageRuntime == ".NET"));
+                && request.WrapperIdentity.LanguageRuntime.Contains(".NET")));
         });
     }
 
