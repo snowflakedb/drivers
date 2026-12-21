@@ -61,6 +61,7 @@ import net.snowflake.client.internal.api.implementation.metadata.DecoratedSnowfl
 import net.snowflake.client.internal.api.implementation.metadata.SnowflakeDatabaseMetaDataImpl;
 import net.snowflake.client.internal.api.implementation.parameters.ConnectionOptionsResolver;
 import net.snowflake.client.internal.api.implementation.parameters.CoreParametersRegistry;
+import net.snowflake.client.internal.api.implementation.parameters.OauthPasswordAsToken;
 import net.snowflake.client.internal.api.implementation.parameters.Parameter;
 import net.snowflake.client.internal.api.implementation.parameters.ParameterKeyNormalizer;
 import net.snowflake.client.internal.api.implementation.parameters.ParameterValueNormalizer;
@@ -157,8 +158,9 @@ public class SnowflakeConnectionImpl implements InternalSnowflakeConnection, Del
       CoreDriverApi coreDriverApi,
       Function<String, String> environment) {
     Properties resolvedProperties =
-        ProxyOptionsResolver.resolve(
-            ConnectionOptionsResolver.resolve(url, properties, environment));
+        OauthPasswordAsToken.apply(
+            ProxyOptionsResolver.resolve(
+                ConnectionOptionsResolver.resolve(url, properties, environment)));
     PlatformDetectionProperties.apply(resolvedProperties);
     try {
       Jdk14LoggerBootstrap.initFromConnectionIfConfigured(resolvedProperties);

@@ -6,9 +6,11 @@ import static net.snowflake.jdbc.utils.JsonTestUtils.parseJson;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.BufferedWriter;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -19,11 +21,13 @@ import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
@@ -31,6 +35,7 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import net.snowflake.jdbc.utils.HttpTestClient;
 import net.snowflake.jdbc.utils.HttpTestClient.Response;
+import net.snowflake.jdbc.utils.IoTestUtils;
 
 /**
  * Spawns the WireMock standalone JAR vendored at {@code
@@ -325,6 +330,21 @@ public final class WiremockClient implements AutoCloseable {
       }
     }
     return out;
+  }
+
+  public static String requestBody(JsonNode request) {
+    if (request.hasNonNull("body")) {
+      return request.get("body").asText();
+    }
+    byte[] raw = Base64.getDecoder().decode(request.get("bodyAsBase64").asText());
+    if (raw.length > 2 && (raw[0] & 0xff) == 0x1f && (raw[1] & 0xff) == 0x8b) {
+      try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(raw))) {
+        return new String(IoTestUtils.readAllBytes(in), StandardCharsets.UTF_8);
+      } catch (IOException e) {
+        throw new UncheckedIOException("Failed to decompress recorded request body", e);
+      }
+    }
+    return new String(raw, StandardCharsets.UTF_8);
   }
 
   public void verifyRequestCount(int expectedCount, String urlPathPattern) {
