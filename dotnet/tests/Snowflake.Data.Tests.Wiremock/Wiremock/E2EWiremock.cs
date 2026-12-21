@@ -8,6 +8,11 @@ public static class E2EWiremock
     // LegacySnowflakeConnection runs this statement after every old-driver open.
     private const string LegacyFacadeResultFormatMapping = "query/alter_session_dotnet_query_result_format_success.json";
 
+    // Listing every stub preloaded from --root-dir and deleting them one by one has taken longer than
+    // 10 seconds on the windows x86 cell (SNOW-4766780). This only bounds calls to the local WireMock
+    // admin API.
+    private static readonly TimeSpan AdminRequestTimeout = TimeSpan.FromSeconds(60);
+
     public static string BuildHttpConnectionString(
         WiremockClient wiremock,
         params string[] extraSettings) =>
@@ -127,7 +132,7 @@ public static class E2EWiremock
     // deleted one by one.
     private static async Task RemovePreloadedMappingsAsync(WiremockClient wiremock, CancellationToken cancellationToken)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var http = new HttpClient { Timeout = AdminRequestTimeout };
         using var listing = await http.GetAsync(AdminUri(wiremock, "mappings"), cancellationToken).ConfigureAwait(false);
         listing.EnsureSuccessStatusCode();
         var json = await listing.Content.ReadAsStringAsync().ConfigureAwait(false);
