@@ -149,7 +149,21 @@ public class SnowflakeStatementImpl implements InternalStatement, DelegatingWrap
     checkClosed();
     ExecuteQueryResponse response = executeStatement(sql, bindings);
     applyExecuteQueryResult(response);
+    failIfClosedWhileExecuting();
     return currentResultSet;
+  }
+
+  /**
+   * {@code close()} can run while the native execute is in flight. It has already cleared the
+   * execution state by then, so the result applied afterwards is released here instead of being
+   * handed to the caller. The check narrows the race without removing it: {@code close()} can still
+   * run after this check and before the caller receives the result set.
+   */
+  private void failIfClosedWhileExecuting() {
+    if (closed.get()) {
+      clearExecutionState();
+      throw SFSQLException.fromErrorCode(ErrorCode.STATEMENT_CLOSED);
+    }
   }
 
   /** Single mutation point for {@link #currentResultSet}; invalidates the cached decorated view. */

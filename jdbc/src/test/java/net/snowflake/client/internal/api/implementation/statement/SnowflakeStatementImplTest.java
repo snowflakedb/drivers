@@ -37,6 +37,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -1154,6 +1155,42 @@ public class SnowflakeStatementImplTest {
 
       running.get(10, TimeUnit.SECONDS);
       verify(query).cancel(true);
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void shouldFailExecuteQueryWhenStatementIsClosedWhileItIsInFlight() throws Exception {
+    CountDownLatch executing = new CountDownLatch(1);
+    CountDownLatch closed = new CountDownLatch(1);
+    @SuppressWarnings("unchecked")
+    Future<ExecuteQueryResponse> query = mock(Future.class);
+    when(query.get())
+        .thenAnswer(
+            invocation -> {
+              executing.countDown();
+              closed.await(10, TimeUnit.SECONDS);
+              return insertResponse(0L, "qid-closed-in-flight");
+            });
+    when(mockCoreApi.statementExecuteQuery(any(), isNull(), eq(0))).thenReturn(query);
+    when(mockCoreApi.resultSetGetStream(any()))
+        .thenReturn(ResultSetGetStreamResponse.getDefaultInstance());
+    SnowflakeStatementImpl stmt = new SnowflakeStatementImpl(mockConnection, mockCoreApi);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<InternalResultSet> running =
+          executor.submit(() -> stmt.executeQueryInternal("SELECT 1"));
+      assertTrue(executing.await(10, TimeUnit.SECONDS));
+
+      stmt.close();
+      closed.countDown();
+
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> running.get(10, TimeUnit.SECONDS));
+      SFSQLException cause = assertInstanceOf(SFSQLException.class, failure.getCause());
+      assertEquals("Statement is closed.", cause.getMessage());
+      assertTrue(stmt.isClosed());
     } finally {
       executor.shutdownNow();
     }
