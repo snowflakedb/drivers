@@ -466,6 +466,10 @@ public class SnowflakePreparedStatementImpl extends SnowflakeStatementImpl
       setBigDecimal(parameterIndex, (BigDecimal) x);
       return;
     }
+    if (x instanceof BigInteger) {
+      setBigInteger(parameterIndex, (BigInteger) x);
+      return;
+    }
     if (x instanceof byte[]) {
       setBytes(parameterIndex, (byte[]) x);
       return;
@@ -924,7 +928,8 @@ public class SnowflakePreparedStatementImpl extends SnowflakeStatementImpl
   @NoTelemetry
   public void setBigInteger(int parameterIndex, BigInteger x) {
     checkClosed();
-    throw new SFSQLFeatureNotSupportedException("setBigInteger not supported");
+    setNullableParameter(
+        parameterIndex, Types.BIGINT, SnowflakeType.FIXED, x, integer -> String.valueOf(integer));
   }
 
   @Override

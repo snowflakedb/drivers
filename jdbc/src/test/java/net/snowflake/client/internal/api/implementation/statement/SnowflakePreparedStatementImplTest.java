@@ -23,6 +23,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
+import java.math.BigInteger;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -71,6 +72,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 public class SnowflakePreparedStatementImplTest {
+  private static final BigInteger LARGE_BIG_INTEGER =
+      new BigInteger("123456789012345678901234567890");
 
   private static final long INSERT_TYPE_ID = 0x3000L + 0x100L;
 
@@ -703,6 +706,48 @@ public class SnowflakePreparedStatementImplTest {
             Parameter.CLIENT_STAGE_ARRAY_BINDING_THRESHOLD.getKey(),
             ConfigSettingFactory.from(threshold));
     when(mockConnection.getParameters()).thenReturn(new FrozenParametersRegistry(parameters));
+  }
+
+  @Test
+  void shouldBindBigIntegerFromSetBigIntegerAsFixedDecimalString() throws Exception {
+    String json = bindingJson(ps -> ps.setBigInteger(1, LARGE_BIG_INTEGER));
+
+    assertTrue(json.contains("\"type\":\"FIXED\""), json);
+    assertTrue(json.contains("\"value\":\"" + LARGE_BIG_INTEGER + "\""), json);
+  }
+
+  @Test
+  void shouldBindBigIntegerFromSetObjectAsFixedDecimalString() throws Exception {
+    String json = bindingJson(ps -> ps.setObject(1, LARGE_BIG_INTEGER.negate()));
+
+    assertTrue(json.contains("\"type\":\"FIXED\""), json);
+    assertTrue(json.contains("\"value\":\"-" + LARGE_BIG_INTEGER + "\""), json);
+  }
+
+  @Test
+  void shouldBindNullBigIntegerAsSqlNull() throws Exception {
+    String json = bindingJson(ps -> ps.setBigInteger(1, null));
+
+    assertFalse(json.contains("\"null\""), json);
+  }
+
+  private interface Binder {
+    void bind(SnowflakePreparedStatementImpl ps) throws Exception;
+  }
+
+  private String bindingJson(Binder binder) throws Exception {
+    AtomicReference<String> json = new AtomicReference<>();
+    when(mockCoreApi.statementExecuteQuery(any(), notNull(QueryBindings.class), eq(0)))
+        .thenAnswer(
+            invocation -> {
+              json.set(utf8Json(invocation.getArgument(1)));
+              return completedFuture(insertResponse(1L));
+            });
+    try (SnowflakePreparedStatementImpl ps = createPreparedStatement("INSERT INTO t VALUES (?)")) {
+      binder.bind(ps);
+      assertEquals(1, ps.executeUpdate());
+    }
+    return json.get();
   }
 
   private void assertBareTimestampBindType(String mapping, String expectedType) throws Exception {
