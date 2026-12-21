@@ -13,7 +13,7 @@ internal static class SessionOpener
     /// <summary>
     /// Cleanup of a failed or cancelled acquire and the handle releases of a close are not tied to the caller's token.
     /// </summary>
-    private static readonly CancellationToken CleanupToken = default;
+    internal static readonly CancellationToken CleanupToken = default;
 
     private static readonly ILogger s_logger = LoggerProvider.GetLogger<LogCategory>();
 
@@ -80,13 +80,28 @@ internal static class SessionOpener
     }
 
     /// <summary>
-    /// Closes the session. Each RPC runs. The first failure is rethrown after the others have run, as a carrier when
-    /// sf_core reported it.
+    /// Closes the connection of a session. A failure leaves the handles allocated so the caller can retry, and is thrown as
+    /// a carrier when sf_core reported it.
     /// </summary>
-    internal static void Close(IDatabaseDriverService driver, DatabaseHandle dbHandle, ConnectionHandle connHandle)
+    internal static void CloseConnection(IDatabaseDriverService driver, ConnectionHandle connHandle)
+    {
+        try
+        {
+            driver.ConnectionClose(new ConnectionCloseRequest { ConnHandle = connHandle });
+        }
+        catch (Exception exception) when (exception is ServiceException or TransportException)
+        {
+            throw SnowflakeException.FromCoreOrOriginal(exception);
+        }
+    }
+
+    /// <summary>
+    /// Releases the handles of a session whose connection is closed. Both releases run. The first failure is rethrown after
+    /// the other has run, as a carrier when sf_core reported it.
+    /// </summary>
+    internal static void ReleaseHandles(IDatabaseDriverService driver, DatabaseHandle dbHandle, ConnectionHandle connHandle)
     {
         Exception? first = null;
-        Invoke(ref first, () => driver.ConnectionClose(new ConnectionCloseRequest { ConnHandle = connHandle }));
         Invoke(ref first, () => driver.ConnectionRelease(new ConnectionReleaseRequest { ConnHandle = connHandle }));
         Invoke(ref first, () => driver.DatabaseRelease(new DatabaseReleaseRequest { DbHandle = dbHandle }));
         if (first is not null)
@@ -94,36 +109,81 @@ internal static class SessionOpener
     }
 
     /// <summary>
-    /// Closes the session. The logout honors <paramref name="cancellationToken"/>, and both handle releases run even when it
-    /// is cancelled or fails. The first failure is rethrown after the others have run, as a carrier when sf_core reported it,
-    /// except a cancellation.
+    /// Closes the connection of a session. The logout honors <paramref name="cancellationToken"/>. A failure or a cancellation
+    /// leaves the handles allocated so the caller can retry; a failure is thrown as a carrier when sf_core reported it.
     /// </summary>
-    internal static async Task CloseAsync(
+    internal static async Task CloseConnectionAsync(
+        IDatabaseDriverService driver,
+        ConnectionHandle connHandle,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await driver.ConnectionCloseAsync(new ConnectionCloseRequest { ConnHandle = connHandle }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is ServiceException { Error.Kind: not ErrorKind.Cancelled } or TransportException)
+        {
+            throw SnowflakeException.FromCoreOrOriginal(exception);
+        }
+    }
+
+    /// <summary>
+    /// Releases the handles of a session whose connection is closed. Both releases run. The first failure is rethrown after
+    /// the other has run, as a carrier when sf_core reported it.
+    /// </summary>
+    internal static async Task ReleaseHandlesAsync(
         IDatabaseDriverService driver,
         DatabaseHandle dbHandle,
         ConnectionHandle connHandle,
         CancellationToken cancellationToken)
     {
-        Exception? first = null;
-        try
-        {
-            await driver.ConnectionCloseAsync(new ConnectionCloseRequest { ConnHandle = connHandle }, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            first = exception is ServiceException { Error.Kind: ErrorKind.Cancelled } ? exception : SnowflakeException.FromCoreOrOriginal(exception);
-        }
-
-        first = await InvokeAsync(
-            first,
+        var first = await InvokeAsync(
+            null,
             token => driver.ConnectionReleaseAsync(new ConnectionReleaseRequest { ConnHandle = connHandle }, token),
-            CleanupToken).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
         first = await InvokeAsync(
             first,
             token => driver.DatabaseReleaseAsync(new DatabaseReleaseRequest { DbHandle = dbHandle }, token),
-            CleanupToken).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
         if (first is not null)
             ExceptionDispatchInfo.Capture(first).Throw();
+    }
+
+    /// <summary>Closes the connection and releases every handle of a session. A failure is logged and does not stop the remaining calls.</summary>
+    internal static void Discard(IDatabaseDriverService driver, DatabaseHandle dbHandle, ConnectionHandle connHandle)
+    {
+        try
+        {
+            CloseConnection(driver, connHandle);
+        }
+        catch (Exception exception)
+        {
+            s_logger.SessionCloseFailed(SnowflakeException.FromCoreOrOriginal(exception));
+        }
+
+        ReleaseCreated(driver, dbHandle, connHandle);
+    }
+
+    /// <summary>
+    /// Closes the connection and releases every handle of a session, as <see cref="Discard"/> does, without blocking. The
+    /// logout honors <paramref name="cancellationToken"/>; the handle releases run whatever the token.
+    /// </summary>
+    internal static async Task DiscardAsync(
+        IDatabaseDriverService driver,
+        DatabaseHandle dbHandle,
+        ConnectionHandle connHandle,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await CloseConnectionAsync(driver, connHandle, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            s_logger.SessionCloseFailed(SnowflakeException.FromCoreOrOriginal(exception));
+        }
+
+        await ReleaseCreatedAsync(driver, dbHandle, connHandle, CleanupToken).ConfigureAwait(false);
     }
 
     private static void ReleaseCreated(IDatabaseDriverService driver, DatabaseHandle? dbHandle, ConnectionHandle? connHandle)

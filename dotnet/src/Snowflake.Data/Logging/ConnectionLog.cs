@@ -131,9 +131,4 @@ internal static partial class ConnectionLog
     /// <summary>Opening the connection failed.</summary>
     [LoggerMessage(EventId = EventIdBase + 3, Level = LogLevel.Error, Message = "Opening the connection failed")]
     internal static partial void OpenFailed(this ILogger logger, Exception exception);
-
-    /// <summary>The connection was closed while it was opening, and releasing the session the open acquired failed.</summary>
-    [LoggerMessage(EventId = EventIdBase + 28, Level = LogLevel.Warning,
-        Message = "Releasing the session of an open that finished after the connection was closed failed")]
-    internal static partial void LateOpenReleaseFailed(this ILogger logger, Exception exception);
 }

@@ -31,7 +31,7 @@ internal static class ErrorClassification
             or SFError.EXT_AUTHN_EXCEPTION or SFError.EXT_OAUTH_ACCESS_TOKEN_EXPIRED or SFError.EXT_OAUTH_ACCESS_TOKEN_INVALID
             or SFError.ID_TOKEN_INVALID => ErrorCategory.Authentication,
         SFError.SESSION_GONE or SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION or SFError.CONNECTION_ALREADY_OPEN
-            or SFError.TRANSACTION_ALREADY_ACTIVE => ErrorCategory.Connection,
+            or SFError.TRANSACTION_ALREADY_ACTIVE or SFError.CONNECTION_BROKEN or SFError.CONNECTION_CLOSE_IN_PROGRESS => ErrorCategory.Connection,
         SFError.MISSING_CONNECTION_PROPERTY or SFError.INVALID_CONNECTION_STRING or SFError.INVALID_CONNECTION_PARAMETER_VALUE
             or SFError.UNKNOWN_AUTHENTICATOR or SFError.TLS_CONFIGURATION_NOT_SUPPORTED => ErrorCategory.Configuration,
         SFError.IO_ERROR_ON_GETPUT_COMMAND => ErrorCategory.FileTransfer,

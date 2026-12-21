@@ -310,6 +310,7 @@ public sealed class SessionSourceTest
         await source.ReleaseAsync(session, cancellation.Token).ConfigureAwait(false);
 
         Assert.Equal(0, source.CurrentSize);
+        Assert.True(session.IsReleased);
         await driver.Received(1).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), cancellation.Token).ConfigureAwait(false);
         await driver.Received(1).ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
         await driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
@@ -317,38 +318,326 @@ public sealed class SessionSourceTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public async Task AFailedAsyncReleaseStillReleasesTheHandlesAndDropsTheSessionFromTheCountAsync()
+    public async Task AFailedAsyncConnectionCloseKeepsTheSessionCountedAndRetriesAsync()
     {
         var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
         var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
         var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
         var failure = new InvalidOperationException("close");
+        var calls = 0;
         driver.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<ConnectionCloseResponse>(failure));
+            .Returns(_ => ++calls == 1 ? Task.FromException<ConnectionCloseResponse>(failure) : Task.FromResult(new ConnectionCloseResponse()));
 
         var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => source.ReleaseAsync(session, CancellationToken.None)).ConfigureAwait(false);
 
         Assert.Same(failure, thrown);
+        Assert.Equal(1, source.CurrentSize);
+        Assert.False(session.IsReleased);
+        await driver.DidNotReceive().ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+
+        await source.ReleaseAsync(session, CancellationToken.None).ConfigureAwait(false);
+
         Assert.Equal(0, source.CurrentSize);
         await driver.Received(1).ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
         await driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void AFailedReleaseStillDropsTheSessionFromTheCountAndRethrows()
+    public void AFailedConnectionCloseKeepsTheSessionCountedAndRetries()
     {
         var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
         var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
         var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
         var failure = new InvalidOperationException("close");
-        driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ => throw failure);
+        var calls = 0;
+        driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ =>
+            ++calls == 1 ? throw failure : new ConnectionCloseResponse());
+
+        var thrown = Assert.Throws<InvalidOperationException>(() => source.Release(session));
+
+        Assert.Same(failure, thrown);
+        Assert.Equal(1, source.CurrentSize);
+        driver.DidNotReceive().ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+
+        source.Release(session);
+
+        Assert.Equal(0, source.CurrentSize);
+        driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AFailedHandleReleaseDropsTheSessionFromTheCountAndRethrows()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
+        var failure = new InvalidOperationException("release");
+        driver.ConnectionRelease(Arg.Any<ConnectionReleaseRequest>()).Returns(_ => throw failure);
 
         var thrown = Assert.Throws<InvalidOperationException>(() => source.Release(session));
 
         Assert.Same(failure, thrown);
         Assert.Equal(0, source.CurrentSize);
+        driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+        source.Release(session);
+        driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void DiscardFreesTheSessionEvenWhenEveryRpcFails()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
+        driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ => throw new InvalidOperationException("close"));
+        driver.ConnectionRelease(Arg.Any<ConnectionReleaseRequest>()).Returns(_ => throw new InvalidOperationException("release"));
+
+        source.Discard(session);
+
+        Assert.Equal(0, source.CurrentSize);
+        driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+        source.Discard(session);
+        driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task DiscardAsyncFreesTheSessionWithAsyncCallsEvenWhenEveryRpcFailsAsync()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
+        driver.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionCloseResponse>(new InvalidOperationException("close")));
+        driver.ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionReleaseResponse>(new InvalidOperationException("release")));
+        driver.DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>()).Returns(new DatabaseReleaseResponse());
+
+        await source.DiscardAsync(session, CancellationToken.None).ConfigureAwait(false);
+        await source.DiscardAsync(session, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal(0, source.CurrentSize);
+        Assert.True(session.IsReleased);
+        await driver.Received(1).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        await driver.Received(1).ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+        await driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+        driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        driver.DidNotReceive().ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        driver.DidNotReceive().DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ACancelledDiscardAsyncPassesItsTokenOnlyToTheLogoutAndStillFreesTheSessionAsync()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        driver.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromCanceled<ConnectionCloseResponse>(call.Arg<CancellationToken>()));
+        driver.ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionReleaseResponse());
+        driver.DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>()).Returns(new DatabaseReleaseResponse());
+
+        await source.DiscardAsync(session, cancellation.Token).ConfigureAwait(false);
+
+        Assert.Equal(0, source.CurrentSize);
+        Assert.True(session.IsReleased);
+        await driver.Received(1).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), cancellation.Token).ConfigureAwait(false);
+        await driver.Received(1).ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+        await driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ADiscardAsyncDuringAReleaseWhoseCloseFailsLeavesTheDiscardToThatReleaseAsync()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
+        var failure = new InvalidOperationException("close");
+        using var gate = new CloseGate(driver, failure);
+
+        var release = Task.Run(() => source.Release(session));
+        gate.WaitUntilClosing();
+        await source.DiscardAsync(session, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal(1, source.CurrentSize);
+        _ = driver.DidNotReceive().ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>());
+        gate.Finish();
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => release).ConfigureAwait(false));
+
+        Assert.Equal(0, source.CurrentSize);
+        Assert.True(session.IsReleased);
+        driver.Received(2).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
         driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
         driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task APartitionDiscardsAsyncThroughTheSessionsOwnPartitionAsync()
+    {
+        var ownSource = Substitute.For<ISessionSource>();
+        var otherSource = Substitute.For<ISessionSource>();
+        var own = new SnowflakeDbConnectionPool(PoolKeyFactory.From("account=a"), ConnectionPoolConfigParser.Default, ownSource);
+        var other = new SnowflakeDbConnectionPool(PoolKeyFactory.From("account=b"), ConnectionPoolConfigParser.Default, otherSource);
+        var session = new PooledSession(own, Substitute.For<IDatabaseDriverService>(), new DatabaseHandle(), new ConnectionHandle(), DateTimeOffset.UtcNow, counted: true);
+        using var cancellation = new CancellationTokenSource();
+
+        await ((ISnowflakeDbConnectionPoolPartition)own).DiscardAsync(session, cancellation.Token).ConfigureAwait(false);
+        await ((ISnowflakeDbConnectionPoolPartition)other).DiscardAsync(session, cancellation.Token).ConfigureAwait(false);
+
+        await ownSource.Received(2).DiscardAsync(session, cancellation.Token).ConfigureAwait(false);
+        await otherSource.DidNotReceive().DiscardAsync(Arg.Any<PooledSession>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        ownSource.DidNotReceive().Discard(Arg.Any<PooledSession>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ADiscardDuringAReleaseWhoseCloseFailsFreesTheSessionOnceAsync()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
+        var failure = new InvalidOperationException("close");
+        using var gate = new CloseGate(driver, failure);
+
+        var release = Task.Run(() => source.Release(session));
+        gate.WaitUntilClosing();
+        source.Discard(session);
+
+        Assert.Equal(1, source.CurrentSize);
+        Assert.False(session.IsReleased);
+        driver.DidNotReceive().ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+
+        gate.Finish();
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => release).ConfigureAwait(false);
+
+        Assert.Same(failure, thrown);
+        Assert.Equal(0, source.CurrentSize);
+        Assert.True(session.IsReleased);
+        driver.Received(2).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ADiscardDuringAReleaseThatSucceedsFreesTheSessionOnceAsync()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
+        using var gate = new CloseGate(driver, failure: null);
+
+        var release = Task.Run(() => source.Release(session));
+        gate.WaitUntilClosing();
+        source.Discard(session);
+        gate.Finish();
+        await release.ConfigureAwait(false);
+
+        Assert.Equal(0, source.CurrentSize);
+        Assert.True(session.IsReleased);
+        driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ADiscardDuringAnAsyncReleaseWhoseCloseFailsFreesTheSessionWithAsyncCallsAsync()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
+        var failure = new InvalidOperationException("close");
+        var logout = new TaskCompletionSource<ConnectionCloseResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        driver.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ++calls == 1 ? logout.Task : Task.FromResult(new ConnectionCloseResponse()));
+        driver.ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionReleaseResponse());
+        driver.DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>()).Returns(new DatabaseReleaseResponse());
+
+        var release = source.ReleaseAsync(session, CancellationToken.None);
+        source.Discard(session);
+
+        Assert.Equal(1, source.CurrentSize);
+        logout.SetException(failure);
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => release).ConfigureAwait(false);
+
+        Assert.Same(failure, thrown);
+        Assert.Equal(0, source.CurrentSize);
+        Assert.True(session.IsReleased);
+        await driver.Received(2).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        await driver.Received(1).ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+        await driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+        driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AReleaseDuringAnotherReleaseThrowsCloseInProgressAndLeavesItAloneAsync(bool closeFails)
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
+        var failure = new InvalidOperationException("close");
+        using var gate = new CloseGate(driver, closeFails ? failure : null);
+
+        var release = Task.Run(() => source.Release(session));
+        gate.WaitUntilClosing();
+        var sync = Assert.Throws<SnowflakeDriverException>(() => source.Release(session));
+        var async = await Assert.ThrowsAsync<SnowflakeDriverException>(() => source.ReleaseAsync(session, CancellationToken.None)).ConfigureAwait(false);
+        gate.Finish();
+
+        Assert.All([sync, async], thrown => Assert.Equal(SFError.CONNECTION_CLOSE_IN_PROGRESS, thrown.Error));
+        if (closeFails)
+        {
+            Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => release).ConfigureAwait(false));
+            Assert.Equal(1, source.CurrentSize);
+            Assert.False(session.IsReleased);
+            driver.DidNotReceive().ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        }
+        else
+        {
+            await release.ConfigureAwait(false);
+            Assert.Equal(0, source.CurrentSize);
+            Assert.True(session.IsReleased);
+            driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        }
+
+        driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        _ = driver.DidNotReceive().ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>());
+
+        source.Release(session);
+
+        Assert.Equal(0, source.CurrentSize);
+        Assert.True(session.IsReleased);
+        driver.Received(closeFails ? 2 : 1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void BeginReleaseReportsTheStateItsOwnAtomicStepFound()
+    {
+        var session = new PooledSession(
+            Substitute.For<ISnowflakeDbConnectionPoolPartition>(),
+            Substitute.For<IDatabaseDriverService>(),
+            new DatabaseHandle(),
+            new ConnectionHandle(),
+            DateTimeOffset.UtcNow,
+            counted: true);
+
+        Assert.Equal(ReleaseStart.Begun, session.BeginRelease());
+        var foundWhileReleasing = session.BeginRelease();
+        Assert.True(session.TryAbortRelease());
+
+        Assert.Equal(ReleaseStart.InProgress, foundWhileReleasing);
+        Assert.Equal(ReleaseStart.Begun, session.BeginRelease());
+        Assert.False(session.TryBeginDiscard());
+        Assert.Equal(ReleaseStart.InProgress, session.BeginRelease());
+        Assert.False(session.TryAbortRelease());
+        session.CompleteRelease();
+        Assert.Equal(ReleaseStart.NotCheckedOut, session.BeginRelease());
+        Assert.True(session.IsReleased);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -426,5 +715,39 @@ public sealed class SessionSourceTest
         driver.ConnectionSetOptionsAsync(Arg.Any<ConnectionSetOptionsRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionSetOptionsResponse());
         driver.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionInitResponse());
         return driver;
+    }
+
+    private sealed class CloseGate : IDisposable
+    {
+        private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+        private readonly ManualResetEventSlim _closing = new();
+        private readonly ManualResetEventSlim _finish = new();
+
+        internal CloseGate(IDatabaseDriverService driver, Exception? failure)
+        {
+            var calls = 0;
+            driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ =>
+            {
+                if (Interlocked.Increment(ref calls) != 1)
+                    return new ConnectionCloseResponse();
+
+                _closing.Set();
+                if (!_finish.Wait(Timeout))
+                    throw new TimeoutException("The test did not finish the gated close.");
+
+                return failure is null ? new ConnectionCloseResponse() : throw failure;
+            });
+        }
+
+        public void Dispose()
+        {
+            _finish.Set();
+            _closing.Dispose();
+            _finish.Dispose();
+        }
+
+        internal void WaitUntilClosing() => Assert.True(_closing.Wait(Timeout));
+
+        internal void Finish() => _finish.Set();
     }
 }

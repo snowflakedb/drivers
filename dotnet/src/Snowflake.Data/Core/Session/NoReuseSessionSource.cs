@@ -45,37 +45,32 @@ internal sealed class NoReuseSessionSource : ISessionSource
     public void Release(PooledSession session)
     {
         ArgumentNullExceptionHelper.ThrowIfNull(session, nameof(session));
-        if (!session.TryBeginRelease())
-            return;
-
-        try
-        {
-            SessionOpener.Close(session.Driver, session.DbHandle, session.ConnHandle);
-        }
-        finally
-        {
-            Untrack(session);
-        }
+        if (SessionRelease.TryBegin(session))
+            SessionRelease.Close(session, Complete);
     }
 
     public async Task ReleaseAsync(PooledSession session, CancellationToken cancellationToken)
     {
         ArgumentNullExceptionHelper.ThrowIfNull(session, nameof(session));
-        if (!session.TryBeginRelease())
-            return;
-
-        try
-        {
-            await SessionOpener.CloseAsync(session.Driver, session.DbHandle, session.ConnHandle, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            Untrack(session);
-        }
+        if (SessionRelease.TryBegin(session))
+            await SessionRelease.CloseAsync(session, Complete, cancellationToken).ConfigureAwait(false);
     }
 
-    private void Untrack(PooledSession session)
+    public void Discard(PooledSession session)
     {
+        ArgumentNullExceptionHelper.ThrowIfNull(session, nameof(session));
+        SessionRelease.Discard(session, Complete);
+    }
+
+    public Task DiscardAsync(PooledSession session, CancellationToken cancellationToken)
+    {
+        ArgumentNullExceptionHelper.ThrowIfNull(session, nameof(session));
+        return SessionRelease.DiscardAsync(session, Complete, cancellationToken);
+    }
+
+    private void Complete(PooledSession session)
+    {
+        session.CompleteRelease();
         if (session.Counted)
             Interlocked.Decrement(ref _liveSessions);
     }

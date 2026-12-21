@@ -1,19 +1,36 @@
-name: "A failed Close throws SnowflakeDbException"
+name: "A failed Close throws SnowflakeDbException, and Dispose releases a session whose close failed"
 status: unknown
 type: api_incompatibility
 reviewed: false
 is_breaking_change: true
 impact: low
 old_driver_behavior: |
-  Close does not throw when the logout request fails. The failure is logged,
-  the session is dropped, and the connection is closed.
+  When the logout request fails, Close and CloseAsync rethrow the exception the REST
+  layer raised and leave the connection Open with its session, so the next Close retries
+  the logout. The old driver has no Broken state. A CloseAsync that is cancelled during
+  the logout leaves the connection Closed with its session, and nothing retries the
+  logout. Dispose logs a failed close and leaves the session open; nothing closes it
+  afterwards. Open on a connection that is not closed returns without doing anything. A
+  Close that runs while another Close of the same connection is still running sends a
+  second logout.
 new_driver_behavior: |
-  Close throws SnowflakeDbException when closing the session or releasing one
-  of its sf_core handles fails. Every release is attempted first, the session
-  leaves the pool count, and the connection is closed, so it can be opened
-  again. Dispose does not throw; it logs the failure as a warning.
+  When the logout fails, Close and CloseAsync throw SnowflakeDbException and leave the
+  connection Broken with its session, and the next Close retries. The old driver leaves
+  such a connection Open. A CloseAsync whose token is cancelled during the logout leaves
+  the connection Broken the same way and throws OperationCanceledException; the old
+  driver leaves it Closed and does not retry. When the logout succeeds
+  and releasing one of the session's sf_core handles fails, every release has been
+  attempted, the connection is closed, and Close throws SnowflakeDbException. Dispose
+  does not throw; after a failed close it logs the failure as a warning and releases
+  the session anyway. Open on a Broken connection throws SnowflakeConnectionException
+  with ErrorCode 270079. A Close that runs while another Close of the same connection
+  is still running throws SnowflakeConnectionException with ErrorCode 270080 and
+  leaves the running Close to decide whether the connection ends Closed or Broken.
 rationale: |
-  A failed close can leave the Snowflake session open on the server until it
-  expires. Close reports that to the caller with the same exception type as
-  every other driver failure; Dispose keeps the ADO.NET expectation that it
-  does not throw.
+  The new driver reports every failure with SnowflakeDbException and an error code,
+  including a failure that only the sf_core handle releases can produce. Dispose is the
+  last call a caller makes, so it releases the session there instead of leaving its
+  server session and pool slot held until the server expires it. Opening a Broken
+  connection would hide a session whose logout has not succeeded, so Open reports it.
+  Running two logouts of one session at once could free its pool slot twice, so the
+  second Close reports the running one instead.

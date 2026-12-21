@@ -1,7 +1,9 @@
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Snowflake.Data.Client;
+using Snowflake.Data.Core;
 using Snowflake.Data.Core.Dsn;
+using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Logging;
 using Snowflake.Data.Proto;
 using Snowflake.Data.Tests.Core;
@@ -13,6 +15,9 @@ namespace Snowflake.Data.Tests.Logging;
 [Trait("Category", "Logging")]
 public sealed class SessionReleaseLogRedactionTest : IDisposable
 {
+    private const int SessionHandleReleaseFailedEventId = 5001;
+    private const int SessionCloseFailedEventId = 5002;
+
     private readonly ILogger _previous;
     private readonly ExceptionRecordingLogger _logger = new();
     private readonly IDatabaseDriverService _driver = Substitute.For<IDatabaseDriverService>();
@@ -34,7 +39,7 @@ public sealed class SessionReleaseLogRedactionTest : IDisposable
     public void Dispose() => CustomLoggerHolder.Set(_previous);
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void AFailedCloseLogsAndThrowsNoCoreErrorDetail()
+    public void AFailedConnectionCloseThrowsNoCoreErrorDetail()
     {
         FailEveryRelease();
         var connection = Connection();
@@ -43,7 +48,24 @@ public sealed class SessionReleaseLogRedactionTest : IDisposable
         var thrown = Assert.Throws<SnowflakeDbException>(connection.Close);
 
         Assert.DoesNotContain(UniversalCoreErrorDetails.Marker, thrown.ToString(), StringComparison.Ordinal);
-        Assert.Equal(2, _logger.Entries.Count(entry => entry.Exception is not null && entry.Level == LogLevel.Warning));
+        Assert.Equal(ConnectionState.Broken, connection.State);
+        AssertNoCoreErrorDetailLogged();
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AFailedHandleReleaseLogsAndThrowsNoCoreErrorDetail()
+    {
+        _driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(new ConnectionCloseResponse());
+        _driver.ConnectionRelease(Arg.Any<ConnectionReleaseRequest>()).Returns(_ => throw CoreFailure());
+        _driver.DatabaseRelease(Arg.Any<DatabaseReleaseRequest>()).Returns(_ => throw CoreFailure());
+        var connection = Connection();
+        connection.Open();
+
+        var thrown = Assert.Throws<SnowflakeDbException>(connection.Close);
+
+        Assert.DoesNotContain(UniversalCoreErrorDetails.Marker, thrown.ToString(), StringComparison.Ordinal);
+        Assert.Equal(ConnectionState.Closed, connection.State);
+        Assert.Equal(1, _logger.Entries.Count(entry => entry.Exception is not null && entry.Level == LogLevel.Warning));
         AssertNoCoreErrorDetailLogged();
     }
 
@@ -57,7 +79,10 @@ public sealed class SessionReleaseLogRedactionTest : IDisposable
         connection.Dispose();
 
         Assert.Equal(ConnectionState.Closed, connection.State);
-        Assert.Equal(3, _logger.Entries.Count(entry => entry.Exception is not null && entry.Level == LogLevel.Warning));
+        Assert.Equal(4, _logger.Entries.Count(entry => entry.Exception is not null && entry.Level == LogLevel.Warning));
+        var closeFailed = Assert.Single(_logger.Entries, entry => entry.EventId == SessionCloseFailedEventId && entry.Level == LogLevel.Warning);
+        Assert.Equal("Closing a discarded session failed; its handles are released anyway.", closeFailed.Message);
+        Assert.Equal(2, _logger.Entries.Count(entry => entry.EventId == SessionHandleReleaseFailedEventId && entry.Level == LogLevel.Warning));
         AssertNoCoreErrorDetailLogged();
     }
 
@@ -94,6 +119,56 @@ public sealed class SessionReleaseLogRedactionTest : IDisposable
         AssertNoCoreErrorDetailLogged();
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOpenThatFinishesAfterDisposeLogsItsFailedLogoutOnceAsync(bool openAsync)
+    {
+        var connection = Connection();
+        _driver.ConnectionInit(Arg.Any<ConnectionInitRequest>()).Returns(_ =>
+        {
+            connection.Dispose();
+            return new ConnectionInitResponse();
+        });
+        _driver.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            connection.Dispose();
+            return Task.FromResult(new ConnectionInitResponse());
+        });
+        _driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ => throw CoreFailure());
+        _driver.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionCloseResponse>(CoreFailure()));
+
+        var thrown = openAsync
+            ? await Assert.ThrowsAsync<SnowflakeConnectionException>(() => connection.OpenAsync(CancellationToken.None)).ConfigureAwait(false)
+            : Assert.Throws<SnowflakeConnectionException>(connection.Open);
+
+        Assert.Equal(SFError.CONNECTION_CLOSED_WHILE_OPENING.GetErrorCode(), thrown.ErrorCode);
+        Assert.Equal("08006", thrown.SqlState);
+
+        var logged = Assert.Single(_logger.Entries, entry => entry.Exception is not null && entry.Level == LogLevel.Warning);
+        Assert.Equal(SessionCloseFailedEventId, logged.EventId);
+        Assert.Equal(0, _registry.CurrentPoolSize());
+        if (openAsync)
+        {
+            await _driver.Received(1).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+            await _driver.Received(1).ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+            await _driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+            _driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+            _driver.DidNotReceive().ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+            _driver.DidNotReceive().DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+        }
+        else
+        {
+            _driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+            _driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+            _driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+            _ = _driver.DidNotReceive().ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>());
+        }
+
+        AssertNoCoreErrorDetailLogged();
+    }
+
     private static ServiceException CoreFailure() => new(UniversalCoreErrorDetails.Error());
 
     private SnowflakeDbConnection Connection() => new(_driver, "account=redaction", _registry);
@@ -114,7 +189,7 @@ public sealed class SessionReleaseLogRedactionTest : IDisposable
 
     private sealed class ExceptionRecordingLogger : ILogger
     {
-        public List<(LogLevel Level, string Message, string? Exception)> Entries { get; } = [];
+        public List<(LogLevel Level, int EventId, string Message, string? Exception)> Entries { get; } = [];
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
@@ -123,7 +198,7 @@ public sealed class SessionReleaseLogRedactionTest : IDisposable
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             lock (Entries)
-                Entries.Add((logLevel, formatter(state, exception), exception?.ToString()));
+                Entries.Add((logLevel, eventId.Id, formatter(state, exception), exception?.ToString()));
         }
     }
 }

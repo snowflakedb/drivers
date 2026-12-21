@@ -1,4 +1,4 @@
-name: "Open on a connection that is already open throws CONNECTION_ALREADY_OPEN"
+name: "Open on a connection that is already open or Broken throws"
 status: unknown
 type: api_incompatibility
 reviewed: false
@@ -7,9 +7,12 @@ impact: low
 rationale: |
   Opening an open connection is a caller error. The new driver reports it with a driver error
   code, `SFError.CONNECTION_ALREADY_OPEN`, as it reports other caller errors, instead of
-  ignoring the call. `OpenAsync` returns without doing anything, as the old driver does.
+  ignoring the call. A `Broken` connection still holds a session whose logout failed, so
+  `Open` reports it with `SFError.CONNECTION_BROKEN` instead of returning as if the
+  connection had opened. `OpenAsync` returns without doing anything, as the old driver does.
 old_driver_behavior: |
   `Open` and `OpenAsync` return without doing anything when the connection is not closed.
 new_driver_behavior: |
   `Open` throws `SnowflakeConnectionException` with `ErrorCode` 270076 when the connection is
-  already open. The connection stays open. `OpenAsync` returns without doing anything.
+  already open, and with `ErrorCode` 270079 when it is `Broken`. The connection keeps its
+  state. `OpenAsync` returns without doing anything in both states.

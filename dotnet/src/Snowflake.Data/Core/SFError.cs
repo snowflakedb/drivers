@@ -50,6 +50,8 @@ public enum SFError
     [SFError(ErrorCode = 270076, Message = "The connection is already open. Close it before opening it again.")] CONNECTION_ALREADY_OPEN,
     [SFError(ErrorCode = 270077, Message = "A transaction is already active on this connection. Commit or roll it back before beginning another.")] TRANSACTION_ALREADY_ACTIVE,
     [SFError(ErrorCode = 270078, Message = "A PUT from an in-memory stream does not support parameter bindings. Remove the command parameters.")] PUT_FROM_MEMORY_BINDINGS_NOT_SUPPORTED,
+    [SFError(ErrorCode = 270079, Message = "The connection is broken because closing it failed. Close or dispose it before opening it again.")] CONNECTION_BROKEN,
+    [SFError(ErrorCode = 270080, Message = "Another call is already closing this connection. Wait for it to complete before closing the connection again.")] CONNECTION_CLOSE_IN_PROGRESS,
     [SFError(ErrorCode = 270081, Message = "The connection was closed before it finished opening.")] CONNECTION_CLOSED_WHILE_OPENING,
     [SFError(ErrorCode = 390111, Message = "Session no longer exists.")] SESSION_GONE,
     [SFError(ErrorCode = 390120)] EXT_AUTHN_DENIED,

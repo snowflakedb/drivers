@@ -23,6 +23,8 @@ public sealed class PooledConnectionTest
 
     private const int ConnectionTimeoutCappedByRetryTimeoutEventId = 2016;
 
+    private static readonly TimeSpan GateTimeout = TimeSpan.FromSeconds(10);
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void OpenChecksOutASessionAndCloseReturnsTheCountToZero()
     {
@@ -245,7 +247,7 @@ public sealed class PooledConnectionTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void AFailedCloseReleasesEveryHandleAndASecondCloseDoesNothing()
+    public void AFailedCloseLeavesTheConnectionBrokenWithItsSession()
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
         var opened = Opened("account=close-fails", registry);
@@ -256,15 +258,280 @@ public sealed class PooledConnectionTest
 
         Assert.Equal(SFError.INTERNAL_ERROR.GetErrorCode(), thrown.ErrorCode);
         Assert.Same(failure, thrown.InnerException);
+        Assert.Equal(ConnectionState.Broken, opened.Connection.State);
+        Assert.NotNull(opened.Connection.Session);
+        Assert.Equal(1, registry.CurrentPoolSize());
+        opened.Driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        opened.Driver.DidNotReceive().ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        opened.Driver.DidNotReceive().DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void CloseRetriesAfterAFailureAndReleasesTheSessionOnce()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=close-retries", registry);
+        var calls = 0;
+        opened.Driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ =>
+            ++calls == 1 ? throw new InvalidOperationException("close") : new ConnectionCloseResponse());
+        Assert.Throws<SnowflakeDbException>(() => opened.Connection.Close());
+
+        opened.Connection.Close();
+
         Assert.Equal(ConnectionState.Closed, opened.Connection.State);
         Assert.Null(opened.Connection.Session);
         Assert.Equal(0, registry.CurrentPoolSize());
-        opened.Driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        opened.Driver.Received(2).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
         opened.Driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
         opened.Driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
 
         opened.Connection.Close();
 
+        opened.Driver.Received(2).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AFailureFreeingHandlesEndsTheConnectionClosedAndRethrows()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=release-fails", registry);
+        var failure = new InvalidOperationException("release");
+        opened.Driver.ConnectionRelease(Arg.Any<ConnectionReleaseRequest>()).Returns(_ => throw failure);
+
+        var thrown = Assert.Throws<SnowflakeDbException>(() => opened.Connection.Close());
+
+        Assert.Equal(SFError.INTERNAL_ERROR.GetErrorCode(), thrown.ErrorCode);
+        Assert.Same(failure, thrown.InnerException);
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(opened.Connection.Session);
+        Assert.Equal(0, registry.CurrentPoolSize());
+        opened.Driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+        opened.Connection.Close();
+        opened.Driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AFailureFreeingHandlesInCloseAsyncEndsTheConnectionClosedAndRethrowsAsync()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=release-fails-async", registry);
+        var failure = new InvalidOperationException("release");
+        opened.Driver.ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionReleaseResponse>(failure));
+
+        var thrown = await Assert.ThrowsAsync<SnowflakeDbException>(() => opened.Connection.CloseAsync(CancellationToken.None)).ConfigureAwait(false);
+
+        Assert.Equal(SFError.INTERNAL_ERROR.GetErrorCode(), thrown.ErrorCode);
+        Assert.Same(failure, thrown.InnerException);
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(opened.Connection.Session);
+        Assert.Equal(0, registry.CurrentPoolSize());
+        await opened.Driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+        await opened.Connection.CloseAsync(CancellationToken.None).ConfigureAwait(false);
+        await opened.Driver.Received(1).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ABrokenConnectionHasNoHandleAndRejectsOpen()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=broken-open", registry);
+        opened.Driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ => throw new InvalidOperationException("close"));
+        Assert.Throws<SnowflakeDbException>(() => opened.Connection.Close());
+
+        Assert.Null(((IConnectionHandleWrapper)opened.Connection).ConnHandle);
+        var thrown = Assert.Throws<SnowflakeConnectionException>(() => opened.Connection.Open());
+
+        Assert.Equal(SFError.CONNECTION_BROKEN.GetErrorCode(), thrown.ErrorCode);
+        Assert.Null(thrown.SqlState);
+        Assert.Equal(ConnectionState.Broken, opened.Connection.State);
+        Assert.Equal(1, registry.CurrentPoolSize());
+        opened.Driver.Received(1).DatabaseNew(Arg.Any<DatabaseNewRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task OpenAsyncOnABrokenConnectionDoesNothingAsync()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=broken-open-async", registry);
+        opened.Driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ => throw new InvalidOperationException("close"));
+        Assert.Throws<SnowflakeDbException>(() => opened.Connection.Close());
+
+        await opened.Connection.OpenAsync(CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal(ConnectionState.Broken, opened.Connection.State);
+        Assert.Equal(1, registry.CurrentPoolSize());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void DisposeAfterAFailedCloseDiscardsTheSession()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=dispose-broken", registry);
+        opened.Driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ => throw new InvalidOperationException("close"));
+        Assert.Throws<SnowflakeDbException>(() => opened.Connection.Close());
+        Assert.Equal(ConnectionState.Broken, opened.Connection.State);
+
+        opened.Connection.Dispose();
+
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(opened.Connection.Session);
+        Assert.Equal(0, registry.CurrentPoolSize());
+        opened.Driver.Received(3).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        opened.Driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        opened.Driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task DisposeDuringACloseOnAnotherThreadThatFailsFreesTheSessionOnceAsync()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=dispose-during-close", registry);
+        var failure = new InvalidOperationException("close");
+        using var closing = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        GateFirstClose(opened.Driver, closing, finish, failure);
+
+        var close = Task.Run(() => opened.Connection.Close());
+        Assert.True(closing.Wait(GateTimeout));
+        opened.Connection.Dispose();
+
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(opened.Connection.Session);
+        Assert.Equal(1, registry.CurrentPoolSize());
+
+        finish.Set();
+        var thrown = await Assert.ThrowsAsync<SnowflakeDbException>(() => close).ConfigureAwait(false);
+
+        Assert.Same(failure, thrown.InnerException);
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(opened.Connection.Session);
+        Assert.Equal(0, registry.CurrentPoolSize());
+        opened.Driver.Received(2).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        opened.Driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        opened.Driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CloseDuringACloseOnAnotherThreadThrowsCloseInProgressAndTheFirstCloseDecidesTheStateAsync(bool firstCloseFails)
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=close-during-close", registry);
+        var failure = new InvalidOperationException("close");
+        using var closing = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        GateFirstClose(opened.Driver, closing, finish, firstCloseFails ? failure : null);
+
+        var close = Task.Run(() => opened.Connection.Close());
+        Assert.True(closing.Wait(GateTimeout));
+        var second = Assert.Throws<SnowflakeConnectionException>(() => opened.Connection.Close());
+
+        Assert.Equal(SFError.CONNECTION_CLOSE_IN_PROGRESS.GetErrorCode(), second.ErrorCode);
+        Assert.Null(second.SqlState);
+        Assert.Equal(ConnectionState.Broken, opened.Connection.State);
+        finish.Set();
+        if (firstCloseFails)
+        {
+            Assert.Same(failure, (await Assert.ThrowsAsync<SnowflakeDbException>(() => close).ConfigureAwait(false)).InnerException);
+            Assert.Equal(ConnectionState.Broken, opened.Connection.State);
+            Assert.NotNull(opened.Connection.Session);
+            Assert.Equal(1, registry.CurrentPoolSize());
+        }
+        else
+        {
+            await close.ConfigureAwait(false);
+            Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+            Assert.Null(opened.Connection.Session);
+            Assert.Equal(0, registry.CurrentPoolSize());
+        }
+
+        opened.Driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACloseThatFindsAFailingCloseRunningThrowsCloseInProgressAndLeavesTheSessionForDisposeAsync(bool secondCloseAsync)
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=close-during-failing-close", registry);
+        var session = opened.Connection.Session!;
+        var failure = new InvalidOperationException("close");
+        using var closing = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        GateFirstClose(opened.Driver, closing, finish, failure);
+
+        var first = Task.Run(() => opened.Connection.Close());
+        Assert.True(closing.Wait(GateTimeout));
+        var second = await Assert.ThrowsAsync<SnowflakeConnectionException>(
+            () => CloseAsync(opened.Connection, secondCloseAsync, CancellationToken.None)).ConfigureAwait(false);
+        finish.Set();
+        var firstFailure = await Assert.ThrowsAsync<SnowflakeDbException>(() => first).ConfigureAwait(false);
+
+        Assert.Equal(SFError.CONNECTION_CLOSE_IN_PROGRESS.GetErrorCode(), second.ErrorCode);
+        Assert.Null(second.SqlState);
+        Assert.Same(failure, firstFailure.InnerException);
+        Assert.Equal(ConnectionState.Broken, opened.Connection.State);
+        Assert.Same(session, opened.Connection.Session);
+        Assert.False(session.IsReleased);
+        Assert.Equal(1, registry.CurrentPoolSize());
+
+        opened.Connection.Dispose();
+
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(opened.Connection.Session);
+        Assert.True(session.IsReleased);
+        Assert.Equal(0, registry.CurrentPoolSize());
+        opened.Driver.Received(2).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        opened.Driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+        opened.Driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+        _ = opened.Driver.DidNotReceive().ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACloseOnAnotherThreadHidesTheHandleWhileTheConnectionStillReportsOpenAsync(bool gateHandleRelease)
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=handle-during-close", registry);
+        var wrapper = (IConnectionHandleWrapper)opened.Connection;
+        Assert.Equal(opened.Conn, wrapper.ConnHandle);
+        using var closing = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        if (gateHandleRelease)
+            GateDatabaseRelease(opened.Driver, closing, finish);
+        else
+            GateFirstClose(opened.Driver, closing, finish, null);
+
+        var close = Task.Run(() => opened.Connection.Close());
+        Assert.True(closing.Wait(GateTimeout));
+
+        Assert.Equal(ConnectionState.Open, opened.Connection.State);
+        Assert.Null(wrapper.ConnHandle);
+        finish.Set();
+        await close.ConfigureAwait(false);
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Null(wrapper.ConnHandle);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AConnectionStillHoldingAReleasedSessionExposesNoHandle()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=handle-after-release", registry);
+        var session = opened.Connection.Session!;
+
+        session.Partition.Release(session);
+
+        Assert.True(session.IsReleased);
+        Assert.Equal(ConnectionState.Open, opened.Connection.State);
+        Assert.Null(((IConnectionHandleWrapper)opened.Connection).ConnHandle);
+        opened.Connection.Close();
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Equal(0, registry.CurrentPoolSize());
         opened.Driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
     }
 
@@ -307,21 +574,6 @@ public sealed class PooledConnectionTest
         opened.Driver.Received(2).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
         opened.Driver.Received(2).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
         opened.Driver.Received(2).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
-    }
-
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void DisposeSwallowsAFailedCloseAndLeavesTheConnectionClosed()
-    {
-        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
-        var opened = Opened("account=dispose-fails", registry);
-        opened.Driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ => throw new InvalidOperationException("close"));
-
-        opened.Connection.Dispose();
-
-        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
-        Assert.Equal(0, registry.CurrentPoolSize());
-        opened.Driver.Received(1).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
-        opened.Driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -424,26 +676,40 @@ public sealed class PooledConnectionTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public async Task AFailedCloseAsyncReleasesEveryHandleAndThrowsAsync()
+    public async Task AFailedCloseAsyncLeavesTheConnectionBrokenAndAnotherCloseAsyncRetriesAsync()
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
         var opened = Opened("account=close-async-fails", registry);
         var failure = new InvalidOperationException("close");
+        var calls = 0;
         opened.Driver.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<ConnectionCloseResponse>(failure));
+            .Returns(_ => ++calls == 1 ? Task.FromException<ConnectionCloseResponse>(failure) : Task.FromResult(new ConnectionCloseResponse()));
 
         var thrown = await Assert.ThrowsAsync<SnowflakeDbException>(() => opened.Connection.CloseAsync(CancellationToken.None)).ConfigureAwait(false);
 
         Assert.Equal(SFError.INTERNAL_ERROR.GetErrorCode(), thrown.ErrorCode);
         Assert.Same(failure, thrown.InnerException);
+        Assert.Equal(ConnectionState.Broken, opened.Connection.State);
+        Assert.NotNull(opened.Connection.Session);
+        Assert.Equal(1, registry.CurrentPoolSize());
+        Assert.Null(((IConnectionHandleWrapper)opened.Connection).ConnHandle);
+        await opened.Driver.DidNotReceive().ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        using var retry = new CancellationTokenSource();
+
+        await opened.Connection.CloseAsync(retry.Token).ConfigureAwait(false);
+
         Assert.Equal(ConnectionState.Closed, opened.Connection.State);
         Assert.Null(opened.Connection.Session);
         Assert.Equal(0, registry.CurrentPoolSize());
-        AssertClosedOnce(opened, closeAsync: true);
+        await opened.Driver.Received(2).ConnectionCloseAsync(Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == opened.Conn), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        await opened.Driver.Received(1).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), retry.Token).ConfigureAwait(false);
+        await opened.Driver.Received(1).ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+        await opened.Driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+        opened.Driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public async Task ACancelledCloseAsyncStillReleasesTheHandlesAndThrowsTheTokenAsync()
+    public async Task ACancelledCloseAsyncLeavesTheConnectionBrokenAndThrowsTheTokenAsync()
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
         var opened = Opened("account=close-async-cancelled", registry);
@@ -459,10 +725,11 @@ public sealed class PooledConnectionTest
 
         Assert.Equal(cancellation.Token, thrown.CancellationToken);
         Assert.Equal("Closing the connection was cancelled.", thrown.Message);
-        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
-        Assert.Null(opened.Connection.Session);
-        Assert.Equal(0, registry.CurrentPoolSize());
-        AssertClosedOnce(opened, closeAsync: true);
+        Assert.Equal(ConnectionState.Broken, opened.Connection.State);
+        Assert.NotNull(opened.Connection.Session);
+        Assert.Equal(1, registry.CurrentPoolSize());
+        await opened.Driver.DidNotReceive().ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        await opened.Driver.DidNotReceive().DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -610,6 +877,31 @@ public sealed class PooledConnectionTest
 
         Assert.Equal(string.Empty, connection.ConnectionString);
     }
+
+    private static void GateFirstClose(IDatabaseDriverService driver, ManualResetEventSlim closing, ManualResetEventSlim finish, Exception? failure)
+    {
+        var calls = 0;
+        driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ =>
+        {
+            if (Interlocked.Increment(ref calls) != 1)
+                return new ConnectionCloseResponse();
+
+            closing.Set();
+            if (!finish.Wait(GateTimeout))
+                throw new TimeoutException("The test did not finish the gated close.");
+
+            return failure is null ? new ConnectionCloseResponse() : throw failure;
+        });
+    }
+
+    private static void GateDatabaseRelease(IDatabaseDriverService driver, ManualResetEventSlim releasing, ManualResetEventSlim finish) =>
+        driver.DatabaseRelease(Arg.Any<DatabaseReleaseRequest>()).Returns(_ =>
+        {
+            releasing.Set();
+            return finish.Wait(GateTimeout)
+                ? new DatabaseReleaseResponse()
+                : throw new TimeoutException("The test did not finish the gated handle release.");
+        });
 
     private static OpenedConnection Opened(string connectionString, SnowflakeDbConnectionPool.PartitionRegistry registry)
     {

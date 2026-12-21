@@ -35,15 +35,44 @@ internal interface ISessionSource
         CancellationToken cancellationToken);
 
     /// <summary>
-    /// Closes <paramref name="session"/>. A counted session leaves the live count even when closing fails.
-    /// A second call does nothing.
+    /// Closes the connection of <paramref name="session"/> and releases its handles. A counted session leaves the live count.
+    /// A second call after a successful release does nothing.
     /// </summary>
+    /// <remarks>
+    /// When closing the connection fails, the handles stay allocated, the session stays counted, and the exception propagates, so a later call retries.
+    /// When a <see cref="Discard"/> was requested while the close ran, the session is discarded before the exception propagates.
+    /// When the connection closes and releasing a handle fails, the session is released and the first failure propagates.
+    /// A call made while another release of the session is running throws a carrier with
+    /// <see cref="SFError.CONNECTION_CLOSE_IN_PROGRESS"/> and leaves that release alone.
+    /// </remarks>
     void Release(PooledSession session);
 
     /// <summary>
     /// Closes <paramref name="session"/> as <see cref="Release"/> does, without blocking. The logout honors
-    /// <paramref name="cancellationToken"/>; the session's handles are released and the session leaves the count even when it
-    /// is cancelled.
+    /// <paramref name="cancellationToken"/>.
     /// </summary>
+    /// <remarks>
+    /// When closing the connection fails or is cancelled, the handles stay allocated, the session stays counted, and the exception propagates, so a later call retries.
+    /// When the connection closes, both handle releases run whatever the token, and the session leaves the count. A
+    /// <see cref="Discard"/> requested while the close ran and a call made while another release is running are handled
+    /// as in <see cref="Release"/>.
+    /// </remarks>
     Task ReleaseAsync(PooledSession session, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Releases <paramref name="session"/> for good, including after a failed <see cref="Release"/>. Failures are logged and do not propagate.
+    /// A counted session leaves the live count. A session that is already released is left alone.
+    /// </summary>
+    /// <remarks>
+    /// While another release of the session is running, this returns at once; that release discards the session if
+    /// closing its connection fails.
+    /// </remarks>
+    void Discard(PooledSession session);
+
+    /// <summary>
+    /// Discards <paramref name="session"/> as <see cref="Discard"/> does, without blocking. The logout honors
+    /// <paramref name="cancellationToken"/>; a logout that fails or is cancelled is logged, and the handle releases run
+    /// whatever the token, so the session is always freed.
+    /// </summary>
+    Task DiscardAsync(PooledSession session, CancellationToken cancellationToken);
 }

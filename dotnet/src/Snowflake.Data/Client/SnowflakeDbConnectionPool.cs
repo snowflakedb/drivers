@@ -319,6 +319,11 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     Task ISnowflakeDbConnectionPoolPartition.ReleaseAsync(PooledSession session, CancellationToken cancellationToken) =>
         ReleaseAsync(session, cancellationToken);
 
+    void ISnowflakeDbConnectionPoolPartition.Discard(PooledSession session) => Discard(session);
+
+    Task ISnowflakeDbConnectionPoolPartition.DiscardAsync(PooledSession session, CancellationToken cancellationToken) =>
+        DiscardAsync(session, cancellationToken);
+
     /// <inheritdoc cref="ISnowflakeDbConnectionPoolPartition.Acquire"/>
     internal PooledSession Acquire(IDatabaseDriverService driver, SessionOptions options) =>
         _source.Acquire(this, driver, options);
@@ -342,6 +347,25 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     {
         ThrowIfNotOwner(session);
         return _source.ReleaseAsync(session, cancellationToken);
+    }
+
+    /// <summary>Discards <paramref name="session"/> through the partition that created it, whichever partition receives the call.</summary>
+    internal void Discard(PooledSession session)
+    {
+        ArgumentNullExceptionHelper.ThrowIfNull(session, nameof(session));
+        if (ReferenceEquals(session.Partition, this))
+            _source.Discard(session);
+        else
+            session.Partition.Discard(session);
+    }
+
+    /// <summary>Discards <paramref name="session"/> as <see cref="Discard"/> does, without blocking.</summary>
+    internal Task DiscardAsync(PooledSession session, CancellationToken cancellationToken)
+    {
+        ArgumentNullExceptionHelper.ThrowIfNull(session, nameof(session));
+        return ReferenceEquals(session.Partition, this)
+            ? _source.DiscardAsync(session, cancellationToken)
+            : session.Partition.DiscardAsync(session, cancellationToken);
     }
 
     private void ThrowIfNotOwner(PooledSession session)

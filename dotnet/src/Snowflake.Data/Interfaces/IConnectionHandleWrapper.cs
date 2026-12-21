@@ -4,6 +4,10 @@ namespace Snowflake.Data.Interfaces;
 
 internal interface IConnectionHandleWrapper
 {
+    /// <summary>
+    /// The handle of the connection's session; null unless the connection is open and no release or discard of its
+    /// session is running or has finished.
+    /// </summary>
     ConnectionHandle? ConnHandle { get; }
 
     /// <summary>
