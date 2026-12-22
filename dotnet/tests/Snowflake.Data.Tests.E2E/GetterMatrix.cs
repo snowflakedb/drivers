@@ -63,16 +63,26 @@ internal static class GetterMatrix
     /// <see cref="OnRowAsync"/> with <see cref="CultureInfo.CurrentCulture"/> set to <paramref name="culture"/>
     /// while the row is read.
     /// </summary>
-    internal static async Task OnRowInCultureAsync(
+    internal static Task OnRowInCultureAsync(
         ITFixture fixture,
         ITestOutputHelper output,
         string culture,
         string selectList,
         Action<DbDataReader> assert,
+        CancellationToken cancellationToken) =>
+        OnRowInCultureAsync(fixture, output, CultureInfo.GetCultureInfo(culture), selectList, assert, cancellationToken);
+
+    /// <inheritdoc cref="OnRowInCultureAsync(ITFixture, ITestOutputHelper, string, string, Action{DbDataReader}, CancellationToken)"/>
+    internal static async Task OnRowInCultureAsync(
+        ITFixture fixture,
+        ITestOutputHelper output,
+        CultureInfo culture,
+        string selectList,
+        Action<DbDataReader> assert,
         CancellationToken cancellationToken)
     {
         var previous = CultureInfo.CurrentCulture;
-        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+        CultureInfo.CurrentCulture = culture;
         try
         {
             await OnRowAsync(fixture, output, selectList, assert, cancellationToken).ConfigureAwait(false);
@@ -82,6 +92,33 @@ internal static class GetterMatrix
             CultureInfo.CurrentCulture = previous;
         }
     }
+
+    /// <summary>Runs <paramref name="read"/> with <see cref="CultureInfo.CurrentCulture"/> set to <paramref name="culture"/>.</summary>
+    internal static T InCulture<T>(CultureInfo culture, Func<T> read)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = culture;
+        try
+        {
+            return read();
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    /// <summary>
+    /// True on the old driver, and on the new driver while the old-conversions flag is on. A caller passes
+    /// <c>BehaviorDifference.OldDriverOnly("BD#...")</c>, so the registry check sees the literal id.
+    /// </summary>
+    internal static bool OldValuesApply(bool oldDriverOnly) =>
+        OldConversionsFlag.IsEnabled || oldDriverOnly;
+
+    /// <summary>Calls <c>GetArray&lt;T&gt;</c> on whichever driver's reader this is.</summary>
+    internal static T[]? ReadArray<T>(DbDataReader reader, int ordinal = 0) => reader is OldSnowflakeDbDataReader oldReader
+        ? oldReader.GetArray<T>(ordinal)
+        : Assert.IsType<SnowflakeDbDataReader>(reader).GetArray<T>(ordinal);
 
     /// <summary>
     /// The new driver throws <see cref="SnowflakeDataConversionException"/> 270003, with the old-conversions flag on

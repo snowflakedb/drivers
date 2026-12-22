@@ -1,6 +1,7 @@
 extern alias OldDriver;
 using System.Data.Common;
 using System.Globalization;
+using Snowflake.Data.Client;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
@@ -28,9 +29,6 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldSelectIntVectorFromTableAsync()
     {
-        // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var tableName = $"VECTOR_TYPES_{Guid.NewGuid():N}";
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
@@ -89,9 +87,6 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldSelectFloatVectorFromTableAsync()
     {
-        // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var tableName = $"VECTOR_TYPES_{Guid.NewGuid():N}";
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
@@ -150,9 +145,6 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldSelectIntVectorAsync()
     {
-        // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
@@ -172,9 +164,6 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldSelectIntVectorWithMinAndMax32BitValuesAsync()
     {
-        // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
@@ -233,9 +222,6 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldSelectFloatVectorAsync()
     {
-        // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
@@ -256,9 +242,6 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     public async Task ShouldSelectFloatVectorWithLargeFloatValuesAsync()
     {
         Skip.When(IsJenkins(), "Test is skipped on Jenkins.");
-
-        // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
-        Skip.FutureMilestone();
 
         var ct = TestContext.Current.CancellationToken;
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
@@ -285,9 +268,6 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldSelectFloatVectorWithNoDecimalsAsync()
     {
-        // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
@@ -307,9 +287,6 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     [Trait("Category", "Conversion")]
     public async Task ShouldSelectFloatVectorWithGreaterThanSixDigitPrecisionAsync()
     {
-        // TODO(SNOW-4382584): VECTOR column conversion (Arrow FixedSizeListArray) and SnowflakeDbDataReader.GetArray<T>
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         using var conn = await OpenConnectionAsync(ResultFormat, ct).ConfigureAwait(false);
         using var command = conn.CreateCommand();
@@ -320,9 +297,7 @@ public sealed class VectorTypesTest : LiveE2ETestBase
         Assert.Equal("[1.123457,2.123457,3.123457]", reader.GetString(0));
 
         var arr = GetArray<float>(reader, 0);
-        Assert.Equal(1.123457f, arr[0]);
-        Assert.Equal(2.123457f, arr[1]);
-        Assert.Equal(3.123457f, arr[2]);
+        Assert.Equal(new[] { 1.123457f, 2.123457f, 3.123457f }, arr);
     }
 
     [SnowflakeFact]
@@ -352,10 +327,14 @@ public sealed class VectorTypesTest : LiveE2ETestBase
     private static bool IsJenkins() =>
         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("JENKINS_HOME"));
 
-    private static T[] GetArray<T>(DbDataReader reader, int ordinal) =>
-        reader is OldSnowflakeDbDataReader oldReader
+    private static T[] GetArray<T>(DbDataReader reader, int ordinal)
+    {
+        var array = reader is OldSnowflakeDbDataReader oldReader
             ? oldReader.GetArray<T>(ordinal)
-            : throw new NotSupportedException($"{reader.GetType()} has no GetArray<T>");
+            : Assert.IsType<SnowflakeDbDataReader>(reader).GetArray<T>(ordinal);
+        Assert.NotNull(array);
+        return array;
+    }
 
     private static void AssertSnowflakeDbException(Exception exception, int errorCode, string sqlState)
     {
