@@ -25,11 +25,14 @@ use crate::protobuf::generated::database_driver_v1::*;
 use crate::query_types::RowType;
 use crate::rest::snowflake::AbortOutcome;
 use crate::sensitive::SensitiveString;
+use crate::telemetry::wrapper_span::{WrapperSpan, WrapperSpanEvent};
 use arrow::array::RecordBatchReader;
 use arrow::ffi::FFI_ArrowSchema;
 use arrow::ffi_stream::FFI_ArrowArrayStream;
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use error_trace::ErrorTrace;
+use opentelemetry::trace::Status;
+use opentelemetry::{KeyValue, Value as OtelValue};
 use snafu::ResultExt;
 // ---------------------------------------------------------------------------
 // Arrow FFI pointer conversions
@@ -795,6 +798,62 @@ impl From<ApiError> for DriverException {
     }
 }
 
+pub(crate) fn wrapper_span_from_proto(input: TelemetrySendSpanRequest) -> WrapperSpan {
+    let status = match TelemetrySpanStatus::try_from(input.status) {
+        Ok(TelemetrySpanStatus::Ok) => Status::Ok,
+        Ok(TelemetrySpanStatus::Error) => Status::error(input.status_description),
+        Ok(TelemetrySpanStatus::Unset) => Status::Unset,
+        Err(_) => {
+            tracing::debug!(
+                span = %input.name,
+                status = input.status,
+                "unknown telemetry span status; treating it as unset"
+            );
+            Status::Unset
+        }
+    };
+    WrapperSpan {
+        attributes: attributes_from_proto(&input.name, input.attributes),
+        events: input
+            .events
+            .into_iter()
+            .map(|event| WrapperSpanEvent {
+                attributes: attributes_from_proto(&event.name, event.attributes),
+                name: event.name,
+                time_unix_nanos: event.time_unix_nanos,
+            })
+            .collect(),
+        name: input.name,
+        scope: input.scope,
+        start_unix_nanos: input.start_unix_nanos,
+        end_unix_nanos: input.end_unix_nanos,
+        status,
+    }
+}
+
+fn attributes_from_proto(owner: &str, attributes: Vec<TelemetryAttribute>) -> Vec<KeyValue> {
+    attributes
+        .into_iter()
+        .filter_map(|attribute| {
+            let Some(value) = attribute.value else {
+                tracing::debug!(
+                    owner,
+                    key = %attribute.key,
+                    "dropping telemetry attribute that has no value"
+                );
+                return None;
+            };
+            let value = match value {
+                telemetry_attribute::Value::StringValue(v) => OtelValue::from(v),
+                telemetry_attribute::Value::BoolValue(v) => OtelValue::from(v),
+                telemetry_attribute::Value::IntValue(v) => OtelValue::from(v),
+                telemetry_attribute::Value::DoubleValue(v) => OtelValue::from(v),
+            };
+            Some(KeyValue::new(attribute.key, value))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,6 +866,103 @@ mod tests {
         SQLSTATE_CONNECTION_WAS_NOT_ESTABLISHED,
     };
     use snafu::Location;
+
+    fn attribute(key: &str, value: Option<telemetry_attribute::Value>) -> TelemetryAttribute {
+        TelemetryAttribute {
+            key: key.to_string(),
+            value,
+        }
+    }
+
+    #[test]
+    fn wrapper_span_from_proto_maps_status_attributes_and_events() {
+        let request = TelemetrySendSpanRequest {
+            conn_handle: None,
+            name: "ExecuteScalar".to_string(),
+            scope: "Client_custom_activity".to_string(),
+            start_unix_nanos: 10,
+            end_unix_nanos: 20,
+            status: TelemetrySpanStatus::Error as i32,
+            status_description: "SnowflakeDbException".to_string(),
+            attributes: vec![
+                attribute(
+                    "s",
+                    Some(telemetry_attribute::Value::StringValue("v".to_string())),
+                ),
+                attribute("b", Some(telemetry_attribute::Value::BoolValue(true))),
+                attribute("i", Some(telemetry_attribute::Value::IntValue(3))),
+                attribute("d", Some(telemetry_attribute::Value::DoubleValue(0.5))),
+                attribute("missing", None),
+            ],
+            events: vec![TelemetrySpanEvent {
+                name: "exception".to_string(),
+                time_unix_nanos: 15,
+                attributes: vec![attribute(
+                    "exception.type",
+                    Some(telemetry_attribute::Value::StringValue("X".to_string())),
+                )],
+            }],
+        };
+
+        let span = wrapper_span_from_proto(request);
+
+        assert_eq!(
+            span,
+            WrapperSpan {
+                name: "ExecuteScalar".to_string(),
+                scope: "Client_custom_activity".to_string(),
+                start_unix_nanos: 10,
+                end_unix_nanos: 20,
+                status: Status::error("SnowflakeDbException"),
+                attributes: vec![
+                    KeyValue::new("s", "v"),
+                    KeyValue::new("b", true),
+                    KeyValue::new("i", 3_i64),
+                    KeyValue::new("d", 0.5),
+                ],
+                events: vec![WrapperSpanEvent {
+                    name: "exception".to_string(),
+                    time_unix_nanos: 15,
+                    attributes: vec![KeyValue::new("exception.type", "X")],
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn wrapper_span_from_proto_treats_unknown_status_as_unset() {
+        let request = TelemetrySendSpanRequest {
+            status: 99,
+            status_description: "ignored".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(wrapper_span_from_proto(request).status, Status::Unset);
+    }
+
+    #[test]
+    fn wrapper_span_from_proto_drops_description_of_non_error_status() {
+        for (status, expected) in [
+            (TelemetrySpanStatus::Ok, Status::Ok),
+            (TelemetrySpanStatus::Unset, Status::Unset),
+        ] {
+            let request = TelemetrySendSpanRequest {
+                status: status as i32,
+                status_description: "ignored".to_string(),
+                ..Default::default()
+            };
+
+            assert_eq!(wrapper_span_from_proto(request).status, expected);
+        }
+    }
+
+    #[test]
+    fn wrapper_span_from_proto_keeps_empty_attributes_and_events_empty() {
+        let span = wrapper_span_from_proto(TelemetrySendSpanRequest::default());
+
+        assert!(span.attributes.is_empty());
+        assert!(span.events.is_empty());
+    }
 
     fn loc() -> Location {
         Location::new("test", 0, 0)

@@ -537,3 +537,11 @@ func (c *DatabaseDriverClient) TelemetrySendLog(ctx context.Context, request *Te
 	}
 	return response, nil
 }
+
+func (c *DatabaseDriverClient) TelemetrySendSpan(ctx context.Context, request *TelemetrySendSpanRequest) (*TelemetrySendResponse, error) {
+	response := &TelemetrySendResponse{}
+	if err := invoke(ctx, c.transport, "DatabaseDriver", "telemetry_send_span", request, response, &DriverException{}); err != nil {
+		return nil, err
+	}
+	return response, nil
+}

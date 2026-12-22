@@ -22,7 +22,7 @@ use crate::rest::snowflake::workload_identity;
 use crate::sensitive::SensitiveString;
 use converter::{
     ToProtobuf, column_metadata_to_row_type, core_validation_issue_to_proto,
-    proto_options_to_hashmap, reader_to_arrow_stream_ptr,
+    proto_options_to_hashmap, reader_to_arrow_stream_ptr, wrapper_span_from_proto,
 };
 use error_trace::ErrorTrace;
 use snafu::{OptionExt, ResultExt};
@@ -1514,6 +1514,18 @@ impl DatabaseDriver for DatabaseDriverImpl {
             .await;
         Ok(TelemetrySendResponse {})
     }
+
+    #[instrument(name = "DatabaseDriverV1::telemetry_send_span", skip(self, input))]
+    async fn telemetry_send_span(
+        &self,
+        input: TelemetrySendSpanRequest,
+    ) -> Result<TelemetrySendResponse, DriverException> {
+        let conn_handle = required(input.conn_handle, "Connection handle is required")?;
+        self.driver
+            .telemetry_send_span(Handle::from(conn_handle), wrapper_span_from_proto(input))
+            .await;
+        Ok(TelemetrySendResponse {})
+    }
 }
 
 impl DatabaseDriverServer for DatabaseDriverImpl {}
@@ -2035,5 +2047,21 @@ impl DatabaseDriverClientBlockingExt for DatabaseDriverClient {
         input: ConnectionGetObjectsRequest,
     ) -> BlockingProtoResult<ConnectionGetObjectsResponse> {
         block_on_client_call(self.connection_get_objects(input))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn telemetry_send_span_rejects_a_request_without_a_connection_handle() {
+        let error = DatabaseDriverImpl::new()
+            .telemetry_send_span(TelemetrySendSpanRequest::default())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::InvalidArgument as i32);
+        assert_eq!(error.message, "Connection handle is required");
     }
 }

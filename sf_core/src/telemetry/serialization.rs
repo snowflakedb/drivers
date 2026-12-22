@@ -30,50 +30,64 @@ pub fn spans_to_snowflake_payload(spans: &[SpanData]) -> Value {
     logs_payload(logs)
 }
 
-/// Convert one span into log entries, stamping `session_id` (when known) as
-/// [`super::SESSION_ID_FIELD`] on each of them.
+/// Convert one core span into log entries, stamping `session_id` (when known) as
+/// [`super::SESSION_ID_FIELD`] on each of them. A span with events produces one
+/// entry per event and no entry of its own.
 pub(crate) fn span_to_log_entries(span: &SpanData, session_id: Option<i64>) -> Vec<Value> {
-    let mut entries = Vec::new();
-    let session_attr = session_id.map(|id| KeyValue::new(super::SESSION_ID_FIELD, id));
-
-    // Events on the span (wrapper api_call, exception, session_init) —
-    // each becomes its own log entry, inheriting span attributes. We override
-    // `event_kind` to "event" so downstream consumers can distinguish event
-    // records from span records that happen to share the same payload shape.
-    for event in span.events.iter() {
-        let mut attrs: Vec<KeyValue> = span
-            .attributes
-            .iter()
-            .filter(|kv| kv.key.as_str() != "event_kind")
-            .cloned()
-            .collect();
-        attrs.push(KeyValue::new("event_kind", "event"));
-        attrs.extend(session_attr.clone());
-        for kv in &event.attributes {
-            attrs.push(kv.clone());
-        }
-        entries.push(attrs_to_log_entry(&event.name, &attrs, event.timestamp));
-    }
-
-    // Operation spans (sf_core entry-points like execute_query, heartbeat)
-    // have no events — emit the span itself as a log entry with duration
-    // and status. The span's `event_kind="span"` attribute carries through.
+    // Events on the span (wrapper api_call, exception, session_init) are the
+    // payload; the span only carries them.
     if span.events.is_empty() {
-        let mut attrs = span.attributes.clone();
-        attrs.extend(session_attr);
-        if let Ok(duration) = span.end_time.duration_since(span.start_time) {
-            attrs.push(KeyValue::new("duration_ms", duration.as_millis() as i64));
-        }
-        if let Status::Error { description } = &span.status {
-            attrs.push(KeyValue::new("status", "ERROR"));
-            if !description.is_empty() {
-                attrs.push(KeyValue::new("status_description", description.to_string()));
-            }
-        }
-        entries.push(attrs_to_log_entry(&span.name, &attrs, span.start_time));
+        vec![span_entry(span, session_id)]
+    } else {
+        event_entries(span, session_id)
     }
+}
 
+/// Convert one wrapper span into its own entry followed by one entry per event,
+/// stamping `session_id` like [`span_to_log_entries`].
+pub(crate) fn wrapper_span_to_log_entries(span: &SpanData, session_id: Option<i64>) -> Vec<Value> {
+    let mut entries = vec![span_entry(span, session_id)];
+    entries.extend(event_entries(span, session_id));
     entries
+}
+
+// Each event becomes its own log entry, inheriting span attributes. We override
+// `event_kind` to "event" so downstream consumers can distinguish event records
+// from span records that happen to share the same payload shape.
+fn event_entries(span: &SpanData, session_id: Option<i64>) -> Vec<Value> {
+    let session_attr = session_id.map(|id| KeyValue::new(super::SESSION_ID_FIELD, id));
+    span.events
+        .iter()
+        .map(|event| {
+            let mut attrs: Vec<KeyValue> = span
+                .attributes
+                .iter()
+                .filter(|kv| kv.key.as_str() != "event_kind")
+                .cloned()
+                .collect();
+            attrs.push(KeyValue::new("event_kind", "event"));
+            attrs.extend(session_attr.clone());
+            attrs.extend(event.attributes.iter().cloned());
+            attrs_to_log_entry(&event.name, &attrs, event.timestamp)
+        })
+        .collect()
+}
+
+// The span itself as a log entry with duration and status. The span's
+// `event_kind="span"` attribute carries through.
+fn span_entry(span: &SpanData, session_id: Option<i64>) -> Value {
+    let mut attrs = span.attributes.clone();
+    attrs.extend(session_id.map(|id| KeyValue::new(super::SESSION_ID_FIELD, id)));
+    if let Ok(duration) = span.end_time.duration_since(span.start_time) {
+        attrs.push(KeyValue::new("duration_ms", duration.as_millis() as i64));
+    }
+    if let Status::Error { description } = &span.status {
+        attrs.push(KeyValue::new("status", "ERROR"));
+        if !description.is_empty() {
+            attrs.push(KeyValue::new("status_description", description.to_string()));
+        }
+    }
+    attrs_to_log_entry(&span.name, &attrs, span.start_time)
 }
 
 fn attrs_to_log_entry(

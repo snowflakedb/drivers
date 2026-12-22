@@ -22,5 +22,7 @@ pub use manager::{ConnectionCrl, CrlManager};
 #[cfg(test)]
 pub(crate) use stats_buffer::Parked;
 pub(crate) use stats_buffer::TcpRetransmitStat;
+#[cfg(test)]
+pub(crate) use stats_buffer::disconnected_session_telemetry;
 pub use validator::{ChainValidationOutcome, CrlValidator, RevokedCert};
 pub use worker::{CrlWorker, SharedCrlWorker};

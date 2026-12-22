@@ -85,6 +85,11 @@ impl<T> SessionBuffer<T> {
     }
 
     #[cfg(test)]
+    pub(crate) fn total_len(&self) -> usize {
+        self.buffers.lock_recover().values().map(Vec::len).sum()
+    }
+
+    #[cfg(test)]
     pub(crate) fn len(&self, telemetry_id: u64) -> usize {
         self.buffers
             .lock()

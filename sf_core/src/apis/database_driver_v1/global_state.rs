@@ -513,6 +513,27 @@ impl DatabaseDriverV1 {
         tracing::debug!("telemetry_send_log: exit");
     }
 
+    /// Buffer a span the wrapper recorded itself alongside the core's own spans
+    /// for this connection. No-ops under the same conditions as
+    /// [`Self::telemetry_send_log`].
+    #[cfg(feature = "protobuf")]
+    pub async fn telemetry_send_span(
+        &self,
+        conn_handle: Handle,
+        span: crate::telemetry::wrapper_span::WrapperSpan,
+    ) {
+        let Some(lm) = self.log_manager.as_ref() else {
+            return;
+        };
+        let (telemetry_id, wrapper_identity) =
+            self.telemetry_id_and_identity_for_conn(conn_handle).await;
+        let Some(telemetry_id) = telemetry_id else {
+            return;
+        };
+        lm.telemetry()
+            .add_wrapper_span(telemetry_id, span.into_span_data(wrapper_identity.as_ref()));
+    }
+
     pub fn token_cache(&self) -> Result<Arc<dyn TokenCache>, TokenCacheError> {
         let override_cache = self.token_cache_override.read_recover().clone();
         if let Some(cache) = override_cache {
@@ -600,6 +621,7 @@ mod tests {
     use super::*;
     use crate::token_cache::{CacheKey, UnsupportedPlatformSnafu};
     use crate::xp_backend::TestBackend;
+    use opentelemetry::KeyValue;
 
     #[test]
     fn platform_detector_reuses_the_injected_root_store_provider() {
@@ -629,6 +651,158 @@ mod tests {
             assert!(!http_client_cache_disabled(None));
             assert!(http_client_cache_disabled(Some(true)));
         });
+    }
+
+    fn wrapper_identity(language_compiler: Option<&str>) -> WrapperIdentity {
+        WrapperIdentity {
+            driver_name: "snowflake-connector-python".to_string(),
+            driver_version: "3.0.0".to_string(),
+            language_runtime: "CPython".to_string(),
+            language_version: "3.12.0".to_string(),
+            language_compiler: language_compiler.map(str::to_string),
+            release_type: None,
+            application_path: None,
+        }
+    }
+
+    fn wrapper_span() -> crate::telemetry::wrapper_span::WrapperSpan {
+        crate::telemetry::wrapper_span::WrapperSpan {
+            name: "ExecuteScalar".to_string(),
+            scope: String::new(),
+            start_unix_nanos: 1,
+            end_unix_nanos: 2,
+            status: opentelemetry::trace::Status::Unset,
+            attributes: vec![opentelemetry::KeyValue::new(
+                crate::telemetry::TELEMETRY_ID_FIELD,
+                "999",
+            )],
+            events: vec![],
+        }
+    }
+
+    async fn driver_with_connection(
+        telemetry_id: Option<u64>,
+        identity: Option<WrapperIdentity>,
+    ) -> (DatabaseDriverV1, Handle) {
+        let lm =
+            crate::logging::LogManager::with_none_subscriber(Arc::new(crate::fs_adapter::RealFs));
+        let driver = DatabaseDriverV1::with_providers(DriverProviders {
+            log_manager: Some(lm),
+            ..Default::default()
+        });
+        let handle = driver.connection_new();
+        let conn_ptr = driver.connections.get_obj(handle).unwrap();
+        let mut conn = conn_ptr.lock().await;
+        conn.telemetry_id = telemetry_id;
+        conn.wrapper_identity = identity;
+        drop(conn);
+        (driver, handle)
+    }
+
+    fn register_telemetry_session(driver: &DatabaseDriverV1, telemetry_id: u64) {
+        let session = crate::crl::disconnected_session_telemetry(telemetry_id)
+            .sessions()
+            .read_recover()
+            .get(&telemetry_id)
+            .cloned()
+            .unwrap();
+        driver
+            .telemetry_sessions()
+            .unwrap()
+            .write_recover()
+            .insert(telemetry_id, session);
+    }
+
+    async fn driver_with_registered_connection(
+        identity: Option<WrapperIdentity>,
+    ) -> (DatabaseDriverV1, Handle) {
+        let (driver, handle) = driver_with_connection(Some(7), identity).await;
+        register_telemetry_session(&driver, 7);
+        (driver, handle)
+    }
+
+    fn telemetry(driver: &DatabaseDriverV1) -> &SessionTelemetry {
+        driver.session_telemetry().unwrap()
+    }
+
+    #[tokio::test]
+    async fn telemetry_send_span_buffers_the_span_with_wrapper_identity() {
+        let (driver, handle) =
+            driver_with_registered_connection(Some(wrapper_identity(Some("MSVC")))).await;
+
+        driver.telemetry_send_span(handle, wrapper_span()).await;
+
+        let spans = telemetry(&driver).buffered_spans(7);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(
+            spans[0].attributes,
+            vec![
+                KeyValue::new("service.name", "snowflake-connector-python"),
+                KeyValue::new("service.version", "3.0.0"),
+                KeyValue::new("process.runtime.name", "CPython"),
+                KeyValue::new("process.runtime.version", "3.12.0"),
+                KeyValue::new("process.runtime.compiler", "MSVC"),
+                KeyValue::new("event_kind", "span"),
+            ],
+            "the wrapper-supplied telemetry id is dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn telemetry_send_span_omits_compiler_when_identity_has_none() {
+        let (driver, handle) =
+            driver_with_registered_connection(Some(wrapper_identity(None))).await;
+
+        driver.telemetry_send_span(handle, wrapper_span()).await;
+
+        let spans = telemetry(&driver).buffered_spans(7);
+        assert!(
+            spans[0]
+                .attributes
+                .iter()
+                .all(|kv| kv.key.as_str() != "process.runtime.compiler"),
+            "no compiler attribute is sent when the identity has no compiler"
+        );
+    }
+
+    #[tokio::test]
+    async fn telemetry_send_span_without_wrapper_identity_sends_no_identity_attributes() {
+        let (driver, handle) = driver_with_registered_connection(None).await;
+
+        driver.telemetry_send_span(handle, wrapper_span()).await;
+
+        assert_eq!(
+            telemetry(&driver).buffered_spans(7)[0].attributes,
+            vec![KeyValue::new("event_kind", "span")]
+        );
+    }
+
+    #[tokio::test]
+    async fn telemetry_send_span_is_dropped_without_a_connection_telemetry_id() {
+        let (driver, handle) = driver_with_connection(None, None).await;
+        register_telemetry_session(&driver, 999);
+
+        driver.telemetry_send_span(handle, wrapper_span()).await;
+
+        assert_eq!(
+            telemetry(&driver).buffered_record_count(),
+            0,
+            "the wrapper-supplied telemetry id is not used for routing"
+        );
+    }
+
+    #[tokio::test]
+    async fn telemetry_send_span_is_dropped_after_the_connection_deregisters() {
+        let (driver, handle) = driver_with_registered_connection(None).await;
+        driver
+            .telemetry_sessions()
+            .unwrap()
+            .write_recover()
+            .remove(&7);
+
+        driver.telemetry_send_span(handle, wrapper_span()).await;
+
+        assert_eq!(telemetry(&driver).buffered_record_count(), 0);
     }
 
     #[tokio::test]

@@ -19,7 +19,9 @@
 use opentelemetry_sdk::trace::SpanData;
 use serde_json::Value;
 
-use super::serialization::{log_entry, logs_payload, span_to_log_entries};
+use super::serialization::{
+    log_entry, logs_payload, span_to_log_entries, wrapper_span_to_log_entries,
+};
 use super::session_batch::{SessionBuffer, flush_bounded, spawn_best_effort};
 use super::snowflake_exporter::{SessionRegistry, extract_telemetry_id, send_with_token};
 use crate::utils::sync::RwLockRecoverExt;
@@ -59,6 +61,9 @@ pub(crate) enum TelemetryRecord {
     /// stay cheap. `SpanData` already heap-allocates its attributes, so the box is
     /// negligible next to span creation.
     Span(Box<SpanData>),
+    /// A span the wrapper recorded itself. Unlike a core span, it is sent as its
+    /// own entry even when it has events.
+    WrapperSpan(Box<SpanData>),
     /// A caller-produced raw log entry (e.g. Snowpark).
     RawLog(RawLogEntry),
 }
@@ -67,6 +72,7 @@ impl TelemetryRecord {
     fn into_log_entries(self, session_id: Option<i64>) -> Vec<Value> {
         match self {
             TelemetryRecord::Span(span) => span_to_log_entries(&span, session_id),
+            TelemetryRecord::WrapperSpan(span) => wrapper_span_to_log_entries(&span, session_id),
             TelemetryRecord::RawLog(entry) => entry.into_log_entries(),
         }
     }
@@ -103,11 +109,8 @@ impl SessionTelemetry {
     /// not registered (telemetry disabled / login incomplete). On threshold
     /// overflow the drained batch's POST is spawned best-effort.
     pub fn add_log(&self, telemetry_id: u64, message_json: String, timestamp_ms: i64) {
-        {
-            let sessions = self.sessions.read_recover();
-            if !sessions.contains_key(&telemetry_id) {
-                return;
-            }
+        if !self.is_registered(telemetry_id) {
+            return;
         }
         let record = TelemetryRecord::RawLog(RawLogEntry {
             message_json,
@@ -133,6 +136,25 @@ impl SessionTelemetry {
         {
             self.spawn_send(telemetry_id, batch);
         }
+    }
+
+    /// Buffer one span the wrapper recorded itself. Drops silently when the
+    /// connection is not registered, as [`Self::add_log`] does, so a span sent
+    /// after the connection closed is never buffered.
+    pub fn add_wrapper_span(&self, telemetry_id: u64, span: SpanData) {
+        if !self.is_registered(telemetry_id) {
+            return;
+        }
+        if let Some(batch) = self
+            .buffer
+            .push(telemetry_id, TelemetryRecord::WrapperSpan(Box::new(span)))
+        {
+            self.spawn_send(telemetry_id, batch);
+        }
+    }
+
+    fn is_registered(&self, telemetry_id: u64) -> bool {
+        self.sessions.read_recover().contains_key(&telemetry_id)
     }
 
     /// Connection-close hook: flush this connection's buffer, bounded by
@@ -206,13 +228,33 @@ impl SessionTelemetry {
     }
 
     #[cfg(test)]
+    pub(crate) fn buffered_record_count(&self) -> usize {
+        self.buffer.total_len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn buffered_spans(&self, telemetry_id: u64) -> Vec<SpanData> {
+        self.buffer.with_entries(telemetry_id, |entries| {
+            entries
+                .iter()
+                .filter_map(|record| match record {
+                    TelemetryRecord::Span(span) | TelemetryRecord::WrapperSpan(span) => {
+                        Some(span.as_ref().clone())
+                    }
+                    TelemetryRecord::RawLog(_) => None,
+                })
+                .collect()
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn raw_log_messages(&self, telemetry_id: u64) -> Vec<String> {
         self.buffer.with_entries(telemetry_id, |entries| {
             entries
                 .iter()
                 .filter_map(|record| match record {
                     TelemetryRecord::RawLog(entry) => Some(entry.message_json.clone()),
-                    TelemetryRecord::Span(_) => None,
+                    TelemetryRecord::Span(_) | TelemetryRecord::WrapperSpan(_) => None,
                 })
                 .collect()
         })
@@ -307,6 +349,20 @@ mod tests {
         let t = SessionTelemetry::new(registry_with(1));
         t.add_log(1, r#"{"type":"ct"}"#.to_string(), 1700000000000);
         assert_eq!(t.buffer_len(1), 1);
+    }
+
+    #[test]
+    fn should_buffer_wrapper_span_for_registered_connection() {
+        let t = SessionTelemetry::new(registry_with(1));
+        t.add_wrapper_span(1, test_span(None));
+        assert_eq!(t.buffer_len(1), 1);
+    }
+
+    #[test]
+    fn should_drop_wrapper_span_for_unregistered_connection() {
+        let t = SessionTelemetry::new(Arc::new(RwLock::new(HashMap::new())));
+        t.add_wrapper_span(1, test_span(None));
+        assert_eq!(t.buffered_record_count(), 0);
     }
 
     #[test]

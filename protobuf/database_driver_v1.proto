@@ -1255,6 +1255,43 @@ message TelemetrySendLogRequest {
   int64 timestamp_ms = 3;
 }
 
+message TelemetryAttribute {
+  string key = 1;
+  oneof value {
+    string string_value = 2;
+    bool bool_value = 3;
+    int64 int_value = 4;
+    double double_value = 5;
+  }
+}
+
+enum TelemetrySpanStatus {
+  TELEMETRY_SPAN_STATUS_UNSET = 0;
+  TELEMETRY_SPAN_STATUS_OK = 1;
+  TELEMETRY_SPAN_STATUS_ERROR = 2;
+}
+
+message TelemetrySpanEvent {
+  string name = 1;
+  int64 time_unix_nanos = 2;
+  repeated TelemetryAttribute attributes = 3;
+}
+
+// A span the wrapper recorded itself (e.g. a dotnet Activity). Core buffers it
+// with its own spans and serializes it into the same `/telemetry/send` entry
+// shape, so wrapper and core spans share one wire format.
+message TelemetrySendSpanRequest {
+  ConnectionHandle conn_handle = 1;
+  string name = 2;
+  int64 start_unix_nanos = 3;
+  int64 end_unix_nanos = 4;
+  TelemetrySpanStatus status = 5;
+  string status_description = 6;
+  repeated TelemetryAttribute attributes = 7;
+  repeated TelemetrySpanEvent events = 8;
+  string scope = 9;
+}
+
 // Database Driver service definition
 service DatabaseDriver {
   option (service_error) = "DriverException";
@@ -1420,4 +1457,5 @@ service DatabaseDriver {
   rpc TelemetrySendApiUsage(TelemetrySendApiUsageRequest) returns (TelemetrySendResponse);
   rpc TelemetrySendWrapperError(TelemetrySendWrapperErrorRequest) returns (TelemetrySendResponse);
   rpc TelemetrySendLog(TelemetrySendLogRequest) returns (TelemetrySendResponse);
+  rpc TelemetrySendSpan(TelemetrySendSpanRequest) returns (TelemetrySendResponse);
 }

@@ -13,6 +13,7 @@ pub mod session_telemetry;
 pub mod snowflake_exporter;
 #[doc(hidden)]
 pub mod snowflake_processor;
+pub mod wrapper_span;
 
 pub mod os_details;
 pub mod platform_detection;
@@ -90,6 +91,25 @@ pub fn record_session_init(env: &environment::EnvironmentInfo) {
     span.add_event("session_init", attrs);
 }
 
+/// Wrapper identity as the span attributes that describe the wrapper's runtime.
+pub fn wrapper_identity_attributes(
+    identity: &crate::apis::database_driver_v1::connection::WrapperIdentity,
+) -> Vec<opentelemetry::KeyValue> {
+    let mut attributes = vec![
+        opentelemetry::KeyValue::new("service.name", identity.driver_name.clone()),
+        opentelemetry::KeyValue::new("service.version", identity.driver_version.clone()),
+        opentelemetry::KeyValue::new("process.runtime.name", identity.language_runtime.clone()),
+        opentelemetry::KeyValue::new("process.runtime.version", identity.language_version.clone()),
+    ];
+    if let Some(ref compiler) = identity.language_compiler {
+        attributes.push(opentelemetry::KeyValue::new(
+            "process.runtime.compiler",
+            compiler.clone(),
+        ));
+    }
+    attributes
+}
+
 /// Stamp wrapper identity fields as span attributes on the **current** span.
 ///
 /// Called before [`record_api_call`] / [`record_exception`] so that the span
@@ -99,12 +119,8 @@ pub fn record_wrapper_identity_on_span(
     identity: &crate::apis::database_driver_v1::connection::WrapperIdentity,
 ) {
     let span = tracing::Span::current();
-    span.set_attribute("service.name", identity.driver_name.clone());
-    span.set_attribute("service.version", identity.driver_version.clone());
-    span.set_attribute("process.runtime.name", identity.language_runtime.clone());
-    span.set_attribute("process.runtime.version", identity.language_version.clone());
-    if let Some(ref compiler) = identity.language_compiler {
-        span.set_attribute("process.runtime.compiler", compiler.clone());
+    for attribute in wrapper_identity_attributes(identity) {
+        span.set_attribute(attribute.key, attribute.value);
     }
 }
 

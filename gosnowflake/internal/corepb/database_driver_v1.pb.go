@@ -588,6 +588,55 @@ func (ValidationCode) EnumDescriptor() ([]byte, []int) {
 	return file_database_driver_v1_proto_rawDescGZIP(), []int{8}
 }
 
+type TelemetrySpanStatus int32
+
+const (
+	TelemetrySpanStatus_TELEMETRY_SPAN_STATUS_UNSET TelemetrySpanStatus = 0
+	TelemetrySpanStatus_TELEMETRY_SPAN_STATUS_OK    TelemetrySpanStatus = 1
+	TelemetrySpanStatus_TELEMETRY_SPAN_STATUS_ERROR TelemetrySpanStatus = 2
+)
+
+// Enum value maps for TelemetrySpanStatus.
+var (
+	TelemetrySpanStatus_name = map[int32]string{
+		0: "TELEMETRY_SPAN_STATUS_UNSET",
+		1: "TELEMETRY_SPAN_STATUS_OK",
+		2: "TELEMETRY_SPAN_STATUS_ERROR",
+	}
+	TelemetrySpanStatus_value = map[string]int32{
+		"TELEMETRY_SPAN_STATUS_UNSET": 0,
+		"TELEMETRY_SPAN_STATUS_OK":    1,
+		"TELEMETRY_SPAN_STATUS_ERROR": 2,
+	}
+)
+
+func (x TelemetrySpanStatus) Enum() *TelemetrySpanStatus {
+	p := new(TelemetrySpanStatus)
+	*p = x
+	return p
+}
+
+func (x TelemetrySpanStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TelemetrySpanStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_database_driver_v1_proto_enumTypes[9].Descriptor()
+}
+
+func (TelemetrySpanStatus) Type() protoreflect.EnumType {
+	return &file_database_driver_v1_proto_enumTypes[9]
+}
+
+func (x TelemetrySpanStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TelemetrySpanStatus.Descriptor instead.
+func (TelemetrySpanStatus) EnumDescriptor() ([]byte, []int) {
+	return file_database_driver_v1_proto_rawDescGZIP(), []int{9}
+}
+
 // Single entry in an error trace (analogous to a stack-trace frame)
 type ErrorTraceEntry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -9242,6 +9291,299 @@ func (x *TelemetrySendLogRequest) GetTimestampMs() int64 {
 	return 0
 }
 
+type TelemetryAttribute struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Key   string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	// Types that are valid to be assigned to Value:
+	//
+	//	*TelemetryAttribute_StringValue
+	//	*TelemetryAttribute_BoolValue
+	//	*TelemetryAttribute_IntValue
+	//	*TelemetryAttribute_DoubleValue
+	Value         isTelemetryAttribute_Value `protobuf_oneof:"value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TelemetryAttribute) Reset() {
+	*x = TelemetryAttribute{}
+	mi := &file_database_driver_v1_proto_msgTypes[153]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TelemetryAttribute) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TelemetryAttribute) ProtoMessage() {}
+
+func (x *TelemetryAttribute) ProtoReflect() protoreflect.Message {
+	mi := &file_database_driver_v1_proto_msgTypes[153]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TelemetryAttribute.ProtoReflect.Descriptor instead.
+func (*TelemetryAttribute) Descriptor() ([]byte, []int) {
+	return file_database_driver_v1_proto_rawDescGZIP(), []int{153}
+}
+
+func (x *TelemetryAttribute) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *TelemetryAttribute) GetValue() isTelemetryAttribute_Value {
+	if x != nil {
+		return x.Value
+	}
+	return nil
+}
+
+func (x *TelemetryAttribute) GetStringValue() string {
+	if x != nil {
+		if x, ok := x.Value.(*TelemetryAttribute_StringValue); ok {
+			return x.StringValue
+		}
+	}
+	return ""
+}
+
+func (x *TelemetryAttribute) GetBoolValue() bool {
+	if x != nil {
+		if x, ok := x.Value.(*TelemetryAttribute_BoolValue); ok {
+			return x.BoolValue
+		}
+	}
+	return false
+}
+
+func (x *TelemetryAttribute) GetIntValue() int64 {
+	if x != nil {
+		if x, ok := x.Value.(*TelemetryAttribute_IntValue); ok {
+			return x.IntValue
+		}
+	}
+	return 0
+}
+
+func (x *TelemetryAttribute) GetDoubleValue() float64 {
+	if x != nil {
+		if x, ok := x.Value.(*TelemetryAttribute_DoubleValue); ok {
+			return x.DoubleValue
+		}
+	}
+	return 0
+}
+
+type isTelemetryAttribute_Value interface {
+	isTelemetryAttribute_Value()
+}
+
+type TelemetryAttribute_StringValue struct {
+	StringValue string `protobuf:"bytes,2,opt,name=string_value,json=stringValue,proto3,oneof"`
+}
+
+type TelemetryAttribute_BoolValue struct {
+	BoolValue bool `protobuf:"varint,3,opt,name=bool_value,json=boolValue,proto3,oneof"`
+}
+
+type TelemetryAttribute_IntValue struct {
+	IntValue int64 `protobuf:"varint,4,opt,name=int_value,json=intValue,proto3,oneof"`
+}
+
+type TelemetryAttribute_DoubleValue struct {
+	DoubleValue float64 `protobuf:"fixed64,5,opt,name=double_value,json=doubleValue,proto3,oneof"`
+}
+
+func (*TelemetryAttribute_StringValue) isTelemetryAttribute_Value() {}
+
+func (*TelemetryAttribute_BoolValue) isTelemetryAttribute_Value() {}
+
+func (*TelemetryAttribute_IntValue) isTelemetryAttribute_Value() {}
+
+func (*TelemetryAttribute_DoubleValue) isTelemetryAttribute_Value() {}
+
+type TelemetrySpanEvent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	TimeUnixNanos int64                  `protobuf:"varint,2,opt,name=time_unix_nanos,json=timeUnixNanos,proto3" json:"time_unix_nanos,omitempty"`
+	Attributes    []*TelemetryAttribute  `protobuf:"bytes,3,rep,name=attributes,proto3" json:"attributes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TelemetrySpanEvent) Reset() {
+	*x = TelemetrySpanEvent{}
+	mi := &file_database_driver_v1_proto_msgTypes[154]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TelemetrySpanEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TelemetrySpanEvent) ProtoMessage() {}
+
+func (x *TelemetrySpanEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_database_driver_v1_proto_msgTypes[154]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TelemetrySpanEvent.ProtoReflect.Descriptor instead.
+func (*TelemetrySpanEvent) Descriptor() ([]byte, []int) {
+	return file_database_driver_v1_proto_rawDescGZIP(), []int{154}
+}
+
+func (x *TelemetrySpanEvent) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *TelemetrySpanEvent) GetTimeUnixNanos() int64 {
+	if x != nil {
+		return x.TimeUnixNanos
+	}
+	return 0
+}
+
+func (x *TelemetrySpanEvent) GetAttributes() []*TelemetryAttribute {
+	if x != nil {
+		return x.Attributes
+	}
+	return nil
+}
+
+// A span the wrapper recorded itself (e.g. a dotnet Activity). Core buffers it
+// with its own spans and serializes it into the same `/telemetry/send` entry
+// shape, so wrapper and core spans share one wire format.
+type TelemetrySendSpanRequest struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	ConnHandle        *ConnectionHandle      `protobuf:"bytes,1,opt,name=conn_handle,json=connHandle,proto3" json:"conn_handle,omitempty"`
+	Name              string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	StartUnixNanos    int64                  `protobuf:"varint,3,opt,name=start_unix_nanos,json=startUnixNanos,proto3" json:"start_unix_nanos,omitempty"`
+	EndUnixNanos      int64                  `protobuf:"varint,4,opt,name=end_unix_nanos,json=endUnixNanos,proto3" json:"end_unix_nanos,omitempty"`
+	Status            TelemetrySpanStatus    `protobuf:"varint,5,opt,name=status,proto3,enum=database_driver_v1.TelemetrySpanStatus" json:"status,omitempty"`
+	StatusDescription string                 `protobuf:"bytes,6,opt,name=status_description,json=statusDescription,proto3" json:"status_description,omitempty"`
+	Attributes        []*TelemetryAttribute  `protobuf:"bytes,7,rep,name=attributes,proto3" json:"attributes,omitempty"`
+	Events            []*TelemetrySpanEvent  `protobuf:"bytes,8,rep,name=events,proto3" json:"events,omitempty"`
+	Scope             string                 `protobuf:"bytes,9,opt,name=scope,proto3" json:"scope,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *TelemetrySendSpanRequest) Reset() {
+	*x = TelemetrySendSpanRequest{}
+	mi := &file_database_driver_v1_proto_msgTypes[155]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TelemetrySendSpanRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TelemetrySendSpanRequest) ProtoMessage() {}
+
+func (x *TelemetrySendSpanRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_database_driver_v1_proto_msgTypes[155]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TelemetrySendSpanRequest.ProtoReflect.Descriptor instead.
+func (*TelemetrySendSpanRequest) Descriptor() ([]byte, []int) {
+	return file_database_driver_v1_proto_rawDescGZIP(), []int{155}
+}
+
+func (x *TelemetrySendSpanRequest) GetConnHandle() *ConnectionHandle {
+	if x != nil {
+		return x.ConnHandle
+	}
+	return nil
+}
+
+func (x *TelemetrySendSpanRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *TelemetrySendSpanRequest) GetStartUnixNanos() int64 {
+	if x != nil {
+		return x.StartUnixNanos
+	}
+	return 0
+}
+
+func (x *TelemetrySendSpanRequest) GetEndUnixNanos() int64 {
+	if x != nil {
+		return x.EndUnixNanos
+	}
+	return 0
+}
+
+func (x *TelemetrySendSpanRequest) GetStatus() TelemetrySpanStatus {
+	if x != nil {
+		return x.Status
+	}
+	return TelemetrySpanStatus_TELEMETRY_SPAN_STATUS_UNSET
+}
+
+func (x *TelemetrySendSpanRequest) GetStatusDescription() string {
+	if x != nil {
+		return x.StatusDescription
+	}
+	return ""
+}
+
+func (x *TelemetrySendSpanRequest) GetAttributes() []*TelemetryAttribute {
+	if x != nil {
+		return x.Attributes
+	}
+	return nil
+}
+
+func (x *TelemetrySendSpanRequest) GetEvents() []*TelemetrySpanEvent {
+	if x != nil {
+		return x.Events
+	}
+	return nil
+}
+
+func (x *TelemetrySendSpanRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
 var file_database_driver_v1_proto_extTypes = []protoimpl.ExtensionInfo{
 	{
 		ExtendedType:  (*descriptorpb.ServiceOptions)(nil),
@@ -10046,7 +10388,34 @@ const file_database_driver_v1_proto_rawDesc = "" +
 	"\vconn_handle\x18\x01 \x01(\v2$.database_driver_v1.ConnectionHandleR\n" +
 	"connHandle\x12!\n" +
 	"\fmessage_json\x18\x02 \x01(\tR\vmessageJson\x12!\n" +
-	"\ftimestamp_ms\x18\x03 \x01(\x03R\vtimestampMs*\xab\x04\n" +
+	"\ftimestamp_ms\x18\x03 \x01(\x03R\vtimestampMs\"\xb9\x01\n" +
+	"\x12TelemetryAttribute\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12#\n" +
+	"\fstring_value\x18\x02 \x01(\tH\x00R\vstringValue\x12\x1f\n" +
+	"\n" +
+	"bool_value\x18\x03 \x01(\bH\x00R\tboolValue\x12\x1d\n" +
+	"\tint_value\x18\x04 \x01(\x03H\x00R\bintValue\x12#\n" +
+	"\fdouble_value\x18\x05 \x01(\x01H\x00R\vdoubleValueB\a\n" +
+	"\x05value\"\x98\x01\n" +
+	"\x12TelemetrySpanEvent\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12&\n" +
+	"\x0ftime_unix_nanos\x18\x02 \x01(\x03R\rtimeUnixNanos\x12F\n" +
+	"\n" +
+	"attributes\x18\x03 \x03(\v2&.database_driver_v1.TelemetryAttributeR\n" +
+	"attributes\"\xd3\x03\n" +
+	"\x18TelemetrySendSpanRequest\x12E\n" +
+	"\vconn_handle\x18\x01 \x01(\v2$.database_driver_v1.ConnectionHandleR\n" +
+	"connHandle\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12(\n" +
+	"\x10start_unix_nanos\x18\x03 \x01(\x03R\x0estartUnixNanos\x12$\n" +
+	"\x0eend_unix_nanos\x18\x04 \x01(\x03R\fendUnixNanos\x12?\n" +
+	"\x06status\x18\x05 \x01(\x0e2'.database_driver_v1.TelemetrySpanStatusR\x06status\x12-\n" +
+	"\x12status_description\x18\x06 \x01(\tR\x11statusDescription\x12F\n" +
+	"\n" +
+	"attributes\x18\a \x03(\v2&.database_driver_v1.TelemetryAttributeR\n" +
+	"attributes\x12>\n" +
+	"\x06events\x18\b \x03(\v2&.database_driver_v1.TelemetrySpanEventR\x06events\x12\x14\n" +
+	"\x05scope\x18\t \x01(\tR\x05scope*\xab\x04\n" +
 	"\tErrorKind\x12\x1a\n" +
 	"\x16ERROR_KIND_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fERROR_KIND_AUTHENTICATION_ERROR\x10\x01\x12\x1e\n" +
@@ -10114,7 +10483,11 @@ const file_database_driver_v1_proto_rawDesc = "" +
 	"!VALIDATION_CODE_UNKNOWN_PARAMETER\x10\x04\x12(\n" +
 	"$VALIDATION_CODE_DEPRECATED_PARAMETER\x10\x05\x12*\n" +
 	"&VALIDATION_CODE_CONFLICTING_PARAMETERS\x10\x06\x12.\n" +
-	"*VALIDATION_CODE_CONFLICTING_WIF_PARAMETERS\x10\a2\x89A\n" +
+	"*VALIDATION_CODE_CONFLICTING_WIF_PARAMETERS\x10\a*u\n" +
+	"\x13TelemetrySpanStatus\x12\x1f\n" +
+	"\x1bTELEMETRY_SPAN_STATUS_UNSET\x10\x00\x12\x1c\n" +
+	"\x18TELEMETRY_SPAN_STATUS_OK\x10\x01\x12\x1f\n" +
+	"\x1bTELEMETRY_SPAN_STATUS_ERROR\x10\x022\xf7A\n" +
 	"\x0eDatabaseDriver\x12v\n" +
 	"\x13DriverGetFipsStatus\x12..database_driver_v1.DriverGetFipsStatusRequest\x1a/.database_driver_v1.DriverGetFipsStatusResponse\x12^\n" +
 	"\vDatabaseNew\x12&.database_driver_v1.DatabaseNewRequest\x1a'.database_driver_v1.DatabaseNewResponse\x12s\n" +
@@ -10181,7 +10554,8 @@ const file_database_driver_v1_proto_rawDesc = "" +
 	"\x14WifCreateAttestation\x12/.database_driver_v1.WifCreateAttestationRequest\x1a0.database_driver_v1.WifCreateAttestationResponse\"\x05ȩ\xc9\x01\x01\x12t\n" +
 	"\x15TelemetrySendApiUsage\x120.database_driver_v1.TelemetrySendApiUsageRequest\x1a).database_driver_v1.TelemetrySendResponse\x12|\n" +
 	"\x19TelemetrySendWrapperError\x124.database_driver_v1.TelemetrySendWrapperErrorRequest\x1a).database_driver_v1.TelemetrySendResponse\x12j\n" +
-	"\x10TelemetrySendLog\x12+.database_driver_v1.TelemetrySendLogRequest\x1a).database_driver_v1.TelemetrySendResponse\x1a\x14©\xc9\x01\x0fDriverException:I\n" +
+	"\x10TelemetrySendLog\x12+.database_driver_v1.TelemetrySendLogRequest\x1a).database_driver_v1.TelemetrySendResponse\x12l\n" +
+	"\x11TelemetrySendSpan\x12,.database_driver_v1.TelemetrySendSpanRequest\x1a).database_driver_v1.TelemetrySendResponse\x1a\x14©\xc9\x01\x0fDriverException:I\n" +
 	"\rservice_error\x12\x1f.google.protobuf.ServiceOptions\x18\x98\x95\x19 \x01(\tR\fserviceError\x88\x01\x01:F\n" +
 	"\fmethod_error\x12\x1e.google.protobuf.MethodOptions\x18\x98\x95\x19 \x01(\tR\vmethodError\x88\x01\x01:D\n" +
 	"\vasync_first\x12\x1e.google.protobuf.MethodOptions\x18\x99\x95\x19 \x01(\bR\n" +
@@ -10201,8 +10575,8 @@ func file_database_driver_v1_proto_rawDescGZIP() []byte {
 	return file_database_driver_v1_proto_rawDescData
 }
 
-var file_database_driver_v1_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_database_driver_v1_proto_msgTypes = make([]protoimpl.MessageInfo, 166)
+var file_database_driver_v1_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
+var file_database_driver_v1_proto_msgTypes = make([]protoimpl.MessageInfo, 169)
 var file_database_driver_v1_proto_goTypes = []any{
 	(ErrorKind)(0),                                 // 0: database_driver_v1.ErrorKind
 	(IoClass)(0),                                   // 1: database_driver_v1.IoClass
@@ -10213,452 +10587,463 @@ var file_database_driver_v1_proto_goTypes = []any{
 	(ChunkFormat)(0),                               // 6: database_driver_v1.ChunkFormat
 	(ValidationSeverity)(0),                        // 7: database_driver_v1.ValidationSeverity
 	(ValidationCode)(0),                            // 8: database_driver_v1.ValidationCode
-	(*ErrorTraceEntry)(nil),                        // 9: database_driver_v1.ErrorTraceEntry
-	(*DriverException)(nil),                        // 10: database_driver_v1.DriverException
-	(*ColumnMetadata)(nil),                         // 11: database_driver_v1.ColumnMetadata
-	(*QueryStats)(nil),                             // 12: database_driver_v1.QueryStats
-	(*ResultSetDescriptor)(nil),                    // 13: database_driver_v1.ResultSetDescriptor
-	(*ResultSetResponse)(nil),                      // 14: database_driver_v1.ResultSetResponse
-	(*MultiStatementResult)(nil),                   // 15: database_driver_v1.MultiStatementResult
-	(*PartitionedResult)(nil),                      // 16: database_driver_v1.PartitionedResult
-	(*DatabaseHandle)(nil),                         // 17: database_driver_v1.DatabaseHandle
-	(*ConnectionHandle)(nil),                       // 18: database_driver_v1.ConnectionHandle
-	(*StatementHandle)(nil),                        // 19: database_driver_v1.StatementHandle
-	(*ResultSetHandle)(nil),                        // 20: database_driver_v1.ResultSetHandle
-	(*ArrowArrayStreamPtr)(nil),                    // 21: database_driver_v1.ArrowArrayStreamPtr
-	(*ArrowSchemaPtr)(nil),                         // 22: database_driver_v1.ArrowSchemaPtr
-	(*ArrowArrayPtr)(nil),                          // 23: database_driver_v1.ArrowArrayPtr
-	(*BinaryDataPtr)(nil),                          // 24: database_driver_v1.BinaryDataPtr
-	(*QueryBindings)(nil),                          // 25: database_driver_v1.QueryBindings
-	(*DatabaseNewRequest)(nil),                     // 26: database_driver_v1.DatabaseNewRequest
-	(*DatabaseNewResponse)(nil),                    // 27: database_driver_v1.DatabaseNewResponse
-	(*DatabaseInitRequest)(nil),                    // 28: database_driver_v1.DatabaseInitRequest
-	(*DatabaseInitResponse)(nil),                   // 29: database_driver_v1.DatabaseInitResponse
-	(*DatabaseReleaseRequest)(nil),                 // 30: database_driver_v1.DatabaseReleaseRequest
-	(*DatabaseReleaseResponse)(nil),                // 31: database_driver_v1.DatabaseReleaseResponse
-	(*ConnectionNewRequest)(nil),                   // 32: database_driver_v1.ConnectionNewRequest
-	(*ConnectionNewResponse)(nil),                  // 33: database_driver_v1.ConnectionNewResponse
-	(*WrapperIdentity)(nil),                        // 34: database_driver_v1.WrapperIdentity
-	(*ConnectionInitRequest)(nil),                  // 35: database_driver_v1.ConnectionInitRequest
-	(*ConnectionInitResponse)(nil),                 // 36: database_driver_v1.ConnectionInitResponse
-	(*ConnectionReleaseRequest)(nil),               // 37: database_driver_v1.ConnectionReleaseRequest
-	(*ConnectionReleaseResponse)(nil),              // 38: database_driver_v1.ConnectionReleaseResponse
-	(*ConnectionCloseRequest)(nil),                 // 39: database_driver_v1.ConnectionCloseRequest
-	(*ConnectionCloseResponse)(nil),                // 40: database_driver_v1.ConnectionCloseResponse
-	(*ConnectionIsClosedRequest)(nil),              // 41: database_driver_v1.ConnectionIsClosedRequest
-	(*ConnectionIsClosedResponse)(nil),             // 42: database_driver_v1.ConnectionIsClosedResponse
-	(*ConnectionIsExpiredRequest)(nil),             // 43: database_driver_v1.ConnectionIsExpiredRequest
-	(*ConnectionIsExpiredResponse)(nil),            // 44: database_driver_v1.ConnectionIsExpiredResponse
-	(*ConnectionGetInfoRequest)(nil),               // 45: database_driver_v1.ConnectionGetInfoRequest
-	(*ConnectionGetInfoResponse)(nil),              // 46: database_driver_v1.ConnectionGetInfoResponse
-	(*ConnectionGetObjectsRequest)(nil),            // 47: database_driver_v1.ConnectionGetObjectsRequest
-	(*ConnectionGetObjectsResponse)(nil),           // 48: database_driver_v1.ConnectionGetObjectsResponse
-	(*ConnectionGetTableSchemaRequest)(nil),        // 49: database_driver_v1.ConnectionGetTableSchemaRequest
-	(*ConnectionGetTableSchemaResponse)(nil),       // 50: database_driver_v1.ConnectionGetTableSchemaResponse
-	(*ConnectionGetTableTypesRequest)(nil),         // 51: database_driver_v1.ConnectionGetTableTypesRequest
-	(*ConnectionGetTableTypesResponse)(nil),        // 52: database_driver_v1.ConnectionGetTableTypesResponse
-	(*ConnectionCommitRequest)(nil),                // 53: database_driver_v1.ConnectionCommitRequest
-	(*ConnectionCommitResponse)(nil),               // 54: database_driver_v1.ConnectionCommitResponse
-	(*ConnectionRollbackRequest)(nil),              // 55: database_driver_v1.ConnectionRollbackRequest
-	(*ConnectionRollbackResponse)(nil),             // 56: database_driver_v1.ConnectionRollbackResponse
-	(*ConnectionSetAutocommitRequest)(nil),         // 57: database_driver_v1.ConnectionSetAutocommitRequest
-	(*ConnectionSetAutocommitResponse)(nil),        // 58: database_driver_v1.ConnectionSetAutocommitResponse
-	(*ConnectionUseDatabaseRequest)(nil),           // 59: database_driver_v1.ConnectionUseDatabaseRequest
-	(*ConnectionUseDatabaseResponse)(nil),          // 60: database_driver_v1.ConnectionUseDatabaseResponse
-	(*ConnectionUseSchemaRequest)(nil),             // 61: database_driver_v1.ConnectionUseSchemaRequest
-	(*ConnectionUseSchemaResponse)(nil),            // 62: database_driver_v1.ConnectionUseSchemaResponse
-	(*ConnectionSetSessionParametersRequest)(nil),  // 63: database_driver_v1.ConnectionSetSessionParametersRequest
-	(*ConnectionSetSessionParametersResponse)(nil), // 64: database_driver_v1.ConnectionSetSessionParametersResponse
-	(*ConnectionGetParameterRequest)(nil),          // 65: database_driver_v1.ConnectionGetParameterRequest
-	(*ConnectionGetParameterResponse)(nil),         // 66: database_driver_v1.ConnectionGetParameterResponse
-	(*ConnectionGetAllParametersRequest)(nil),      // 67: database_driver_v1.ConnectionGetAllParametersRequest
-	(*ConnectionGetAllParametersResponse)(nil),     // 68: database_driver_v1.ConnectionGetAllParametersResponse
-	(*ConnectionGetServerVersionRequest)(nil),      // 69: database_driver_v1.ConnectionGetServerVersionRequest
-	(*ConnectionGetServerVersionResponse)(nil),     // 70: database_driver_v1.ConnectionGetServerVersionResponse
-	(*ConnectionValidateOptionsRequest)(nil),       // 71: database_driver_v1.ConnectionValidateOptionsRequest
-	(*ConnectionValidateOptionsResponse)(nil),      // 72: database_driver_v1.ConnectionValidateOptionsResponse
-	(*ConnectionSendHttpRequest)(nil),              // 73: database_driver_v1.ConnectionSendHttpRequest
-	(*ConnectionSendHttpResponse)(nil),             // 74: database_driver_v1.ConnectionSendHttpResponse
-	(*ConnectionTokenRequest)(nil),                 // 75: database_driver_v1.ConnectionTokenRequest
-	(*ConnectionTokenResponse)(nil),                // 76: database_driver_v1.ConnectionTokenResponse
-	(*ConnectionHeartbeatRequest)(nil),             // 77: database_driver_v1.ConnectionHeartbeatRequest
-	(*ConnectionHeartbeatResponse)(nil),            // 78: database_driver_v1.ConnectionHeartbeatResponse
-	(*ConnectionGetQueryResultRequest)(nil),        // 79: database_driver_v1.ConnectionGetQueryResultRequest
-	(*ConnectionGetResultSetRequest)(nil),          // 80: database_driver_v1.ConnectionGetResultSetRequest
-	(*ConnectionAbortQueryRequest)(nil),            // 81: database_driver_v1.ConnectionAbortQueryRequest
-	(*ConnectionAbortQueryResponse)(nil),           // 82: database_driver_v1.ConnectionAbortQueryResponse
-	(*UploadStreamHandle)(nil),                     // 83: database_driver_v1.UploadStreamHandle
-	(*ConnectionUploadStreamBeginRequest)(nil),     // 84: database_driver_v1.ConnectionUploadStreamBeginRequest
-	(*StageUploadTarget)(nil),                      // 85: database_driver_v1.StageUploadTarget
-	(*ConnectionUploadStreamBeginResponse)(nil),    // 86: database_driver_v1.ConnectionUploadStreamBeginResponse
-	(*ConnectionUploadStreamChunkRequest)(nil),     // 87: database_driver_v1.ConnectionUploadStreamChunkRequest
-	(*ConnectionUploadStreamChunkResponse)(nil),    // 88: database_driver_v1.ConnectionUploadStreamChunkResponse
-	(*ConnectionUploadStreamFinishRequest)(nil),    // 89: database_driver_v1.ConnectionUploadStreamFinishRequest
-	(*ConnectionUploadStreamFinishResponse)(nil),   // 90: database_driver_v1.ConnectionUploadStreamFinishResponse
-	(*ConnectionUploadStreamAbortRequest)(nil),     // 91: database_driver_v1.ConnectionUploadStreamAbortRequest
-	(*ConnectionUploadStreamAbortResponse)(nil),    // 92: database_driver_v1.ConnectionUploadStreamAbortResponse
-	(*ConnectionStageUploadRequest)(nil),           // 93: database_driver_v1.ConnectionStageUploadRequest
-	(*ConnectionStageUploadResponse)(nil),          // 94: database_driver_v1.ConnectionStageUploadResponse
-	(*ConnectionStageDownloadRequest)(nil),         // 95: database_driver_v1.ConnectionStageDownloadRequest
-	(*ConnectionStageDownloadResponse)(nil),        // 96: database_driver_v1.ConnectionStageDownloadResponse
-	(*DownloadStreamHandle)(nil),                   // 97: database_driver_v1.DownloadStreamHandle
-	(*ConnectionDownloadStreamBeginRequest)(nil),   // 98: database_driver_v1.ConnectionDownloadStreamBeginRequest
-	(*ConnectionDownloadStreamBeginResponse)(nil),  // 99: database_driver_v1.ConnectionDownloadStreamBeginResponse
-	(*ConnectionDownloadStreamChunkRequest)(nil),   // 100: database_driver_v1.ConnectionDownloadStreamChunkRequest
-	(*ConnectionDownloadStreamChunkResponse)(nil),  // 101: database_driver_v1.ConnectionDownloadStreamChunkResponse
-	(*ConnectionDownloadStreamCloseRequest)(nil),   // 102: database_driver_v1.ConnectionDownloadStreamCloseRequest
-	(*ConnectionDownloadStreamCloseResponse)(nil),  // 103: database_driver_v1.ConnectionDownloadStreamCloseResponse
-	(*StatementNewRequest)(nil),                    // 104: database_driver_v1.StatementNewRequest
-	(*StatementNewResponse)(nil),                   // 105: database_driver_v1.StatementNewResponse
-	(*StatementReleaseRequest)(nil),                // 106: database_driver_v1.StatementReleaseRequest
-	(*StatementReleaseResponse)(nil),               // 107: database_driver_v1.StatementReleaseResponse
-	(*StatementSetSqlQueryRequest)(nil),            // 108: database_driver_v1.StatementSetSqlQueryRequest
-	(*StatementSetSqlQueryResponse)(nil),           // 109: database_driver_v1.StatementSetSqlQueryResponse
-	(*StatementSetSubstraitPlanRequest)(nil),       // 110: database_driver_v1.StatementSetSubstraitPlanRequest
-	(*StatementSetSubstraitPlanResponse)(nil),      // 111: database_driver_v1.StatementSetSubstraitPlanResponse
-	(*PrepareResult)(nil),                          // 112: database_driver_v1.PrepareResult
-	(*StatementPrepareRequest)(nil),                // 113: database_driver_v1.StatementPrepareRequest
-	(*StatementPrepareResponse)(nil),               // 114: database_driver_v1.StatementPrepareResponse
-	(*StatementGetParameterSchemaRequest)(nil),     // 115: database_driver_v1.StatementGetParameterSchemaRequest
-	(*StatementGetParameterSchemaResponse)(nil),    // 116: database_driver_v1.StatementGetParameterSchemaResponse
-	(*StatementExecuteQueryRequest)(nil),           // 117: database_driver_v1.StatementExecuteQueryRequest
-	(*ExecuteQueryResponse)(nil),                   // 118: database_driver_v1.ExecuteQueryResponse
-	(*StatementExecuteAsyncRequest)(nil),           // 119: database_driver_v1.StatementExecuteAsyncRequest
-	(*StatementExecuteAsyncResponse)(nil),          // 120: database_driver_v1.StatementExecuteAsyncResponse
-	(*StatementExecutePartitionsRequest)(nil),      // 121: database_driver_v1.StatementExecutePartitionsRequest
-	(*StatementExecutePartitionsResponse)(nil),     // 122: database_driver_v1.StatementExecutePartitionsResponse
-	(*StatementReadPartitionRequest)(nil),          // 123: database_driver_v1.StatementReadPartitionRequest
-	(*StatementReadPartitionResponse)(nil),         // 124: database_driver_v1.StatementReadPartitionResponse
-	(*RemoteChunk)(nil),                            // 125: database_driver_v1.RemoteChunk
-	(*ResultChunk)(nil),                            // 126: database_driver_v1.ResultChunk
-	(*DatabaseFetchChunkRequest)(nil),              // 127: database_driver_v1.DatabaseFetchChunkRequest
-	(*DatabaseFetchChunkResponse)(nil),             // 128: database_driver_v1.DatabaseFetchChunkResponse
-	(*ResultSetGetStreamRequest)(nil),              // 129: database_driver_v1.ResultSetGetStreamRequest
-	(*ResultSetGetStreamResponse)(nil),             // 130: database_driver_v1.ResultSetGetStreamResponse
-	(*ResultSetExportStreamRequest)(nil),           // 131: database_driver_v1.ResultSetExportStreamRequest
-	(*ResultSetExportStreamResponse)(nil),          // 132: database_driver_v1.ResultSetExportStreamResponse
-	(*ResultSetGetChunksRequest)(nil),              // 133: database_driver_v1.ResultSetGetChunksRequest
-	(*ResultSetGetChunksResponse)(nil),             // 134: database_driver_v1.ResultSetGetChunksResponse
-	(*ResultSetReleaseRequest)(nil),                // 135: database_driver_v1.ResultSetReleaseRequest
-	(*ResultSetReleaseResponse)(nil),               // 136: database_driver_v1.ResultSetReleaseResponse
-	(*ArrowStreamGetNextBatchRequest)(nil),         // 137: database_driver_v1.ArrowStreamGetNextBatchRequest
-	(*ArrowStreamGetNextBatchResponse)(nil),        // 138: database_driver_v1.ArrowStreamGetNextBatchResponse
-	(*ValidationIssue)(nil),                        // 139: database_driver_v1.ValidationIssue
-	(*ConfigSetting)(nil),                          // 140: database_driver_v1.ConfigSetting
-	(*ConfigSection)(nil),                          // 141: database_driver_v1.ConfigSection
-	(*ConnectionSetOptionsRequest)(nil),            // 142: database_driver_v1.ConnectionSetOptionsRequest
-	(*ConnectionSetOptionsResponse)(nil),           // 143: database_driver_v1.ConnectionSetOptionsResponse
-	(*DatabaseSetOptionsRequest)(nil),              // 144: database_driver_v1.DatabaseSetOptionsRequest
-	(*DatabaseSetOptionsResponse)(nil),             // 145: database_driver_v1.DatabaseSetOptionsResponse
-	(*StatementSetOptionsRequest)(nil),             // 146: database_driver_v1.StatementSetOptionsRequest
-	(*StatementSetOptionsResponse)(nil),            // 147: database_driver_v1.StatementSetOptionsResponse
-	(*ConfigLoadAllSectionsRequest)(nil),           // 148: database_driver_v1.ConfigLoadAllSectionsRequest
-	(*ConfigLoadAllSectionsResponse)(nil),          // 149: database_driver_v1.ConfigLoadAllSectionsResponse
-	(*ConnectionGetQueryStatusRequest)(nil),        // 150: database_driver_v1.ConnectionGetQueryStatusRequest
-	(*ConnectionGetQueryStatusResponse)(nil),       // 151: database_driver_v1.ConnectionGetQueryStatusResponse
-	(*ConfigGetPathsRequest)(nil),                  // 152: database_driver_v1.ConfigGetPathsRequest
-	(*ConfigGetPathsResponse)(nil),                 // 153: database_driver_v1.ConfigGetPathsResponse
-	(*DriverGetFipsStatusRequest)(nil),             // 154: database_driver_v1.DriverGetFipsStatusRequest
-	(*DriverGetFipsStatusResponse)(nil),            // 155: database_driver_v1.DriverGetFipsStatusResponse
-	(*WifCreateAttestationRequest)(nil),            // 156: database_driver_v1.WifCreateAttestationRequest
-	(*WifCreateAttestationResponse)(nil),           // 157: database_driver_v1.WifCreateAttestationResponse
-	(*TelemetrySendApiUsageRequest)(nil),           // 158: database_driver_v1.TelemetrySendApiUsageRequest
-	(*TelemetrySendWrapperErrorRequest)(nil),       // 159: database_driver_v1.TelemetrySendWrapperErrorRequest
-	(*TelemetrySendResponse)(nil),                  // 160: database_driver_v1.TelemetrySendResponse
-	(*TelemetrySendLogRequest)(nil),                // 161: database_driver_v1.TelemetrySendLogRequest
-	nil,                                            // 162: database_driver_v1.ConnectionSetSessionParametersRequest.ParametersEntry
-	nil,                                            // 163: database_driver_v1.ConnectionGetAllParametersResponse.ParametersEntry
-	nil,                                            // 164: database_driver_v1.ConnectionGetAllParametersResponse.TypedParametersEntry
-	nil,                                            // 165: database_driver_v1.ConnectionSendHttpRequest.HeadersEntry
-	nil,                                            // 166: database_driver_v1.ConnectionSendHttpResponse.HeadersEntry
-	nil,                                            // 167: database_driver_v1.StageUploadTarget.OptionsEntry
-	nil,                                            // 168: database_driver_v1.ConnectionStageUploadRequest.OptionsEntry
-	nil,                                            // 169: database_driver_v1.ConnectionStageDownloadRequest.OptionsEntry
-	nil,                                            // 170: database_driver_v1.RemoteChunk.HeadersEntry
-	nil,                                            // 171: database_driver_v1.ConfigSection.SettingsEntry
-	nil,                                            // 172: database_driver_v1.ConnectionSetOptionsRequest.OptionsEntry
-	nil,                                            // 173: database_driver_v1.DatabaseSetOptionsRequest.OptionsEntry
-	nil,                                            // 174: database_driver_v1.StatementSetOptionsRequest.OptionsEntry
-	(*descriptorpb.ServiceOptions)(nil),            // 175: google.protobuf.ServiceOptions
-	(*descriptorpb.MethodOptions)(nil),             // 176: google.protobuf.MethodOptions
+	(TelemetrySpanStatus)(0),                       // 9: database_driver_v1.TelemetrySpanStatus
+	(*ErrorTraceEntry)(nil),                        // 10: database_driver_v1.ErrorTraceEntry
+	(*DriverException)(nil),                        // 11: database_driver_v1.DriverException
+	(*ColumnMetadata)(nil),                         // 12: database_driver_v1.ColumnMetadata
+	(*QueryStats)(nil),                             // 13: database_driver_v1.QueryStats
+	(*ResultSetDescriptor)(nil),                    // 14: database_driver_v1.ResultSetDescriptor
+	(*ResultSetResponse)(nil),                      // 15: database_driver_v1.ResultSetResponse
+	(*MultiStatementResult)(nil),                   // 16: database_driver_v1.MultiStatementResult
+	(*PartitionedResult)(nil),                      // 17: database_driver_v1.PartitionedResult
+	(*DatabaseHandle)(nil),                         // 18: database_driver_v1.DatabaseHandle
+	(*ConnectionHandle)(nil),                       // 19: database_driver_v1.ConnectionHandle
+	(*StatementHandle)(nil),                        // 20: database_driver_v1.StatementHandle
+	(*ResultSetHandle)(nil),                        // 21: database_driver_v1.ResultSetHandle
+	(*ArrowArrayStreamPtr)(nil),                    // 22: database_driver_v1.ArrowArrayStreamPtr
+	(*ArrowSchemaPtr)(nil),                         // 23: database_driver_v1.ArrowSchemaPtr
+	(*ArrowArrayPtr)(nil),                          // 24: database_driver_v1.ArrowArrayPtr
+	(*BinaryDataPtr)(nil),                          // 25: database_driver_v1.BinaryDataPtr
+	(*QueryBindings)(nil),                          // 26: database_driver_v1.QueryBindings
+	(*DatabaseNewRequest)(nil),                     // 27: database_driver_v1.DatabaseNewRequest
+	(*DatabaseNewResponse)(nil),                    // 28: database_driver_v1.DatabaseNewResponse
+	(*DatabaseInitRequest)(nil),                    // 29: database_driver_v1.DatabaseInitRequest
+	(*DatabaseInitResponse)(nil),                   // 30: database_driver_v1.DatabaseInitResponse
+	(*DatabaseReleaseRequest)(nil),                 // 31: database_driver_v1.DatabaseReleaseRequest
+	(*DatabaseReleaseResponse)(nil),                // 32: database_driver_v1.DatabaseReleaseResponse
+	(*ConnectionNewRequest)(nil),                   // 33: database_driver_v1.ConnectionNewRequest
+	(*ConnectionNewResponse)(nil),                  // 34: database_driver_v1.ConnectionNewResponse
+	(*WrapperIdentity)(nil),                        // 35: database_driver_v1.WrapperIdentity
+	(*ConnectionInitRequest)(nil),                  // 36: database_driver_v1.ConnectionInitRequest
+	(*ConnectionInitResponse)(nil),                 // 37: database_driver_v1.ConnectionInitResponse
+	(*ConnectionReleaseRequest)(nil),               // 38: database_driver_v1.ConnectionReleaseRequest
+	(*ConnectionReleaseResponse)(nil),              // 39: database_driver_v1.ConnectionReleaseResponse
+	(*ConnectionCloseRequest)(nil),                 // 40: database_driver_v1.ConnectionCloseRequest
+	(*ConnectionCloseResponse)(nil),                // 41: database_driver_v1.ConnectionCloseResponse
+	(*ConnectionIsClosedRequest)(nil),              // 42: database_driver_v1.ConnectionIsClosedRequest
+	(*ConnectionIsClosedResponse)(nil),             // 43: database_driver_v1.ConnectionIsClosedResponse
+	(*ConnectionIsExpiredRequest)(nil),             // 44: database_driver_v1.ConnectionIsExpiredRequest
+	(*ConnectionIsExpiredResponse)(nil),            // 45: database_driver_v1.ConnectionIsExpiredResponse
+	(*ConnectionGetInfoRequest)(nil),               // 46: database_driver_v1.ConnectionGetInfoRequest
+	(*ConnectionGetInfoResponse)(nil),              // 47: database_driver_v1.ConnectionGetInfoResponse
+	(*ConnectionGetObjectsRequest)(nil),            // 48: database_driver_v1.ConnectionGetObjectsRequest
+	(*ConnectionGetObjectsResponse)(nil),           // 49: database_driver_v1.ConnectionGetObjectsResponse
+	(*ConnectionGetTableSchemaRequest)(nil),        // 50: database_driver_v1.ConnectionGetTableSchemaRequest
+	(*ConnectionGetTableSchemaResponse)(nil),       // 51: database_driver_v1.ConnectionGetTableSchemaResponse
+	(*ConnectionGetTableTypesRequest)(nil),         // 52: database_driver_v1.ConnectionGetTableTypesRequest
+	(*ConnectionGetTableTypesResponse)(nil),        // 53: database_driver_v1.ConnectionGetTableTypesResponse
+	(*ConnectionCommitRequest)(nil),                // 54: database_driver_v1.ConnectionCommitRequest
+	(*ConnectionCommitResponse)(nil),               // 55: database_driver_v1.ConnectionCommitResponse
+	(*ConnectionRollbackRequest)(nil),              // 56: database_driver_v1.ConnectionRollbackRequest
+	(*ConnectionRollbackResponse)(nil),             // 57: database_driver_v1.ConnectionRollbackResponse
+	(*ConnectionSetAutocommitRequest)(nil),         // 58: database_driver_v1.ConnectionSetAutocommitRequest
+	(*ConnectionSetAutocommitResponse)(nil),        // 59: database_driver_v1.ConnectionSetAutocommitResponse
+	(*ConnectionUseDatabaseRequest)(nil),           // 60: database_driver_v1.ConnectionUseDatabaseRequest
+	(*ConnectionUseDatabaseResponse)(nil),          // 61: database_driver_v1.ConnectionUseDatabaseResponse
+	(*ConnectionUseSchemaRequest)(nil),             // 62: database_driver_v1.ConnectionUseSchemaRequest
+	(*ConnectionUseSchemaResponse)(nil),            // 63: database_driver_v1.ConnectionUseSchemaResponse
+	(*ConnectionSetSessionParametersRequest)(nil),  // 64: database_driver_v1.ConnectionSetSessionParametersRequest
+	(*ConnectionSetSessionParametersResponse)(nil), // 65: database_driver_v1.ConnectionSetSessionParametersResponse
+	(*ConnectionGetParameterRequest)(nil),          // 66: database_driver_v1.ConnectionGetParameterRequest
+	(*ConnectionGetParameterResponse)(nil),         // 67: database_driver_v1.ConnectionGetParameterResponse
+	(*ConnectionGetAllParametersRequest)(nil),      // 68: database_driver_v1.ConnectionGetAllParametersRequest
+	(*ConnectionGetAllParametersResponse)(nil),     // 69: database_driver_v1.ConnectionGetAllParametersResponse
+	(*ConnectionGetServerVersionRequest)(nil),      // 70: database_driver_v1.ConnectionGetServerVersionRequest
+	(*ConnectionGetServerVersionResponse)(nil),     // 71: database_driver_v1.ConnectionGetServerVersionResponse
+	(*ConnectionValidateOptionsRequest)(nil),       // 72: database_driver_v1.ConnectionValidateOptionsRequest
+	(*ConnectionValidateOptionsResponse)(nil),      // 73: database_driver_v1.ConnectionValidateOptionsResponse
+	(*ConnectionSendHttpRequest)(nil),              // 74: database_driver_v1.ConnectionSendHttpRequest
+	(*ConnectionSendHttpResponse)(nil),             // 75: database_driver_v1.ConnectionSendHttpResponse
+	(*ConnectionTokenRequest)(nil),                 // 76: database_driver_v1.ConnectionTokenRequest
+	(*ConnectionTokenResponse)(nil),                // 77: database_driver_v1.ConnectionTokenResponse
+	(*ConnectionHeartbeatRequest)(nil),             // 78: database_driver_v1.ConnectionHeartbeatRequest
+	(*ConnectionHeartbeatResponse)(nil),            // 79: database_driver_v1.ConnectionHeartbeatResponse
+	(*ConnectionGetQueryResultRequest)(nil),        // 80: database_driver_v1.ConnectionGetQueryResultRequest
+	(*ConnectionGetResultSetRequest)(nil),          // 81: database_driver_v1.ConnectionGetResultSetRequest
+	(*ConnectionAbortQueryRequest)(nil),            // 82: database_driver_v1.ConnectionAbortQueryRequest
+	(*ConnectionAbortQueryResponse)(nil),           // 83: database_driver_v1.ConnectionAbortQueryResponse
+	(*UploadStreamHandle)(nil),                     // 84: database_driver_v1.UploadStreamHandle
+	(*ConnectionUploadStreamBeginRequest)(nil),     // 85: database_driver_v1.ConnectionUploadStreamBeginRequest
+	(*StageUploadTarget)(nil),                      // 86: database_driver_v1.StageUploadTarget
+	(*ConnectionUploadStreamBeginResponse)(nil),    // 87: database_driver_v1.ConnectionUploadStreamBeginResponse
+	(*ConnectionUploadStreamChunkRequest)(nil),     // 88: database_driver_v1.ConnectionUploadStreamChunkRequest
+	(*ConnectionUploadStreamChunkResponse)(nil),    // 89: database_driver_v1.ConnectionUploadStreamChunkResponse
+	(*ConnectionUploadStreamFinishRequest)(nil),    // 90: database_driver_v1.ConnectionUploadStreamFinishRequest
+	(*ConnectionUploadStreamFinishResponse)(nil),   // 91: database_driver_v1.ConnectionUploadStreamFinishResponse
+	(*ConnectionUploadStreamAbortRequest)(nil),     // 92: database_driver_v1.ConnectionUploadStreamAbortRequest
+	(*ConnectionUploadStreamAbortResponse)(nil),    // 93: database_driver_v1.ConnectionUploadStreamAbortResponse
+	(*ConnectionStageUploadRequest)(nil),           // 94: database_driver_v1.ConnectionStageUploadRequest
+	(*ConnectionStageUploadResponse)(nil),          // 95: database_driver_v1.ConnectionStageUploadResponse
+	(*ConnectionStageDownloadRequest)(nil),         // 96: database_driver_v1.ConnectionStageDownloadRequest
+	(*ConnectionStageDownloadResponse)(nil),        // 97: database_driver_v1.ConnectionStageDownloadResponse
+	(*DownloadStreamHandle)(nil),                   // 98: database_driver_v1.DownloadStreamHandle
+	(*ConnectionDownloadStreamBeginRequest)(nil),   // 99: database_driver_v1.ConnectionDownloadStreamBeginRequest
+	(*ConnectionDownloadStreamBeginResponse)(nil),  // 100: database_driver_v1.ConnectionDownloadStreamBeginResponse
+	(*ConnectionDownloadStreamChunkRequest)(nil),   // 101: database_driver_v1.ConnectionDownloadStreamChunkRequest
+	(*ConnectionDownloadStreamChunkResponse)(nil),  // 102: database_driver_v1.ConnectionDownloadStreamChunkResponse
+	(*ConnectionDownloadStreamCloseRequest)(nil),   // 103: database_driver_v1.ConnectionDownloadStreamCloseRequest
+	(*ConnectionDownloadStreamCloseResponse)(nil),  // 104: database_driver_v1.ConnectionDownloadStreamCloseResponse
+	(*StatementNewRequest)(nil),                    // 105: database_driver_v1.StatementNewRequest
+	(*StatementNewResponse)(nil),                   // 106: database_driver_v1.StatementNewResponse
+	(*StatementReleaseRequest)(nil),                // 107: database_driver_v1.StatementReleaseRequest
+	(*StatementReleaseResponse)(nil),               // 108: database_driver_v1.StatementReleaseResponse
+	(*StatementSetSqlQueryRequest)(nil),            // 109: database_driver_v1.StatementSetSqlQueryRequest
+	(*StatementSetSqlQueryResponse)(nil),           // 110: database_driver_v1.StatementSetSqlQueryResponse
+	(*StatementSetSubstraitPlanRequest)(nil),       // 111: database_driver_v1.StatementSetSubstraitPlanRequest
+	(*StatementSetSubstraitPlanResponse)(nil),      // 112: database_driver_v1.StatementSetSubstraitPlanResponse
+	(*PrepareResult)(nil),                          // 113: database_driver_v1.PrepareResult
+	(*StatementPrepareRequest)(nil),                // 114: database_driver_v1.StatementPrepareRequest
+	(*StatementPrepareResponse)(nil),               // 115: database_driver_v1.StatementPrepareResponse
+	(*StatementGetParameterSchemaRequest)(nil),     // 116: database_driver_v1.StatementGetParameterSchemaRequest
+	(*StatementGetParameterSchemaResponse)(nil),    // 117: database_driver_v1.StatementGetParameterSchemaResponse
+	(*StatementExecuteQueryRequest)(nil),           // 118: database_driver_v1.StatementExecuteQueryRequest
+	(*ExecuteQueryResponse)(nil),                   // 119: database_driver_v1.ExecuteQueryResponse
+	(*StatementExecuteAsyncRequest)(nil),           // 120: database_driver_v1.StatementExecuteAsyncRequest
+	(*StatementExecuteAsyncResponse)(nil),          // 121: database_driver_v1.StatementExecuteAsyncResponse
+	(*StatementExecutePartitionsRequest)(nil),      // 122: database_driver_v1.StatementExecutePartitionsRequest
+	(*StatementExecutePartitionsResponse)(nil),     // 123: database_driver_v1.StatementExecutePartitionsResponse
+	(*StatementReadPartitionRequest)(nil),          // 124: database_driver_v1.StatementReadPartitionRequest
+	(*StatementReadPartitionResponse)(nil),         // 125: database_driver_v1.StatementReadPartitionResponse
+	(*RemoteChunk)(nil),                            // 126: database_driver_v1.RemoteChunk
+	(*ResultChunk)(nil),                            // 127: database_driver_v1.ResultChunk
+	(*DatabaseFetchChunkRequest)(nil),              // 128: database_driver_v1.DatabaseFetchChunkRequest
+	(*DatabaseFetchChunkResponse)(nil),             // 129: database_driver_v1.DatabaseFetchChunkResponse
+	(*ResultSetGetStreamRequest)(nil),              // 130: database_driver_v1.ResultSetGetStreamRequest
+	(*ResultSetGetStreamResponse)(nil),             // 131: database_driver_v1.ResultSetGetStreamResponse
+	(*ResultSetExportStreamRequest)(nil),           // 132: database_driver_v1.ResultSetExportStreamRequest
+	(*ResultSetExportStreamResponse)(nil),          // 133: database_driver_v1.ResultSetExportStreamResponse
+	(*ResultSetGetChunksRequest)(nil),              // 134: database_driver_v1.ResultSetGetChunksRequest
+	(*ResultSetGetChunksResponse)(nil),             // 135: database_driver_v1.ResultSetGetChunksResponse
+	(*ResultSetReleaseRequest)(nil),                // 136: database_driver_v1.ResultSetReleaseRequest
+	(*ResultSetReleaseResponse)(nil),               // 137: database_driver_v1.ResultSetReleaseResponse
+	(*ArrowStreamGetNextBatchRequest)(nil),         // 138: database_driver_v1.ArrowStreamGetNextBatchRequest
+	(*ArrowStreamGetNextBatchResponse)(nil),        // 139: database_driver_v1.ArrowStreamGetNextBatchResponse
+	(*ValidationIssue)(nil),                        // 140: database_driver_v1.ValidationIssue
+	(*ConfigSetting)(nil),                          // 141: database_driver_v1.ConfigSetting
+	(*ConfigSection)(nil),                          // 142: database_driver_v1.ConfigSection
+	(*ConnectionSetOptionsRequest)(nil),            // 143: database_driver_v1.ConnectionSetOptionsRequest
+	(*ConnectionSetOptionsResponse)(nil),           // 144: database_driver_v1.ConnectionSetOptionsResponse
+	(*DatabaseSetOptionsRequest)(nil),              // 145: database_driver_v1.DatabaseSetOptionsRequest
+	(*DatabaseSetOptionsResponse)(nil),             // 146: database_driver_v1.DatabaseSetOptionsResponse
+	(*StatementSetOptionsRequest)(nil),             // 147: database_driver_v1.StatementSetOptionsRequest
+	(*StatementSetOptionsResponse)(nil),            // 148: database_driver_v1.StatementSetOptionsResponse
+	(*ConfigLoadAllSectionsRequest)(nil),           // 149: database_driver_v1.ConfigLoadAllSectionsRequest
+	(*ConfigLoadAllSectionsResponse)(nil),          // 150: database_driver_v1.ConfigLoadAllSectionsResponse
+	(*ConnectionGetQueryStatusRequest)(nil),        // 151: database_driver_v1.ConnectionGetQueryStatusRequest
+	(*ConnectionGetQueryStatusResponse)(nil),       // 152: database_driver_v1.ConnectionGetQueryStatusResponse
+	(*ConfigGetPathsRequest)(nil),                  // 153: database_driver_v1.ConfigGetPathsRequest
+	(*ConfigGetPathsResponse)(nil),                 // 154: database_driver_v1.ConfigGetPathsResponse
+	(*DriverGetFipsStatusRequest)(nil),             // 155: database_driver_v1.DriverGetFipsStatusRequest
+	(*DriverGetFipsStatusResponse)(nil),            // 156: database_driver_v1.DriverGetFipsStatusResponse
+	(*WifCreateAttestationRequest)(nil),            // 157: database_driver_v1.WifCreateAttestationRequest
+	(*WifCreateAttestationResponse)(nil),           // 158: database_driver_v1.WifCreateAttestationResponse
+	(*TelemetrySendApiUsageRequest)(nil),           // 159: database_driver_v1.TelemetrySendApiUsageRequest
+	(*TelemetrySendWrapperErrorRequest)(nil),       // 160: database_driver_v1.TelemetrySendWrapperErrorRequest
+	(*TelemetrySendResponse)(nil),                  // 161: database_driver_v1.TelemetrySendResponse
+	(*TelemetrySendLogRequest)(nil),                // 162: database_driver_v1.TelemetrySendLogRequest
+	(*TelemetryAttribute)(nil),                     // 163: database_driver_v1.TelemetryAttribute
+	(*TelemetrySpanEvent)(nil),                     // 164: database_driver_v1.TelemetrySpanEvent
+	(*TelemetrySendSpanRequest)(nil),               // 165: database_driver_v1.TelemetrySendSpanRequest
+	nil,                                            // 166: database_driver_v1.ConnectionSetSessionParametersRequest.ParametersEntry
+	nil,                                            // 167: database_driver_v1.ConnectionGetAllParametersResponse.ParametersEntry
+	nil,                                            // 168: database_driver_v1.ConnectionGetAllParametersResponse.TypedParametersEntry
+	nil,                                            // 169: database_driver_v1.ConnectionSendHttpRequest.HeadersEntry
+	nil,                                            // 170: database_driver_v1.ConnectionSendHttpResponse.HeadersEntry
+	nil,                                            // 171: database_driver_v1.StageUploadTarget.OptionsEntry
+	nil,                                            // 172: database_driver_v1.ConnectionStageUploadRequest.OptionsEntry
+	nil,                                            // 173: database_driver_v1.ConnectionStageDownloadRequest.OptionsEntry
+	nil,                                            // 174: database_driver_v1.RemoteChunk.HeadersEntry
+	nil,                                            // 175: database_driver_v1.ConfigSection.SettingsEntry
+	nil,                                            // 176: database_driver_v1.ConnectionSetOptionsRequest.OptionsEntry
+	nil,                                            // 177: database_driver_v1.DatabaseSetOptionsRequest.OptionsEntry
+	nil,                                            // 178: database_driver_v1.StatementSetOptionsRequest.OptionsEntry
+	(*descriptorpb.ServiceOptions)(nil),            // 179: google.protobuf.ServiceOptions
+	(*descriptorpb.MethodOptions)(nil),             // 180: google.protobuf.MethodOptions
 }
 var file_database_driver_v1_proto_depIdxs = []int32{
 	0,   // 0: database_driver_v1.DriverException.kind:type_name -> database_driver_v1.ErrorKind
-	9,   // 1: database_driver_v1.DriverException.error_trace:type_name -> database_driver_v1.ErrorTraceEntry
+	10,  // 1: database_driver_v1.DriverException.error_trace:type_name -> database_driver_v1.ErrorTraceEntry
 	8,   // 2: database_driver_v1.DriverException.validation_code:type_name -> database_driver_v1.ValidationCode
 	3,   // 3: database_driver_v1.DriverException.cancellation_abort_outcome:type_name -> database_driver_v1.CancellationAbortOutcome
 	1,   // 4: database_driver_v1.DriverException.io_class:type_name -> database_driver_v1.IoClass
-	11,  // 5: database_driver_v1.ColumnMetadata.fields:type_name -> database_driver_v1.ColumnMetadata
-	11,  // 6: database_driver_v1.ResultSetDescriptor.columns:type_name -> database_driver_v1.ColumnMetadata
-	12,  // 7: database_driver_v1.ResultSetDescriptor.stats:type_name -> database_driver_v1.QueryStats
-	20,  // 8: database_driver_v1.ResultSetResponse.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
-	13,  // 9: database_driver_v1.ResultSetResponse.result_descriptor:type_name -> database_driver_v1.ResultSetDescriptor
-	13,  // 10: database_driver_v1.MultiStatementResult.parent:type_name -> database_driver_v1.ResultSetDescriptor
-	24,  // 11: database_driver_v1.QueryBindings.json:type_name -> database_driver_v1.BinaryDataPtr
-	24,  // 12: database_driver_v1.QueryBindings.csv:type_name -> database_driver_v1.BinaryDataPtr
-	17,  // 13: database_driver_v1.DatabaseNewResponse.db_handle:type_name -> database_driver_v1.DatabaseHandle
-	17,  // 14: database_driver_v1.DatabaseInitRequest.db_handle:type_name -> database_driver_v1.DatabaseHandle
-	17,  // 15: database_driver_v1.DatabaseReleaseRequest.db_handle:type_name -> database_driver_v1.DatabaseHandle
-	18,  // 16: database_driver_v1.ConnectionNewResponse.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 17: database_driver_v1.ConnectionInitRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	17,  // 18: database_driver_v1.ConnectionInitRequest.db_handle:type_name -> database_driver_v1.DatabaseHandle
-	34,  // 19: database_driver_v1.ConnectionInitRequest.wrapper_identity:type_name -> database_driver_v1.WrapperIdentity
-	18,  // 20: database_driver_v1.ConnectionReleaseRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 21: database_driver_v1.ConnectionCloseRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 22: database_driver_v1.ConnectionIsClosedRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 23: database_driver_v1.ConnectionIsExpiredRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 24: database_driver_v1.ConnectionGetInfoRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	12,  // 5: database_driver_v1.ColumnMetadata.fields:type_name -> database_driver_v1.ColumnMetadata
+	12,  // 6: database_driver_v1.ResultSetDescriptor.columns:type_name -> database_driver_v1.ColumnMetadata
+	13,  // 7: database_driver_v1.ResultSetDescriptor.stats:type_name -> database_driver_v1.QueryStats
+	21,  // 8: database_driver_v1.ResultSetResponse.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
+	14,  // 9: database_driver_v1.ResultSetResponse.result_descriptor:type_name -> database_driver_v1.ResultSetDescriptor
+	14,  // 10: database_driver_v1.MultiStatementResult.parent:type_name -> database_driver_v1.ResultSetDescriptor
+	25,  // 11: database_driver_v1.QueryBindings.json:type_name -> database_driver_v1.BinaryDataPtr
+	25,  // 12: database_driver_v1.QueryBindings.csv:type_name -> database_driver_v1.BinaryDataPtr
+	18,  // 13: database_driver_v1.DatabaseNewResponse.db_handle:type_name -> database_driver_v1.DatabaseHandle
+	18,  // 14: database_driver_v1.DatabaseInitRequest.db_handle:type_name -> database_driver_v1.DatabaseHandle
+	18,  // 15: database_driver_v1.DatabaseReleaseRequest.db_handle:type_name -> database_driver_v1.DatabaseHandle
+	19,  // 16: database_driver_v1.ConnectionNewResponse.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 17: database_driver_v1.ConnectionInitRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	18,  // 18: database_driver_v1.ConnectionInitRequest.db_handle:type_name -> database_driver_v1.DatabaseHandle
+	35,  // 19: database_driver_v1.ConnectionInitRequest.wrapper_identity:type_name -> database_driver_v1.WrapperIdentity
+	19,  // 20: database_driver_v1.ConnectionReleaseRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 21: database_driver_v1.ConnectionCloseRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 22: database_driver_v1.ConnectionIsClosedRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 23: database_driver_v1.ConnectionIsExpiredRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 24: database_driver_v1.ConnectionGetInfoRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
 	2,   // 25: database_driver_v1.ConnectionGetInfoRequest.info_codes:type_name -> database_driver_v1.InfoCode
-	18,  // 26: database_driver_v1.ConnectionGetObjectsRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	20,  // 27: database_driver_v1.ConnectionGetObjectsResponse.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
-	13,  // 28: database_driver_v1.ConnectionGetObjectsResponse.result_descriptor:type_name -> database_driver_v1.ResultSetDescriptor
-	18,  // 29: database_driver_v1.ConnectionGetTableSchemaRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 30: database_driver_v1.ConnectionGetTableTypesRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 31: database_driver_v1.ConnectionCommitRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 32: database_driver_v1.ConnectionRollbackRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 33: database_driver_v1.ConnectionSetAutocommitRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 34: database_driver_v1.ConnectionUseDatabaseRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 35: database_driver_v1.ConnectionUseSchemaRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 36: database_driver_v1.ConnectionSetSessionParametersRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	162, // 37: database_driver_v1.ConnectionSetSessionParametersRequest.parameters:type_name -> database_driver_v1.ConnectionSetSessionParametersRequest.ParametersEntry
-	18,  // 38: database_driver_v1.ConnectionGetParameterRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	140, // 39: database_driver_v1.ConnectionGetParameterResponse.typed_value:type_name -> database_driver_v1.ConfigSetting
-	18,  // 40: database_driver_v1.ConnectionGetAllParametersRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	163, // 41: database_driver_v1.ConnectionGetAllParametersResponse.parameters:type_name -> database_driver_v1.ConnectionGetAllParametersResponse.ParametersEntry
-	164, // 42: database_driver_v1.ConnectionGetAllParametersResponse.typed_parameters:type_name -> database_driver_v1.ConnectionGetAllParametersResponse.TypedParametersEntry
-	18,  // 43: database_driver_v1.ConnectionGetServerVersionRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 44: database_driver_v1.ConnectionValidateOptionsRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	139, // 45: database_driver_v1.ConnectionValidateOptionsResponse.issues:type_name -> database_driver_v1.ValidationIssue
-	18,  // 46: database_driver_v1.ConnectionSendHttpRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	165, // 47: database_driver_v1.ConnectionSendHttpRequest.headers:type_name -> database_driver_v1.ConnectionSendHttpRequest.HeadersEntry
-	166, // 48: database_driver_v1.ConnectionSendHttpResponse.headers:type_name -> database_driver_v1.ConnectionSendHttpResponse.HeadersEntry
-	18,  // 49: database_driver_v1.ConnectionTokenRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 26: database_driver_v1.ConnectionGetObjectsRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	21,  // 27: database_driver_v1.ConnectionGetObjectsResponse.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
+	14,  // 28: database_driver_v1.ConnectionGetObjectsResponse.result_descriptor:type_name -> database_driver_v1.ResultSetDescriptor
+	19,  // 29: database_driver_v1.ConnectionGetTableSchemaRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 30: database_driver_v1.ConnectionGetTableTypesRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 31: database_driver_v1.ConnectionCommitRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 32: database_driver_v1.ConnectionRollbackRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 33: database_driver_v1.ConnectionSetAutocommitRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 34: database_driver_v1.ConnectionUseDatabaseRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 35: database_driver_v1.ConnectionUseSchemaRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 36: database_driver_v1.ConnectionSetSessionParametersRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	166, // 37: database_driver_v1.ConnectionSetSessionParametersRequest.parameters:type_name -> database_driver_v1.ConnectionSetSessionParametersRequest.ParametersEntry
+	19,  // 38: database_driver_v1.ConnectionGetParameterRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	141, // 39: database_driver_v1.ConnectionGetParameterResponse.typed_value:type_name -> database_driver_v1.ConfigSetting
+	19,  // 40: database_driver_v1.ConnectionGetAllParametersRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	167, // 41: database_driver_v1.ConnectionGetAllParametersResponse.parameters:type_name -> database_driver_v1.ConnectionGetAllParametersResponse.ParametersEntry
+	168, // 42: database_driver_v1.ConnectionGetAllParametersResponse.typed_parameters:type_name -> database_driver_v1.ConnectionGetAllParametersResponse.TypedParametersEntry
+	19,  // 43: database_driver_v1.ConnectionGetServerVersionRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 44: database_driver_v1.ConnectionValidateOptionsRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	140, // 45: database_driver_v1.ConnectionValidateOptionsResponse.issues:type_name -> database_driver_v1.ValidationIssue
+	19,  // 46: database_driver_v1.ConnectionSendHttpRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	169, // 47: database_driver_v1.ConnectionSendHttpRequest.headers:type_name -> database_driver_v1.ConnectionSendHttpRequest.HeadersEntry
+	170, // 48: database_driver_v1.ConnectionSendHttpResponse.headers:type_name -> database_driver_v1.ConnectionSendHttpResponse.HeadersEntry
+	19,  // 49: database_driver_v1.ConnectionTokenRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
 	4,   // 50: database_driver_v1.ConnectionTokenRequest.request_type:type_name -> database_driver_v1.TokenRequestType
-	18,  // 51: database_driver_v1.ConnectionHeartbeatRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 52: database_driver_v1.ConnectionGetQueryResultRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 53: database_driver_v1.ConnectionGetResultSetRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 54: database_driver_v1.ConnectionAbortQueryRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 51: database_driver_v1.ConnectionHeartbeatRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 52: database_driver_v1.ConnectionGetQueryResultRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 53: database_driver_v1.ConnectionGetResultSetRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 54: database_driver_v1.ConnectionAbortQueryRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
 	5,   // 55: database_driver_v1.ConnectionAbortQueryResponse.outcome:type_name -> database_driver_v1.AbortQueryOutcome
-	18,  // 56: database_driver_v1.ConnectionUploadStreamBeginRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	85,  // 57: database_driver_v1.ConnectionUploadStreamBeginRequest.stage:type_name -> database_driver_v1.StageUploadTarget
-	167, // 58: database_driver_v1.StageUploadTarget.options:type_name -> database_driver_v1.StageUploadTarget.OptionsEntry
-	83,  // 59: database_driver_v1.ConnectionUploadStreamBeginResponse.upload_handle:type_name -> database_driver_v1.UploadStreamHandle
-	83,  // 60: database_driver_v1.ConnectionUploadStreamChunkRequest.upload_handle:type_name -> database_driver_v1.UploadStreamHandle
-	83,  // 61: database_driver_v1.ConnectionUploadStreamFinishRequest.upload_handle:type_name -> database_driver_v1.UploadStreamHandle
-	20,  // 62: database_driver_v1.ConnectionUploadStreamFinishResponse.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
-	13,  // 63: database_driver_v1.ConnectionUploadStreamFinishResponse.result_descriptor:type_name -> database_driver_v1.ResultSetDescriptor
-	83,  // 64: database_driver_v1.ConnectionUploadStreamAbortRequest.upload_handle:type_name -> database_driver_v1.UploadStreamHandle
-	18,  // 65: database_driver_v1.ConnectionStageUploadRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	168, // 66: database_driver_v1.ConnectionStageUploadRequest.options:type_name -> database_driver_v1.ConnectionStageUploadRequest.OptionsEntry
-	20,  // 67: database_driver_v1.ConnectionStageUploadResponse.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
-	13,  // 68: database_driver_v1.ConnectionStageUploadResponse.result_descriptor:type_name -> database_driver_v1.ResultSetDescriptor
-	18,  // 69: database_driver_v1.ConnectionStageDownloadRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	169, // 70: database_driver_v1.ConnectionStageDownloadRequest.options:type_name -> database_driver_v1.ConnectionStageDownloadRequest.OptionsEntry
-	20,  // 71: database_driver_v1.ConnectionStageDownloadResponse.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
-	13,  // 72: database_driver_v1.ConnectionStageDownloadResponse.result_descriptor:type_name -> database_driver_v1.ResultSetDescriptor
-	18,  // 73: database_driver_v1.ConnectionDownloadStreamBeginRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	97,  // 74: database_driver_v1.ConnectionDownloadStreamBeginResponse.download_handle:type_name -> database_driver_v1.DownloadStreamHandle
-	97,  // 75: database_driver_v1.ConnectionDownloadStreamChunkRequest.download_handle:type_name -> database_driver_v1.DownloadStreamHandle
-	97,  // 76: database_driver_v1.ConnectionDownloadStreamCloseRequest.download_handle:type_name -> database_driver_v1.DownloadStreamHandle
-	18,  // 77: database_driver_v1.StatementNewRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	19,  // 78: database_driver_v1.StatementNewResponse.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	19,  // 79: database_driver_v1.StatementReleaseRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	19,  // 80: database_driver_v1.StatementSetSqlQueryRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	19,  // 81: database_driver_v1.StatementSetSubstraitPlanRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	21,  // 82: database_driver_v1.PrepareResult.stream:type_name -> database_driver_v1.ArrowArrayStreamPtr
-	11,  // 83: database_driver_v1.PrepareResult.columns:type_name -> database_driver_v1.ColumnMetadata
-	11,  // 84: database_driver_v1.PrepareResult.binds:type_name -> database_driver_v1.ColumnMetadata
-	19,  // 85: database_driver_v1.StatementPrepareRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	25,  // 86: database_driver_v1.StatementPrepareRequest.bindings:type_name -> database_driver_v1.QueryBindings
-	112, // 87: database_driver_v1.StatementPrepareResponse.result:type_name -> database_driver_v1.PrepareResult
-	19,  // 88: database_driver_v1.StatementGetParameterSchemaRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	22,  // 89: database_driver_v1.StatementGetParameterSchemaResponse.schema:type_name -> database_driver_v1.ArrowSchemaPtr
-	19,  // 90: database_driver_v1.StatementExecuteQueryRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	25,  // 91: database_driver_v1.StatementExecuteQueryRequest.bindings:type_name -> database_driver_v1.QueryBindings
-	14,  // 92: database_driver_v1.ExecuteQueryResponse.single:type_name -> database_driver_v1.ResultSetResponse
-	15,  // 93: database_driver_v1.ExecuteQueryResponse.multi:type_name -> database_driver_v1.MultiStatementResult
-	19,  // 94: database_driver_v1.StatementExecuteAsyncRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	25,  // 95: database_driver_v1.StatementExecuteAsyncRequest.bindings:type_name -> database_driver_v1.QueryBindings
-	19,  // 96: database_driver_v1.StatementExecutePartitionsRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	16,  // 97: database_driver_v1.StatementExecutePartitionsResponse.result:type_name -> database_driver_v1.PartitionedResult
-	19,  // 98: database_driver_v1.StatementReadPartitionRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	170, // 99: database_driver_v1.RemoteChunk.headers:type_name -> database_driver_v1.RemoteChunk.HeadersEntry
+	19,  // 56: database_driver_v1.ConnectionUploadStreamBeginRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	86,  // 57: database_driver_v1.ConnectionUploadStreamBeginRequest.stage:type_name -> database_driver_v1.StageUploadTarget
+	171, // 58: database_driver_v1.StageUploadTarget.options:type_name -> database_driver_v1.StageUploadTarget.OptionsEntry
+	84,  // 59: database_driver_v1.ConnectionUploadStreamBeginResponse.upload_handle:type_name -> database_driver_v1.UploadStreamHandle
+	84,  // 60: database_driver_v1.ConnectionUploadStreamChunkRequest.upload_handle:type_name -> database_driver_v1.UploadStreamHandle
+	84,  // 61: database_driver_v1.ConnectionUploadStreamFinishRequest.upload_handle:type_name -> database_driver_v1.UploadStreamHandle
+	21,  // 62: database_driver_v1.ConnectionUploadStreamFinishResponse.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
+	14,  // 63: database_driver_v1.ConnectionUploadStreamFinishResponse.result_descriptor:type_name -> database_driver_v1.ResultSetDescriptor
+	84,  // 64: database_driver_v1.ConnectionUploadStreamAbortRequest.upload_handle:type_name -> database_driver_v1.UploadStreamHandle
+	19,  // 65: database_driver_v1.ConnectionStageUploadRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	172, // 66: database_driver_v1.ConnectionStageUploadRequest.options:type_name -> database_driver_v1.ConnectionStageUploadRequest.OptionsEntry
+	21,  // 67: database_driver_v1.ConnectionStageUploadResponse.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
+	14,  // 68: database_driver_v1.ConnectionStageUploadResponse.result_descriptor:type_name -> database_driver_v1.ResultSetDescriptor
+	19,  // 69: database_driver_v1.ConnectionStageDownloadRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	173, // 70: database_driver_v1.ConnectionStageDownloadRequest.options:type_name -> database_driver_v1.ConnectionStageDownloadRequest.OptionsEntry
+	21,  // 71: database_driver_v1.ConnectionStageDownloadResponse.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
+	14,  // 72: database_driver_v1.ConnectionStageDownloadResponse.result_descriptor:type_name -> database_driver_v1.ResultSetDescriptor
+	19,  // 73: database_driver_v1.ConnectionDownloadStreamBeginRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	98,  // 74: database_driver_v1.ConnectionDownloadStreamBeginResponse.download_handle:type_name -> database_driver_v1.DownloadStreamHandle
+	98,  // 75: database_driver_v1.ConnectionDownloadStreamChunkRequest.download_handle:type_name -> database_driver_v1.DownloadStreamHandle
+	98,  // 76: database_driver_v1.ConnectionDownloadStreamCloseRequest.download_handle:type_name -> database_driver_v1.DownloadStreamHandle
+	19,  // 77: database_driver_v1.StatementNewRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	20,  // 78: database_driver_v1.StatementNewResponse.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	20,  // 79: database_driver_v1.StatementReleaseRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	20,  // 80: database_driver_v1.StatementSetSqlQueryRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	20,  // 81: database_driver_v1.StatementSetSubstraitPlanRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	22,  // 82: database_driver_v1.PrepareResult.stream:type_name -> database_driver_v1.ArrowArrayStreamPtr
+	12,  // 83: database_driver_v1.PrepareResult.columns:type_name -> database_driver_v1.ColumnMetadata
+	12,  // 84: database_driver_v1.PrepareResult.binds:type_name -> database_driver_v1.ColumnMetadata
+	20,  // 85: database_driver_v1.StatementPrepareRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	26,  // 86: database_driver_v1.StatementPrepareRequest.bindings:type_name -> database_driver_v1.QueryBindings
+	113, // 87: database_driver_v1.StatementPrepareResponse.result:type_name -> database_driver_v1.PrepareResult
+	20,  // 88: database_driver_v1.StatementGetParameterSchemaRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	23,  // 89: database_driver_v1.StatementGetParameterSchemaResponse.schema:type_name -> database_driver_v1.ArrowSchemaPtr
+	20,  // 90: database_driver_v1.StatementExecuteQueryRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	26,  // 91: database_driver_v1.StatementExecuteQueryRequest.bindings:type_name -> database_driver_v1.QueryBindings
+	15,  // 92: database_driver_v1.ExecuteQueryResponse.single:type_name -> database_driver_v1.ResultSetResponse
+	16,  // 93: database_driver_v1.ExecuteQueryResponse.multi:type_name -> database_driver_v1.MultiStatementResult
+	20,  // 94: database_driver_v1.StatementExecuteAsyncRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	26,  // 95: database_driver_v1.StatementExecuteAsyncRequest.bindings:type_name -> database_driver_v1.QueryBindings
+	20,  // 96: database_driver_v1.StatementExecutePartitionsRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	17,  // 97: database_driver_v1.StatementExecutePartitionsResponse.result:type_name -> database_driver_v1.PartitionedResult
+	20,  // 98: database_driver_v1.StatementReadPartitionRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	174, // 99: database_driver_v1.RemoteChunk.headers:type_name -> database_driver_v1.RemoteChunk.HeadersEntry
 	6,   // 100: database_driver_v1.ResultChunk.format:type_name -> database_driver_v1.ChunkFormat
-	125, // 101: database_driver_v1.ResultChunk.remote:type_name -> database_driver_v1.RemoteChunk
-	18,  // 102: database_driver_v1.DatabaseFetchChunkRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	126, // 103: database_driver_v1.DatabaseFetchChunkRequest.chunks:type_name -> database_driver_v1.ResultChunk
-	11,  // 104: database_driver_v1.DatabaseFetchChunkRequest.columns:type_name -> database_driver_v1.ColumnMetadata
-	21,  // 105: database_driver_v1.DatabaseFetchChunkResponse.stream:type_name -> database_driver_v1.ArrowArrayStreamPtr
-	20,  // 106: database_driver_v1.ResultSetGetStreamRequest.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
-	21,  // 107: database_driver_v1.ResultSetGetStreamResponse.stream:type_name -> database_driver_v1.ArrowArrayStreamPtr
-	20,  // 108: database_driver_v1.ResultSetExportStreamRequest.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
-	21,  // 109: database_driver_v1.ResultSetExportStreamRequest.out_stream:type_name -> database_driver_v1.ArrowArrayStreamPtr
-	20,  // 110: database_driver_v1.ResultSetGetChunksRequest.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
-	126, // 111: database_driver_v1.ResultSetGetChunksResponse.chunks:type_name -> database_driver_v1.ResultChunk
-	11,  // 112: database_driver_v1.ResultSetGetChunksResponse.columns:type_name -> database_driver_v1.ColumnMetadata
-	20,  // 113: database_driver_v1.ResultSetReleaseRequest.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
-	21,  // 114: database_driver_v1.ArrowStreamGetNextBatchRequest.stream:type_name -> database_driver_v1.ArrowArrayStreamPtr
-	23,  // 115: database_driver_v1.ArrowStreamGetNextBatchRequest.out_array:type_name -> database_driver_v1.ArrowArrayPtr
+	126, // 101: database_driver_v1.ResultChunk.remote:type_name -> database_driver_v1.RemoteChunk
+	19,  // 102: database_driver_v1.DatabaseFetchChunkRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	127, // 103: database_driver_v1.DatabaseFetchChunkRequest.chunks:type_name -> database_driver_v1.ResultChunk
+	12,  // 104: database_driver_v1.DatabaseFetchChunkRequest.columns:type_name -> database_driver_v1.ColumnMetadata
+	22,  // 105: database_driver_v1.DatabaseFetchChunkResponse.stream:type_name -> database_driver_v1.ArrowArrayStreamPtr
+	21,  // 106: database_driver_v1.ResultSetGetStreamRequest.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
+	22,  // 107: database_driver_v1.ResultSetGetStreamResponse.stream:type_name -> database_driver_v1.ArrowArrayStreamPtr
+	21,  // 108: database_driver_v1.ResultSetExportStreamRequest.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
+	22,  // 109: database_driver_v1.ResultSetExportStreamRequest.out_stream:type_name -> database_driver_v1.ArrowArrayStreamPtr
+	21,  // 110: database_driver_v1.ResultSetGetChunksRequest.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
+	127, // 111: database_driver_v1.ResultSetGetChunksResponse.chunks:type_name -> database_driver_v1.ResultChunk
+	12,  // 112: database_driver_v1.ResultSetGetChunksResponse.columns:type_name -> database_driver_v1.ColumnMetadata
+	21,  // 113: database_driver_v1.ResultSetReleaseRequest.result_set_handle:type_name -> database_driver_v1.ResultSetHandle
+	22,  // 114: database_driver_v1.ArrowStreamGetNextBatchRequest.stream:type_name -> database_driver_v1.ArrowArrayStreamPtr
+	24,  // 115: database_driver_v1.ArrowStreamGetNextBatchRequest.out_array:type_name -> database_driver_v1.ArrowArrayPtr
 	7,   // 116: database_driver_v1.ValidationIssue.severity:type_name -> database_driver_v1.ValidationSeverity
 	8,   // 117: database_driver_v1.ValidationIssue.code:type_name -> database_driver_v1.ValidationCode
-	171, // 118: database_driver_v1.ConfigSection.settings:type_name -> database_driver_v1.ConfigSection.SettingsEntry
-	18,  // 119: database_driver_v1.ConnectionSetOptionsRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	172, // 120: database_driver_v1.ConnectionSetOptionsRequest.options:type_name -> database_driver_v1.ConnectionSetOptionsRequest.OptionsEntry
-	139, // 121: database_driver_v1.ConnectionSetOptionsResponse.warnings:type_name -> database_driver_v1.ValidationIssue
-	17,  // 122: database_driver_v1.DatabaseSetOptionsRequest.db_handle:type_name -> database_driver_v1.DatabaseHandle
-	173, // 123: database_driver_v1.DatabaseSetOptionsRequest.options:type_name -> database_driver_v1.DatabaseSetOptionsRequest.OptionsEntry
-	139, // 124: database_driver_v1.DatabaseSetOptionsResponse.warnings:type_name -> database_driver_v1.ValidationIssue
-	19,  // 125: database_driver_v1.StatementSetOptionsRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
-	174, // 126: database_driver_v1.StatementSetOptionsRequest.options:type_name -> database_driver_v1.StatementSetOptionsRequest.OptionsEntry
-	139, // 127: database_driver_v1.StatementSetOptionsResponse.warnings:type_name -> database_driver_v1.ValidationIssue
-	18,  // 128: database_driver_v1.ConnectionGetQueryStatusRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 129: database_driver_v1.TelemetrySendApiUsageRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 130: database_driver_v1.TelemetrySendWrapperErrorRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	18,  // 131: database_driver_v1.TelemetrySendLogRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
-	140, // 132: database_driver_v1.ConnectionGetAllParametersResponse.TypedParametersEntry.value:type_name -> database_driver_v1.ConfigSetting
-	140, // 133: database_driver_v1.ConfigSection.SettingsEntry.value:type_name -> database_driver_v1.ConfigSetting
-	140, // 134: database_driver_v1.ConnectionSetOptionsRequest.OptionsEntry.value:type_name -> database_driver_v1.ConfigSetting
-	140, // 135: database_driver_v1.DatabaseSetOptionsRequest.OptionsEntry.value:type_name -> database_driver_v1.ConfigSetting
-	140, // 136: database_driver_v1.StatementSetOptionsRequest.OptionsEntry.value:type_name -> database_driver_v1.ConfigSetting
-	175, // 137: database_driver_v1.service_error:extendee -> google.protobuf.ServiceOptions
-	176, // 138: database_driver_v1.method_error:extendee -> google.protobuf.MethodOptions
-	176, // 139: database_driver_v1.async_first:extendee -> google.protobuf.MethodOptions
-	176, // 140: database_driver_v1.limited_cancellation:extendee -> google.protobuf.MethodOptions
-	154, // 141: database_driver_v1.DatabaseDriver.DriverGetFipsStatus:input_type -> database_driver_v1.DriverGetFipsStatusRequest
-	26,  // 142: database_driver_v1.DatabaseDriver.DatabaseNew:input_type -> database_driver_v1.DatabaseNewRequest
-	144, // 143: database_driver_v1.DatabaseDriver.DatabaseSetOptions:input_type -> database_driver_v1.DatabaseSetOptionsRequest
-	28,  // 144: database_driver_v1.DatabaseDriver.DatabaseInit:input_type -> database_driver_v1.DatabaseInitRequest
-	30,  // 145: database_driver_v1.DatabaseDriver.DatabaseRelease:input_type -> database_driver_v1.DatabaseReleaseRequest
-	127, // 146: database_driver_v1.DatabaseDriver.DatabaseFetchChunk:input_type -> database_driver_v1.DatabaseFetchChunkRequest
-	32,  // 147: database_driver_v1.DatabaseDriver.ConnectionNew:input_type -> database_driver_v1.ConnectionNewRequest
-	142, // 148: database_driver_v1.DatabaseDriver.ConnectionSetOptions:input_type -> database_driver_v1.ConnectionSetOptionsRequest
-	35,  // 149: database_driver_v1.DatabaseDriver.ConnectionInit:input_type -> database_driver_v1.ConnectionInitRequest
-	37,  // 150: database_driver_v1.DatabaseDriver.ConnectionRelease:input_type -> database_driver_v1.ConnectionReleaseRequest
-	39,  // 151: database_driver_v1.DatabaseDriver.ConnectionClose:input_type -> database_driver_v1.ConnectionCloseRequest
-	41,  // 152: database_driver_v1.DatabaseDriver.ConnectionIsClosed:input_type -> database_driver_v1.ConnectionIsClosedRequest
-	43,  // 153: database_driver_v1.DatabaseDriver.ConnectionIsExpired:input_type -> database_driver_v1.ConnectionIsExpiredRequest
-	45,  // 154: database_driver_v1.DatabaseDriver.ConnectionGetInfo:input_type -> database_driver_v1.ConnectionGetInfoRequest
-	47,  // 155: database_driver_v1.DatabaseDriver.ConnectionGetObjects:input_type -> database_driver_v1.ConnectionGetObjectsRequest
-	49,  // 156: database_driver_v1.DatabaseDriver.ConnectionGetTableSchema:input_type -> database_driver_v1.ConnectionGetTableSchemaRequest
-	51,  // 157: database_driver_v1.DatabaseDriver.ConnectionGetTableTypes:input_type -> database_driver_v1.ConnectionGetTableTypesRequest
-	53,  // 158: database_driver_v1.DatabaseDriver.ConnectionCommit:input_type -> database_driver_v1.ConnectionCommitRequest
-	55,  // 159: database_driver_v1.DatabaseDriver.ConnectionRollback:input_type -> database_driver_v1.ConnectionRollbackRequest
-	57,  // 160: database_driver_v1.DatabaseDriver.ConnectionSetAutocommit:input_type -> database_driver_v1.ConnectionSetAutocommitRequest
-	59,  // 161: database_driver_v1.DatabaseDriver.ConnectionUseDatabase:input_type -> database_driver_v1.ConnectionUseDatabaseRequest
-	61,  // 162: database_driver_v1.DatabaseDriver.ConnectionUseSchema:input_type -> database_driver_v1.ConnectionUseSchemaRequest
-	63,  // 163: database_driver_v1.DatabaseDriver.ConnectionSetSessionParameters:input_type -> database_driver_v1.ConnectionSetSessionParametersRequest
-	65,  // 164: database_driver_v1.DatabaseDriver.ConnectionGetParameter:input_type -> database_driver_v1.ConnectionGetParameterRequest
-	67,  // 165: database_driver_v1.DatabaseDriver.ConnectionGetAllParameters:input_type -> database_driver_v1.ConnectionGetAllParametersRequest
-	69,  // 166: database_driver_v1.DatabaseDriver.ConnectionGetServerVersion:input_type -> database_driver_v1.ConnectionGetServerVersionRequest
-	71,  // 167: database_driver_v1.DatabaseDriver.ConnectionValidateOptions:input_type -> database_driver_v1.ConnectionValidateOptionsRequest
-	79,  // 168: database_driver_v1.DatabaseDriver.ConnectionGetQueryResult:input_type -> database_driver_v1.ConnectionGetQueryResultRequest
-	80,  // 169: database_driver_v1.DatabaseDriver.ConnectionGetResultSet:input_type -> database_driver_v1.ConnectionGetResultSetRequest
-	150, // 170: database_driver_v1.DatabaseDriver.ConnectionGetQueryStatus:input_type -> database_driver_v1.ConnectionGetQueryStatusRequest
-	81,  // 171: database_driver_v1.DatabaseDriver.ConnectionAbortQuery:input_type -> database_driver_v1.ConnectionAbortQueryRequest
-	84,  // 172: database_driver_v1.DatabaseDriver.ConnectionUploadStreamBegin:input_type -> database_driver_v1.ConnectionUploadStreamBeginRequest
-	87,  // 173: database_driver_v1.DatabaseDriver.ConnectionUploadStreamChunk:input_type -> database_driver_v1.ConnectionUploadStreamChunkRequest
-	89,  // 174: database_driver_v1.DatabaseDriver.ConnectionUploadStreamFinish:input_type -> database_driver_v1.ConnectionUploadStreamFinishRequest
-	91,  // 175: database_driver_v1.DatabaseDriver.ConnectionUploadStreamAbort:input_type -> database_driver_v1.ConnectionUploadStreamAbortRequest
-	93,  // 176: database_driver_v1.DatabaseDriver.ConnectionStageUpload:input_type -> database_driver_v1.ConnectionStageUploadRequest
-	95,  // 177: database_driver_v1.DatabaseDriver.ConnectionStageDownload:input_type -> database_driver_v1.ConnectionStageDownloadRequest
-	98,  // 178: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamBegin:input_type -> database_driver_v1.ConnectionDownloadStreamBeginRequest
-	100, // 179: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamChunk:input_type -> database_driver_v1.ConnectionDownloadStreamChunkRequest
-	102, // 180: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamClose:input_type -> database_driver_v1.ConnectionDownloadStreamCloseRequest
-	73,  // 181: database_driver_v1.DatabaseDriver.ConnectionSendHttp:input_type -> database_driver_v1.ConnectionSendHttpRequest
-	75,  // 182: database_driver_v1.DatabaseDriver.ConnectionRequestToken:input_type -> database_driver_v1.ConnectionTokenRequest
-	77,  // 183: database_driver_v1.DatabaseDriver.ConnectionHeartbeat:input_type -> database_driver_v1.ConnectionHeartbeatRequest
-	104, // 184: database_driver_v1.DatabaseDriver.StatementNew:input_type -> database_driver_v1.StatementNewRequest
-	106, // 185: database_driver_v1.DatabaseDriver.StatementRelease:input_type -> database_driver_v1.StatementReleaseRequest
-	108, // 186: database_driver_v1.DatabaseDriver.StatementSetSqlQuery:input_type -> database_driver_v1.StatementSetSqlQueryRequest
-	110, // 187: database_driver_v1.DatabaseDriver.StatementSetSubstraitPlan:input_type -> database_driver_v1.StatementSetSubstraitPlanRequest
-	113, // 188: database_driver_v1.DatabaseDriver.StatementPrepare:input_type -> database_driver_v1.StatementPrepareRequest
-	146, // 189: database_driver_v1.DatabaseDriver.StatementSetOptions:input_type -> database_driver_v1.StatementSetOptionsRequest
-	115, // 190: database_driver_v1.DatabaseDriver.StatementGetParameterSchema:input_type -> database_driver_v1.StatementGetParameterSchemaRequest
-	117, // 191: database_driver_v1.DatabaseDriver.StatementExecuteQuery:input_type -> database_driver_v1.StatementExecuteQueryRequest
-	121, // 192: database_driver_v1.DatabaseDriver.StatementExecutePartitions:input_type -> database_driver_v1.StatementExecutePartitionsRequest
-	123, // 193: database_driver_v1.DatabaseDriver.StatementReadPartition:input_type -> database_driver_v1.StatementReadPartitionRequest
-	119, // 194: database_driver_v1.DatabaseDriver.StatementExecuteAsync:input_type -> database_driver_v1.StatementExecuteAsyncRequest
-	129, // 195: database_driver_v1.DatabaseDriver.ResultSetGetStream:input_type -> database_driver_v1.ResultSetGetStreamRequest
-	131, // 196: database_driver_v1.DatabaseDriver.ResultSetExportStream:input_type -> database_driver_v1.ResultSetExportStreamRequest
-	133, // 197: database_driver_v1.DatabaseDriver.ResultSetGetChunks:input_type -> database_driver_v1.ResultSetGetChunksRequest
-	135, // 198: database_driver_v1.DatabaseDriver.ResultSetRelease:input_type -> database_driver_v1.ResultSetReleaseRequest
-	137, // 199: database_driver_v1.DatabaseDriver.ArrowStreamGetNextBatch:input_type -> database_driver_v1.ArrowStreamGetNextBatchRequest
-	148, // 200: database_driver_v1.DatabaseDriver.ConfigLoadAllSections:input_type -> database_driver_v1.ConfigLoadAllSectionsRequest
-	152, // 201: database_driver_v1.DatabaseDriver.ConfigGetPaths:input_type -> database_driver_v1.ConfigGetPathsRequest
-	156, // 202: database_driver_v1.DatabaseDriver.WifCreateAttestation:input_type -> database_driver_v1.WifCreateAttestationRequest
-	158, // 203: database_driver_v1.DatabaseDriver.TelemetrySendApiUsage:input_type -> database_driver_v1.TelemetrySendApiUsageRequest
-	159, // 204: database_driver_v1.DatabaseDriver.TelemetrySendWrapperError:input_type -> database_driver_v1.TelemetrySendWrapperErrorRequest
-	161, // 205: database_driver_v1.DatabaseDriver.TelemetrySendLog:input_type -> database_driver_v1.TelemetrySendLogRequest
-	155, // 206: database_driver_v1.DatabaseDriver.DriverGetFipsStatus:output_type -> database_driver_v1.DriverGetFipsStatusResponse
-	27,  // 207: database_driver_v1.DatabaseDriver.DatabaseNew:output_type -> database_driver_v1.DatabaseNewResponse
-	145, // 208: database_driver_v1.DatabaseDriver.DatabaseSetOptions:output_type -> database_driver_v1.DatabaseSetOptionsResponse
-	29,  // 209: database_driver_v1.DatabaseDriver.DatabaseInit:output_type -> database_driver_v1.DatabaseInitResponse
-	31,  // 210: database_driver_v1.DatabaseDriver.DatabaseRelease:output_type -> database_driver_v1.DatabaseReleaseResponse
-	128, // 211: database_driver_v1.DatabaseDriver.DatabaseFetchChunk:output_type -> database_driver_v1.DatabaseFetchChunkResponse
-	33,  // 212: database_driver_v1.DatabaseDriver.ConnectionNew:output_type -> database_driver_v1.ConnectionNewResponse
-	143, // 213: database_driver_v1.DatabaseDriver.ConnectionSetOptions:output_type -> database_driver_v1.ConnectionSetOptionsResponse
-	36,  // 214: database_driver_v1.DatabaseDriver.ConnectionInit:output_type -> database_driver_v1.ConnectionInitResponse
-	38,  // 215: database_driver_v1.DatabaseDriver.ConnectionRelease:output_type -> database_driver_v1.ConnectionReleaseResponse
-	40,  // 216: database_driver_v1.DatabaseDriver.ConnectionClose:output_type -> database_driver_v1.ConnectionCloseResponse
-	42,  // 217: database_driver_v1.DatabaseDriver.ConnectionIsClosed:output_type -> database_driver_v1.ConnectionIsClosedResponse
-	44,  // 218: database_driver_v1.DatabaseDriver.ConnectionIsExpired:output_type -> database_driver_v1.ConnectionIsExpiredResponse
-	46,  // 219: database_driver_v1.DatabaseDriver.ConnectionGetInfo:output_type -> database_driver_v1.ConnectionGetInfoResponse
-	48,  // 220: database_driver_v1.DatabaseDriver.ConnectionGetObjects:output_type -> database_driver_v1.ConnectionGetObjectsResponse
-	50,  // 221: database_driver_v1.DatabaseDriver.ConnectionGetTableSchema:output_type -> database_driver_v1.ConnectionGetTableSchemaResponse
-	52,  // 222: database_driver_v1.DatabaseDriver.ConnectionGetTableTypes:output_type -> database_driver_v1.ConnectionGetTableTypesResponse
-	54,  // 223: database_driver_v1.DatabaseDriver.ConnectionCommit:output_type -> database_driver_v1.ConnectionCommitResponse
-	56,  // 224: database_driver_v1.DatabaseDriver.ConnectionRollback:output_type -> database_driver_v1.ConnectionRollbackResponse
-	58,  // 225: database_driver_v1.DatabaseDriver.ConnectionSetAutocommit:output_type -> database_driver_v1.ConnectionSetAutocommitResponse
-	60,  // 226: database_driver_v1.DatabaseDriver.ConnectionUseDatabase:output_type -> database_driver_v1.ConnectionUseDatabaseResponse
-	62,  // 227: database_driver_v1.DatabaseDriver.ConnectionUseSchema:output_type -> database_driver_v1.ConnectionUseSchemaResponse
-	64,  // 228: database_driver_v1.DatabaseDriver.ConnectionSetSessionParameters:output_type -> database_driver_v1.ConnectionSetSessionParametersResponse
-	66,  // 229: database_driver_v1.DatabaseDriver.ConnectionGetParameter:output_type -> database_driver_v1.ConnectionGetParameterResponse
-	68,  // 230: database_driver_v1.DatabaseDriver.ConnectionGetAllParameters:output_type -> database_driver_v1.ConnectionGetAllParametersResponse
-	70,  // 231: database_driver_v1.DatabaseDriver.ConnectionGetServerVersion:output_type -> database_driver_v1.ConnectionGetServerVersionResponse
-	72,  // 232: database_driver_v1.DatabaseDriver.ConnectionValidateOptions:output_type -> database_driver_v1.ConnectionValidateOptionsResponse
-	118, // 233: database_driver_v1.DatabaseDriver.ConnectionGetQueryResult:output_type -> database_driver_v1.ExecuteQueryResponse
-	14,  // 234: database_driver_v1.DatabaseDriver.ConnectionGetResultSet:output_type -> database_driver_v1.ResultSetResponse
-	151, // 235: database_driver_v1.DatabaseDriver.ConnectionGetQueryStatus:output_type -> database_driver_v1.ConnectionGetQueryStatusResponse
-	82,  // 236: database_driver_v1.DatabaseDriver.ConnectionAbortQuery:output_type -> database_driver_v1.ConnectionAbortQueryResponse
-	86,  // 237: database_driver_v1.DatabaseDriver.ConnectionUploadStreamBegin:output_type -> database_driver_v1.ConnectionUploadStreamBeginResponse
-	88,  // 238: database_driver_v1.DatabaseDriver.ConnectionUploadStreamChunk:output_type -> database_driver_v1.ConnectionUploadStreamChunkResponse
-	90,  // 239: database_driver_v1.DatabaseDriver.ConnectionUploadStreamFinish:output_type -> database_driver_v1.ConnectionUploadStreamFinishResponse
-	92,  // 240: database_driver_v1.DatabaseDriver.ConnectionUploadStreamAbort:output_type -> database_driver_v1.ConnectionUploadStreamAbortResponse
-	94,  // 241: database_driver_v1.DatabaseDriver.ConnectionStageUpload:output_type -> database_driver_v1.ConnectionStageUploadResponse
-	96,  // 242: database_driver_v1.DatabaseDriver.ConnectionStageDownload:output_type -> database_driver_v1.ConnectionStageDownloadResponse
-	99,  // 243: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamBegin:output_type -> database_driver_v1.ConnectionDownloadStreamBeginResponse
-	101, // 244: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamChunk:output_type -> database_driver_v1.ConnectionDownloadStreamChunkResponse
-	103, // 245: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamClose:output_type -> database_driver_v1.ConnectionDownloadStreamCloseResponse
-	74,  // 246: database_driver_v1.DatabaseDriver.ConnectionSendHttp:output_type -> database_driver_v1.ConnectionSendHttpResponse
-	76,  // 247: database_driver_v1.DatabaseDriver.ConnectionRequestToken:output_type -> database_driver_v1.ConnectionTokenResponse
-	78,  // 248: database_driver_v1.DatabaseDriver.ConnectionHeartbeat:output_type -> database_driver_v1.ConnectionHeartbeatResponse
-	105, // 249: database_driver_v1.DatabaseDriver.StatementNew:output_type -> database_driver_v1.StatementNewResponse
-	107, // 250: database_driver_v1.DatabaseDriver.StatementRelease:output_type -> database_driver_v1.StatementReleaseResponse
-	109, // 251: database_driver_v1.DatabaseDriver.StatementSetSqlQuery:output_type -> database_driver_v1.StatementSetSqlQueryResponse
-	111, // 252: database_driver_v1.DatabaseDriver.StatementSetSubstraitPlan:output_type -> database_driver_v1.StatementSetSubstraitPlanResponse
-	114, // 253: database_driver_v1.DatabaseDriver.StatementPrepare:output_type -> database_driver_v1.StatementPrepareResponse
-	147, // 254: database_driver_v1.DatabaseDriver.StatementSetOptions:output_type -> database_driver_v1.StatementSetOptionsResponse
-	116, // 255: database_driver_v1.DatabaseDriver.StatementGetParameterSchema:output_type -> database_driver_v1.StatementGetParameterSchemaResponse
-	118, // 256: database_driver_v1.DatabaseDriver.StatementExecuteQuery:output_type -> database_driver_v1.ExecuteQueryResponse
-	122, // 257: database_driver_v1.DatabaseDriver.StatementExecutePartitions:output_type -> database_driver_v1.StatementExecutePartitionsResponse
-	124, // 258: database_driver_v1.DatabaseDriver.StatementReadPartition:output_type -> database_driver_v1.StatementReadPartitionResponse
-	120, // 259: database_driver_v1.DatabaseDriver.StatementExecuteAsync:output_type -> database_driver_v1.StatementExecuteAsyncResponse
-	130, // 260: database_driver_v1.DatabaseDriver.ResultSetGetStream:output_type -> database_driver_v1.ResultSetGetStreamResponse
-	132, // 261: database_driver_v1.DatabaseDriver.ResultSetExportStream:output_type -> database_driver_v1.ResultSetExportStreamResponse
-	134, // 262: database_driver_v1.DatabaseDriver.ResultSetGetChunks:output_type -> database_driver_v1.ResultSetGetChunksResponse
-	136, // 263: database_driver_v1.DatabaseDriver.ResultSetRelease:output_type -> database_driver_v1.ResultSetReleaseResponse
-	138, // 264: database_driver_v1.DatabaseDriver.ArrowStreamGetNextBatch:output_type -> database_driver_v1.ArrowStreamGetNextBatchResponse
-	149, // 265: database_driver_v1.DatabaseDriver.ConfigLoadAllSections:output_type -> database_driver_v1.ConfigLoadAllSectionsResponse
-	153, // 266: database_driver_v1.DatabaseDriver.ConfigGetPaths:output_type -> database_driver_v1.ConfigGetPathsResponse
-	157, // 267: database_driver_v1.DatabaseDriver.WifCreateAttestation:output_type -> database_driver_v1.WifCreateAttestationResponse
-	160, // 268: database_driver_v1.DatabaseDriver.TelemetrySendApiUsage:output_type -> database_driver_v1.TelemetrySendResponse
-	160, // 269: database_driver_v1.DatabaseDriver.TelemetrySendWrapperError:output_type -> database_driver_v1.TelemetrySendResponse
-	160, // 270: database_driver_v1.DatabaseDriver.TelemetrySendLog:output_type -> database_driver_v1.TelemetrySendResponse
-	206, // [206:271] is the sub-list for method output_type
-	141, // [141:206] is the sub-list for method input_type
-	141, // [141:141] is the sub-list for extension type_name
-	137, // [137:141] is the sub-list for extension extendee
-	0,   // [0:137] is the sub-list for field type_name
+	175, // 118: database_driver_v1.ConfigSection.settings:type_name -> database_driver_v1.ConfigSection.SettingsEntry
+	19,  // 119: database_driver_v1.ConnectionSetOptionsRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	176, // 120: database_driver_v1.ConnectionSetOptionsRequest.options:type_name -> database_driver_v1.ConnectionSetOptionsRequest.OptionsEntry
+	140, // 121: database_driver_v1.ConnectionSetOptionsResponse.warnings:type_name -> database_driver_v1.ValidationIssue
+	18,  // 122: database_driver_v1.DatabaseSetOptionsRequest.db_handle:type_name -> database_driver_v1.DatabaseHandle
+	177, // 123: database_driver_v1.DatabaseSetOptionsRequest.options:type_name -> database_driver_v1.DatabaseSetOptionsRequest.OptionsEntry
+	140, // 124: database_driver_v1.DatabaseSetOptionsResponse.warnings:type_name -> database_driver_v1.ValidationIssue
+	20,  // 125: database_driver_v1.StatementSetOptionsRequest.stmt_handle:type_name -> database_driver_v1.StatementHandle
+	178, // 126: database_driver_v1.StatementSetOptionsRequest.options:type_name -> database_driver_v1.StatementSetOptionsRequest.OptionsEntry
+	140, // 127: database_driver_v1.StatementSetOptionsResponse.warnings:type_name -> database_driver_v1.ValidationIssue
+	19,  // 128: database_driver_v1.ConnectionGetQueryStatusRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 129: database_driver_v1.TelemetrySendApiUsageRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 130: database_driver_v1.TelemetrySendWrapperErrorRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	19,  // 131: database_driver_v1.TelemetrySendLogRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	163, // 132: database_driver_v1.TelemetrySpanEvent.attributes:type_name -> database_driver_v1.TelemetryAttribute
+	19,  // 133: database_driver_v1.TelemetrySendSpanRequest.conn_handle:type_name -> database_driver_v1.ConnectionHandle
+	9,   // 134: database_driver_v1.TelemetrySendSpanRequest.status:type_name -> database_driver_v1.TelemetrySpanStatus
+	163, // 135: database_driver_v1.TelemetrySendSpanRequest.attributes:type_name -> database_driver_v1.TelemetryAttribute
+	164, // 136: database_driver_v1.TelemetrySendSpanRequest.events:type_name -> database_driver_v1.TelemetrySpanEvent
+	141, // 137: database_driver_v1.ConnectionGetAllParametersResponse.TypedParametersEntry.value:type_name -> database_driver_v1.ConfigSetting
+	141, // 138: database_driver_v1.ConfigSection.SettingsEntry.value:type_name -> database_driver_v1.ConfigSetting
+	141, // 139: database_driver_v1.ConnectionSetOptionsRequest.OptionsEntry.value:type_name -> database_driver_v1.ConfigSetting
+	141, // 140: database_driver_v1.DatabaseSetOptionsRequest.OptionsEntry.value:type_name -> database_driver_v1.ConfigSetting
+	141, // 141: database_driver_v1.StatementSetOptionsRequest.OptionsEntry.value:type_name -> database_driver_v1.ConfigSetting
+	179, // 142: database_driver_v1.service_error:extendee -> google.protobuf.ServiceOptions
+	180, // 143: database_driver_v1.method_error:extendee -> google.protobuf.MethodOptions
+	180, // 144: database_driver_v1.async_first:extendee -> google.protobuf.MethodOptions
+	180, // 145: database_driver_v1.limited_cancellation:extendee -> google.protobuf.MethodOptions
+	155, // 146: database_driver_v1.DatabaseDriver.DriverGetFipsStatus:input_type -> database_driver_v1.DriverGetFipsStatusRequest
+	27,  // 147: database_driver_v1.DatabaseDriver.DatabaseNew:input_type -> database_driver_v1.DatabaseNewRequest
+	145, // 148: database_driver_v1.DatabaseDriver.DatabaseSetOptions:input_type -> database_driver_v1.DatabaseSetOptionsRequest
+	29,  // 149: database_driver_v1.DatabaseDriver.DatabaseInit:input_type -> database_driver_v1.DatabaseInitRequest
+	31,  // 150: database_driver_v1.DatabaseDriver.DatabaseRelease:input_type -> database_driver_v1.DatabaseReleaseRequest
+	128, // 151: database_driver_v1.DatabaseDriver.DatabaseFetchChunk:input_type -> database_driver_v1.DatabaseFetchChunkRequest
+	33,  // 152: database_driver_v1.DatabaseDriver.ConnectionNew:input_type -> database_driver_v1.ConnectionNewRequest
+	143, // 153: database_driver_v1.DatabaseDriver.ConnectionSetOptions:input_type -> database_driver_v1.ConnectionSetOptionsRequest
+	36,  // 154: database_driver_v1.DatabaseDriver.ConnectionInit:input_type -> database_driver_v1.ConnectionInitRequest
+	38,  // 155: database_driver_v1.DatabaseDriver.ConnectionRelease:input_type -> database_driver_v1.ConnectionReleaseRequest
+	40,  // 156: database_driver_v1.DatabaseDriver.ConnectionClose:input_type -> database_driver_v1.ConnectionCloseRequest
+	42,  // 157: database_driver_v1.DatabaseDriver.ConnectionIsClosed:input_type -> database_driver_v1.ConnectionIsClosedRequest
+	44,  // 158: database_driver_v1.DatabaseDriver.ConnectionIsExpired:input_type -> database_driver_v1.ConnectionIsExpiredRequest
+	46,  // 159: database_driver_v1.DatabaseDriver.ConnectionGetInfo:input_type -> database_driver_v1.ConnectionGetInfoRequest
+	48,  // 160: database_driver_v1.DatabaseDriver.ConnectionGetObjects:input_type -> database_driver_v1.ConnectionGetObjectsRequest
+	50,  // 161: database_driver_v1.DatabaseDriver.ConnectionGetTableSchema:input_type -> database_driver_v1.ConnectionGetTableSchemaRequest
+	52,  // 162: database_driver_v1.DatabaseDriver.ConnectionGetTableTypes:input_type -> database_driver_v1.ConnectionGetTableTypesRequest
+	54,  // 163: database_driver_v1.DatabaseDriver.ConnectionCommit:input_type -> database_driver_v1.ConnectionCommitRequest
+	56,  // 164: database_driver_v1.DatabaseDriver.ConnectionRollback:input_type -> database_driver_v1.ConnectionRollbackRequest
+	58,  // 165: database_driver_v1.DatabaseDriver.ConnectionSetAutocommit:input_type -> database_driver_v1.ConnectionSetAutocommitRequest
+	60,  // 166: database_driver_v1.DatabaseDriver.ConnectionUseDatabase:input_type -> database_driver_v1.ConnectionUseDatabaseRequest
+	62,  // 167: database_driver_v1.DatabaseDriver.ConnectionUseSchema:input_type -> database_driver_v1.ConnectionUseSchemaRequest
+	64,  // 168: database_driver_v1.DatabaseDriver.ConnectionSetSessionParameters:input_type -> database_driver_v1.ConnectionSetSessionParametersRequest
+	66,  // 169: database_driver_v1.DatabaseDriver.ConnectionGetParameter:input_type -> database_driver_v1.ConnectionGetParameterRequest
+	68,  // 170: database_driver_v1.DatabaseDriver.ConnectionGetAllParameters:input_type -> database_driver_v1.ConnectionGetAllParametersRequest
+	70,  // 171: database_driver_v1.DatabaseDriver.ConnectionGetServerVersion:input_type -> database_driver_v1.ConnectionGetServerVersionRequest
+	72,  // 172: database_driver_v1.DatabaseDriver.ConnectionValidateOptions:input_type -> database_driver_v1.ConnectionValidateOptionsRequest
+	80,  // 173: database_driver_v1.DatabaseDriver.ConnectionGetQueryResult:input_type -> database_driver_v1.ConnectionGetQueryResultRequest
+	81,  // 174: database_driver_v1.DatabaseDriver.ConnectionGetResultSet:input_type -> database_driver_v1.ConnectionGetResultSetRequest
+	151, // 175: database_driver_v1.DatabaseDriver.ConnectionGetQueryStatus:input_type -> database_driver_v1.ConnectionGetQueryStatusRequest
+	82,  // 176: database_driver_v1.DatabaseDriver.ConnectionAbortQuery:input_type -> database_driver_v1.ConnectionAbortQueryRequest
+	85,  // 177: database_driver_v1.DatabaseDriver.ConnectionUploadStreamBegin:input_type -> database_driver_v1.ConnectionUploadStreamBeginRequest
+	88,  // 178: database_driver_v1.DatabaseDriver.ConnectionUploadStreamChunk:input_type -> database_driver_v1.ConnectionUploadStreamChunkRequest
+	90,  // 179: database_driver_v1.DatabaseDriver.ConnectionUploadStreamFinish:input_type -> database_driver_v1.ConnectionUploadStreamFinishRequest
+	92,  // 180: database_driver_v1.DatabaseDriver.ConnectionUploadStreamAbort:input_type -> database_driver_v1.ConnectionUploadStreamAbortRequest
+	94,  // 181: database_driver_v1.DatabaseDriver.ConnectionStageUpload:input_type -> database_driver_v1.ConnectionStageUploadRequest
+	96,  // 182: database_driver_v1.DatabaseDriver.ConnectionStageDownload:input_type -> database_driver_v1.ConnectionStageDownloadRequest
+	99,  // 183: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamBegin:input_type -> database_driver_v1.ConnectionDownloadStreamBeginRequest
+	101, // 184: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamChunk:input_type -> database_driver_v1.ConnectionDownloadStreamChunkRequest
+	103, // 185: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamClose:input_type -> database_driver_v1.ConnectionDownloadStreamCloseRequest
+	74,  // 186: database_driver_v1.DatabaseDriver.ConnectionSendHttp:input_type -> database_driver_v1.ConnectionSendHttpRequest
+	76,  // 187: database_driver_v1.DatabaseDriver.ConnectionRequestToken:input_type -> database_driver_v1.ConnectionTokenRequest
+	78,  // 188: database_driver_v1.DatabaseDriver.ConnectionHeartbeat:input_type -> database_driver_v1.ConnectionHeartbeatRequest
+	105, // 189: database_driver_v1.DatabaseDriver.StatementNew:input_type -> database_driver_v1.StatementNewRequest
+	107, // 190: database_driver_v1.DatabaseDriver.StatementRelease:input_type -> database_driver_v1.StatementReleaseRequest
+	109, // 191: database_driver_v1.DatabaseDriver.StatementSetSqlQuery:input_type -> database_driver_v1.StatementSetSqlQueryRequest
+	111, // 192: database_driver_v1.DatabaseDriver.StatementSetSubstraitPlan:input_type -> database_driver_v1.StatementSetSubstraitPlanRequest
+	114, // 193: database_driver_v1.DatabaseDriver.StatementPrepare:input_type -> database_driver_v1.StatementPrepareRequest
+	147, // 194: database_driver_v1.DatabaseDriver.StatementSetOptions:input_type -> database_driver_v1.StatementSetOptionsRequest
+	116, // 195: database_driver_v1.DatabaseDriver.StatementGetParameterSchema:input_type -> database_driver_v1.StatementGetParameterSchemaRequest
+	118, // 196: database_driver_v1.DatabaseDriver.StatementExecuteQuery:input_type -> database_driver_v1.StatementExecuteQueryRequest
+	122, // 197: database_driver_v1.DatabaseDriver.StatementExecutePartitions:input_type -> database_driver_v1.StatementExecutePartitionsRequest
+	124, // 198: database_driver_v1.DatabaseDriver.StatementReadPartition:input_type -> database_driver_v1.StatementReadPartitionRequest
+	120, // 199: database_driver_v1.DatabaseDriver.StatementExecuteAsync:input_type -> database_driver_v1.StatementExecuteAsyncRequest
+	130, // 200: database_driver_v1.DatabaseDriver.ResultSetGetStream:input_type -> database_driver_v1.ResultSetGetStreamRequest
+	132, // 201: database_driver_v1.DatabaseDriver.ResultSetExportStream:input_type -> database_driver_v1.ResultSetExportStreamRequest
+	134, // 202: database_driver_v1.DatabaseDriver.ResultSetGetChunks:input_type -> database_driver_v1.ResultSetGetChunksRequest
+	136, // 203: database_driver_v1.DatabaseDriver.ResultSetRelease:input_type -> database_driver_v1.ResultSetReleaseRequest
+	138, // 204: database_driver_v1.DatabaseDriver.ArrowStreamGetNextBatch:input_type -> database_driver_v1.ArrowStreamGetNextBatchRequest
+	149, // 205: database_driver_v1.DatabaseDriver.ConfigLoadAllSections:input_type -> database_driver_v1.ConfigLoadAllSectionsRequest
+	153, // 206: database_driver_v1.DatabaseDriver.ConfigGetPaths:input_type -> database_driver_v1.ConfigGetPathsRequest
+	157, // 207: database_driver_v1.DatabaseDriver.WifCreateAttestation:input_type -> database_driver_v1.WifCreateAttestationRequest
+	159, // 208: database_driver_v1.DatabaseDriver.TelemetrySendApiUsage:input_type -> database_driver_v1.TelemetrySendApiUsageRequest
+	160, // 209: database_driver_v1.DatabaseDriver.TelemetrySendWrapperError:input_type -> database_driver_v1.TelemetrySendWrapperErrorRequest
+	162, // 210: database_driver_v1.DatabaseDriver.TelemetrySendLog:input_type -> database_driver_v1.TelemetrySendLogRequest
+	165, // 211: database_driver_v1.DatabaseDriver.TelemetrySendSpan:input_type -> database_driver_v1.TelemetrySendSpanRequest
+	156, // 212: database_driver_v1.DatabaseDriver.DriverGetFipsStatus:output_type -> database_driver_v1.DriverGetFipsStatusResponse
+	28,  // 213: database_driver_v1.DatabaseDriver.DatabaseNew:output_type -> database_driver_v1.DatabaseNewResponse
+	146, // 214: database_driver_v1.DatabaseDriver.DatabaseSetOptions:output_type -> database_driver_v1.DatabaseSetOptionsResponse
+	30,  // 215: database_driver_v1.DatabaseDriver.DatabaseInit:output_type -> database_driver_v1.DatabaseInitResponse
+	32,  // 216: database_driver_v1.DatabaseDriver.DatabaseRelease:output_type -> database_driver_v1.DatabaseReleaseResponse
+	129, // 217: database_driver_v1.DatabaseDriver.DatabaseFetchChunk:output_type -> database_driver_v1.DatabaseFetchChunkResponse
+	34,  // 218: database_driver_v1.DatabaseDriver.ConnectionNew:output_type -> database_driver_v1.ConnectionNewResponse
+	144, // 219: database_driver_v1.DatabaseDriver.ConnectionSetOptions:output_type -> database_driver_v1.ConnectionSetOptionsResponse
+	37,  // 220: database_driver_v1.DatabaseDriver.ConnectionInit:output_type -> database_driver_v1.ConnectionInitResponse
+	39,  // 221: database_driver_v1.DatabaseDriver.ConnectionRelease:output_type -> database_driver_v1.ConnectionReleaseResponse
+	41,  // 222: database_driver_v1.DatabaseDriver.ConnectionClose:output_type -> database_driver_v1.ConnectionCloseResponse
+	43,  // 223: database_driver_v1.DatabaseDriver.ConnectionIsClosed:output_type -> database_driver_v1.ConnectionIsClosedResponse
+	45,  // 224: database_driver_v1.DatabaseDriver.ConnectionIsExpired:output_type -> database_driver_v1.ConnectionIsExpiredResponse
+	47,  // 225: database_driver_v1.DatabaseDriver.ConnectionGetInfo:output_type -> database_driver_v1.ConnectionGetInfoResponse
+	49,  // 226: database_driver_v1.DatabaseDriver.ConnectionGetObjects:output_type -> database_driver_v1.ConnectionGetObjectsResponse
+	51,  // 227: database_driver_v1.DatabaseDriver.ConnectionGetTableSchema:output_type -> database_driver_v1.ConnectionGetTableSchemaResponse
+	53,  // 228: database_driver_v1.DatabaseDriver.ConnectionGetTableTypes:output_type -> database_driver_v1.ConnectionGetTableTypesResponse
+	55,  // 229: database_driver_v1.DatabaseDriver.ConnectionCommit:output_type -> database_driver_v1.ConnectionCommitResponse
+	57,  // 230: database_driver_v1.DatabaseDriver.ConnectionRollback:output_type -> database_driver_v1.ConnectionRollbackResponse
+	59,  // 231: database_driver_v1.DatabaseDriver.ConnectionSetAutocommit:output_type -> database_driver_v1.ConnectionSetAutocommitResponse
+	61,  // 232: database_driver_v1.DatabaseDriver.ConnectionUseDatabase:output_type -> database_driver_v1.ConnectionUseDatabaseResponse
+	63,  // 233: database_driver_v1.DatabaseDriver.ConnectionUseSchema:output_type -> database_driver_v1.ConnectionUseSchemaResponse
+	65,  // 234: database_driver_v1.DatabaseDriver.ConnectionSetSessionParameters:output_type -> database_driver_v1.ConnectionSetSessionParametersResponse
+	67,  // 235: database_driver_v1.DatabaseDriver.ConnectionGetParameter:output_type -> database_driver_v1.ConnectionGetParameterResponse
+	69,  // 236: database_driver_v1.DatabaseDriver.ConnectionGetAllParameters:output_type -> database_driver_v1.ConnectionGetAllParametersResponse
+	71,  // 237: database_driver_v1.DatabaseDriver.ConnectionGetServerVersion:output_type -> database_driver_v1.ConnectionGetServerVersionResponse
+	73,  // 238: database_driver_v1.DatabaseDriver.ConnectionValidateOptions:output_type -> database_driver_v1.ConnectionValidateOptionsResponse
+	119, // 239: database_driver_v1.DatabaseDriver.ConnectionGetQueryResult:output_type -> database_driver_v1.ExecuteQueryResponse
+	15,  // 240: database_driver_v1.DatabaseDriver.ConnectionGetResultSet:output_type -> database_driver_v1.ResultSetResponse
+	152, // 241: database_driver_v1.DatabaseDriver.ConnectionGetQueryStatus:output_type -> database_driver_v1.ConnectionGetQueryStatusResponse
+	83,  // 242: database_driver_v1.DatabaseDriver.ConnectionAbortQuery:output_type -> database_driver_v1.ConnectionAbortQueryResponse
+	87,  // 243: database_driver_v1.DatabaseDriver.ConnectionUploadStreamBegin:output_type -> database_driver_v1.ConnectionUploadStreamBeginResponse
+	89,  // 244: database_driver_v1.DatabaseDriver.ConnectionUploadStreamChunk:output_type -> database_driver_v1.ConnectionUploadStreamChunkResponse
+	91,  // 245: database_driver_v1.DatabaseDriver.ConnectionUploadStreamFinish:output_type -> database_driver_v1.ConnectionUploadStreamFinishResponse
+	93,  // 246: database_driver_v1.DatabaseDriver.ConnectionUploadStreamAbort:output_type -> database_driver_v1.ConnectionUploadStreamAbortResponse
+	95,  // 247: database_driver_v1.DatabaseDriver.ConnectionStageUpload:output_type -> database_driver_v1.ConnectionStageUploadResponse
+	97,  // 248: database_driver_v1.DatabaseDriver.ConnectionStageDownload:output_type -> database_driver_v1.ConnectionStageDownloadResponse
+	100, // 249: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamBegin:output_type -> database_driver_v1.ConnectionDownloadStreamBeginResponse
+	102, // 250: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamChunk:output_type -> database_driver_v1.ConnectionDownloadStreamChunkResponse
+	104, // 251: database_driver_v1.DatabaseDriver.ConnectionDownloadStreamClose:output_type -> database_driver_v1.ConnectionDownloadStreamCloseResponse
+	75,  // 252: database_driver_v1.DatabaseDriver.ConnectionSendHttp:output_type -> database_driver_v1.ConnectionSendHttpResponse
+	77,  // 253: database_driver_v1.DatabaseDriver.ConnectionRequestToken:output_type -> database_driver_v1.ConnectionTokenResponse
+	79,  // 254: database_driver_v1.DatabaseDriver.ConnectionHeartbeat:output_type -> database_driver_v1.ConnectionHeartbeatResponse
+	106, // 255: database_driver_v1.DatabaseDriver.StatementNew:output_type -> database_driver_v1.StatementNewResponse
+	108, // 256: database_driver_v1.DatabaseDriver.StatementRelease:output_type -> database_driver_v1.StatementReleaseResponse
+	110, // 257: database_driver_v1.DatabaseDriver.StatementSetSqlQuery:output_type -> database_driver_v1.StatementSetSqlQueryResponse
+	112, // 258: database_driver_v1.DatabaseDriver.StatementSetSubstraitPlan:output_type -> database_driver_v1.StatementSetSubstraitPlanResponse
+	115, // 259: database_driver_v1.DatabaseDriver.StatementPrepare:output_type -> database_driver_v1.StatementPrepareResponse
+	148, // 260: database_driver_v1.DatabaseDriver.StatementSetOptions:output_type -> database_driver_v1.StatementSetOptionsResponse
+	117, // 261: database_driver_v1.DatabaseDriver.StatementGetParameterSchema:output_type -> database_driver_v1.StatementGetParameterSchemaResponse
+	119, // 262: database_driver_v1.DatabaseDriver.StatementExecuteQuery:output_type -> database_driver_v1.ExecuteQueryResponse
+	123, // 263: database_driver_v1.DatabaseDriver.StatementExecutePartitions:output_type -> database_driver_v1.StatementExecutePartitionsResponse
+	125, // 264: database_driver_v1.DatabaseDriver.StatementReadPartition:output_type -> database_driver_v1.StatementReadPartitionResponse
+	121, // 265: database_driver_v1.DatabaseDriver.StatementExecuteAsync:output_type -> database_driver_v1.StatementExecuteAsyncResponse
+	131, // 266: database_driver_v1.DatabaseDriver.ResultSetGetStream:output_type -> database_driver_v1.ResultSetGetStreamResponse
+	133, // 267: database_driver_v1.DatabaseDriver.ResultSetExportStream:output_type -> database_driver_v1.ResultSetExportStreamResponse
+	135, // 268: database_driver_v1.DatabaseDriver.ResultSetGetChunks:output_type -> database_driver_v1.ResultSetGetChunksResponse
+	137, // 269: database_driver_v1.DatabaseDriver.ResultSetRelease:output_type -> database_driver_v1.ResultSetReleaseResponse
+	139, // 270: database_driver_v1.DatabaseDriver.ArrowStreamGetNextBatch:output_type -> database_driver_v1.ArrowStreamGetNextBatchResponse
+	150, // 271: database_driver_v1.DatabaseDriver.ConfigLoadAllSections:output_type -> database_driver_v1.ConfigLoadAllSectionsResponse
+	154, // 272: database_driver_v1.DatabaseDriver.ConfigGetPaths:output_type -> database_driver_v1.ConfigGetPathsResponse
+	158, // 273: database_driver_v1.DatabaseDriver.WifCreateAttestation:output_type -> database_driver_v1.WifCreateAttestationResponse
+	161, // 274: database_driver_v1.DatabaseDriver.TelemetrySendApiUsage:output_type -> database_driver_v1.TelemetrySendResponse
+	161, // 275: database_driver_v1.DatabaseDriver.TelemetrySendWrapperError:output_type -> database_driver_v1.TelemetrySendResponse
+	161, // 276: database_driver_v1.DatabaseDriver.TelemetrySendLog:output_type -> database_driver_v1.TelemetrySendResponse
+	161, // 277: database_driver_v1.DatabaseDriver.TelemetrySendSpan:output_type -> database_driver_v1.TelemetrySendResponse
+	212, // [212:278] is the sub-list for method output_type
+	146, // [146:212] is the sub-list for method input_type
+	146, // [146:146] is the sub-list for extension type_name
+	142, // [142:146] is the sub-list for extension extendee
+	0,   // [0:142] is the sub-list for field type_name
 }
 
 func init() { file_database_driver_v1_proto_init() }
@@ -10715,13 +11100,19 @@ func file_database_driver_v1_proto_init() {
 	file_database_driver_v1_proto_msgTypes[139].OneofWrappers = []any{}
 	file_database_driver_v1_proto_msgTypes[142].OneofWrappers = []any{}
 	file_database_driver_v1_proto_msgTypes[147].OneofWrappers = []any{}
+	file_database_driver_v1_proto_msgTypes[153].OneofWrappers = []any{
+		(*TelemetryAttribute_StringValue)(nil),
+		(*TelemetryAttribute_BoolValue)(nil),
+		(*TelemetryAttribute_IntValue)(nil),
+		(*TelemetryAttribute_DoubleValue)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_database_driver_v1_proto_rawDesc), len(file_database_driver_v1_proto_rawDesc)),
-			NumEnums:      9,
-			NumMessages:   166,
+			NumEnums:      10,
+			NumMessages:   169,
 			NumExtensions: 4,
 			NumServices:   1,
 		},
