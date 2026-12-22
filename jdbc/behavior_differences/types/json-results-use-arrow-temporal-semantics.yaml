@@ -1,0 +1,26 @@
+name: "Timestamp getters return the same value for JSON and Arrow results when JDBC_USE_SESSION_TIMEZONE is true"
+status: allowed
+type: bugfix
+reviewed: true
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  With `JDBC_USE_SESSION_TIMEZONE=true`, the old driver returns a different value for the same
+  column depending on the result format (`JDBC_QUERY_RESULT_FORMAT`). JSON and Arrow results
+  disagree for these getters:
+  - `getTimestamp()` and `getTime()` on a `TIMESTAMP_TZ` column with scale 3 or less
+  - `getTime()` on a `TIMESTAMP_NTZ` column
+
+  Example with the JVM in `Asia/Tokyo`: a `TIMESTAMP_TZ` value `2023-11-14 23:13:20.123 +01:00`
+  prints from `getTimestamp()` as `2023-11-14 23:13:20.123` with JSON results and as
+  `2023-11-15 07:13:20.123` with Arrow results.
+new_driver_behavior: |
+  The new driver returns the Arrow value for both formats. In the example above,
+  `getTimestamp()` prints `2023-11-15 07:13:20.123` for JSON and for Arrow results.
+description: |
+  A user sees a change only with `JDBC_USE_SESSION_TIMEZONE=true`, JSON results, and one of the
+  getters listed above. With the parameter false, every getter matches the old driver.
+status_rationale: |
+  Accepted. The same stored value should not read differently because of the result format.
+  The new driver converts JSON results to Arrow, so both formats use the old driver's Arrow
+  conversions.
