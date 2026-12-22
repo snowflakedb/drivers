@@ -140,6 +140,9 @@ impl ParamStore {
     /// parameters retain their caller-provided casing until login. Layered
     /// programmatic options still need deterministic precedence for those keys.
     pub(crate) fn extend_from_case_insensitive(&mut self, other: &ParamStore) {
+        if other.inner.is_empty() {
+            return;
+        }
         let mut replacements: HashMap<String, (&String, &Setting)> =
             HashMap::with_capacity(other.inner.len());
         for (key, value) in &other.inner {

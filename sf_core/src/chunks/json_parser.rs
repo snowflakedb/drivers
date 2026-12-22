@@ -972,13 +972,13 @@ pub(super) fn builders_to_batches(
     builders: Vec<ColumnBuilder>,
     row_types: &[RowType],
 ) -> Result<Vec<RecordBatch>, ArrowError> {
-    let (fields, arrays): (Vec<_>, Vec<_>) = builders
-        .into_iter()
-        .zip(row_types.iter())
-        .map(|(builder, row_type)| builder.into_field_and_array(row_type))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .unzip();
+    let mut fields = Vec::with_capacity(builders.len());
+    let mut arrays = Vec::with_capacity(builders.len());
+    for (builder, row_type) in builders.into_iter().zip(row_types) {
+        let (field, array) = builder.into_field_and_array(row_type)?;
+        fields.push(field);
+        arrays.push(array);
+    }
 
     let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(schema, arrays)?;
@@ -1003,10 +1003,10 @@ fn empty_batch_from_row_types(row_types: &[RowType]) -> Result<Vec<RecordBatch>,
 fn push_vector_placeholders(values: &mut VectorValuesBuilder, dimension: usize) {
     match values {
         VectorValuesBuilder::Int32(builder) => {
-            builder.append_values(&vec![0; dimension], &vec![true; dimension])
+            builder.append_value_n(0, dimension);
         }
         VectorValuesBuilder::Float32(builder) => {
-            builder.append_values(&vec![0.0; dimension], &vec![true; dimension])
+            builder.append_value_n(0.0, dimension);
         }
     }
 }
@@ -1061,13 +1061,12 @@ fn parse_decfloat_str(v: &str) -> Result<(i16, Vec<u8>), ArrowError> {
         return Ok((0_i16, vec![0]));
     }
 
-    let lowered = v.to_lowercase();
-    let (coeff_str, exp_offset) = match lowered.split_once('e') {
-        Some((c, e)) => {
-            let exp: i16 = e
+    let (coeff_str, exp_offset) = match v.find(['e', 'E']) {
+        Some(idx) => {
+            let exp: i16 = v[idx + 1..]
                 .parse()
                 .map_err(|e: std::num::ParseIntError| ArrowError::ExternalError(Box::new(e)))?;
-            (c, exp)
+            (&v[..idx], exp)
         }
         None => (v, 0_i16),
     };
@@ -1080,12 +1079,20 @@ fn parse_decfloat_str(v: &str) -> Result<(i16, Vec<u8>), ArrowError> {
         None => (abs_coeff, ""),
     };
 
-    let digits = format!("{int_part}{frac_part}");
     let frac_len = frac_part.len() as i16;
 
-    let mut mantissa: i128 = digits
-        .parse()
-        .map_err(|e: std::num::ParseIntError| ArrowError::ExternalError(Box::new(e)))?;
+    let mut mantissa: i128 = if frac_part.is_empty() {
+        int_part
+            .parse()
+            .map_err(|e: std::num::ParseIntError| ArrowError::ExternalError(Box::new(e)))?
+    } else {
+        let mut digits = String::with_capacity(int_part.len() + frac_part.len());
+        digits.push_str(int_part);
+        digits.push_str(frac_part);
+        digits
+            .parse()
+            .map_err(|e: std::num::ParseIntError| ArrowError::ExternalError(Box::new(e)))?
+    };
     let mut exponent: i16 = exp_offset - frac_len;
 
     if negative {

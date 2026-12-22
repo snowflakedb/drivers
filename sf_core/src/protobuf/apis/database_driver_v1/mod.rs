@@ -280,18 +280,18 @@ impl DatabaseDriver for DatabaseDriverImpl {
 
         // If wrapper identity is provided, store it before connection_init
         // so the session_init telemetry event carries the identity.
-        if let Some(ref wrapper) = input.wrapper_identity
-            && let Some(ref driver_name) = wrapper.driver_name
+        if let Some(wrapper) = input.wrapper_identity
+            && let Some(driver_name) = wrapper.driver_name
             && !driver_name.is_empty()
         {
             let identity = crate::apis::database_driver_v1::connection::WrapperIdentity {
-                driver_name: driver_name.clone(),
-                driver_version: wrapper.driver_version.clone().unwrap_or_default(),
-                language_runtime: wrapper.language_runtime.clone().unwrap_or_default(),
-                language_version: wrapper.language_version.clone().unwrap_or_default(),
-                language_compiler: wrapper.language_compiler.clone(),
-                release_type: wrapper.release_type.clone(),
-                application_path: wrapper.application_path.clone(),
+                driver_name,
+                driver_version: wrapper.driver_version.unwrap_or_default(),
+                language_runtime: wrapper.language_runtime.unwrap_or_default(),
+                language_version: wrapper.language_version.unwrap_or_default(),
+                language_compiler: wrapper.language_compiler,
+                release_type: wrapper.release_type,
+                application_path: wrapper.application_path,
             };
 
             tracing::debug!(
@@ -506,8 +506,9 @@ impl DatabaseDriver for DatabaseDriverImpl {
         input: ConnectionSetAutocommitRequest,
     ) -> Result<ConnectionSetAutocommitResponse, DriverException> {
         let conn_handle = required(input.conn_handle, "Connection handle is required")?;
-        tracing::Span::current().record("conn_handle", tracing::field::debug(&conn_handle));
-        tracing::Span::current().record("autocommit", input.autocommit);
+        let span = tracing::Span::current();
+        span.record("conn_handle", tracing::field::debug(&conn_handle));
+        span.record("autocommit", input.autocommit);
         self.driver
             .connection_set_autocommit(operation_ctx, conn_handle.into(), input.autocommit)
             .await
@@ -526,8 +527,9 @@ impl DatabaseDriver for DatabaseDriverImpl {
         input: ConnectionUseDatabaseRequest,
     ) -> Result<ConnectionUseDatabaseResponse, DriverException> {
         let conn_handle = required(input.conn_handle, "Connection handle is required")?;
-        tracing::Span::current().record("conn_handle", tracing::field::debug(&conn_handle));
-        tracing::Span::current().record("database", input.database.as_str());
+        let span = tracing::Span::current();
+        span.record("conn_handle", tracing::field::debug(&conn_handle));
+        span.record("database", input.database.as_str());
         self.driver
             .connection_use_database(operation_ctx, conn_handle.into(), &input.database)
             .await
@@ -546,8 +548,9 @@ impl DatabaseDriver for DatabaseDriverImpl {
         input: ConnectionUseSchemaRequest,
     ) -> Result<ConnectionUseSchemaResponse, DriverException> {
         let conn_handle = required(input.conn_handle, "Connection handle is required")?;
-        tracing::Span::current().record("conn_handle", tracing::field::debug(&conn_handle));
-        tracing::Span::current().record("schema", input.schema.trim());
+        let span = tracing::Span::current();
+        span.record("conn_handle", tracing::field::debug(&conn_handle));
+        span.record("schema", input.schema.trim());
         self.driver
             .connection_use_schema(
                 operation_ctx,
@@ -633,11 +636,12 @@ impl DatabaseDriver for DatabaseDriverImpl {
             .await
             .to_protobuf()?;
 
-        let parameters = settings
-            .iter()
-            .map(|(k, v)| (k.clone(), v.to_wire_string()))
-            .collect();
-        let typed_parameters = settings.into_iter().map(|(k, v)| (k, v.into())).collect();
+        let mut parameters = std::collections::HashMap::with_capacity(settings.len());
+        let mut typed_parameters = std::collections::HashMap::with_capacity(settings.len());
+        for (k, v) in settings {
+            parameters.insert(k.clone(), v.to_wire_string());
+            typed_parameters.insert(k, v.into());
+        }
 
         Ok(ConnectionGetAllParametersResponse {
             parameters,
@@ -1402,8 +1406,8 @@ impl DatabaseDriver for DatabaseDriverImpl {
         input: WifCreateAttestationRequest,
     ) -> Result<WifCreateAttestationResponse, DriverException> {
         let provider = WifProvider::parse_str(&input.provider)
-            .context(InvalidWifProviderSnafu {
-                provider: input.provider.clone(),
+            .with_context(|| InvalidWifProviderSnafu {
+                provider: input.provider,
             })
             .to_protobuf()?;
 

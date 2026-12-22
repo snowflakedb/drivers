@@ -27,7 +27,7 @@ pub fn create_field_with_type(
             length,
             byte_length,
         } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(4);
             metadata.insert("logicalType".to_string(), "TEXT".to_string());
             metadata.insert("charLength".to_string(), length.to_string());
             metadata.insert("byteLength".to_string(), byte_length.to_string());
@@ -43,7 +43,7 @@ pub fn create_field_with_type(
             precision,
             scale,
         } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(4);
             metadata.insert("logicalType".to_string(), "FIXED".to_string());
             metadata.insert("scale".to_string(), scale.to_string());
             metadata.insert("precision".to_string(), precision.to_string());
@@ -58,7 +58,7 @@ pub fn create_field_with_type(
             Ok(Field::new(name, data_type, *nullable).with_metadata(metadata))
         }
         RowType::Boolean { name, nullable } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(2);
             metadata.insert("logicalType".to_string(), "BOOLEAN".to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
             Ok(
@@ -67,7 +67,7 @@ pub fn create_field_with_type(
             )
         }
         RowType::Real { name, nullable } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(2);
             metadata.insert("logicalType".to_string(), "REAL".to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
             Ok(
@@ -76,7 +76,7 @@ pub fn create_field_with_type(
             )
         }
         RowType::Date { name, nullable } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(2);
             metadata.insert("logicalType".to_string(), "DATE".to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
             Ok(
@@ -99,7 +99,7 @@ pub fn create_field_with_type(
                 RowType::TimestampLtz { .. } => "TIMESTAMP_LTZ",
                 _ => unreachable!(),
             };
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(3);
             metadata.insert("logicalType".to_string(), logical_type.to_string());
             metadata.insert("scale".to_string(), scale.to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
@@ -125,7 +125,7 @@ pub fn create_field_with_type(
             nullable,
             scale,
         } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(4);
             metadata.insert("logicalType".to_string(), "TIMESTAMP_TZ".to_string());
             metadata.insert("scale".to_string(), scale.to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
@@ -161,7 +161,7 @@ pub fn create_field_with_type(
             nullable,
             scale,
         } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(3);
             metadata.insert("logicalType".to_string(), "TIME".to_string());
             metadata.insert("scale".to_string(), scale.to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
@@ -178,7 +178,7 @@ pub fn create_field_with_type(
             length,
             byte_length,
         } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(4);
             metadata.insert("logicalType".to_string(), "BINARY".to_string());
             metadata.insert("byteLength".to_string(), byte_length.to_string());
             metadata.insert("charLength".to_string(), length.to_string());
@@ -193,7 +193,7 @@ pub fn create_field_with_type(
             nullable,
             precision,
         } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(3);
             metadata.insert("logicalType".to_string(), "DECFLOAT".to_string());
             metadata.insert("precision".to_string(), precision.to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
@@ -211,7 +211,7 @@ pub fn create_field_with_type(
             Ok(Field::new(name, data_type, *nullable).with_metadata(metadata))
         }
         RowType::Variant { name, nullable } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(2);
             metadata.insert("logicalType".to_string(), "VARIANT".to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
             Ok(
@@ -220,7 +220,7 @@ pub fn create_field_with_type(
             )
         }
         RowType::Object { name, nullable } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(2);
             metadata.insert("logicalType".to_string(), "OBJECT".to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
             Ok(
@@ -229,7 +229,7 @@ pub fn create_field_with_type(
             )
         }
         RowType::Array { name, nullable } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(2);
             metadata.insert("logicalType".to_string(), "ARRAY".to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
             Ok(
@@ -238,7 +238,7 @@ pub fn create_field_with_type(
             )
         }
         RowType::Map { name, nullable } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(2);
             metadata.insert("logicalType".to_string(), "MAP".to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
             Ok(
@@ -250,7 +250,7 @@ pub fn create_field_with_type(
             // The server's own Arrow schema for a FILE column already carries VARIANT
             // as logicalType today, not FILE — no wrapper's decoder recognizes that
             // name, so this mirrors real wire behavior rather than inventing a label.
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(3);
             metadata.insert("logicalType".to_string(), "VARIANT".to_string());
             metadata.insert("extTypeName".to_string(), "FILE".to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
@@ -274,7 +274,7 @@ pub fn create_field_with_type(
             precision,
             scale,
         } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(4);
             metadata.insert("logicalType".to_string(), "INTERVAL_YEAR_MONTH".to_string());
             metadata.insert("precision".to_string(), precision.to_string());
             metadata.insert("scale".to_string(), scale.to_string());
@@ -292,7 +292,7 @@ pub fn create_field_with_type(
             precision,
             scale,
         } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(4);
             metadata.insert("logicalType".to_string(), "INTERVAL_DAY_TIME".to_string());
             metadata.insert("precision".to_string(), precision.to_string());
             metadata.insert("scale".to_string(), scale.to_string());
@@ -322,7 +322,7 @@ pub fn create_field_with_type(
                 GeoRepresentation::Text => ("TEXT", DataType::Utf8),
                 GeoRepresentation::Binary => ("BINARY", DataType::Binary),
             };
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(2);
             metadata.insert("logicalType".to_string(), logical_type.to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
             Ok(
@@ -336,7 +336,7 @@ pub fn create_field_with_type(
             dimension,
             element_type,
         } => {
-            let mut metadata = HashMap::new();
+            let mut metadata = HashMap::with_capacity(2);
             metadata.insert("logicalType".to_string(), "VECTOR".to_string());
             metadata.insert("nullable".to_string(), nullable.to_string());
             let child_type = match element_type {

@@ -144,14 +144,13 @@ impl QueryContextCache {
                 continue;
             }
 
-            let displaced_ids: Vec<_> = self
+            while let Some(displaced_id) = self
                 .entries
                 .values()
-                .filter(|entry| entry.id != e.id && entry.priority == e.priority)
+                .find(|entry| entry.id != e.id && entry.priority == e.priority)
                 .map(|entry| entry.id)
-                .collect();
-            for id in displaced_ids {
-                self.remove_entry(id);
+            {
+                self.remove_entry(displaced_id);
             }
 
             if let Some(existing) = self.entries.get_mut(&e.id) {

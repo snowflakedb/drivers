@@ -100,13 +100,13 @@ impl<T> ErrorTraceFallback for ErrorTraceResolver<&T> {
 
 /// Format an error trace as a human-readable multi-line string.
 pub fn format_error_trace(trace: &[ErrorTraceEntry]) -> String {
+    use std::fmt::Write as _;
     let mut buf = String::new();
     for (i, entry) in trace.iter().enumerate() {
         if i > 0 {
             buf.push('\n');
         }
-        buf.push_str(&format!("  {i}: {}", entry.message));
-        buf.push_str(&format!("\n      at {}", entry.location));
+        let _ = write!(buf, "  {i}: {}\n      at {}", entry.message, entry.location);
     }
     buf
 }
