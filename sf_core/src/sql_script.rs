@@ -176,9 +176,7 @@ struct Lexer {
     out: Vec<StatementSpan>,
     blocks: Vec<Block>,
     unclosed_start: Option<usize>,
-    pending_begin: bool,
-    pending_named_transaction: bool,
-    pending_end: bool,
+    pending: PendingKeyword,
     definition_state: DefinitionState,
     last_token: String,
     in_declare: bool,
@@ -191,6 +189,21 @@ enum Block {
     DeclaredProcedure { restore_in_declare: bool },
     CaseExpression,
     CaseStatement,
+}
+
+/// One-token lookahead after a structural keyword.
+///
+/// `Begin`: saw `BEGIN`; waiting to see if the next token makes it a transaction
+/// (`TRANSACTION`/`WORK`/`FROM`) or a named transaction (`NAME`) rather than a
+/// scripting block.  `NamedTransaction`: saw `BEGIN NAME`; the next token being
+/// `:=` means it is a variable assignment, not a transaction name.  `End`: saw
+/// `END`; waiting for an optional compound suffix (`IF`, `FOR`, `CASE`, …).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingKeyword {
+    None,
+    Begin,
+    NamedTransaction,
+    End,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,9 +237,7 @@ impl Lexer {
             out: Vec::new(),
             blocks: Vec::new(),
             unclosed_start: None,
-            pending_begin: false,
-            pending_named_transaction: false,
-            pending_end: false,
+            pending: PendingKeyword::None,
             definition_state: DefinitionState::None,
             last_token: String::new(),
             in_declare: false,
@@ -315,13 +326,13 @@ impl Lexer {
                     self.resolve_pending_named_transaction(&chars, col);
                 }
                 if self.track_blocks {
-                    if self.pending_begin {
-                        self.pending_begin = false;
+                    if self.pending == PendingKeyword::Begin {
+                        self.pending = PendingKeyword::None;
                         self.pop_block();
                         self.clear_unclosed_start_if_closed();
                     }
-                    if self.pending_end {
-                        self.pending_end = false;
+                    if self.pending == PendingKeyword::End {
+                        self.pending = PendingKeyword::None;
                         self.pop_block();
                     }
                     if self.blocks.iter().any(|block| {
@@ -373,6 +384,7 @@ impl Lexer {
                 self.parenthesis_depth = 0;
                 self.in_stage_reference = false;
                 self.unclosed_start = None;
+                self.pending = PendingKeyword::None;
                 self.definition_state = DefinitionState::None;
                 self.emit_sql();
                 col0 = col;
@@ -386,6 +398,7 @@ impl Lexer {
                 self.note(line_base, line_base + chars.len());
                 self.emit(StatementKind::Command, (text, Some(false)));
                 self.last_token.clear();
+                self.pending = PendingKeyword::None;
                 self.definition_state = DefinitionState::None;
                 self.parenthesis_depth = 0;
                 break;
@@ -418,12 +431,12 @@ impl Lexer {
                     self.parenthesis_depth = self.parenthesis_depth.saturating_sub(1);
                 }
                 self.resolve_pending_named_transaction(&chars, col);
-                if self.pending_end {
-                    self.pending_end = false;
+                if self.pending == PendingKeyword::End {
+                    self.pending = PendingKeyword::None;
                     let _ = self.blocks.pop();
                 }
-                if self.pending_begin {
-                    self.pending_begin = false;
+                if self.pending == PendingKeyword::Begin {
+                    self.pending = PendingKeyword::None;
                     if matches!(chars[col], ',' | ')') {
                         let _ = self.blocks.pop();
                         self.clear_unclosed_start_if_closed();
@@ -524,8 +537,8 @@ impl Lexer {
 
     fn process_word(&mut self, word_chars: &[char], token_start: usize) {
         let word = chars_to_string(word_chars).to_uppercase();
-        if self.pending_named_transaction {
-            self.pending_named_transaction = false;
+        if self.pending == PendingKeyword::NamedTransaction {
+            self.pending = PendingKeyword::None;
             self.pop_block();
             self.clear_unclosed_start_if_closed();
         }
@@ -553,24 +566,24 @@ impl Lexer {
             "" | ";" | "BEGIN" | "DO" | "LOOP" | "REPEAT"
         ) || (matches!(self.last_token.as_str(), "THEN" | "ELSE")
             && !self.is_inside_case_expression());
-        let closes_compound = self.pending_end
+        let closes_compound = self.pending == PendingKeyword::End
             && matches!(
                 word.as_str(),
                 "IF" | "LOOP" | "FOR" | "WHILE" | "CASE" | "REPEAT"
             );
-        if self.pending_end {
-            self.pending_end = false;
+        if self.pending == PendingKeyword::End {
+            self.pending = PendingKeyword::None;
             if !closes_compound || word == "CASE" {
                 self.pop_block();
             }
         }
-        if self.pending_begin {
-            self.pending_begin = false;
+        if self.pending == PendingKeyword::Begin {
+            self.pending = PendingKeyword::None;
             if matches!(word.as_str(), "TRANSACTION" | "WORK" | "FROM") {
                 self.pop_block();
                 self.clear_unclosed_start_if_closed();
             } else if word == "NAME" {
-                self.pending_named_transaction = true;
+                self.pending = PendingKeyword::NamedTransaction;
             }
         }
         if word == "CASE" && !closes_compound {
@@ -592,7 +605,7 @@ impl Lexer {
             self.unclosed_start.get_or_insert(statement_start);
             self.blocks
                 .push(Block::DeclaredProcedure { restore_in_declare });
-            self.pending_begin = false;
+            self.pending = PendingKeyword::None;
             self.in_declare = false;
         } else if word == "BEGIN"
             && !begin_after_case_expression_branch
@@ -606,7 +619,7 @@ impl Lexer {
         {
             self.unclosed_start.get_or_insert(statement_start);
             self.blocks.push(Block::Begin);
-            self.pending_begin = !self.in_declare;
+            self.pending = if !self.in_declare { PendingKeyword::Begin } else { PendingKeyword::None };
             self.in_declare = false;
             self.definition_state = DefinitionState::None;
         } else if word == "END"
@@ -614,7 +627,7 @@ impl Lexer {
             && !end_is_identifier
             && (end_closes_case || end_follows_block_boundary)
         {
-            self.pending_end = true;
+            self.pending = PendingKeyword::End;
         }
         self.last_token = word;
     }
@@ -709,10 +722,10 @@ impl Lexer {
     }
 
     fn resolve_pending_named_transaction(&mut self, line: &[char], col: usize) {
-        if !self.pending_named_transaction {
+        if self.pending != PendingKeyword::NamedTransaction {
             return;
         }
-        self.pending_named_transaction = false;
+        self.pending = PendingKeyword::None;
         if has_prefix(line, col, &[':', '=']) {
             return;
         }
@@ -751,8 +764,8 @@ impl Lexer {
     }
 
     fn finish(&mut self) {
-        if self.track_blocks && self.pending_end {
-            self.pending_end = false;
+        if self.track_blocks && self.pending == PendingKeyword::End {
+            self.pending = PendingKeyword::None;
             self.pop_block();
             self.clear_unclosed_start_if_closed();
         }
