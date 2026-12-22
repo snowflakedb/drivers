@@ -21,7 +21,7 @@ on:
         required: false
         default: ''
       skip_cells:
-        description: "Comma-separated cell names to skip. Supports rust-core-<name>-<cloud_provider> for the test matrix and rust-fips-smoke-x64 or rust-fips-smoke-arm64 for FIPS smoke. A Windows core test cell name is an error."
+        description: "Comma-separated cell names to skip. Supports rust-core-<name>-<cloud_provider> for the test matrix and rust-fips-smoke-x64 or rust-fips-smoke-arm64 for FIPS smoke and rust-fips-artifacts-x64 or rust-fips-artifacts-arm64 for the Linux FIPS artifacts. A Windows core test cell name is an error."
         type: string
         required: false
         default: ''
@@ -147,6 +147,7 @@ jobs:
       matrix: ${{ steps.read.outputs.matrix }}
       smoke_matrix: ${{ steps.filter-smoke.outputs.smoke_matrix }}
       smoke_cells: ${{ steps.filter-smoke.outputs.smoke_cells }}
+      artifacts_matrix: ${{ steps.filter-smoke.outputs.artifacts_matrix }}
     steps:
       - uses: actions/checkout@v7
       - id: read
@@ -157,21 +158,28 @@ jobs:
           python ci/test_matrix/generate_matrix.py \
             --driver core_fips --event "$CI_EVENT" --labels "$LABELS" --emit-active \
             >> "$GITHUB_OUTPUT"
-      # smoke_matrix leaves out the rows whose Buildkite step key skip_cells
-      # names; smoke_cells counts fips_smoke's rows before the skip.
+      # smoke_matrix and artifacts_matrix leave out the rows whose Buildkite
+      # step key skip_cells names; smoke_cells counts the rows before the skip.
       - id: filter-smoke
         env:
           SNOWFLAKE_FIPS_MATRIX: ${{ steps.read.outputs.matrix }}
           SNOWFLAKE_SKIP_CELLS: ${{ inputs.skip_cells }}
           SNOWFLAKE_FIPS_SMOKE_KEYS: >-
             {"ubuntu-x64": "rust-fips-smoke-x64", "ubuntu-arm": "rust-fips-smoke-arm64"}
+          SNOWFLAKE_FIPS_ARTIFACT_KEYS: >-
+            {"ubuntu-x64": "rust-fips-artifacts-x64", "ubuntu-arm": "rust-fips-artifacts-arm64"}
         run: |
           smoke_matrix=$(jq -c --arg skip "$SNOWFLAKE_SKIP_CELLS" --argjson keys "$SNOWFLAKE_FIPS_SMOKE_KEYS" '
             ($skip | split(",")) as $skipped
             | map($keys[.name] as $key | select($key == null or ($skipped | index($key)) == null))
           ' <<< "$SNOWFLAKE_FIPS_MATRIX")
+          artifacts_matrix=$(jq -c --arg skip "$SNOWFLAKE_SKIP_CELLS" --argjson keys "$SNOWFLAKE_FIPS_ARTIFACT_KEYS" '
+            ($skip | split(",")) as $skipped
+            | map($keys[.name] as $key | select($key == null or ($skipped | index($key)) == null))
+          ' <<< "$SNOWFLAKE_FIPS_MATRIX")
           smoke_cells=$(jq length <<< "$SNOWFLAKE_FIPS_MATRIX")
           echo "smoke_matrix=$smoke_matrix" >> "$GITHUB_OUTPUT"
+          echo "artifacts_matrix=$artifacts_matrix" >> "$GITHUB_OUTPUT"
           echo "smoke_cells=$smoke_cells" >> "$GITHUB_OUTPUT"
 
   # Format job intentionally has no Rust target cache: `cargo fmt --check` does not
@@ -387,7 +395,7 @@ jobs:
 
   fips_artifacts:
     needs: load-fips-matrix
-    if: inputs.run_rust_core && needs.load-fips-matrix.outputs.matrix != '[]'
+    if: inputs.run_rust_core && needs.load-fips-matrix.outputs.artifacts_matrix != '[]'
     permissions:
       actions: write
       attestations: write
@@ -396,7 +404,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.load-fips-matrix.outputs.matrix) }}
+        include: ${{ fromJSON(needs.load-fips-matrix.outputs.artifacts_matrix) }}
     runs-on: ${{ matrix.os }}
     name: fips artifacts (${{ matrix.name }})
     # Release artifacts retain the workspace's thin LTO and single codegen unit.
@@ -1457,6 +1465,7 @@ jobs:
           SNOWFLAKE_TEST_CELLS: ${{ needs.load-core-matrix.outputs.test_cells }}
           SNOWFLAKE_FIPS_SMOKE_MATRIX: ${{ needs.load-fips-matrix.outputs.smoke_matrix }}
           SNOWFLAKE_FIPS_SMOKE_CELLS: ${{ needs.load-fips-matrix.outputs.smoke_cells }}
+          SNOWFLAKE_FIPS_ARTIFACTS_MATRIX: ${{ needs.load-fips-matrix.outputs.artifacts_matrix }}
         run: |
           echo "=== Rust Core CI Status ==="
           
@@ -1504,9 +1513,14 @@ jobs:
             smoke_emptied=true
             echo "fips_smoke: every cell is in skip_cells '$SNOWFLAKE_SKIP_CELLS'"
           fi
+          artifacts_emptied=false
+          if [[ -n "$SNOWFLAKE_SKIP_CELLS" && "$SNOWFLAKE_FIPS_ARTIFACTS_MATRIX" == "[]" && "$SNOWFLAKE_FIPS_SMOKE_CELLS" =~ ^[1-9][0-9]*$ ]]; then
+            artifacts_emptied=true
+            echo "fips_artifacts: every cell is in skip_cells '$SNOWFLAKE_SKIP_CELLS'"
+          fi
           if [[ "${{ needs.test.result }}" == "skipped" && "$test_emptied" != "true" ]] || \
              [[ "${{ needs.fips_smoke.result }}" == "skipped" && "$smoke_emptied" != "true" ]] || \
-             [[ "${{ needs.fips_artifacts.result }}" == "skipped" ]]; then
+             [[ "${{ needs.fips_artifacts.result }}" == "skipped" && "$artifacts_emptied" != "true" ]]; then
             # Driver CI only invokes this workflow for drivers it selected, so a
             # skip here means the gating is broken rather than "nothing to do".
             if [[ "${{ inputs.run_rust_core }}" == "true" ]]; then
