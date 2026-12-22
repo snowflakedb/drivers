@@ -1,0 +1,25 @@
+name: "Waiting for a session of a full pool wakes when a slot frees, and OpenAsync waits without blocking and honors its token"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The wait is implemented over the core's async calls, so OpenAsync does not occupy a
+  thread and can be cancelled. A closed session frees its slot, so a waiting caller can
+  use it at once. The wait failure is a driver exception like every other open failure.
+old_driver_behavior: |
+  A caller waits only for a session to come back to the idle list. A session that is
+  closed instead of returned, such as one that is expired, was excluded from pooling, or
+  whose logout failed, frees a slot without waking anyone, so the caller keeps waiting
+  until WaitingForIdleSessionTimeout elapses. OpenAsync blocks its thread during the wait
+  and ignores the cancellation token. The failure after the timeout is a plain
+  System.Exception with the message "Could not obtain a connection from the pool within
+  a given timeout".
+new_driver_behavior: |
+  A caller that waits is woken when a session returns to the idle list and when a session
+  is closed and frees its slot; in the second case it opens a new session. OpenAsync
+  waits without blocking a thread, and cancelling its token ends the wait with
+  TaskCanceledException. The failure after the timeout is a SnowflakeDbException with
+  ErrorCode 270001 whose inner exception is a TimeoutException; its message contains the
+  legacy text "Could not obtain a connection from the pool within a given timeout".

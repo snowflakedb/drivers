@@ -1,0 +1,21 @@
+name: "ClearPool does not reset the count of checked-out sessions"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  A session that is still checked out when the pool is cleared stays counted
+  and is closed when its connection closes, so MaxPoolSize still bounds the
+  sessions that are open at once. A session opened before the clear is never
+  reused after it. A session opened while pooling is disabled is not counted.
+old_driver_behavior: |
+  Clearing a pool resets the count of checked-out sessions to 0 while sessions
+  are still checked out. When such a session is closed it returns to the idle
+  list like any other, so a session opened before the clear can be handed out
+  after it. A session opened while pooling is disabled is not counted.
+new_driver_behavior: |
+  Clear and ClearAllPools close the idle sessions and leave the count of
+  sessions that are still checked out unchanged; those sessions are closed when
+  their connection closes and are not returned to the idle list. A session
+  opened while pooling is disabled is not counted.

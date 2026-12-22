@@ -668,6 +668,10 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
     };
 
     /// <summary>The path of a file holding the token, read in place of TOKEN.</summary>
+    /// <remarks>
+    /// sf_core reads the file at every login. <see cref="DisablePoolingForRestrictedAuthentication"/> turns pooling off
+    /// by default when it is set.
+    /// </remarks>
     internal static readonly DsnParam<string> TokenFilePath = DsnParam.Forward<string>(CoreParams.TokenFilePath);
 
     /// <summary>Whether AWS workload identity login gets its token from AWS STS GetWebIdentityToken.</summary>
@@ -928,6 +932,9 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>The name of the <see cref="User"/> parameter.</summary>
     internal static string UserName => User.Name;
+
+    /// <summary>The name of the <see cref="TokenFilePath"/> parameter.</summary>
+    internal static string TokenFilePathName => TokenFilePath.Name;
 
     /// <summary>The name of the <see cref="LoginTimeout"/> parameter.</summary>
     internal static string LoginTimeoutName => LoginTimeout.Name;

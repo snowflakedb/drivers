@@ -19,7 +19,11 @@ namespace Snowflake.Data.Client;
 /// <see cref="GetPool"/> and <see cref="SnowflakeDbSessionPool"/> remain for callers of the legacy
 /// connector and are obsolete. A null connection string throws <see cref="ArgumentNullException"/>.
 /// A new partition reads its pool settings from the connection string. Opening a connection acquires a
-/// new session from the partition, and closing it releases that session. Sessions are not reused.
+/// session from the partition, and closing it releases that session. A partition with pooling enabled keeps
+/// released sessions idle and hands them out again, up to <see cref="MaxPoolSize"/>. A session whose login identity
+/// sf_core reads from a file is closed on release, so every open reads the file again: the connection string sends
+/// sf_core no connection setting or names a <c>connections.toml</c> profile, or it sets <c>token_file_path</c>.
+/// <see cref="ClearAllPools"/> removes every partition and closes the sessions they release later.
 /// </remarks>
 public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
 {
@@ -78,7 +82,11 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     /// <summary>The key that selects this partition.</summary>
     internal PoolKey Key => _key;
 
-    /// <summary>Clears every partition in <see cref="Default"/>.</summary>
+    /// <summary>
+    /// Removes every partition in <see cref="Default"/> and closes its idle sessions. A connection that is open in a
+    /// removed partition closes its session on close, and a caller waiting for a session there fails as on a wait
+    /// timeout.
+    /// </summary>
     public static void ClearAllPools() => s_default.ClearAll();
 
     /// <summary>Always throws <see cref="Exception"/>; pool sizes are set per pool.</summary>
@@ -326,14 +334,16 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
 
     /// <inheritdoc cref="ISnowflakeDbConnectionPoolPartition.Acquire"/>
     internal PooledSession Acquire(IDatabaseDriverService driver, SessionOptions options) =>
-        _source.Acquire(this, driver, options);
+        ExcludeFileIdentitySessionFromPooling(_source.Acquire(this, driver, options), options);
 
     /// <inheritdoc cref="ISnowflakeDbConnectionPoolPartition.AcquireAsync"/>
-    internal Task<PooledSession> AcquireAsync(
+    internal async Task<PooledSession> AcquireAsync(
         IDatabaseDriverService driver,
         SessionOptions options,
         CancellationToken cancellationToken) =>
-        _source.AcquireAsync(this, driver, options, cancellationToken);
+        ExcludeFileIdentitySessionFromPooling(
+            await _source.AcquireAsync(this, driver, options, cancellationToken).ConfigureAwait(false),
+            options);
 
     /// <inheritdoc cref="ISnowflakeDbConnectionPoolPartition.Release"/>
     internal void Release(PooledSession session)
@@ -349,7 +359,9 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         return _source.ReleaseAsync(session, cancellationToken);
     }
 
-    /// <summary>Discards <paramref name="session"/> through the partition that created it, whichever partition receives the call.</summary>
+    /// <summary>
+    /// Discards <paramref name="session"/> through the partition that created it, whichever partition receives the call.
+    /// </summary>
     internal void Discard(PooledSession session)
     {
         ArgumentNullExceptionHelper.ThrowIfNull(session, nameof(session));
@@ -366,6 +378,20 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         return ReferenceEquals(session.Partition, this)
             ? _source.DiscardAsync(session, cancellationToken)
             : session.Partition.DiscardAsync(session, cancellationToken);
+    }
+
+    /// <summary>
+    /// Closes the idle sessions and stops this partition for good, once its registry no longer returns it. A session
+    /// released later is closed instead of kept.
+    /// </summary>
+    internal void Retire() => _source.Retire();
+
+    private static PooledSession ExcludeFileIdentitySessionFromPooling(PooledSession session, SessionOptions options)
+    {
+        if (options.ReadsIdentityFromFile)
+            session.PreventPooling = true;
+
+        return session;
     }
 
     private void ThrowIfNotOwner(PooledSession session)
@@ -415,9 +441,14 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
             _sourceFactory = sourceFactory;
         }
 
-        /// <summary>Builds a source that opens a new session on every acquire and closes it on release.</summary>
+        /// <summary>
+        /// Builds a source that reuses sessions when pooling is enabled and opens a new session on every acquire
+        /// otherwise.
+        /// </summary>
         internal static Func<PoolKey, ConnectionPoolConfig, ISessionSource> DefaultSourceFactory { get; } =
-            static (_, config) => new NoReuseSessionSource(config);
+            static (_, config) => config.PoolingEnabled
+                ? new ReusingSessionSource(config)
+                : new NoReuseSessionSource(config);
 
         /// <summary>Returns the number of keys in this registry.</summary>
         internal int RegisteredKeyCount => _partitions.Count;
@@ -519,7 +550,8 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         }
 
         /// <summary>
-        /// Removes every partition and then clears each one. A lookup that runs concurrently registers a new partition.
+        /// Removes every partition and then retires each one, which closes its idle sessions and keeps no session that
+        /// is released later. A lookup that runs concurrently registers a new partition.
         /// </summary>
         internal void ClearAll()
         {
@@ -531,7 +563,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
             }
 
             foreach (var partition in removed)
-                partition.Clear();
+                partition.Retire();
         }
     }
 }

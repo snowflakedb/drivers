@@ -36,6 +36,7 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
     private readonly LockObject _sessionLock = new();
     private ConnectionState _state = ConnectionState.Closed;
     private PooledSession? _session;
+    private CloseAttempt? _closeAttempt;
     private int _openAttempt;
     private readonly TransactionFactory _transactionFactory;
     private readonly LockObject _transactionLock = new();
@@ -128,8 +129,8 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
     /// <summary>The Snowflake server version while the connection is open and no close is in progress; otherwise an empty string.</summary>
     /// <exception cref="SnowflakeDbException">sf_core could not report the server version of the open connection.</exception>
     public override string ServerVersion =>
-        OpenConnHandle is { } handle
-            ? CallDriver(() => _driver.ConnectionGetServerVersion(new ConnectionGetServerVersionRequest { ConnHandle = handle })).ServerVersion
+        OpenPooledSession is { } session
+            ? CallDriver(session, () => _driver.ConnectionGetServerVersion(new ConnectionGetServerVersionRequest { ConnHandle = session.ConnHandle })).ServerVersion
             : string.Empty;
 
     public override ConnectionState State => _state;
@@ -148,14 +149,7 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
 
     public SecureString Token { get; set => throw new NotImplementedException(SecretSetterNotSupported()); } = null!;
 
-    ConnectionHandle? IConnectionHandleWrapper.ConnHandle
-    {
-        get
-        {
-            lock (_sessionLock)
-                return _state == ConnectionState.Open && _session is { IsCheckedOut: true } session ? session.ConnHandle : null;
-        }
-    }
+    ConnectionHandle? IConnectionHandleWrapper.ConnHandle => OpenPooledSession?.ConnHandle;
 
     bool IConnectionHandleWrapper.HonorSessionTimezone => _honorSessionTimezone;
 
@@ -175,11 +169,18 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
     protected override DbProviderFactory DbProviderFactory => new SnowflakeDbFactory();
 
     /// <summary>
-    /// The handle that this class passes to sf_core for the open session. It is null whenever
-    /// <see cref="IConnectionHandleWrapper.ConnHandle"/> is, so the metadata members and <see cref="ChangeDatabase"/> treat
-    /// the connection as closed at the same moments as commands and transactions.
+    /// The session that this class and <see cref="IConnectionHandleWrapper.ConnHandle"/> pass to sf_core, or null unless the
+    /// connection is open and no release or discard of its session is running or has finished, so the metadata members,
+    /// <see cref="ChangeDatabase"/>, commands, and transactions treat the connection as closed at the same moments.
     /// </summary>
-    private ConnectionHandle? OpenConnHandle => ((IConnectionHandleWrapper)this).ConnHandle;
+    private PooledSession? OpenPooledSession
+    {
+        get
+        {
+            lock (_sessionLock)
+                return _state == ConnectionState.Open && _session is { IsCheckedOut: true } session ? session : null;
+        }
+    }
 
     /// <summary>
     /// Switches the open session to <paramref name="databaseName"/>, which Snowflake resolves as an identifier: an unquoted
@@ -191,8 +192,9 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
     /// <exception cref="SnowflakeDbException">Snowflake rejected the name, or the database could not be switched.</exception>
     public override void ChangeDatabase(string databaseName)
     {
-        var request = UseDatabaseRequest(databaseName);
-        _ = CallDriver(() => _driver.ConnectionUseDatabase(request));
+        var session = OpenSession();
+        var request = UseDatabaseRequest(session, databaseName);
+        _ = CallDriver(session, () => _driver.ConnectionUseDatabase(request));
     }
 
     // TODO this implementation is just PoC and will undergo heavy refactoring.
@@ -400,7 +402,7 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
             if (_activeTransaction?.IsOpen == true)
                 throw PublicExceptionFactory.Create(SFError.TRANSACTION_ALREADY_ACTIVE);
 
-            transaction = new SnowflakeDbTransaction(this, _transactionFactory(this, isolationLevel));
+            transaction = new SnowflakeDbTransaction(this, _session, _transactionFactory(this, isolationLevel));
             _activeTransaction = transaction;
         }
 
@@ -514,6 +516,11 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
         }
     }
 
+    /// <summary>
+    /// Detaches the session from this connection. Returns null when a close of that session is running: the close owns the
+    /// session and discards it itself when it fails, because a session that a close released may already belong to
+    /// another connection.
+    /// </summary>
     private PooledSession? TakeSession()
     {
         lock (_sessionLock)
@@ -522,6 +529,12 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
             _session = null;
             _state = ConnectionState.Closed;
             _openAttempt++;
+            if (_closeAttempt is { } closing && ReferenceEquals(closing.Session, session))
+            {
+                closing.DiscardRequested = true;
+                return null;
+            }
+
             return session;
         }
     }
@@ -545,15 +558,16 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
             .FirstOrDefault();
 
     private string ReadSessionInfo(Func<ConnectionGetInfoResponse, string> select) =>
-        OpenConnHandle is { } handle
-            ? select(CallDriver(() => _driver.ConnectionGetInfo(SessionOpener.InfoRequest(handle))))
+        OpenPooledSession is { } session
+            ? select(CallDriver(session, () => _driver.ConnectionGetInfo(SessionOpener.InfoRequest(session.ConnHandle))))
             : string.Empty;
 
     /// <exception cref="SnowflakeConnectionException">The connection is not open, or a close is in progress.</exception>
-    private ConnectionUseDatabaseRequest UseDatabaseRequest(string databaseName) =>
-        OpenConnHandle is { } handle
-            ? new ConnectionUseDatabaseRequest { ConnHandle = handle, Database = databaseName ?? string.Empty }
-            : throw PublicExceptionFactory.Create(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION);
+    private PooledSession OpenSession() =>
+        OpenPooledSession ?? throw PublicExceptionFactory.Create(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION);
+
+    private static ConnectionUseDatabaseRequest UseDatabaseRequest(PooledSession session, string databaseName) =>
+        new() { ConnHandle = session.ConnHandle, Database = databaseName ?? string.Empty };
 
     /// <summary>Switches the open session to <paramref name="databaseName"/> as <see cref="ChangeDatabase"/> does, without blocking.</summary>
     /// <remarks>
@@ -565,7 +579,8 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     private async Task ChangeDatabaseCoreAsync(string databaseName, CancellationToken cancellationToken)
     {
-        var request = UseDatabaseRequest(databaseName);
+        var session = OpenSession();
+        var request = UseDatabaseRequest(session, databaseName);
         try
         {
             await _driver.ConnectionUseDatabaseAsync(request, cancellationToken).ConfigureAwait(false);
@@ -576,11 +591,11 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
         }
         catch (Exception exception)
         {
-            throw PublicExceptionFactory.Create(SnowflakeException.ToCarrier(exception));
+            throw ToPublicException(session, exception);
         }
     }
 
-    private static T CallDriver<T>(Func<T> call)
+    private static T CallDriver<T>(PooledSession session, Func<T> call)
     {
         try
         {
@@ -588,8 +603,15 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
         }
         catch (Exception exception)
         {
-            throw PublicExceptionFactory.Create(SnowflakeException.ToCarrier(exception));
+            throw ToPublicException(session, exception);
         }
+    }
+
+    private static SnowflakeDbException ToPublicException(PooledSession session, Exception exception)
+    {
+        var carrier = SnowflakeException.ToCarrier(exception);
+        session.OnOperationFailed(carrier);
+        return PublicExceptionFactory.Create(carrier);
     }
 
     private void DiscardSession()
@@ -617,71 +639,89 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
 
     private void ReleaseSession()
     {
-        var session = BeginClose();
-        if (session is not null)
+        var closing = BeginClose();
+        if (closing is not null)
         {
             try
             {
-                session.Partition.Release(session);
+                closing.Session.Partition.Release(closing.Session);
             }
             catch (Exception exception)
             {
-                EndClose(session, broken: !session.IsReleased);
+                var discard = EndClose(closing, broken: !closing.Session.IsReleased);
+                discard?.Partition.Discard(discard);
                 throw PublicExceptionFactory.Create(SnowflakeException.ToCarrier(exception));
             }
         }
 
-        EndClose(session, broken: false);
+        EndClose(closing, broken: false);
     }
 
     private async Task ReleaseSessionAsync(CancellationToken cancellationToken)
     {
-        var session = BeginClose();
-        if (session is not null)
+        var closing = BeginClose();
+        if (closing is not null)
         {
             try
             {
-                await session.Partition.ReleaseAsync(session, cancellationToken).ConfigureAwait(false);
+                await closing.Session.Partition.ReleaseAsync(closing.Session, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (IsCancellation(exception, cancellationToken))
             {
-                EndClose(session, broken: !session.IsReleased);
+                await DiscardIfRequestedAsync(EndClose(closing, broken: !closing.Session.IsReleased), SessionOpener.CleanupToken).ConfigureAwait(false);
                 throw new OperationCanceledException(ClosingCancelledMessage, exception is ServiceException ? null : exception, cancellationToken);
             }
             catch (Exception exception)
             {
-                EndClose(session, broken: !session.IsReleased);
+                await DiscardIfRequestedAsync(EndClose(closing, broken: !closing.Session.IsReleased), SessionOpener.CleanupToken).ConfigureAwait(false);
                 throw PublicExceptionFactory.Create(SnowflakeException.ToCarrier(exception));
             }
         }
 
-        EndClose(session, broken: false);
+        EndClose(closing, broken: false);
     }
 
-    private PooledSession? BeginClose()
+    private static Task DiscardIfRequestedAsync(PooledSession? session, CancellationToken cancellationToken) =>
+        session is null ? Task.CompletedTask : session.Partition.DiscardAsync(session, cancellationToken);
+
+    /// <summary>Marks the close of the current session as running. Returns null when the connection has no session.</summary>
+    /// <exception cref="SnowflakeConnectionException">A close of the current session is already running.</exception>
+    private CloseAttempt? BeginClose()
     {
         lock (_sessionLock)
         {
+            if (_closeAttempt is { } running && ReferenceEquals(running.Session, _session))
+                throw PublicExceptionFactory.Create(SFError.CONNECTION_CLOSE_IN_PROGRESS);
+
             _openAttempt++;
-            return _session;
+            return _session is null ? null : _closeAttempt = new CloseAttempt(_session);
         }
     }
 
-    private void EndClose(PooledSession? session, bool broken)
+    /// <summary>
+    /// Ends <paramref name="closing"/>. Returns the session that a <see cref="Dispose(bool)"/> detached while the close ran
+    /// and that the failed close did not release, which the caller then discards; otherwise returns null.
+    /// </summary>
+    private PooledSession? EndClose(CloseAttempt? closing, bool broken)
     {
         lock (_sessionLock)
         {
+            if (closing is not null && ReferenceEquals(_closeAttempt, closing))
+                _closeAttempt = null;
+
+            var session = closing?.Session;
             if (!ReferenceEquals(_session, session))
-                return;
+                return broken && closing?.DiscardRequested == true ? session : null;
 
             if (broken)
             {
                 _state = ConnectionState.Broken;
-                return;
+                return null;
             }
 
             _session = null;
             _state = ConnectionState.Closed;
+            return null;
         }
     }
 
@@ -692,4 +732,13 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
     }
 
     private readonly record struct OpenSettings(int ConnectionTimeout, bool HonorSessionTimezone, bool NumberOverflowAsString);
+
+    private sealed class CloseAttempt
+    {
+        internal CloseAttempt(PooledSession session) => Session = session;
+
+        internal PooledSession Session { get; }
+
+        internal bool DiscardRequested { get; set; }
+    }
 }

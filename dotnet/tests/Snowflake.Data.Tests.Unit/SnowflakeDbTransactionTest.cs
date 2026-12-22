@@ -78,7 +78,7 @@ public sealed partial class SnowflakeDbTransactionTest
         driver.ConnectionRollback(Arg.Any<ConnectionRollbackRequest>()).Returns(new ConnectionRollbackResponse());
         var statement = Substitute.For<ISnowflakeStatement>();
         var core = new SnowflakeTransaction(handleWrapper, () => statement, driver, NullLogger<SnowflakeTransaction>.Instance);
-        var transaction = new SnowflakeDbTransaction(connection, core);
+        var transaction = new SnowflakeDbTransaction(connection, connection.Session, core);
         transaction.Begin();
 
         Assert.Throws<SnowflakeDbException>(transaction.Commit);
@@ -113,6 +113,68 @@ public sealed partial class SnowflakeDbTransactionTest
 
         _inner.Received(1).RollbackOrAbandon();
         _inner.DidNotReceive().Rollback();
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DisposeExcludesSessionFromPoolingOnlyWhenRollbackFails(bool rollbackFails)
+    {
+        using var connection = NewOpenConnection();
+        var session = connection.Session!;
+        _inner.RollbackOrAbandon().Returns(rollbackFails);
+        var transaction = NewTransaction(connection);
+
+        transaction.Dispose();
+
+        Assert.Equal(rollbackFails, session.PreventPooling);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task BeginFailureExcludesSessionWhenTransactionMayBeHeldAsync()
+    {
+        using var connection = NewOpenConnection();
+        var session = connection.Session!;
+        var failure = new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, "boom");
+        _inner.MayHoldSessionTransaction.Returns(true);
+        _inner.When(x => x.Begin()).Throw(failure);
+        _inner.BeginAsync(Arg.Any<CancellationToken>()).Returns(Task.FromException(failure));
+        using var syncTransaction = NewTransaction(connection);
+
+        Assert.Throws<SnowflakeDbException>(syncTransaction.Begin);
+
+        Assert.True(session.PreventPooling);
+        session.PreventPooling = false;
+        using var asyncTransaction = NewTransaction(connection);
+        await Assert.ThrowsAsync<SnowflakeDbException>(() => asyncTransaction.BeginAsync(CancellationToken.None)).ConfigureAwait(false);
+        Assert.True(session.PreventPooling);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void BeginFailureKeepsSessionPoolableWhenNoTransactionIsHeld()
+    {
+        using var connection = NewOpenConnection();
+        var session = connection.Session!;
+        _inner.When(x => x.Begin()).Throw(new SnowflakeDriverException(SFError.INTERNAL_ERROR, null, "boom"));
+        using var transaction = NewTransaction(connection);
+
+        Assert.Throws<SnowflakeDbException>(transaction.Begin);
+
+        Assert.False(session.PreventPooling);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void FailureThatEndsSessionExcludesItEvenAfterConnectionClosed()
+    {
+        var connection = NewOpenConnection();
+        var session = connection.Session!;
+        using var transaction = NewTransaction(connection);
+        connection.Close();
+        _inner.When(x => x.Commit()).Throw(new SnowflakeDriverException(SFError.SESSION_GONE, null, "gone"));
+
+        Assert.ThrowsAny<SnowflakeDbException>(transaction.Commit);
+
+        Assert.True(session.PreventPooling);
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -266,7 +328,7 @@ public sealed partial class SnowflakeDbTransactionTest
     }
 
     private SnowflakeDbTransaction NewTransaction(SnowflakeDbConnection connection) =>
-        new(connection, _inner);
+        new(connection, connection.Session, _inner);
 
     private SnowflakeDbConnection NewConnection() =>
         new(

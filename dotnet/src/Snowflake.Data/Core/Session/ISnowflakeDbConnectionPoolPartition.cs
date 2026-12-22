@@ -13,7 +13,7 @@ internal interface ISnowflakeDbConnectionPoolPartition
     int MinPoolSize { get; }
 
     /// <summary>
-    /// Number of pooled sessions checked out and not yet released.
+    /// Number of pooled sessions in the partition, idle or checked out, including sessions that are still opening.
     /// A session opened while pooling is disabled is not included.
     /// </summary>
     int CurrentPoolSize { get; }
@@ -33,19 +33,29 @@ internal interface ISnowflakeDbConnectionPoolPartition
     /// <summary>How a session is treated after its session context changes.</summary>
     ChangedSessionBehavior ChangedSession { get; }
 
-    /// <summary>Does not close a session that is checked out.</summary>
+    /// <summary>
+    /// Closes the idle sessions. A session that is checked out is closed when its connection closes instead of becoming
+    /// idle.
+    /// </summary>
     void Clear();
 
-    /// <summary>Opens a new session. A failure releases any handle this call created and leaves the count unchanged.</summary>
+    /// <summary>
+    /// Takes an idle session or opens one. A failure releases any handle this call created and leaves the count
+    /// unchanged.
+    /// </summary>
     PooledSession Acquire(IDatabaseDriverService driver, SessionOptions options);
 
-    /// <summary>Opens a new session. A failure releases any handle this call created and leaves the count unchanged.</summary>
+    /// <summary>
+    /// Takes an idle session or opens one. A failure releases any handle this call created and leaves the count
+    /// unchanged.
+    /// </summary>
     Task<PooledSession> AcquireAsync(IDatabaseDriverService driver, SessionOptions options, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Closes the connection of <paramref name="session"/> and releases its handles. A counted session leaves the live count.
-    /// A failure to close the connection propagates and leaves the session allocated and counted, so a later call retries.
-    /// A call after a successful release does nothing.
+    /// Returns <paramref name="session"/> to the idle list, or closes it and drops it from the live count when it cannot be
+    /// reused. A failure to close the connection propagates and leaves the session allocated and counted, so a later call
+    /// retries; the retry closes the session and never keeps it. After a release that did not throw, the caller drops its
+    /// reference: a kept session may already be checked out by another connection.
     /// </summary>
     /// <exception cref="InvalidOperationException">Thrown when <paramref name="session"/> belongs to another partition.</exception>
     /// <exception cref="SnowflakeException">
@@ -62,8 +72,9 @@ internal interface ISnowflakeDbConnectionPoolPartition
     Task ReleaseAsync(PooledSession session, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Releases <paramref name="session"/> for good, including after a failed <see cref="Release"/>. Failures are logged and do not propagate.
-    /// While another release of the session is running, that release discards the session if its close fails.
+    /// Releases <paramref name="session"/> for good, including after a failed <see cref="Release"/>. Failures are logged
+    /// and do not propagate. While another release of the session is running, that release discards the session if its
+    /// close fails.
     /// </summary>
     void Discard(PooledSession session);
 

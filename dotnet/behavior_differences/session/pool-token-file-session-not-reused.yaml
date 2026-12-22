@@ -1,0 +1,23 @@
+name: "A connection string with token_file_path is not pooled by default, and its sessions are never reused"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The shared core reads the file named by token_file_path at every login and
+  does not return the token to the wrapper, so the pool key cannot tell two
+  tokens, or two versions of the file, apart. Pooling is off by default
+  because the token comes from outside the connection string, as for the other
+  authenticators whose secret is provided externally.
+old_driver_behavior: |
+  token_file_path in a connection string is ignored. The old driver reads it
+  only from a connections.toml profile with OAuth, where it puts the token from
+  the file into the connection string before it looks up the pool, so sessions
+  are pooled per token and reused while the token is unchanged.
+new_driver_behavior: |
+  A connection string that sets token_file_path has pooling off unless
+  poolingEnabled=true is set, which logs a warning. With pooling enabled, a
+  session opened from it is closed on release and never reused, so every Open
+  logs in again and reads the file again. The pool does not open sessions in
+  the background for such a connection string.

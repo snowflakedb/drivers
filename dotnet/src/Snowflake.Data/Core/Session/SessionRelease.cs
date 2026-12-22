@@ -32,10 +32,12 @@ internal static class SessionRelease
     /// When closing the connection fails, the handles stay allocated, the session is releasable again, and the failure
     /// propagates. When a discard was requested meanwhile, the session is discarded before the failure propagates.
     /// When the connection closes and releasing a handle fails, the session is still completed and the first failure
-    /// propagates.
+    /// propagates. The session is marked <see cref="PooledSession.PreventPooling"/> before the logout is sent, so a retry
+    /// after a failed close never keeps a session whose logout may have reached the server.
     /// </remarks>
     internal static void Close(PooledSession session, Action<PooledSession> complete)
     {
+        session.PreventPooling = true;
         try
         {
             SessionOpener.CloseConnection(session.Driver, session.ConnHandle);
@@ -64,6 +66,7 @@ internal static class SessionRelease
     /// </summary>
     internal static async Task CloseAsync(PooledSession session, Action<PooledSession> complete, CancellationToken cancellationToken)
     {
+        session.PreventPooling = true;
         try
         {
             await SessionOpener.CloseConnectionAsync(session.Driver, session.ConnHandle, cancellationToken).ConfigureAwait(false);

@@ -65,6 +65,40 @@ public sealed class DisablePoolingForRestrictedAuthenticationTest
         AssertLogged(LogLevel.Warning, PoolingNotRecommendedEventId, 0);
     }
 
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(null)]
+    [InlineData("oauth")]
+    [InlineData("programmatic_access_token")]
+    public void PoolingIsOffWhenTheTokenIsReadFromAFile(string? authenticator)
+    {
+        Set(authenticator, null, null);
+        _store.SetValue("token_file_path", "/snowflake/session/token");
+
+        Assert.False(Read(true));
+        AssertLogged(LogLevel.Information, PoolingDisabledEventId, 1);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExplicitlyEnabledPoolingWithATokenFileStaysOnWithWarning()
+    {
+        Set("oauth", null, null);
+        _store.SetValue("TOKEN_FILE_PATH", "/snowflake/session/token");
+        _store.SetValue("POOLINGENABLED", "true");
+
+        Assert.True(Read(true));
+        AssertLogged(LogLevel.Warning, PoolingNotRecommendedEventId, 1);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnEmptyTokenFilePathKeepsPooling()
+    {
+        Set("oauth", null, null);
+        _store.SetValue("token_file_path", string.Empty);
+
+        Assert.True(Read(true));
+        AssertLogged(LogLevel.Information, PoolingDisabledEventId, 0);
+    }
+
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void EmptyPoolingValueCountsAsAbsent()
     {

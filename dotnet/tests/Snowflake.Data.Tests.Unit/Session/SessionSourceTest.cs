@@ -108,10 +108,14 @@ public sealed class SessionSourceTest
         Assert.Equal(1, registry.RegisteredKeyCount);
     }
 
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void APartitionRejectsASourceThatAnotherPartitionUses()
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APartitionRejectsASourceThatAnotherPartitionUses(bool reusing)
     {
-        var shared = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        ISessionSource shared = reusing
+            ? new ReusingSessionSource(ConnectionPoolConfigParser.Default)
+            : new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance, (_, _) => shared);
         var first = registry.GetOrCreate(PoolKeyFactory.From("account=a"));
 
@@ -180,26 +184,30 @@ public sealed class SessionSourceTest
         Assert.Equal("configParser", thrown.ParamName);
     }
 
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void ARegistryWithoutAFactoryOpensANewSessionOnEveryAcquire()
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("account=a", 1, 1)]
+    [InlineData("account=a;poolingEnabled=false", 0, 0)]
+    public void ARegistryWithoutAFactoryKeepsReleasedSessionsOnlyWhenPoolingIsEnabled(
+        string connectionString,
+        int sizeWhileOpen,
+        int sizeAfterRelease)
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
-        var partition = registry.GetOrCreate(PoolKeyFactory.From("account=a"));
+        var partition = registry.GetOrCreate(PoolKeyFactory.From(connectionString));
         var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
 
-        var first = partition.Acquire(driver, Options("account=a"));
-        Assert.Equal(1, partition.CurrentPoolSize);
-        partition.Release(first);
-        var second = partition.Acquire(driver, Options("account=a"));
-        partition.Release(second);
+        var first = partition.Acquire(driver, Options(connectionString));
 
-        Assert.NotSame(first, second);
         Assert.Same(partition, first.Partition);
+        Assert.Equal(sizeWhileOpen, partition.CurrentPoolSize);
+        partition.Release(first);
+        Assert.Equal(sizeAfterRelease, partition.CurrentPoolSize);
+        var second = partition.Acquire(driver, Options(connectionString));
+
         Assert.Same(partition, second.Partition);
-        Assert.Equal(0, partition.CurrentPoolSize);
-        driver.Received(2).DatabaseNew(Arg.Any<DatabaseNewRequest>());
-        driver.Received(2).ConnectionInit(Arg.Any<ConnectionInitRequest>());
-        driver.Received(2).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        driver.Received(2 - sizeAfterRelease).DatabaseNew(Arg.Any<DatabaseNewRequest>());
+        driver.Received(2 - sizeAfterRelease).ConnectionInit(Arg.Any<ConnectionInitRequest>());
+        driver.Received(1 - sizeAfterRelease).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -500,7 +508,7 @@ public sealed class SessionSourceTest
         var failure = new InvalidOperationException("close");
         using var gate = new CloseGate(driver, failure);
 
-        var release = Task.Run(() => source.Release(session));
+        var release = Task.Factory.StartNew(() => source.Release(session), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         gate.WaitUntilClosing();
         source.Discard(session);
 
@@ -527,7 +535,7 @@ public sealed class SessionSourceTest
         var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
         using var gate = new CloseGate(driver, failure: null);
 
-        var release = Task.Run(() => source.Release(session));
+        var release = Task.Factory.StartNew(() => source.Release(session), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         gate.WaitUntilClosing();
         source.Discard(session);
         gate.Finish();
@@ -581,7 +589,7 @@ public sealed class SessionSourceTest
         var failure = new InvalidOperationException("close");
         using var gate = new CloseGate(driver, closeFails ? failure : null);
 
-        var release = Task.Run(() => source.Release(session));
+        var release = Task.Factory.StartNew(() => source.Release(session), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         gate.WaitUntilClosing();
         var sync = Assert.Throws<SnowflakeDriverException>(() => source.Release(session));
         var async = await Assert.ThrowsAsync<SnowflakeDriverException>(() => source.ReleaseAsync(session, CancellationToken.None)).ConfigureAwait(false);
@@ -711,9 +719,12 @@ public sealed class SessionSourceTest
         var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
         var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
         using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
         driver.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>())
-            .Returns(call => Task.FromException<ConnectionInitResponse>(new OperationCanceledException(call.Arg<CancellationToken>())));
+            .Returns(call =>
+            {
+                cancellation.Cancel();
+                return Task.FromException<ConnectionInitResponse>(new OperationCanceledException(call.Arg<CancellationToken>()));
+            });
 
         var thrown = await Assert.ThrowsAsync<OperationCanceledException>(() => source.AcquireAsync(
             Substitute.For<ISnowflakeDbConnectionPoolPartition>(),
@@ -724,6 +735,24 @@ public sealed class SessionSourceTest
         Assert.Equal(cancellation.Token, thrown.CancellationToken);
         Assert.Equal(0, source.CurrentSize);
         await driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Is<CancellationToken>(token => !token.CanBeCanceled)).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AnAsyncAcquireWithACancelledTokenSendsNothingAsync()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.AcquireAsync(
+            Substitute.For<ISnowflakeDbConnectionPoolPartition>(),
+            driver,
+            Options("account=a"),
+            cancellation.Token)).ConfigureAwait(false);
+
+        Assert.Equal(0, source.CurrentSize);
+        Assert.Empty(driver.ReceivedCalls());
     }
 
     private static SessionOptions Options(string connectionString) =>
@@ -752,7 +781,7 @@ public sealed class SessionSourceTest
 
     private sealed class CloseGate : IDisposable
     {
-        private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
         private readonly ManualResetEventSlim _closing = new();
         private readonly ManualResetEventSlim _finish = new();
 

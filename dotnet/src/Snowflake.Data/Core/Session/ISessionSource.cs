@@ -10,12 +10,12 @@ namespace Snowflake.Data.Core.Session;
 internal interface ISessionSource
 {
     /// <summary>
-    /// Number of counted sessions that are checked out and not yet released.
+    /// Number of counted sessions that are idle or checked out, including sessions that are still opening.
     /// A session opened while pooling is disabled is not included.
     /// </summary>
     int CurrentSize { get; }
 
-    /// <summary>Does not close a session that is checked out.</summary>
+    /// <summary>Closes the idle sessions. A session that is checked out is closed on release instead of being kept.</summary>
     void Clear();
 
     /// <summary>Binds this source to <paramref name="owner"/>, the one partition it serves.</summary>
@@ -24,10 +24,23 @@ internal interface ISessionSource
     /// <exception cref="ArgumentException">Thrown when the source is already bound to another partition.</exception>
     void Bind(ISnowflakeDbConnectionPoolPartition owner);
 
-    /// <summary>Opens a session owned by <paramref name="owner"/>. A failure releases any handle this call created and leaves the count unchanged.</summary>
+    /// <summary>
+    /// Closes the idle sessions and stops the source for good, once its partition can no longer be looked up. Callers
+    /// waiting for a session fail as on a wait timeout, a session that is checked out is closed on release, and a later
+    /// acquire opens a session that is not counted and is closed on release. Calling it again does nothing more.
+    /// </summary>
+    void Retire();
+
+    /// <summary>
+    /// Takes an idle session or opens one, owned by <paramref name="owner"/>. A failure releases any handle this call
+    /// created and leaves the count unchanged.
+    /// </summary>
     PooledSession Acquire(ISnowflakeDbConnectionPoolPartition owner, IDatabaseDriverService driver, SessionOptions options);
 
-    /// <summary>Opens a session owned by <paramref name="owner"/>. A failure releases any handle this call created and leaves the count unchanged.</summary>
+    /// <summary>
+    /// Takes an idle session or opens one, owned by <paramref name="owner"/>. A failure releases any handle this call
+    /// created and leaves the count unchanged. A token that is already cancelled throws before anything is taken.
+    /// </summary>
     Task<PooledSession> AcquireAsync(
         ISnowflakeDbConnectionPoolPartition owner,
         IDatabaseDriverService driver,
@@ -35,15 +48,22 @@ internal interface ISessionSource
         CancellationToken cancellationToken);
 
     /// <summary>
-    /// Closes the connection of <paramref name="session"/> and releases its handles. A counted session leaves the live count.
-    /// A second call after a successful release does nothing.
+    /// Keeps <paramref name="session"/> idle for reuse, or closes its connection and releases its handles. A counted
+    /// session that is closed leaves the live count.
     /// </summary>
     /// <remarks>
-    /// When closing the connection fails, the handles stay allocated, the session stays counted, and the exception propagates, so a later call retries.
-    /// When a <see cref="Discard"/> was requested while the close ran, the session is discarded before the exception propagates.
-    /// When the connection closes and releasing a handle fails, the session is released and the first failure propagates.
-    /// A call made while another release of the session is running throws a carrier with
+    /// <para>
+    /// When closing the connection fails, the handles stay allocated, the session stays counted, and the exception
+    /// propagates, so a later call retries the close; the retry never keeps the session.
+    /// When a <see cref="Discard"/> was requested while the close ran, the session is discarded before the exception
+    /// propagates. When the connection closes and releasing a handle fails, the session is released and the first
+    /// failure propagates. A call made while another release of the session is running throws a carrier with
     /// <see cref="SFError.CONNECTION_CLOSE_IN_PROGRESS"/> and leaves that release alone.
+    /// </para>
+    /// <para>
+    /// The caller drops its reference after a release that did not throw. A kept session may be handed to another
+    /// caller at once, and a call with the old reference would then release that caller's session.
+    /// </para>
     /// </remarks>
     void Release(PooledSession session);
 
@@ -52,10 +72,11 @@ internal interface ISessionSource
     /// <paramref name="cancellationToken"/>.
     /// </summary>
     /// <remarks>
-    /// When closing the connection fails or is cancelled, the handles stay allocated, the session stays counted, and the exception propagates, so a later call retries.
-    /// When the connection closes, both handle releases run whatever the token, and the session leaves the count. A
-    /// <see cref="Discard"/> requested while the close ran and a call made while another release is running are handled
-    /// as in <see cref="Release"/>.
+    /// When closing the connection fails or is cancelled, the handles stay allocated, the session stays counted, and the
+    /// exception propagates, so a later call retries. When the connection closes, both handle releases run whatever the
+    /// token, and the session leaves the count. A <see cref="Discard"/> requested while the close ran, a call made while
+    /// another release is running, and the reference held after a successful release are handled as in
+    /// <see cref="Release"/>.
     /// </remarks>
     Task ReleaseAsync(PooledSession session, CancellationToken cancellationToken);
 

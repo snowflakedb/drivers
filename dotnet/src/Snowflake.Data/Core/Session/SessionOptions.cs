@@ -14,6 +14,8 @@ namespace Snowflake.Data.Core.Session;
 /// </remarks>
 internal sealed class SessionOptions
 {
+    private const string ConnectionNameKey = "connection_name";
+
     private SessionOptions(IReadOnlyDsnParamStore parameters, MapField<string, ConfigSetting> coreOptions, bool noConnectionDetails)
     {
         Parameters = parameters;
@@ -32,6 +34,20 @@ internal sealed class SessionOptions
     /// profile.
     /// </summary>
     internal bool NoConnectionDetails { get; }
+
+    /// <summary>
+    /// True when sf_core reads part of the login identity from a file at every login: it merges a connection profile
+    /// from its configuration files, because the connection string sets no key that is sent to sf_core or names a
+    /// profile with <c>connection_name</c>, or it reads the token from the file that <c>token_file_path</c> names.
+    /// </summary>
+    /// <remarks>
+    /// The file's contents never reach the wrapper and can change between logins, so the connection string does not
+    /// identify the session that such options open.
+    /// </remarks>
+    internal bool ReadsIdentityFromFile =>
+        NoConnectionDetails
+        || Parameters.TryGetValue(ConnectionNameKey, out _)
+        || (Parameters.TryGetValue(DsnParamsRegistry.TokenFilePathName, out var tokenFile) && tokenFile.Length > 0);
 
     /// <summary>The logger the parameters were loaded with.</summary>
     internal ILogger Logger => Parameters.Logger;

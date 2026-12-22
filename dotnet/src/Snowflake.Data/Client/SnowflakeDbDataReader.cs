@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Snowflake.Data.Compatibility;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.Errors;
+using Snowflake.Data.Core.Session;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Telemetry;
 
@@ -32,6 +33,7 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
 
     private readonly ISnowflakeResultSet _resultSet;
     private readonly ILogger<SnowflakeDbDataReader> _logger;
+    private PooledSession? _session;
 
     /// <param name="resultSet">The result to read; the reader takes ownership and closes it on <see cref="Close"/>.</param>
     /// <param name="logger">Receives the reader's diagnostics.</param>
@@ -218,6 +220,12 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
         activity?.SetSuccess();
     }
 
+    /// <summary>
+    /// Sets the session the query ran on. A failure of a later fetch that shows the session cannot be used again excludes
+    /// it from pooling, even after the connection released it.
+    /// </summary>
+    internal void ObserveSession(PooledSession? session) => _session = session;
+
     protected override void Dispose(bool disposing)
     {
         _logger.LogDebug("Disposing the reader of query {QueryId}", _resultSet.QueryId);
@@ -253,6 +261,7 @@ public sealed class SnowflakeDbDataReader : DbDataReader, ISnowflakeDbDataReader
     private Exception ToPublicException(SnowflakeException carrier, string method)
     {
         _logger.LogDebug(carrier, "The reader {Method} failed for query {QueryId}.", method, _resultSet.QueryId);
+        _session?.OnOperationFailed(carrier);
         return carrier.ToPublicException();
     }
 

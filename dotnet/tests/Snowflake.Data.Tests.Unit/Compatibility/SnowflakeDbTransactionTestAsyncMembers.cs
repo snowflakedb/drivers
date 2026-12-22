@@ -105,5 +105,20 @@ public sealed partial class SnowflakeDbTransactionTest
         await _inner.Received(1).RollbackOrAbandonAsync(Arg.Any<CancellationToken>()).ConfigureAwait(false);
         _inner.DidNotReceive().RollbackOrAbandon();
     }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisposeAsyncExcludesSessionFromPoolingOnlyWhenRollbackFailsAsync(bool rollbackFails)
+    {
+        using var connection = NewOpenConnection();
+        var session = connection.Session!;
+        _inner.RollbackOrAbandonAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(rollbackFails));
+        var transaction = NewTransaction(connection);
+
+        await transaction.DisposeAsync().ConfigureAwait(false);
+
+        Assert.Equal(rollbackFails, session.PreventPooling);
+    }
 }
 #endif

@@ -1,0 +1,23 @@
+name: "A pooled session's database, schema, warehouse, and role are compared on release, not after every query"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The shared core does not report context changes to the wrapper after each
+  query. The wrapper reads the context the core holds once after login and once
+  on release, and compares the two with the old driver's rules.
+old_driver_behavior: |
+  After every query the old driver compares the database, schema, warehouse,
+  and role the server reports with the values it holds. Once a value differs,
+  the session counts as changed until it is closed, even if the value is
+  switched back. A value that was empty at login takes the first value a query
+  reports without counting as a change, so a later switch away from it is a
+  change.
+new_driver_behavior: |
+  On release the driver compares the values after login with the current ones,
+  with the same rules for empty values, quoting, and letter case. A value
+  switched and switched back before release is not a change, and neither is a
+  value that was empty at login and set, then switched, before release. Such a
+  session is kept for reuse.

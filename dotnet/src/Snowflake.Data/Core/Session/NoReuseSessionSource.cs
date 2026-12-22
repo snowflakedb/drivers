@@ -26,6 +26,10 @@ internal sealed class NoReuseSessionSource : ISessionSource
 
     public void Bind(ISnowflakeDbConnectionPoolPartition owner) => _binding.Bind(owner);
 
+    public void Retire()
+    {
+    }
+
     public PooledSession Acquire(ISnowflakeDbConnectionPoolPartition owner, IDatabaseDriverService driver, SessionOptions options)
     {
         var opened = SessionOpener.Open(driver, options);
@@ -38,6 +42,7 @@ internal sealed class NoReuseSessionSource : ISessionSource
         SessionOptions options,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var opened = await SessionOpener.OpenAsync(driver, options, cancellationToken).ConfigureAwait(false);
         return Track(owner, driver, opened.DbHandle, opened.ConnHandle, opened.Context);
     }

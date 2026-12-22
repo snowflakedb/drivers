@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
 using Snowflake.Data.Core.Errors;
+using Snowflake.Data.Core.Session;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Logging;
 using Snowflake.Data.Telemetry;
@@ -180,7 +181,7 @@ public sealed class SnowflakeDbCommand : DbCommand
         Run<object?>(nameof(ExecuteScalar), TelemetryActivities.ExecuteScalar, _ =>
         {
             var ctx = GetStatementCtx(describeOnly: false);
-            using var reader = GetStatement().ExecuteReader(ctx);
+            using var reader = ObserveSession(GetStatement().ExecuteReader(ctx), CurrentSession());
             return reader.Read() ? reader.GetValue(0) : DBNull.Value;
         });
 
@@ -193,7 +194,9 @@ public sealed class SnowflakeDbCommand : DbCommand
         {
             token.ThrowIfCancellationRequested();
             var ctx = GetStatementCtx(describeOnly: false);
-            using var reader = await GetStatement().ExecuteReaderAsync(ctx, token).ConfigureAwait(false);
+            using var reader = ObserveSession(
+                await GetStatement().ExecuteReaderAsync(ctx, token).ConfigureAwait(false),
+                CurrentSession());
             return await reader.ReadAsync(token).ConfigureAwait(false) ? reader.GetValue(0) : DBNull.Value;
         }, cancellationToken);
 
@@ -350,15 +353,16 @@ public sealed class SnowflakeDbCommand : DbCommand
     {
         _logger.LogDebug("Executing {Method}", method);
         using var activity = TelemetryStub.StartActivity(activityName);
+        var session = CurrentSession();
         try
         {
             var result = operation(activity);
             activity?.SetSuccess();
-            return result;
+            return ObserveSession(result, session);
         }
         catch (SnowflakeException carrier)
         {
-            throw ToPublicException(carrier, method, activity);
+            throw ToPublicException(carrier, method, activity, session);
         }
         catch (Exception ex)
         {
@@ -372,15 +376,16 @@ public sealed class SnowflakeDbCommand : DbCommand
     {
         _logger.LogDebug("Executing {Method}", method);
         using var activity = TelemetryStub.StartActivity(activityName);
+        var session = CurrentSession();
         try
         {
             var result = await operation(activity, cancellationToken).ConfigureAwait(false);
             activity?.SetSuccess();
-            return result;
+            return ObserveSession(result, session);
         }
         catch (SnowflakeException carrier)
         {
-            throw ToPublicException(carrier, method, activity);
+            throw ToPublicException(carrier, method, activity, session);
         }
         catch (Exception ex)
         {
@@ -392,12 +397,28 @@ public sealed class SnowflakeDbCommand : DbCommand
 
     // Built in the catch block rather than an exception filter: an exception thrown inside a filter
     // is swallowed, which would let the internal carrier escape to the caller.
-    private Exception ToPublicException(SnowflakeException carrier, string method, Activity? activity)
+    private Exception ToPublicException(
+        SnowflakeException carrier,
+        string method,
+        Activity? activity,
+        PooledSession? session)
     {
         _logger.LogError(carrier, "The command {Method} failed to execute.", method);
+        session?.OnOperationFailed(carrier);
         var exception = carrier.ToPublicException();
         activity?.SetException(exception);
         return exception;
+    }
+
+    private PooledSession? CurrentSession() => (DbConnection as SnowflakeDbConnection)?.Session;
+
+    // A reader keeps the session the command ran on, so a fetch that fails after the connection closed still marks it.
+    private static T ObserveSession<T>(T result, PooledSession? session)
+    {
+        if (result is SnowflakeDbDataReader reader)
+            reader.ObserveSession(session);
+
+        return result;
     }
 
     private SnowflakeStatementCtx GetStatementCtx(bool describeOnly)

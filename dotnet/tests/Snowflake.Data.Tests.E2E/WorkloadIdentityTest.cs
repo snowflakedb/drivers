@@ -247,10 +247,12 @@ public class WorkloadIdentityTest
     private string LiveConnectionString(params string[] settings)
     {
         var entraResource = ParametersReader.Get("SNOWFLAKE_TEST_WIF_ENTRA_RESOURCE");
+        // The outbound-token opt-in is read from the environment at login, so no test reuses a pooled session.
         var common = new List<string>
         {
             $"account={RequireParameter("SNOWFLAKE_TEST_WIF_ACCOUNT")}",
             $"host={RequireParameter("SNOWFLAKE_TEST_HOST")}",
+            "poolingEnabled=false",
         };
         if (!string.IsNullOrEmpty(entraResource))
             common.Add($"workload_identity_entra_resource={entraResource}");

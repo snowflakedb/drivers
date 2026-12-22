@@ -1,0 +1,22 @@
+name: "Sessions opened from a connections.toml profile are not reused by the pool"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: medium
+rationale: |
+  The shared core reads a connections.toml profile at login and does not return
+  its settings to the wrapper, so the wrapper cannot tell which profile, or
+  which version of the file, a connection string without connection settings
+  selects.
+old_driver_behavior: |
+  Open replaces an empty connection string with the settings of the
+  connections.toml profile named by SNOWFLAKE_DEFAULT_CONNECTION_NAME before it
+  looks up the pool, so sessions opened from that profile are kept idle and
+  reused like any other.
+new_driver_behavior: |
+  A session whose settings come from a connections.toml profile, because the
+  connection string has no connection setting or sets connection_name, is
+  closed on release and never reused, so every Open logs in again and reads the
+  profile again. The pool does not open sessions in the background to reach
+  MinPoolSize for such a connection string.

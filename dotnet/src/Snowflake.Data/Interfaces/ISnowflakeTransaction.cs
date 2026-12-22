@@ -16,6 +16,13 @@ internal interface ISnowflakeTransaction
     /// <summary>Current state of the transaction.</summary>
     TransactionState State { get; }
 
+    /// <summary>
+    /// True once a rollback that ends the transaction has failed: the rollback of <see cref="RollbackOrAbandon"/> or
+    /// <see cref="RollbackOrAbandonAsync"/>, or the rollback after a <c>BEGIN</c> whose outcome is unknown. The session
+    /// may then still hold an open transaction. It never turns false again.
+    /// </summary>
+    bool MayHoldSessionTransaction { get; }
+
     /// <summary>Runs <c>BEGIN</c>; the transaction is active once it succeeds and finished once it fails. Throws when the isolation level or the connection state is unsupported.</summary>
     void Begin();
 

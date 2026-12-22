@@ -29,7 +29,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
     {
         SkipOnOldDriver();
         using var ciphers = ProcessEnvironmentVariable.Set(EnvVars.TlsCiphers.Name, "TLS_AES_256_GCM_SHA384:ECDHE-RSA-AES128-GCM-SHA256");
-        using var conn = Fixture.Factory.Create(Output);
+        using var conn = CreateUnpooledConnection();
 
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -41,7 +41,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
     {
         SkipOnOldDriver();
         using var ciphers = ProcessEnvironmentVariable.Set(EnvVars.TlsCiphers.Name, "   ");
-        using var conn = Fixture.Factory.Create(Output);
+        using var conn = CreateUnpooledConnection();
 
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -53,7 +53,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
     {
         SkipOnOldDriver();
         using var ciphers = ProcessEnvironmentVariable.Set(EnvVars.TlsCiphers.Name, ":");
-        using var conn = Fixture.Factory.Create(Output);
+        using var conn = CreateUnpooledConnection();
 
         var thrown = await Assert.ThrowsAnyAsync<DbException>(() => conn.OpenAsync(TestContext.Current.CancellationToken)).ConfigureAwait(false);
 
@@ -66,7 +66,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
     {
         SkipOnOldDriver();
         using var ciphers = ProcessEnvironmentVariable.Set(EnvVars.TlsCiphers.Name, "NOT_A_CIPHER_SUITE");
-        using var conn = Fixture.Factory.Create(Output);
+        using var conn = CreateUnpooledConnection();
 
         var thrown = await Assert.ThrowsAnyAsync<DbException>(() => conn.OpenAsync(TestContext.Current.CancellationToken)).ConfigureAwait(false);
 
@@ -79,7 +79,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
     {
         SkipOnOldDriver();
         using var suffixes = ProcessEnvironmentVariable.Set(EnvVars.WifAllowedHostSuffixes.Name, null);
-        using var conn = Fixture.Factory.Create(Output, WorkloadIdentityConnectionString(UnlistedWifHost));
+        using var conn = CreateUnpooledConnection(WorkloadIdentityConnectionString(UnlistedWifHost));
 
         var thrown = await Assert.ThrowsAnyAsync<DbException>(() => conn.OpenAsync(TestContext.Current.CancellationToken)).ConfigureAwait(false);
 
@@ -95,7 +95,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
     {
         SkipOnOldDriver();
         using var variable = ProcessEnvironmentVariable.Set(EnvVars.WifAllowedHostSuffixes.Name, suffixes);
-        using var conn = Fixture.Factory.Create(Output, WorkloadIdentityConnectionString(UnlistedWifHost));
+        using var conn = CreateUnpooledConnection(WorkloadIdentityConnectionString(UnlistedWifHost));
 
         var thrown = await Assert.ThrowsAnyAsync<DbException>(() => conn.OpenAsync(TestContext.Current.CancellationToken)).ConfigureAwait(false);
 
@@ -109,7 +109,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
     {
         SkipOnOldDriver();
         using var variable = ProcessEnvironmentVariable.Set(EnvVars.WifAllowedHostSuffixes.Name, suffixes);
-        using var conn = Fixture.Factory.Create(Output, WorkloadIdentityConnectionString(host));
+        using var conn = CreateUnpooledConnection(WorkloadIdentityConnectionString(host));
 
         var thrown = await Assert.ThrowsAnyAsync<DbException>(() => conn.OpenAsync(TestContext.Current.CancellationToken)).ConfigureAwait(false);
 
@@ -125,7 +125,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
     {
         SkipOnOldDriver();
         using var variable = ProcessEnvironmentVariable.Set(EnvVars.DisablePlatformDetection.Name, value);
-        using var conn = Fixture.Factory.Create(Output);
+        using var conn = CreateUnpooledConnection();
 
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -143,7 +143,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
     {
         SkipOnOldDriver();
         using var variable = ProcessEnvironmentVariable.Set(EnvVars.PlatformDetectionTimeoutMs.Name, value);
-        using var conn = Fixture.Factory.Create(Output);
+        using var conn = CreateUnpooledConnection();
 
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -157,7 +157,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
     {
         SkipOnOldDriver();
         using var variable = ProcessEnvironmentVariable.Set(EnvVars.ChunkDownloadIdleTimeout.Name, seconds);
-        using var conn = Fixture.Factory.Create(Output);
+        using var conn = CreateUnpooledConnection();
 
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -170,7 +170,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
         SkipOnOldDriver();
         Skip.When(File.Exists("/snowflake/session/spcs_token"), "the SPCS token file exists on this machine");
         using var variable = ProcessEnvironmentVariable.Set(EnvVars.RunningInsideSpcs.Name, string.Empty);
-        using var conn = Fixture.Factory.Create(Output);
+        using var conn = CreateUnpooledConnection();
 
         await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -186,7 +186,7 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
         try
         {
             using var variable = ProcessEnvironmentVariable.Set(EnvVars.TemporaryCredentialDir.Name, directory);
-            using var conn = Fixture.Factory.Create(Output);
+            using var conn = CreateUnpooledConnection();
 
             await conn.OpenAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
 
@@ -200,6 +200,21 @@ public sealed class SfCoreEnvironmentVariablesTest : LiveE2ETestBase
 
     private static void SkipOnOldDriver() =>
         Skip.When(TestDriver.Current == TestDriver.Kind.Old, "sf_core reads these variables only in the new driver");
+
+    /// <summary>
+    /// Creates a connection that does not pool its session. sf_core reads the variables when it logs in, and an idle
+    /// pooled session opened earlier would let <c>Open</c> skip the login.
+    /// </summary>
+    private ISnowflakeDbConnection CreateUnpooledConnection(string? connectionString = null)
+    {
+        if (connectionString is null)
+        {
+            using var probe = Fixture.Factory.Create(Output);
+            connectionString = probe.ConnectionString;
+        }
+
+        return Fixture.Factory.Create(Output, connectionString.TrimEnd(';') + ";poolingEnabled=false");
+    }
 
     private static async Task<int> SelectOneAsync(ISnowflakeDbConnection conn, CancellationToken cancellationToken)
     {

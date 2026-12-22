@@ -41,6 +41,13 @@ internal static class ErrorClassification
         _ => ErrorCategory.General,
     };
 
+    /// <summary>
+    /// Whether <paramref name="failure"/> shows that the session the operation ran on cannot be used again: the server
+    /// reported it gone (<see cref="SFError.SESSION_GONE"/>), or it cannot be renewed without a new login.
+    /// </summary>
+    internal static bool EndsSession(SnowflakeException failure) =>
+        failure.VendorCode == SessionGoneVendorCode || failure.ReauthenticationRequired;
+
     /// <summary>The traits of a failure sf_core reported.</summary>
     internal static ErrorTraits TraitsOf(DriverException error) =>
         new(CategoryOf(error), IsTransient(error), error.ReauthenticationRequired);

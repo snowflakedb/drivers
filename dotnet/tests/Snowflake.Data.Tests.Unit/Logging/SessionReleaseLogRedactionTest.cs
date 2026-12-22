@@ -167,13 +167,30 @@ public sealed class SessionReleaseLogRedactionTest : IDisposable
             _driver.Received(1).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
             _ = _driver.DidNotReceive().ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>());
         }
+        AssertNoCoreErrorDetailLogged();
+    }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnUnreadableSessionContextOnCloseLogsNoCoreErrorDetail()
+    {
+        var reads = 0;
+        _driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(_ => ++reads == 1 ? new ConnectionGetInfoResponse() : throw CoreFailure());
+        _driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(new ConnectionCloseResponse());
+        _driver.ConnectionRelease(Arg.Any<ConnectionReleaseRequest>()).Returns(new ConnectionReleaseResponse());
+        _driver.DatabaseRelease(Arg.Any<DatabaseReleaseRequest>()).Returns(new DatabaseReleaseResponse());
+        var connection = new SnowflakeDbConnection(_driver, "account=redaction", _registry);
+        connection.Open();
+
+        connection.Close();
+
+        Assert.Equal(0, _registry.CurrentPoolSize());
+        Assert.Equal(1, _logger.Entries.Count(entry => entry.Exception is not null && entry.Level == LogLevel.Warning));
         AssertNoCoreErrorDetailLogged();
     }
 
     private static ServiceException CoreFailure() => new(UniversalCoreErrorDetails.Error());
 
-    private SnowflakeDbConnection Connection() => new(_driver, "account=redaction", _registry);
+    private SnowflakeDbConnection Connection() => new(_driver, "account=redaction;poolingEnabled=false", _registry);
 
     private void FailEveryRelease()
     {

@@ -17,11 +17,13 @@ namespace Snowflake.Data.Core;
 /// can refuse a second transaction while the first one is still beginning.
 /// A <c>BEGIN</c> that the server rejects, or that fails before it is sent, abandons the transaction.
 /// A <c>BEGIN</c> whose outcome is unknown (cancellation or a transport failure) also abandons the transaction, after a
-/// best-effort rollback that clears a transaction the server may already have started; a failing rollback is only logged.
+/// best-effort rollback that clears a transaction the server may already have started; a failing rollback is logged and
+/// sets <see cref="MayHoldSessionTransaction"/>.
 /// Commit and rollback on an abandoned transaction throw <see cref="InvalidOperationException"/>; on a finished one they are ignored.
 /// A commit or rollback in flight holds the finishing state, so a concurrent commit, rollback or dispose sends nothing.
 /// A failed commit or rollback returns the transaction to active so that a later rollback can still run;
-/// a rollback that releases the transaction (dispose or close) abandons it when it fails.
+/// a rollback that releases the transaction (dispose or close) abandons it and sets
+/// <see cref="MayHoldSessionTransaction"/> when it fails.
 /// The state changes under a lock that is never held across sf_core call, and an abandon never replaces a finished state.
 /// </remarks>
 internal sealed class SnowflakeTransaction : ISnowflakeTransaction
@@ -36,6 +38,7 @@ internal sealed class SnowflakeTransaction : ISnowflakeTransaction
     private readonly ILogger<SnowflakeTransaction> _logger;
 
     private TransactionStateEnvelope _stateEnvelope;
+    private volatile bool _mayHoldSessionTransaction;
 
     internal SnowflakeTransaction(
         IConnectionHandleWrapper connection,
@@ -58,6 +61,8 @@ internal sealed class SnowflakeTransaction : ISnowflakeTransaction
     public IsolationLevel IsolationLevel { get; }
 
     public TransactionState State => _stateEnvelope.State;
+
+    public bool MayHoldSessionTransaction => _mayHoldSessionTransaction;
 
     public void Begin() => SyncOverAsync.Wait(token => BeginCoreAsync(false, token));
 
@@ -136,6 +141,7 @@ internal sealed class SnowflakeTransaction : ISnowflakeTransaction
         }
         catch (Exception ex) when (ex is SnowflakeException or ServiceException or TransportException)
         {
+            _mayHoldSessionTransaction = true;
             _logger.LogWarning(ex, "Rolling back after a begin with an unknown outcome failed");
         }
 
@@ -174,6 +180,7 @@ internal sealed class SnowflakeTransaction : ISnowflakeTransaction
         }
         catch (Exception ex)
         {
+            _mayHoldSessionTransaction = true;
             _logger.LogError(ex, "Rolling back the transaction while releasing it failed; the transaction is abandoned");
             Abandon();
             return true;

@@ -157,6 +157,31 @@ public sealed class PartitionRegistryTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ClearAllRetiresTheSourceOfADetachedPartitionAndClearDoesNot()
+    {
+        var sources = new List<ISessionSource>();
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(
+            ConnectionPoolConfigParser.Instance,
+            (_, _) =>
+            {
+                var source = Substitute.For<ISessionSource>();
+                sources.Add(source);
+                return source;
+            });
+        var key = PoolKeyFactory.From("account=retire");
+        registry.GetOrCreate(key).Clear();
+        var detached = Assert.Single(sources);
+        detached.DidNotReceive().Retire();
+
+        registry.ClearAll();
+        registry.GetOrCreate(key);
+
+        detached.Received(1).Retire();
+        Assert.Equal(2, sources.Count);
+        sources[1].DidNotReceive().Retire();
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ParsedPoolSettingsAreStoredOnThePartition()
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
@@ -214,23 +239,28 @@ public sealed class PartitionRegistryTest
         var slowKey = PoolKeyFactory.From("account=slow");
         var existingKey = PoolKeyFactory.From("account=existing");
         var existing = registry.GetOrCreate(existingKey);
+        var patience = TimeSpan.FromSeconds(30);
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
-        var slow = Task.Run(() => registry.GetOrCreate(slowKey, () =>
-        {
-            entered.Set();
-            Assert.True(release.Wait(TimeSpan.FromSeconds(5)));
-            return ConnectionPoolConfigParser.Default;
-        }));
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        var slow = Task.Factory.StartNew(
+            () => registry.GetOrCreate(slowKey, () =>
+            {
+                entered.Set();
+                Assert.True(release.Wait(patience));
+                return ConnectionPoolConfigParser.Default;
+            }),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+        Assert.True(entered.Wait(patience));
 
-        var other = Task.Run(() => registry.GetOrCreate(PoolKeyFactory.From("account=other")));
-        var clear = Task.Run(registry.ClearAll);
-        var finished = Task.WaitAll([other, clear], TimeSpan.FromSeconds(5));
+        var other = Task.Factory.StartNew(() => registry.GetOrCreate(PoolKeyFactory.From("account=other")), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var clear = Task.Factory.StartNew(registry.ClearAll, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var finished = Task.WaitAll([other, clear], patience);
         release.Set();
 
         Assert.True(finished);
-        Assert.True(slow.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(slow.Wait(patience));
         Assert.NotSame(existing, registry.GetOrCreate(existingKey));
         Assert.Same(slow.Result, registry.GetOrCreate(slowKey));
     }

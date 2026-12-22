@@ -198,6 +198,10 @@ public sealed class SnowflakeDbConnectionPoolStaticsTest : IDisposable
 
         connection.Close();
 
+        Assert.Equal(1, SnowflakeDbConnectionPool.GetCurrentPoolSize(connectionString));
+
+        SnowflakeDbConnectionPool.ClearPool(connectionString);
+
         Assert.Equal(0, SnowflakeDbConnectionPool.GetCurrentPoolSize(connectionString));
     }
 

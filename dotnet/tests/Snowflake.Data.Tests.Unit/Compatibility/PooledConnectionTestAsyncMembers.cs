@@ -16,7 +16,7 @@ public sealed partial class PooledConnectionTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task ChangeDatabaseAsyncSendsTheNameWithTheCallerTokenAsync()
     {
-        var opened = Opened("account=change-database-async", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        var opened = Opened("account=change-database-async", NoReuseRegistry());
         using var cancellation = new CancellationTokenSource();
 
         await opened.Connection.ChangeDatabaseAsync("Other Db", cancellation.Token).ConfigureAwait(false);
@@ -34,7 +34,7 @@ public sealed partial class PooledConnectionTest
     {
         var opened = broken
             ? Broken("account=change-database-async-broken")
-            : Prepared("account=change-database-async-closed", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+            : Prepared("account=change-database-async-closed", NoReuseRegistry());
 
         var thrown = await Assert.ThrowsAsync<SnowflakeConnectionException>(() => opened.Connection.ChangeDatabaseAsync("DB", CancellationToken.None)).ConfigureAwait(false);
 
@@ -45,7 +45,7 @@ public sealed partial class PooledConnectionTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task ChangeDatabaseAsyncThrowsAPublicExceptionWhenSfCoreFailsAsync()
     {
-        var opened = Opened("account=change-database-async-fails", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        var opened = Opened("account=change-database-async-fails", NoReuseRegistry());
         opened.Driver.ConnectionUseDatabaseAsync(Arg.Any<ConnectionUseDatabaseRequest>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<ConnectionUseDatabaseResponse>(DatabaseDoesNotExist()));
 
@@ -59,7 +59,7 @@ public sealed partial class PooledConnectionTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task ACancelledChangeDatabaseAsyncThrowsOperationCanceledExceptionAsync()
     {
-        var opened = Opened("account=change-database-async-cancelled", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        var opened = Opened("account=change-database-async-cancelled", NoReuseRegistry());
         using var cancellation = new CancellationTokenSource();
         opened.Driver.ConnectionUseDatabaseAsync(Arg.Any<ConnectionUseDatabaseRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
         {
@@ -77,7 +77,7 @@ public sealed partial class PooledConnectionTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task ChangeDatabaseAsyncThrowsWhileACloseIsInProgressAsync()
     {
-        var opened = Opened("account=change-database-async-during-close", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        var opened = Opened("account=change-database-async-during-close", NoReuseRegistry());
         using var closing = new ManualResetEventSlim();
         using var finish = new ManualResetEventSlim();
         GateFirstClose(opened.Driver, closing, finish, null);
@@ -90,6 +90,23 @@ public sealed partial class PooledConnectionTest
 
         Assert.Equal(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION.GetErrorCode(), Assert.IsType<SnowflakeConnectionException>(thrown).ErrorCode);
         _ = opened.Driver.DidNotReceive().ConnectionUseDatabaseAsync(Arg.Any<ConnectionUseDatabaseRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AChangeDatabaseAsyncThatFindsTheSessionGoneClosesTheSessionOnReleaseAsync()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var opened = Opened("account=change-database-async-gone;minPoolSize=0", registry);
+        var session = opened.Connection.Session!;
+        opened.Driver.ConnectionUseDatabaseAsync(Arg.Any<ConnectionUseDatabaseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ConnectionUseDatabaseResponse>(SessionGone()));
+
+        await Assert.ThrowsAsync<SnowflakeConnectionException>(() => opened.Connection.ChangeDatabaseAsync("DB", CancellationToken.None)).ConfigureAwait(false);
+
+        Assert.True(session.PreventPooling);
+        await opened.Connection.CloseAsync(CancellationToken.None).ConfigureAwait(false);
+        Assert.True(session.IsReleased);
+        Assert.Equal(0, registry.CurrentPoolSize());
     }
 }
 #endif

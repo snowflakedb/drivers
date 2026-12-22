@@ -29,7 +29,8 @@ public sealed class MockedLoginServer : IDisposable
             "host=localhost",
             $"port={port}",
             "scheme=http",
-            extraSettings);
+            extraSettings,
+            "poolingEnabled=false");
 
         using var connection = new SnowflakeDbConnection(
             new DatabaseDriverServiceClient(SfCoreTransport.Instance),

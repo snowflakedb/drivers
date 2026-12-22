@@ -18,7 +18,7 @@ namespace Snowflake.Data.Tests;
 [Trait("Category", "Unit")]
 public sealed partial class SnowflakeDbConnectionTest
 {
-    private const string ConnectionString = "account=testaccount;user=testuser;password=testpassword";
+    private const string ConnectionString = "account=testaccount;user=testuser;password=testpassword;poolingEnabled=false";
     private const string ConnectionInit = "connection_init";
     private const string TransactionRollback = "transaction_rollback";
 

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.Errors;
+using Snowflake.Data.Core.Session;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Logging;
 using Snowflake.Data.Telemetry;
@@ -15,19 +16,28 @@ namespace Snowflake.Data.Client;
 /// </summary>
 /// <remarks>
 /// Disposing a transaction that is still active rolls it back while the connection is open and abandons it
-/// otherwise; dispose never throws.
+/// otherwise; dispose never throws. When that rollback fails, or the rollback after a <c>BEGIN</c> whose outcome is
+/// unknown fails, the session may still hold the transaction, so it is closed instead of kept by the pool.
 /// </remarks>
 public sealed class SnowflakeDbTransaction : DbTransaction
 {
     private readonly SnowflakeDbConnection _connection;
+    private readonly PooledSession? _session;
     private readonly ISnowflakeTransaction _inner;
     private readonly ILogger<SnowflakeDbTransaction> _logger = LoggerProvider.GetLogger<SnowflakeDbTransaction>();
 
     private int _disposed;
 
-    internal SnowflakeDbTransaction(SnowflakeDbConnection connection, ISnowflakeTransaction inner)
+    /// <param name="connection">The connection that began the transaction.</param>
+    /// <param name="session">
+    /// The session the transaction runs on, or null when the connection had none; a failure that ends the session marks
+    /// this session even after the connection released it.
+    /// </param>
+    /// <param name="inner">The transaction that talks to sf_core.</param>
+    internal SnowflakeDbTransaction(SnowflakeDbConnection connection, PooledSession? session, ISnowflakeTransaction inner)
     {
         _connection = connection;
+        _session = session;
         _inner = inner;
     }
 
@@ -54,8 +64,9 @@ public sealed class SnowflakeDbTransaction : DbTransaction
 
     public override async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-            await _inner.RollbackOrAbandonAsync(CancellationToken.None).ConfigureAwait(false);
+        if (Interlocked.Exchange(ref _disposed, 1) == 0
+            && await _inner.RollbackOrAbandonAsync(CancellationToken.None).ConfigureAwait(false))
+            ExcludeSessionFromPooling();
     }
 #endif
 
@@ -87,10 +98,16 @@ public sealed class SnowflakeDbTransaction : DbTransaction
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
-            _inner.RollbackOrAbandon();
+        if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0 && _inner.RollbackOrAbandon())
+            ExcludeSessionFromPooling();
 
         base.Dispose(disposing);
+    }
+
+    private void ExcludeSessionFromPooling()
+    {
+        if (_session is not null)
+            _session.PreventPooling = true;
     }
 
     private void Run(string method, string activityName, Action operation)
@@ -136,6 +153,9 @@ public sealed class SnowflakeDbTransaction : DbTransaction
     // A cancellation is recorded on the activity but not logged as a failure.
     private Exception? OnFailure(Exception exception, string method, Activity? activity)
     {
+        if (_inner.MayHoldSessionTransaction)
+            ExcludeSessionFromPooling();
+
         if (exception is OperationCanceledException)
         {
             activity?.SetException(exception);
@@ -146,7 +166,13 @@ public sealed class SnowflakeDbTransaction : DbTransaction
             _logger.LogWarning(exception, "The transaction {Method} was rejected.", method);
         else
             _logger.LogError(exception, "The transaction {Method} failed to execute.", method);
-        var publicException = exception is SnowflakeException carrier ? carrier.ToPublicException() : exception;
+        var publicException = exception;
+        if (exception is SnowflakeException carrier)
+        {
+            _session?.OnOperationFailed(carrier);
+            publicException = carrier.ToPublicException();
+        }
+
         activity?.SetException(publicException);
         return ReferenceEquals(publicException, exception) ? null : publicException;
     }

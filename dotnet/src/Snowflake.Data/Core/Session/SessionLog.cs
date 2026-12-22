@@ -14,4 +14,8 @@ internal static partial class SessionLog
     /// <summary>Closing the connection of a discarded session failed, so its Snowflake session may stay open until it expires.</summary>
     [LoggerMessage(EventId = EventIdBase + 2, Level = LogLevel.Warning, Message = "Closing a discarded session failed; its handles are released anyway.")]
     internal static partial void SessionCloseFailed(this ILogger logger, Exception exception);
+
+    /// <summary>Reading the session context failed on release, so the session is closed instead of kept.</summary>
+    [LoggerMessage(EventId = EventIdBase + 3, Level = LogLevel.Warning, Message = "Reading the session context failed; the session is closed instead of returned to the pool.")]
+    internal static partial void SessionContextUnreadable(this ILogger logger, Exception exception);
 }

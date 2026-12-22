@@ -8,8 +8,9 @@ namespace Snowflake.Data.Core.Dsn.Handlers;
 /// and warns when the caller turned pooling on for such a method.
 /// </summary>
 /// <remarks>
-/// The methods are <c>externalbrowser</c>, <c>oauth_authorization_code</c>, and <c>snowflake_jwt</c> with a private key
-/// file and no private key password.
+/// The methods are <c>externalbrowser</c>, <c>oauth_authorization_code</c>, <c>snowflake_jwt</c> with a private key
+/// file and no private key password, and any authenticator with <c>token_file_path</c> set. In each the secret, and
+/// for a token possibly the identity, comes from outside the connection string.
 /// </remarks>
 internal sealed class DisablePoolingForRestrictedAuthentication : IDsnParamReadHandler<bool>
 {
@@ -47,9 +48,10 @@ internal sealed class DisablePoolingForRestrictedAuthentication : IDsnParamReadH
             && !IsSet(store, DsnParamsRegistry.PrivateKeyPasswordName))
             return "key pair with private key in a file";
 
-        return Authenticators.OAuthAuthorizationCode.Equals(authenticator, StringComparison.OrdinalIgnoreCase)
-            ? "oauth authorization code"
-            : null;
+        if (Authenticators.OAuthAuthorizationCode.Equals(authenticator, StringComparison.OrdinalIgnoreCase))
+            return "oauth authorization code";
+
+        return IsSet(store, DsnParamsRegistry.TokenFilePathName) ? "token in a file" : null;
     }
 
     private static bool IsSet(IReadOnlyDsnParamStore store, string name) =>
