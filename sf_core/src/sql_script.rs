@@ -252,67 +252,19 @@ impl Lexer {
                 break;
             }
             if self.in_comment {
-                if has_prefix(&chars, col, &['*', '/']) {
-                    self.in_comment = false;
-                    if self.remove_comments {
-                        self.note(line_base + col0, line_base + col + 2);
-                    } else {
-                        self.push_source(line_base, &chars, col0, col + 2, false);
-                    }
-                    col += 2;
-                    col0 = col;
-                } else {
-                    col += 1;
-                }
+                self.advance_in_block_comment(line_base, &chars, &mut col, &mut col0);
                 continue;
             }
             if self.in_dollar {
-                if has_prefix(&chars, col, &['$', '$']) {
-                    self.in_dollar = false;
-                    self.push_source(line_base, &chars, col0, col + 2, false);
-                    col += 2;
-                    col0 = col;
-                } else {
-                    col += 1;
-                }
+                self.advance_in_dollar_quote(line_base, &chars, &mut col, &mut col0);
                 continue;
             }
             if self.in_quote {
-                if chars[col] == '\\'
-                    && chars
-                        .get(col + 1)
-                        .is_some_and(|next| *next == self.quote_char || *next == '\\')
-                {
-                    col += 2;
-                } else if chars[col] == self.quote_char {
-                    let at_end = col + 1 == chars.len();
-                    let next_is_quote = chars.get(col + 1) == Some(&self.quote_char);
-                    if at_end || !next_is_quote {
-                        self.in_quote = false;
-                        self.push_source(line_base, &chars, col0, col + 1, true);
-                        col += 1;
-                        col0 = col;
-                    } else {
-                        col += 2;
-                    }
-                } else {
-                    col += 1;
-                }
+                self.advance_in_quote(line_base, &chars, &mut col, &mut col0);
                 continue;
             }
             if self.in_stage_reference {
-                if chars[col].is_whitespace()
-                    || self.delimiter.matches(&chars, col)
-                    || matches!(chars[col], '(' | ')' | ',')
-                {
-                    self.in_stage_reference = false;
-                    continue;
-                }
-                if chars[col] == '"' {
-                    self.in_quote = true;
-                    self.quote_char = '"';
-                }
-                col += 1;
+                self.advance_in_stage_ref(&chars, &mut col);
                 continue;
             }
             if chars[col] == '\'' || chars[col] == '"' {
@@ -480,6 +432,93 @@ impl Lexer {
                 self.last_token = chars[col].to_string();
             }
             col += 1;
+        }
+    }
+
+    #[inline]
+    fn advance_in_block_comment(
+        &mut self,
+        line_base: usize,
+        chars: &[char],
+        col: &mut usize,
+        col0: &mut usize,
+    ) {
+        if has_prefix(chars, *col, &['*', '/']) {
+            self.in_comment = false;
+            if self.remove_comments {
+                self.note(line_base + *col0, line_base + *col + 2);
+            } else {
+                self.push_source(line_base, chars, *col0, *col + 2, false);
+            }
+            *col += 2;
+            *col0 = *col;
+        } else {
+            *col += 1;
+        }
+    }
+
+    #[inline]
+    fn advance_in_dollar_quote(
+        &mut self,
+        line_base: usize,
+        chars: &[char],
+        col: &mut usize,
+        col0: &mut usize,
+    ) {
+        if has_prefix(chars, *col, &['$', '$']) {
+            self.in_dollar = false;
+            self.push_source(line_base, chars, *col0, *col + 2, false);
+            *col += 2;
+            *col0 = *col;
+        } else {
+            *col += 1;
+        }
+    }
+
+    #[inline]
+    fn advance_in_quote(
+        &mut self,
+        line_base: usize,
+        chars: &[char],
+        col: &mut usize,
+        col0: &mut usize,
+    ) {
+        if chars[*col] == '\\'
+            && chars
+                .get(*col + 1)
+                .is_some_and(|next| *next == self.quote_char || *next == '\\')
+        {
+            *col += 2;
+        } else if chars[*col] == self.quote_char {
+            let at_end = *col + 1 == chars.len();
+            let next_is_quote = chars.get(*col + 1) == Some(&self.quote_char);
+            if at_end || !next_is_quote {
+                self.in_quote = false;
+                self.push_source(line_base, chars, *col0, *col + 1, true);
+                *col += 1;
+                *col0 = *col;
+            } else {
+                *col += 2;
+            }
+        } else {
+            *col += 1;
+        }
+    }
+
+    #[inline]
+    fn advance_in_stage_ref(&mut self, chars: &[char], col: &mut usize) {
+        if chars[*col].is_whitespace()
+            || self.delimiter.matches(chars, *col)
+            || matches!(chars[*col], '(' | ')' | ',')
+        {
+            self.in_stage_reference = false;
+            // col not advanced; outer loop re-processes this char in normal mode
+        } else {
+            if chars[*col] == '"' {
+                self.in_quote = true;
+                self.quote_char = '"';
+            }
+            *col += 1;
         }
     }
 
