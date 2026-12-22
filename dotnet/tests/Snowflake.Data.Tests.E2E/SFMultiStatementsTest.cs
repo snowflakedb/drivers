@@ -4,6 +4,7 @@ using System.Globalization;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
+using static Snowflake.Data.Tests.E2E.QueryResultLookup;
 using NewSnowflakeDbCommand = Snowflake.Data.Client.SnowflakeDbCommand;
 using NewSnowflakeDbDataReader = Snowflake.Data.Client.SnowflakeDbDataReader;
 using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
@@ -909,13 +910,6 @@ public sealed class SFMultiStatementsTest : LiveE2ETestBase
     {
         OldSnowflakeDbCommand old => old.ExecuteAsyncInAsyncMode(cancellationToken),
         NewSnowflakeDbCommand current => current.ExecuteAsyncInAsyncMode(cancellationToken),
-        _ => throw new InvalidOperationException($"Unexpected command type {cmd.GetType()}"),
-    };
-
-    private static Task<DbDataReader> GetResultsFromQueryIdAsync(DbCommand cmd, string queryId, CancellationToken cancellationToken) => cmd switch
-    {
-        OldSnowflakeDbCommand old => old.GetResultsFromQueryIdAsync(queryId, cancellationToken),
-        NewSnowflakeDbCommand current => current.GetResultsFromQueryIdAsync(queryId, cancellationToken),
         _ => throw new InvalidOperationException($"Unexpected command type {cmd.GetType()}"),
     };
 

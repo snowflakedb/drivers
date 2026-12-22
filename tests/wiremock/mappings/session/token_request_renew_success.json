@@ -1,5 +1,5 @@
 {
-  "name": "RENEW token request with the login master token succeeds",
+  "name": "RENEW token request with a login master token succeeds",
   "request": {
     "urlPathPattern": "/session/token-request.*",
     "method": "POST",
@@ -13,7 +13,10 @@
         "matchesJsonPath": "$[?(@.requestType == 'RENEW')]"
       },
       {
-        "matchesJsonPath": "$[?(@.oldSessionToken == 'mock_token')]"
+        "matchesJsonPath": {
+          "expression": "$.oldSessionToken",
+          "matches": "mock_token|mock_session_token"
+        }
       }
     ]
   },

@@ -1,0 +1,28 @@
+{
+  "name": "RENEW token request succeeds whichever tokens it carries",
+  "request": {
+    "urlPathPattern": "/session/token-request.*",
+    "method": "POST",
+    "bodyPatterns": [
+      {
+        "matchesJsonPath": "$[?(@.requestType == 'RENEW')]"
+      }
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "success": true,
+      "data": {
+        "sessionToken": "renewed-session-token",
+        "masterToken": "renewed-master-token",
+        "sessionId": 12345,
+        "validityInSecondsST": 3600,
+        "validityInSecondsMT": 14400
+      }
+    }
+  }
+}

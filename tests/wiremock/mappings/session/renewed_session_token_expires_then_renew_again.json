@@ -1,0 +1,159 @@
+{
+  "mappings": [
+    {
+      "name": "First query with the renewed session token succeeds",
+      "scenarioName": "renewed-session-expiry",
+      "requiredScenarioState": "Started",
+      "newScenarioState": "Renewed token expired",
+      "request": {
+        "urlPathPattern": "/queries/v1/query-request.*",
+        "method": "POST",
+        "headers": {
+          "Authorization": {
+            "contains": "renewed-session-token"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": true,
+          "data": {
+            "queryId": "renewed-token-query-id",
+            "queryResultFormat": "json",
+            "rowtype": [
+              {
+                "name": "STATUS",
+                "type": "text",
+                "nullable": true,
+                "length": 16777216,
+                "byteLength": 16777216,
+                "precision": null,
+                "scale": null
+              }
+            ],
+            "rowset": [
+              [
+                "authenticated with renewed token"
+              ]
+            ],
+            "total": 1,
+            "returned": 1,
+            "parameters": [],
+            "statementTypeId": 4096
+          }
+        }
+      }
+    },
+    {
+      "name": "Later queries with the renewed session token return 390112 (session expired)",
+      "scenarioName": "renewed-session-expiry",
+      "requiredScenarioState": "Renewed token expired",
+      "request": {
+        "urlPathPattern": "/queries/v1/query-request.*",
+        "method": "POST",
+        "headers": {
+          "Authorization": {
+            "contains": "renewed-session-token"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": false,
+          "code": "390112",
+          "message": "Your session has expired. Please login again.",
+          "data": {}
+        }
+      }
+    },
+    {
+      "name": "RENEW token request with the renewed master token succeeds",
+      "request": {
+        "urlPathPattern": "/session/token-request.*",
+        "method": "POST",
+        "headers": {
+          "Authorization": {
+            "contains": "renewed-master-token"
+          }
+        },
+        "bodyPatterns": [
+          {
+            "matchesJsonPath": "$[?(@.requestType == 'RENEW')]"
+          },
+          {
+            "matchesJsonPath": "$[?(@.oldSessionToken == 'renewed-session-token')]"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": true,
+          "data": {
+            "sessionToken": "second-session-token",
+            "masterToken": "second-master-token",
+            "sessionId": 12345,
+            "validityInSecondsST": 3600,
+            "validityInSecondsMT": 14400
+          }
+        }
+      }
+    },
+    {
+      "name": "Query with the second renewed session token succeeds",
+      "request": {
+        "urlPathPattern": "/queries/v1/query-request.*",
+        "method": "POST",
+        "headers": {
+          "Authorization": {
+            "contains": "second-session-token"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": true,
+          "data": {
+            "queryId": "second-renewed-token-query-id",
+            "queryResultFormat": "json",
+            "rowtype": [
+              {
+                "name": "STATUS",
+                "type": "text",
+                "nullable": true,
+                "length": 16777216,
+                "byteLength": 16777216,
+                "precision": null,
+                "scale": null
+              }
+            ],
+            "rowset": [
+              [
+                "authenticated with second renewed token"
+              ]
+            ],
+            "total": 1,
+            "returned": 1,
+            "parameters": [],
+            "statementTypeId": 4096
+          }
+        }
+      }
+    }
+  ]
+}

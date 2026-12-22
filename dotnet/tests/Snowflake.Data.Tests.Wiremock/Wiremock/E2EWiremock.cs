@@ -54,6 +54,7 @@ public static class E2EWiremock
         params string[] mappingRelativePaths) =>
         StartWithMappingsAsync(new WiremockClient("tls12"), cancellationToken, mappingRelativePaths);
 
+    /// <summary>Returns the requests WireMock received, oldest first.</summary>
     public static async Task<IReadOnlyList<RecordedRequest>> GetRecordedRequestsAsync(
         WiremockClient wiremock,
         CancellationToken cancellationToken)
@@ -63,12 +64,15 @@ public static class E2EWiremock
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
         using var document = JsonDocument.Parse(json);
+        // The request journal lists the newest request first.
         return document.RootElement.GetProperty("requests").EnumerateArray()
             .Select(entry => entry.GetProperty("request"))
             .Select(request => new RecordedRequest(
                 request.GetProperty("method").GetString()!,
                 request.GetProperty("url").GetString()!,
-                request.TryGetProperty("body", out var body) ? body.GetString() ?? string.Empty : string.Empty))
+                request.TryGetProperty("body", out var body) ? body.GetString() ?? string.Empty : string.Empty,
+                ReadHeaders(request)))
+            .Reverse()
             .ToList();
     }
 
@@ -144,6 +148,21 @@ public static class E2EWiremock
                 .ConfigureAwait(false);
             deleted.EnsureSuccessStatusCode();
         }
+    }
+
+    // The journal stores a single-valued header as a string and a repeated one as an array.
+    private static IReadOnlyDictionary<string, string> ReadHeaders(JsonElement request)
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!request.TryGetProperty("headers", out var recorded))
+            return headers;
+        foreach (var header in recorded.EnumerateObject())
+        {
+            headers[header.Name] = header.Value.ValueKind == JsonValueKind.Array
+                ? string.Join(",", header.Value.EnumerateArray().Select(value => value.GetString()))
+                : header.Value.GetString() ?? string.Empty;
+        }
+        return headers;
     }
 
     private static Uri AdminUri(WiremockClient wiremock, string path) =>

@@ -1,0 +1,17 @@
+name: "A query the server keeps rejecting as expired never returns on the old driver"
+status: unknown
+type: bug
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The shared core renews the session through a refresh budget. When the budget is
+  spent, the core returns the last error instead of renewing again, so a server that
+  keeps reporting the session as expired ends the call with an exception.
+old_driver_behavior: |
+  When each renewal is followed by another submission that returns 390112 (session
+  expired), the old driver renews and submits again without a limit, so the call does
+  not return.
+new_driver_behavior: |
+  The call stops renewing once the budget is spent and throws `SnowflakeDbException`
+  with `ErrorCode` 390112 and `SqlState` 08001.

@@ -1,0 +1,19 @@
+{
+  "name": "Query always returns 390112 (session expired), whichever session token it carries",
+  "request": {
+    "urlPathPattern": "/queries/v1/query-request.*",
+    "method": "POST"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "success": false,
+      "code": "390112",
+      "message": "Your session has expired. Please login again.",
+      "data": {}
+    }
+  }
+}

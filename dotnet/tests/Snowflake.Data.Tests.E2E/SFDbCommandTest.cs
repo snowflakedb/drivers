@@ -5,6 +5,7 @@ using System.Globalization;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
+using static Snowflake.Data.Tests.E2E.QueryResultLookup;
 using NewSnowflakeDbCommand = Snowflake.Data.Client.SnowflakeDbCommand;
 using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
 using OldSnowflakeDbCommand = OldDriver::Snowflake.Data.Client.SnowflakeDbCommand;
@@ -296,13 +297,6 @@ public sealed class SFDbCommandTest : LiveE2ETestBase
     {
         OldSnowflakeDbCommand old => (QueryStatus)old.GetQueryStatus(queryId),
         NewSnowflakeDbCommand current => current.GetQueryStatus(queryId),
-        _ => throw new InvalidOperationException($"Unexpected command type {cmd.GetType()}"),
-    };
-
-    private static DbDataReader GetResultsFromQueryId(DbCommand cmd, string queryId) => cmd switch
-    {
-        OldSnowflakeDbCommand old => old.GetResultsFromQueryId(queryId),
-        NewSnowflakeDbCommand current => current.GetResultsFromQueryId(queryId),
         _ => throw new InvalidOperationException($"Unexpected command type {cmd.GetType()}"),
     };
 

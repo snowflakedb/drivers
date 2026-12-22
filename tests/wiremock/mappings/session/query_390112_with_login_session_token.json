@@ -1,0 +1,24 @@
+{
+  "name": "Query submitted with the login session token returns 390112 (session expired)",
+  "request": {
+    "urlPathPattern": "/queries/v1/query-request.*",
+    "method": "POST",
+    "headers": {
+      "Authorization": {
+        "contains": "mock_session_token"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "success": false,
+      "code": "390112",
+      "message": "Your session has expired. Please login again.",
+      "data": {}
+    }
+  }
+}

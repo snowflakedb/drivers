@@ -1,0 +1,15 @@
+name: "A refused session renewal reports SQLSTATE 08001"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The new driver reports a session renewal the server refuses as a connection failure and takes the
+  SQLSTATE from the shared core, which classifies the failure the same way as any other
+  connection-establishment error.
+old_driver_behavior: |
+  When the renewal request returns a failure such as 390114 (master token expired), the query or
+  result fetch throws `SnowflakeDbException` with that `ErrorCode` and an empty `SqlState`.
+new_driver_behavior: |
+  The same failure throws `SnowflakeDbException` with the same `ErrorCode` and `SqlState` 08001.

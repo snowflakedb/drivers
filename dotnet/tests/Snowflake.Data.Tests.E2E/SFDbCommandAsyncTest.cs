@@ -7,6 +7,7 @@ using Snowflake.Data.Interfaces;
 using Snowflake.Data.Telemetry;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
+using static Snowflake.Data.Tests.E2E.QueryResultLookup;
 using NewActivityStarter = Snowflake.Data.Telemetry.SnowflakeActivityStarter;
 using NewSnowflakeDbCommand = Snowflake.Data.Client.SnowflakeDbCommand;
 using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
@@ -1684,20 +1685,6 @@ public sealed class SFDbCommandAsyncTest : LiveE2ETestBase
         var status = await statusTask.ConfigureAwait(false);
         return (QueryStatus)Convert.ToInt32(status, CultureInfo.InvariantCulture);
     }
-
-    private static DbDataReader GetResultsFromQueryId(DbCommand cmd, string queryId) => cmd switch
-    {
-        OldSnowflakeDbCommand old => old.GetResultsFromQueryId(queryId),
-        NewSnowflakeDbCommand current => current.GetResultsFromQueryId(queryId),
-        _ => throw new InvalidOperationException($"Unexpected command type {cmd.GetType()}"),
-    };
-
-    private static Task<DbDataReader> GetResultsFromQueryIdAsync(DbCommand cmd, string queryId, CancellationToken cancellationToken) => cmd switch
-    {
-        OldSnowflakeDbCommand old => old.GetResultsFromQueryIdAsync(queryId, cancellationToken),
-        NewSnowflakeDbCommand current => current.GetResultsFromQueryIdAsync(queryId, cancellationToken),
-        _ => throw new InvalidOperationException($"Unexpected command type {cmd.GetType()}"),
-    };
 
     private static string? GetQueryId(DbCommand cmd) => cmd switch
     {

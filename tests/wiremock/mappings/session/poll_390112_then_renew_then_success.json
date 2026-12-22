@@ -1,0 +1,123 @@
+{
+  "mappings": [
+    {
+      "name": "Query submitted with the login session token is still running (333333)",
+      "request": {
+        "urlPathPattern": "/queries/v1/query-request.*",
+        "method": "POST",
+        "headers": {
+          "Authorization": {
+            "contains": "mock_session_token"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": true,
+          "code": "333333",
+          "data": {
+            "queryId": "01b2c3d4-0000-0000-0000-000000000011",
+            "getResultUrl": "/queries/01b2c3d4-0000-0000-0000-000000000011/result"
+          }
+        }
+      }
+    },
+    {
+      "name": "Query status is SUCCESS",
+      "request": {
+        "urlPathPattern": "/monitoring/queries/+01b2c3d4-0000-0000-0000-000000000011",
+        "method": "GET"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": true,
+          "data": {
+            "queries": [
+              {
+                "queryId": "01b2c3d4-0000-0000-0000-000000000011",
+                "status": "SUCCESS"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "Result poll with the login session token returns 390112 (session expired)",
+      "request": {
+        "urlPathPattern": "/queries/01b2c3d4-0000-0000-0000-000000000011/result.*",
+        "method": "GET",
+        "headers": {
+          "Authorization": {
+            "contains": "mock_session_token"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": false,
+          "code": "390112",
+          "message": "Your session has expired. Please login again.",
+          "data": {}
+        }
+      }
+    },
+    {
+      "name": "Result poll with the renewed session token succeeds",
+      "request": {
+        "urlPathPattern": "/queries/01b2c3d4-0000-0000-0000-000000000011/result.*",
+        "method": "GET",
+        "headers": {
+          "Authorization": {
+            "contains": "renewed-session-token"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": true,
+          "data": {
+            "queryId": "01b2c3d4-0000-0000-0000-000000000011",
+            "queryResultFormat": "json",
+            "rowtype": [
+              {
+                "name": "STATUS",
+                "type": "text",
+                "nullable": true,
+                "length": 16777216,
+                "byteLength": 16777216,
+                "precision": null,
+                "scale": null
+              }
+            ],
+            "rowset": [
+              [
+                "authenticated with renewed token"
+              ]
+            ],
+            "total": 1,
+            "returned": 1,
+            "parameters": [],
+            "statementTypeId": 4096
+          }
+        }
+      }
+    }
+  ]
+}
