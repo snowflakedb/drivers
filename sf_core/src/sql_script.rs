@@ -464,219 +464,231 @@ mod tests {
 
     #[test]
     fn splits_on_semicolons_outside_quotes_comments_and_dollar_quotes() {
-        assert_eq!(
-            default_texts("select 1; select 2;"),
-            vec![
-                pair("select 1;", Some(false)),
-                pair("select 2;", Some(false))
-            ]
-        );
-        assert_eq!(
-            default_texts("select 'a;b';"),
-            vec![pair("select 'a;b';", Some(false))]
-        );
-        assert_eq!(
-            default_texts("select 'a''b';"),
-            vec![pair("select 'a''b';", Some(false))]
-        );
-        assert_eq!(
-            default_texts("select \"a;b\";"),
-            vec![pair("select \"a;b\";", Some(false))]
-        );
-        assert_eq!(
-            default_texts("select \"a\"\"b\";"),
-            vec![pair("select \"a\"\"b\";", Some(false))]
-        );
-        assert_eq!(
-            default_texts("select 'a\\'b';"),
-            vec![pair("select 'a\\'b';", Some(false))]
-        );
-        assert_eq!(
-            default_texts("select $$a;b$$;"),
-            vec![pair("select $$a;b$$;", Some(false))]
-        );
-        assert_eq!(
-            default_texts("select $$\n;$$\n;"),
-            vec![pair("select $$\n;$$\n;", Some(false))]
-        );
-        assert_eq!(
-            default_texts("select /* c; */ 1;"),
-            vec![pair("select /* c; */ 1;", Some(false))]
-        );
-        assert_eq!(
-            default_texts("select 1; /*\n; */ select 2;"),
-            vec![
-                pair("select 1;", Some(false)),
-                pair("/*\n; */ select 2;", Some(false)),
-            ]
-        );
+        for (sql, expected) in [
+            (
+                "select 1; select 2;",
+                vec![
+                    pair("select 1;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            ("select 'a;b';", vec![pair("select 'a;b';", Some(false))]),
+            ("select 'a''b';", vec![pair("select 'a''b';", Some(false))]),
+            ("select \"a;b\";", vec![pair("select \"a;b\";", Some(false))]),
+            (
+                "select \"a\"\"b\";",
+                vec![pair("select \"a\"\"b\";", Some(false))],
+            ),
+            ("select 'a\\'b';", vec![pair("select 'a\\'b';", Some(false))]),
+            ("select $$a;b$$;", vec![pair("select $$a;b$$;", Some(false))]),
+            (
+                "select $$\n;$$\n;",
+                vec![pair("select $$\n;$$\n;", Some(false))],
+            ),
+            (
+                "select /* c; */ 1;",
+                vec![pair("select /* c; */ 1;", Some(false))],
+            ),
+            (
+                "select 1; /*\n; */ select 2;",
+                vec![
+                    pair("select 1;", Some(false)),
+                    pair("/*\n; */ select 2;", Some(false)),
+                ],
+            ),
+            // Quote types and a command together: guards against state leaking across statements.
+            (
+                "select 'a;b'; select $$x;y$$;\n!quit\n",
+                vec![
+                    pair("select 'a;b';", Some(false)),
+                    pair("select $$x;y$$;", Some(false)),
+                    pair("!quit", Some(false)),
+                ],
+            ),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
     }
 
     #[test]
     fn unterminated_quote_comment_or_dollar_quote_keeps_the_rest() {
-        assert_eq!(
-            default_texts("select 'unterminated"),
-            vec![pair("select 'unterminated", Some(false))]
-        );
-        assert_eq!(
-            default_texts("/* unterminated"),
-            vec![pair("/* unterminated", None)]
-        );
-        assert_eq!(
-            default_texts("select $$unterminated"),
-            vec![pair("select $$unterminated", Some(false))]
-        );
-        assert_eq!(default_texts(""), Vec::<(String, Option<bool>)>::new());
+        for (sql, expected) in [
+            (
+                "select 'unterminated",
+                vec![pair("select 'unterminated", Some(false))],
+            ),
+            ("/* unterminated", vec![pair("/* unterminated", None)]),
+            (
+                "select $$unterminated",
+                vec![pair("select $$unterminated", Some(false))],
+            ),
+            ("", vec![]),
+            // An open quote spans a newline and consumes the rest of the script.
+            (
+                "select 'a;b\nselect 2;",
+                vec![pair("select 'a;b\nselect 2;", Some(false))],
+            ),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
     }
 
     #[test]
     fn comments_and_urls() {
-        assert_eq!(
-            default_texts("select 1; -- tail\nselect 2;"),
-            vec![
-                pair("select 1; -- tail", Some(false)),
-                pair("select 2;", Some(false)),
-            ]
-        );
-        assert_eq!(
-            default_texts("select 1; // tail\nselect 2;"),
-            vec![
-                pair("select 1;", Some(false)),
-                pair("// tail\nselect 2;", Some(false)),
-            ]
-        );
-        assert_eq!(
-            default_texts("select s3://bucket/key;"),
-            vec![pair("select s3://bucket/key;", Some(false))]
-        );
-        assert_eq!(
-            default_texts("select 'https://snowflake.com/path';"),
-            vec![pair("select 'https://snowflake.com/path';", Some(false))]
-        );
-        assert_eq!(
-            default_texts("file://foo/* not comment */ select 1;"),
-            vec![pair("file://foo/* not comment */ select 1;", Some(false))]
-        );
+        for (sql, expected) in [
+            (
+                "select 1; -- tail\nselect 2;",
+                vec![
+                    pair("select 1; -- tail", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1; // tail\nselect 2;",
+                vec![
+                    pair("select 1;", Some(false)),
+                    pair("// tail\nselect 2;", Some(false)),
+                ],
+            ),
+            (
+                "select s3://bucket/key;",
+                vec![pair("select s3://bucket/key;", Some(false))],
+            ),
+            (
+                "select 'https://snowflake.com/path';",
+                vec![pair("select 'https://snowflake.com/path';", Some(false))],
+            ),
+            (
+                "file://foo/* not comment */ select 1;",
+                vec![pair("file://foo/* not comment */ select 1;", Some(false))],
+            ),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
+
         let removed = SplitOptions {
             remove_comments: true,
             ..SplitOptions::default()
         };
-        assert_eq!(
-            texts("select 1; -- c\nselect /*x*/ 2;", &removed),
-            vec![
-                pair("select 1;", Some(false)),
-                pair("select  2;", Some(false))
-            ]
-        );
-        assert_eq!(
-            texts("select 1; /*\n; */ select 2;", &removed),
-            vec![
-                pair("select 1;", Some(false)),
-                pair("select 2;", Some(false))
-            ]
-        );
-        assert_eq!(texts("/* only */", &removed), vec![pair("", None)]);
-        assert_eq!(
-            texts(
-                "select\nc1,\nc2, -- issue's here?\nc3\nfrom test;",
-                &removed
+        for (sql, expected) in [
+            (
+                "select 1; -- c\nselect /*x*/ 2;",
+                vec![
+                    pair("select 1;", Some(false)),
+                    pair("select  2;", Some(false)),
+                ],
             ),
-            vec![pair("select\nc1,\nc2, \nc3\nfrom test;", Some(false))]
-        );
+            (
+                "select 1; /*\n; */ select 2;",
+                vec![
+                    pair("select 1;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            ("/* only */", vec![pair("", None)]),
+            (
+                "select\nc1,\nc2, -- issue's here?\nc3\nfrom test;",
+                vec![pair("select\nc1,\nc2, \nc3\nfrom test;", Some(false))],
+            ),
+            // Ensure `//` in a bare URL is not treated as a comment when remove_comments is true.
+            (
+                "select s3://bucket/key;",
+                vec![pair("select s3://bucket/key;", Some(false))],
+            ),
+            // Same check for a URL inside a string literal.
+            (
+                "select 'https://snowflake.com/path';",
+                vec![pair("select 'https://snowflake.com/path';", Some(false))],
+            ),
+        ] {
+            assert_eq!(texts(sql, &removed), expected, "{sql:?}");
+        }
     }
 
     #[test]
     fn commands_put_get_and_custom_delimiter() {
-        assert_eq!(default_texts("!quit"), vec![pair("!quit", Some(false))]);
-        assert_eq!(
-            default_texts("select 1\n!quit\n"),
-            vec![pair("select 1", Some(false)), pair("!quit", Some(false))]
-        );
-        assert_eq!(
-            default_texts("!set delimiter ;\nselect 1;"),
-            vec![
-                pair("!set delimiter", Some(false)),
-                pair("select 1;", Some(false)),
-            ]
-        );
-        assert_eq!(
-            default_texts("PUT file://a @s;"),
-            vec![pair("PUT file://a @s;", Some(true))]
-        );
-        assert_eq!(
-            default_texts("  get file://a @s;"),
-            vec![pair("get file://a @s;", Some(true))]
-        );
-        assert_eq!(
-            default_texts("PUTS file://a @s;"),
-            vec![pair("PUTS file://a @s;", Some(true))]
-        );
-        assert_eq!(
-            default_texts("/* c */ PUT x;"),
-            vec![pair("/* c */ PUT x;", Some(true))]
-        );
-        assert_eq!(default_texts(";"), vec![pair(";", None)]);
-        assert_eq!(default_texts(";;"), vec![pair(";", None), pair(";", None)]);
-        assert_eq!(
-            default_texts("select 1;> select 2;"),
-            vec![
-                pair("select 1;>", Some(false)),
-                pair("select 2;", Some(false))
-            ]
-        );
+        for (sql, expected) in [
+            ("!quit", vec![pair("!quit", Some(false))]),
+            (
+                "select 1\n!quit\n",
+                vec![pair("select 1", Some(false)), pair("!quit", Some(false))],
+            ),
+            (
+                "!set delimiter ;\nselect 1;",
+                vec![
+                    pair("!set delimiter", Some(false)),
+                    pair("select 1;", Some(false)),
+                ],
+            ),
+            ("PUT file://a @s;", vec![pair("PUT file://a @s;", Some(true))]),
+            (
+                "  get file://a @s;",
+                vec![pair("get file://a @s;", Some(true))],
+            ),
+            (
+                "PUTS file://a @s;",
+                vec![pair("PUTS file://a @s;", Some(true))],
+            ),
+            ("/* c */ PUT x;", vec![pair("/* c */ PUT x;", Some(true))]),
+            (";", vec![pair(";", None)]),
+            (";;", vec![pair(";", None), pair(";", None)]),
+            (
+                "select 1;> select 2;",
+                vec![
+                    pair("select 1;>", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
 
         let go = SplitOptions {
             delimiter: "GO".to_owned(),
             ..SplitOptions::default()
         };
-        assert_eq!(
-            texts("select 1 GO\nselect 2 GO", &go),
-            vec![
-                pair("select 1 ;", Some(false)),
-                pair("select 2 ;", Some(false))
-            ]
-        );
-        assert_eq!(
-            texts("select 1GO select 2", &go),
-            vec![pair("select 1GO select 2", Some(false))]
-        );
-        assert_eq!(
-            texts("select $GO x GO", &go),
-            vec![pair("select $GO x ;", Some(false))]
-        );
-        assert_eq!(
-            texts("select café GO", &go),
-            vec![pair("select café ;", Some(false))]
-        );
+        for (sql, expected) in [
+            (
+                "select 1 GO\nselect 2 GO",
+                vec![
+                    pair("select 1 ;", Some(false)),
+                    pair("select 2 ;", Some(false)),
+                ],
+            ),
+            (
+                "select 1GO select 2",
+                vec![pair("select 1GO select 2", Some(false))],
+            ),
+            (
+                "select $GO x GO",
+                vec![pair("select $GO x ;", Some(false))],
+            ),
+            ("select café GO", vec![pair("select café ;", Some(false))]),
+            ("GO", vec![pair(";", None)]),
+        ] {
+            assert_eq!(texts(sql, &go), expected, "{sql:?}");
+        }
+
         let word = |delimiter: &str| SplitOptions {
             delimiter: delimiter.to_owned(),
             ..SplitOptions::default()
         };
-        assert_eq!(texts("AA", &word("A")), vec![pair("A;", None)]);
-        assert_eq!(texts("AAA", &word("A")), vec![pair("AA;", Some(false))]);
-        assert_eq!(texts("AAB", &word("A")), vec![pair("AAB", Some(false))]);
-        assert_eq!(texts("BA", &word("A")), vec![pair("BA", None)]);
-        assert_eq!(texts("BAA", &word("A")), vec![pair("BA;", Some(false))]);
-        assert_eq!(texts("0__", &word("_")), vec![pair("0_;", Some(false))]);
-        assert_eq!(texts("11", &word("1")), vec![pair("1;", None)]);
-        assert_eq!(texts("GGG", &word("GG")), vec![pair("G;", None)]);
-        assert_eq!(texts("éé", &word("é")), vec![pair("é;", None)]);
-        assert_eq!(texts("caféé", &word("é")), vec![pair("café;", Some(false))]);
-        assert_eq!(
-            texts("A A", &word("A")),
-            vec![pair(";", None), pair(";", None)]
-        );
-        assert_eq!(texts("GO", &go), vec![pair(";", None)]);
-        assert_eq!(
-            texts(
-                "a|b|",
-                &SplitOptions {
-                    delimiter: "|".to_owned(),
-                    ..SplitOptions::default()
-                }
-            ),
-            vec![pair("a;", None), pair("b;", None)]
-        );
+        for (sql, delimiter, expected) in [
+            ("AA", "A", vec![pair("A;", None)]),
+            ("AAA", "A", vec![pair("AA;", Some(false))]),
+            ("AAB", "A", vec![pair("AAB", Some(false))]),
+            ("BA", "A", vec![pair("BA", None)]),
+            ("BAA", "A", vec![pair("BA;", Some(false))]),
+            ("0__", "_", vec![pair("0_;", Some(false))]),
+            ("11", "1", vec![pair("1;", None)]),
+            ("GGG", "GG", vec![pair("G;", None)]),
+            ("éé", "é", vec![pair("é;", None)]),
+            ("caféé", "é", vec![pair("café;", Some(false))]),
+            ("A A", "A", vec![pair(";", None), pair(";", None)]),
+            ("a|b|", "|", vec![pair("a;", None), pair("b;", None)]),
+        ] {
+            assert_eq!(texts(sql, &word(delimiter)), expected, "{sql:?} delimiter={delimiter:?}");
+        }
     }
 
     #[test]
@@ -734,6 +746,207 @@ mod tests {
             split_sql_script("select 1;", &options).unwrap_err(),
             EmptySqlDelimiter
         );
+    }
+
+    #[test]
+    fn basic_splitting_preserves_whitespace_and_unterminated_final_statements() {
+        for (sql, expected) in [
+            (
+                "SELECT 1 ; SELECT 2 ;",
+                vec![
+                    pair("SELECT 1 ;", Some(false)),
+                    pair("SELECT 2 ;", Some(false)),
+                ],
+            ),
+            (
+                "select\t1;\tselect 2;",
+                vec![
+                    pair("select\t1;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1;\r\nselect 2;\r\n",
+                vec![
+                    pair("select 1;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select\n  a,\n  b\nfrom t;",
+                vec![pair("select\n  a,\n  b\nfrom t;", Some(false))],
+            ),
+            (
+                "select 'héllo;wörld' as 名前; select 2;",
+                vec![
+                    pair("select 'héllo;wörld' as 名前;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            ("SELECT 1", vec![pair("SELECT 1", Some(false))]),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn multiple_dollar_quotes_and_multiline_strings_keep_internal_delimiters() {
+        for (sql, expected) in [
+            (
+                "select $$a$$, $$b;c$$; select 2;",
+                vec![
+                    pair("select $$a$$, $$b;c$$;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 'a;\nb' as x;\nselect 2;",
+                vec![
+                    pair("select 'a;\nb' as x;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn transaction_statements_split_normally() {
+        for (sql, expected) in [
+            (
+                "BEGIN TRANSACTION; INSERT INTO t VALUES (1); COMMIT;",
+                vec![
+                    pair("BEGIN TRANSACTION;", Some(false)),
+                    pair("INSERT INTO t VALUES (1);", Some(false)),
+                    pair("COMMIT;", Some(false)),
+                ],
+            ),
+            (
+                "BEGIN WORK; SELECT 1; COMMIT;",
+                vec![
+                    pair("BEGIN WORK;", Some(false)),
+                    pair("SELECT 1;", Some(false)),
+                    pair("COMMIT;", Some(false)),
+                ],
+            ),
+            (
+                "BEGIN; SELECT 1; COMMIT;",
+                vec![
+                    pair("BEGIN;", Some(false)),
+                    pair("SELECT 1;", Some(false)),
+                    pair("COMMIT;", Some(false)),
+                ],
+            ),
+            (
+                "begin; select 1; commit;",
+                vec![
+                    pair("begin;", Some(false)),
+                    pair("select 1;", Some(false)),
+                    pair("commit;", Some(false)),
+                ],
+            ),
+            (
+                "BEGIN\nTRANSACTION;\nSELECT 1;\nCOMMIT;",
+                vec![
+                    pair("BEGIN\nTRANSACTION;", Some(false)),
+                    pair("SELECT 1;", Some(false)),
+                    pair("COMMIT;", Some(false)),
+                ],
+            ),
+            (
+                "BEGIN TRANSACTION NAME t1; SELECT 1; COMMIT;",
+                vec![
+                    pair("BEGIN TRANSACTION NAME t1;", Some(false)),
+                    pair("SELECT 1;", Some(false)),
+                    pair("COMMIT;", Some(false)),
+                ],
+            ),
+            (
+                "START TRANSACTION; SELECT 1; ROLLBACK;",
+                vec![
+                    pair("START TRANSACTION;", Some(false)),
+                    pair("SELECT 1;", Some(false)),
+                    pair("ROLLBACK;", Some(false)),
+                ],
+            ),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn begin_end_lookalikes_do_not_change_statement_boundaries() {
+        for (sql, expected) in [
+            (
+                "SELECT CASE WHEN a THEN 1 ELSE 2 END FROM t; SELECT 2;",
+                vec![
+                    pair("SELECT CASE WHEN a THEN 1 ELSE 2 END FROM t;", Some(false)),
+                    pair("SELECT 2;", Some(false)),
+                ],
+            ),
+            (
+                "SELECT begin_date, end_date, \"END\" FROM t; SELECT 2;",
+                vec![
+                    pair("SELECT begin_date, end_date, \"END\" FROM t;", Some(false)),
+                    pair("SELECT 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1 as begin; select 2;",
+                vec![
+                    pair("select 1 as begin;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1 as begin\n; select 2;",
+                vec![
+                    pair("select 1 as begin\n;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1 as begin, 2 as x; select 2;",
+                vec![
+                    pair("select 1 as begin, 2 as x;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1 as begin from t; select 2;",
+                vec![
+                    pair("select 1 as begin from t;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select f(a as begin); select 2;",
+                vec![
+                    pair("select f(a as begin);", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "SELECT CASE WHEN a THEN b ELSE begin END FROM t; SELECT 2;",
+                vec![
+                    pair(
+                        "SELECT CASE WHEN a THEN b ELSE begin END FROM t;",
+                        Some(false),
+                    ),
+                    pair("SELECT 2;", Some(false)),
+                ],
+            ),
+            (
+                "select x$begin, y_begin from t; select 2;",
+                vec![
+                    pair("select x$begin, y_begin from t;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
     }
 
     fn scalar_slice(sql: &str, start: usize, end: usize) -> String {
