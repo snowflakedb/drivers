@@ -6,7 +6,8 @@ name: Driver CI
 # `plan` job below).
 #
 # Packaging / release builds (build-jdbc-jars.yml,
-# build-odbc-packages.yml, build-nodejs-packages.yml, cold-wheel-check.yml)
+# build-odbc-packages.yml, build-nodejs-packages.yml, build-dotnet-packages.yml,
+# cold-wheel-check.yml)
 # stay as their own workflows.
 #
 # Per-PR route (label `ci:buildkite`): a labelled PR runs this workflow from

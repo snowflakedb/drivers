@@ -147,6 +147,7 @@ BD_AREAS = frozenset({
     "file-transfer",
     "logging",
     "metadata",
+    "packaging",
     "put-get",
     "query",
     "session",

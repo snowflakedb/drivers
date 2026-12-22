@@ -1,0 +1,300 @@
+name: Build dotnet Packages
+
+# Builds the dotnet NuGet package (unsigned, not published):
+#   - build_core: the sf_core native library (release Rust build), one row per
+#     runtime identifier (RID) the package ships.
+#   - pack: Snowflake.Data.<version>.nupkg and .snupkg, built with SfReleaseBuild=true
+#     (assembly Snowflake.Data, strong-named), with every row's sf_core under
+#     runtimes/<rid>/native/.
+#   - dotnet-packages: the artifact with the .nupkg and its .snupkg symbols package.
+
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build_core:
+    strategy:
+      fail-fast: false
+      # One row per RID under runtimes/ in the package. The pack job 
+      # fails when a row's library is missing.
+      #
+      # - `rid` is the dotnet runtime identifier and the runtimes/ directory name.
+      # - Each row builds on a runner of its own OS and CPU. 
+      #   Only x86 Windows is cross-compiled, on x64 Windows.
+      # - Linux builds run in the same manylinux_2_28 (glibc) and musllinux_1_2
+      #   (musl) images as the Node.js, JDBC and Python builds. A .so built for
+      #   one C library does not load on the other. .cargo/config.toml turns off
+      #   crt-static for musl, so cargo can build the cdylib there.
+      # - sf_core's default `sonic-json` feature (sonic-rs) needs SIMD and does
+      #   not build for i686, so win-x86 keeps only `protobuf`, like the win-x86
+      #   cells of dotnet CI (ci/test_matrix/mappings/dotnet.py).
+      matrix:
+        include:
+          - { rid: osx-arm64,        os: macos-latest,     target: aarch64-apple-darwin,       lib: libsf_core.dylib }
+          - { rid: osx-x64,          os: macos-15-intel,   target: x86_64-apple-darwin,        lib: libsf_core.dylib }
+          - { rid: linux-arm64,      os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu,  lib: libsf_core.so,    container: "quay.io/pypa/manylinux_2_28_aarch64" }
+          - { rid: linux-musl-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, lib: libsf_core.so,    container: "quay.io/pypa/musllinux_1_2_aarch64" }
+          - { rid: linux-x64,        os: ubuntu-latest,    target: x86_64-unknown-linux-gnu,   lib: libsf_core.so,    container: "quay.io/pypa/manylinux_2_28_x86_64" }
+          - { rid: linux-musl-x64,   os: ubuntu-latest,    target: x86_64-unknown-linux-musl,  lib: libsf_core.so,    container: "quay.io/pypa/musllinux_1_2_x86_64" }
+          - { rid: win-arm64,        os: windows-11-arm,   target: aarch64-pc-windows-msvc,    lib: sf_core.dll }
+          - { rid: win-x64,          os: windows-latest,   target: x86_64-pc-windows-msvc,     lib: sf_core.dll }
+          - { rid: win-x86,          os: windows-latest,   target: i686-pc-windows-msvc,       lib: sf_core.dll,      cargo_flags: "--no-default-features --features protobuf" }
+    runs-on: ${{ matrix.os }}
+    name: build_core (${{ matrix.rid }})
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # Installs the pinned toolchain before `rustup target add` and before
+      # "Restore Rust cache", which runs `rustc -vV` for the cache key.
+      # ubuntu-arm and macos-arm leave it half-installed when the first rustc
+      # auto-installs it.
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
+
+      - name: Add Rust target
+        if: runner.os != 'Linux'
+        run: rustup target add ${{ matrix.target }}
+
+      # Release output lives in target/<triple>/release, so it cannot reuse the
+      # debug cache from dotnet CI. It gets its own key per RID.
+      - name: Restore Rust cache
+        id: rust-cache
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: restore
+          shared-key: dotnet-release-${{ matrix.rid }}
+
+      - name: Build sf_core
+        if: runner.os != 'Linux'
+        shell: bash
+        run: cargo build --locked --release --package sf_core --target ${{ matrix.target }} ${{ matrix.cargo_flags }}
+        env:
+          # MACOSX_DEPLOYMENT_TARGET is the standard Apple setting for the
+          # oldest macOS version a binary supports. rustc and the C compiler
+          # used by native dependencies (such as aws-lc-sys) read it and
+          # write it into the library. 11.0 matches the Node.js build. On
+          # Windows the value is empty, and nothing reads it.
+          MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '11.0' || '' }}
+
+      # quay.io pulls fail intermittently. The Python wheel build retries them
+      # the same way; `docker run` below then uses the pulled image.
+      - name: Pull manylinux/musllinux image with retry (Linux)
+        if: runner.os == 'Linux'
+        env:
+          CONTAINER: ${{ matrix.container }}
+        run: |
+          set -euo pipefail
+          for delay in 15 30 45 60; do
+            if docker pull "$CONTAINER"; then
+              exit 0
+            fi
+            sleep "$delay"
+          done
+          docker pull "$CONTAINER"
+
+      - name: Build sf_core in manylinux/musllinux container (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
+          docker run --rm \
+            -v "$HOME/.cargo/registry:/root/.cargo/registry" \
+            -v "$HOME/.cargo/git:/root/.cargo/git" \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            -e CARGO_TERM_COLOR=always \
+            ${{ matrix.container }} \
+            bash -c '
+              set -euo pipefail
+              if [[ "${{ matrix.target }}" == *-musl ]]; then
+                apk add --no-cache build-base curl linux-headers
+              fi
+              # sh.rustup.rs detects the wrong libc inside musl containers, so
+              # rustup-init is downloaded for the exact host triple.
+              curl --proto "=https" --tlsv1.2 -sSf \
+                "https://static.rust-lang.org/rustup/dist/${{ matrix.target }}/rustup-init" \
+                -o /tmp/rustup-init
+              chmod +x /tmp/rustup-init
+              channel=$(sed -n "s/^channel *= *\"\(.*\)\"/\1/p" rust-toolchain.toml)
+              /tmp/rustup-init -y --profile minimal --default-toolchain "$channel" \
+                --default-host ${{ matrix.target }}
+              export PATH="/root/.cargo/bin:$PATH"
+              cargo build --locked --release --package sf_core --target ${{ matrix.target }} ${{ matrix.cargo_flags }}
+            '
+
+      # The container writes as root. Later steps and the cache save need to
+      # read and write these files as the runner user.
+      - name: Fix ownership of container output (Linux)
+        if: always() && runner.os == 'Linux'
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" \
+            "$GITHUB_WORKSPACE" \
+            "$HOME/.cargo/registry" "$HOME/.cargo/git"
+
+      # Staged as <rid>/native/<lib>, the layout under runtimes/ in the package,
+      # so merge-multiple in the pack job rebuilds the whole tree.
+      - name: Stage sf_core
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "out/${{ matrix.rid }}/native"
+          cp "target/${{ matrix.target }}/release/${{ matrix.lib }}" "out/${{ matrix.rid }}/native/"
+          ls -l "out/${{ matrix.rid }}/native/"
+
+      - name: Upload sf_core
+        uses: actions/upload-artifact@v7
+        with:
+          name: dotnet-core-${{ matrix.rid }}
+          path: out
+          if-no-files-found: error
+
+      - name: Save Rust cache
+        if: always()
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: save
+          slim-mode: aggressive
+          shared-key: dotnet-release-${{ matrix.rid }}
+          registry-cache-hit: ${{ steps.rust-cache.outputs.registry-cache-hit }}
+          target-cache-hit: ${{ steps.rust-cache.outputs.target-cache-hit }}
+
+  # Builds on Linux: the net472 and net481 targets compile against the
+  # dotnet Framework reference assemblies the SDK restores from NuGet.
+  pack:
+    needs: build_core
+    runs-on: ubuntu-latest
+    name: pack
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download sf_core
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dotnet-core-*
+          merge-multiple: true
+          path: runtimes
+
+      # Every build_core row, and nothing else.
+      - name: Check one sf_core per RID
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="linux-arm64/native/libsf_core.so
+          linux-musl-arm64/native/libsf_core.so
+          linux-musl-x64/native/libsf_core.so
+          linux-x64/native/libsf_core.so
+          osx-arm64/native/libsf_core.dylib
+          osx-x64/native/libsf_core.dylib
+          win-arm64/native/sf_core.dll
+          win-x64/native/sf_core.dll
+          win-x86/native/sf_core.dll"
+          actual=$(cd runtimes && find . -type f | sed 's|^\./||' | sort)
+          if [ "$actual" != "$(echo "$expected" | sed 's/^ *//' | sort)" ]; then
+            echo "::error::runtimes/ does not hold exactly one sf_core per RID. Found:"
+            echo "$actual"
+            exit 1
+          fi
+          ls -l runtimes/*/native/
+
+      - name: Set up dotnet
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+          dotnet-quality: 'ga'
+
+      # RegenerateProto runs the Rust proto_generator.
+      - name: Ensure Rust toolchain is cleanly installed
+        uses: ./.github/actions/ensure-rust-toolchain
+
+      - name: Restore Cargo cache
+        continue-on-error: true
+        uses: ./.github/actions/cargo-cache
+        with:
+          mode: restore
+          shared-key: "proto-generator"
+
+      - name: Restore dependencies
+        shell: bash
+        run: ../scripts/retry_on_network_error.sh nuget -- dotnet restore src/Snowflake.Data -p:SfReleaseBuild=true
+        working-directory: dotnet
+
+      - name: Regenerate proto files
+        run: dotnet msbuild -t:RegenerateProto src/Snowflake.Data.Proto/
+        working-directory: dotnet
+
+      - name: Pack Snowflake.Data
+        run: >-
+          dotnet pack src/Snowflake.Data --no-restore -c Release --include-symbols
+          -p:SfReleaseBuild=true
+          -p:SfCoreRuntimesDir=${{ github.workspace }}/runtimes/
+          -p:SymbolPackageFormat=snupkg
+          -v detailed
+          -o ${{ github.workspace }}/release
+        working-directory: dotnet
+
+      # nuget.org rejects packages over 250 MB.
+      - name: Check package contents and size
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(release/*.nupkg)
+          if [ "${#packages[@]}" -ne 1 ]; then
+            echo "::error::Expected one .nupkg in release/, found ${#packages[@]}."
+            exit 1
+          fi
+          nupkg=${packages[0]}
+          unzip -l "$nupkg"
+          entries=$(unzip -Z1 "$nupkg")
+          for tfm in net472 net481 net8.0 net9.0 net10.0 net11.0; do
+            for dll in Snowflake.Data.dll Snowflake.Data.Proto.dll; do
+              grep -qx "lib/$tfm/$dll" <<<"$entries" || { echo "::error::$nupkg has no lib/$tfm/$dll."; exit 1; }
+            done
+          done
+          for dir in build buildTransitive; do
+            grep -qx "$dir/Snowflake.Data.targets" <<<"$entries" || { echo "::error::$nupkg has no $dir/Snowflake.Data.targets."; exit 1; }
+          done
+          for lib in $(cd runtimes && find . -type f | sed 's|^\./||'); do
+            grep -qx "runtimes/$lib" <<<"$entries" || { echo "::error::$nupkg has no runtimes/$lib."; exit 1; }
+          done
+          symbols=(release/*.snupkg)
+          if [ "${#symbols[@]}" -ne 1 ]; then
+            echo "::error::Expected one .snupkg in release/, found ${#symbols[@]}."
+            exit 1
+          fi
+          snupkg=${symbols[0]}
+          unzip -l "$snupkg"
+          symbol_entries=$(unzip -Z1 "$snupkg")
+          for tfm in net472 net481 net8.0 net9.0 net10.0 net11.0; do
+            for pdb in Snowflake.Data.pdb Snowflake.Data.Proto.pdb; do
+              grep -qx "lib/$tfm/$pdb" <<<"$symbol_entries" || { echo "::error::$snupkg has no lib/$tfm/$pdb."; exit 1; }
+            done
+          done
+          max_bytes=$((250 * 1000 * 1000))
+          size=$(wc -c < "$nupkg" | tr -d '[:space:]')
+          echo "$nupkg: $size bytes (nuget.org limit: $max_bytes bytes)"
+          if (( size > max_bytes )); then
+            echo "::error::$nupkg is $size bytes, over nuget.org's 250 MB package limit."
+            exit 1
+          fi
+
+      # overwrite: a re-run of this job in the same workflow run uploads the
+      # same artifact name again.
+      - name: Upload release bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: dotnet-packages
+          path: |
+            release/*.nupkg
+            release/*.snupkg
+          if-no-files-found: error
+          overwrite: true
