@@ -177,7 +177,7 @@ struct Lexer {
     blocks: Vec<Block>,
     unclosed_start: Option<usize>,
     pending: PendingKeyword,
-    definition_state: DefinitionState,
+    definition_tracker: DefinitionTracker,
     last_token: String,
     in_declare: bool,
     parenthesis_depth: usize,
@@ -220,6 +220,109 @@ enum DefinitionState {
     DeclaredProcedureBodyDeclare { restore_in_declare: bool },
 }
 
+struct DefinitionTracker {
+    state: DefinitionState,
+}
+
+impl DefinitionTracker {
+    fn new() -> Self {
+        Self {
+            state: DefinitionState::None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state = DefinitionState::None;
+    }
+
+    fn advance(
+        &mut self,
+        word: &str,
+        last_token: &str,
+        in_declare: bool,
+        parenthesis_depth: usize,
+    ) -> (bool, Option<bool>, bool) {
+        let starts_statement = matches!(
+            last_token,
+            "" | ";" | "BEGIN" | "THEN" | "ELSE" | "DO" | "LOOP" | "REPEAT"
+        );
+        let mut begin_after_definition_as = false;
+        let mut declared_procedure_begin = None;
+        let mut declare_after_definition_as = false;
+        self.state = match self.state {
+            DefinitionState::None if starts_statement && word == "CREATE" => {
+                DefinitionState::PendingCreateObjectType
+            }
+            DefinitionState::None if starts_statement && word == "ALTER" => {
+                DefinitionState::PendingAlterObjectType
+            }
+            DefinitionState::None if in_declare && word == "PROCEDURE" => {
+                DefinitionState::DeclaredProcedure {
+                    restore_in_declare: in_declare,
+                }
+            }
+            DefinitionState::PendingCreateObjectType => match word {
+                "OR" | "ALTER" | "REPLACE" | "SECURE" | "TEMP" | "TEMPORARY" => {
+                    DefinitionState::PendingCreateObjectType
+                }
+                "PROCEDURE" => DefinitionState::CreateProcedure,
+                "TASK" => DefinitionState::CreateTask,
+                _ => DefinitionState::None,
+            },
+            DefinitionState::CreateProcedure if word == "AS" && last_token == "EXECUTE" => {
+                DefinitionState::CreateProcedure
+            }
+            DefinitionState::CreateProcedure if word == "AS" && parenthesis_depth > 0 => {
+                DefinitionState::CreateProcedure
+            }
+            DefinitionState::CreateProcedure if word == "AS" => DefinitionState::AwaitingBodyBegin,
+            DefinitionState::CreateTask if word == "AS" && parenthesis_depth > 0 => {
+                DefinitionState::CreateTask
+            }
+            DefinitionState::CreateTask if word == "AS" => DefinitionState::AwaitingBodyBegin,
+            DefinitionState::PendingAlterObjectType if word == "TASK" => DefinitionState::AlterTask,
+            DefinitionState::AlterTask if word == "AS" && last_token == "MODIFY" => {
+                DefinitionState::AwaitingBodyBegin
+            }
+            DefinitionState::DeclaredProcedure { restore_in_declare }
+                if word == "AS" && parenthesis_depth > 0 =>
+            {
+                DefinitionState::DeclaredProcedure { restore_in_declare }
+            }
+            DefinitionState::DeclaredProcedure { restore_in_declare } if word == "AS" => {
+                DefinitionState::AwaitingDeclaredProcedureBegin { restore_in_declare }
+            }
+            DefinitionState::AwaitingDeclaredProcedureBegin { restore_in_declare }
+                if word == "DECLARE" =>
+            {
+                DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare }
+            }
+            DefinitionState::AwaitingDeclaredProcedureBegin { restore_in_declare } => {
+                if word == "BEGIN" {
+                    declared_procedure_begin = Some(restore_in_declare);
+                }
+                DefinitionState::None
+            }
+            DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare }
+                if word == "BEGIN" && matches!(last_token, "DECLARE" | ";") =>
+            {
+                declared_procedure_begin = Some(restore_in_declare);
+                DefinitionState::None
+            }
+            DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare } => {
+                DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare }
+            }
+            DefinitionState::AwaitingBodyBegin => {
+                begin_after_definition_as = word == "BEGIN";
+                declare_after_definition_as = word == "DECLARE";
+                DefinitionState::None
+            }
+            state => state,
+        };
+        (begin_after_definition_as, declared_procedure_begin, declare_after_definition_as)
+    }
+}
+
 impl Lexer {
     fn new(options: &SplitOptions, track_blocks: bool) -> Result<Self, EmptySqlDelimiter> {
         Ok(Self {
@@ -238,7 +341,7 @@ impl Lexer {
             blocks: Vec::new(),
             unclosed_start: None,
             pending: PendingKeyword::None,
-            definition_state: DefinitionState::None,
+            definition_tracker: DefinitionTracker::new(),
             last_token: String::new(),
             in_declare: false,
             parenthesis_depth: 0,
@@ -341,10 +444,10 @@ impl Lexer {
                     {
                         self.last_token = ";".to_owned();
                         if !matches!(
-                            self.definition_state,
+                            self.definition_tracker.state,
                             DefinitionState::DeclaredProcedureBodyDeclare { .. }
                         ) {
-                            self.definition_state = DefinitionState::None;
+                            self.definition_tracker.reset();
                         }
                         col += self.delimiter.chars.len();
                         continue;
@@ -385,7 +488,7 @@ impl Lexer {
                 self.in_stage_reference = false;
                 self.unclosed_start = None;
                 self.pending = PendingKeyword::None;
-                self.definition_state = DefinitionState::None;
+                self.definition_tracker.reset();
                 self.emit_sql();
                 col0 = col;
                 continue;
@@ -399,7 +502,7 @@ impl Lexer {
                 self.emit(StatementKind::Command, (text, Some(false)));
                 self.last_token.clear();
                 self.pending = PendingKeyword::None;
-                self.definition_state = DefinitionState::None;
+                self.definition_tracker.reset();
                 self.parenthesis_depth = 0;
                 break;
             }
@@ -543,7 +646,7 @@ impl Lexer {
             self.clear_unclosed_start_if_closed();
         }
         let (begin_after_definition_as, declared_procedure_begin, declare_after_definition_as) =
-            self.advance_definition_state(&word);
+            self.definition_tracker.advance(&word, &self.last_token, self.in_declare, self.parenthesis_depth);
         let statement_start = self.origin_start.unwrap_or(token_start);
         let begin_after_case_expression_branch = word == "BEGIN"
             && matches!(self.last_token.as_str(), "THEN" | "ELSE")
@@ -621,7 +724,7 @@ impl Lexer {
             self.blocks.push(Block::Begin);
             self.pending = if !self.in_declare { PendingKeyword::Begin } else { PendingKeyword::None };
             self.in_declare = false;
-            self.definition_state = DefinitionState::None;
+            self.definition_tracker.reset();
         } else if word == "END"
             && !self.blocks.is_empty()
             && !end_is_identifier
@@ -632,86 +735,6 @@ impl Lexer {
         self.last_token = word;
     }
 
-    fn advance_definition_state(&mut self, word: &str) -> (bool, Option<bool>, bool) {
-        let starts_statement = matches!(
-            self.last_token.as_str(),
-            "" | ";" | "BEGIN" | "THEN" | "ELSE" | "DO" | "LOOP" | "REPEAT"
-        );
-        let mut begin_after_definition_as = false;
-        let mut declared_procedure_begin = None;
-        let mut declare_after_definition_as = false;
-        self.definition_state = match self.definition_state {
-            DefinitionState::None if starts_statement && word == "CREATE" => {
-                DefinitionState::PendingCreateObjectType
-            }
-            DefinitionState::None if starts_statement && word == "ALTER" => {
-                DefinitionState::PendingAlterObjectType
-            }
-            DefinitionState::None if self.in_declare && word == "PROCEDURE" => {
-                DefinitionState::DeclaredProcedure {
-                    restore_in_declare: self.in_declare,
-                }
-            }
-            DefinitionState::PendingCreateObjectType => match word {
-                "OR" | "ALTER" | "REPLACE" | "SECURE" | "TEMP" | "TEMPORARY" => {
-                    DefinitionState::PendingCreateObjectType
-                }
-                "PROCEDURE" => DefinitionState::CreateProcedure,
-                "TASK" => DefinitionState::CreateTask,
-                _ => DefinitionState::None,
-            },
-            DefinitionState::CreateProcedure if word == "AS" && self.last_token == "EXECUTE" => {
-                DefinitionState::CreateProcedure
-            }
-            DefinitionState::CreateProcedure if word == "AS" && self.parenthesis_depth > 0 => {
-                DefinitionState::CreateProcedure
-            }
-            DefinitionState::CreateProcedure if word == "AS" => DefinitionState::AwaitingBodyBegin,
-            DefinitionState::CreateTask if word == "AS" && self.parenthesis_depth > 0 => {
-                DefinitionState::CreateTask
-            }
-            DefinitionState::CreateTask if word == "AS" => DefinitionState::AwaitingBodyBegin,
-            DefinitionState::PendingAlterObjectType if word == "TASK" => DefinitionState::AlterTask,
-            DefinitionState::AlterTask if word == "AS" && self.last_token == "MODIFY" => {
-                DefinitionState::AwaitingBodyBegin
-            }
-            DefinitionState::DeclaredProcedure { restore_in_declare }
-                if word == "AS" && self.parenthesis_depth > 0 =>
-            {
-                DefinitionState::DeclaredProcedure { restore_in_declare }
-            }
-            DefinitionState::DeclaredProcedure { restore_in_declare } if word == "AS" => {
-                DefinitionState::AwaitingDeclaredProcedureBegin { restore_in_declare }
-            }
-            DefinitionState::AwaitingDeclaredProcedureBegin { restore_in_declare }
-                if word == "DECLARE" =>
-            {
-                DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare }
-            }
-            DefinitionState::AwaitingDeclaredProcedureBegin { restore_in_declare } => {
-                if word == "BEGIN" {
-                    declared_procedure_begin = Some(restore_in_declare);
-                }
-                DefinitionState::None
-            }
-            DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare }
-                if word == "BEGIN" && matches!(self.last_token.as_str(), "DECLARE" | ";") =>
-            {
-                declared_procedure_begin = Some(restore_in_declare);
-                DefinitionState::None
-            }
-            DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare } => {
-                DefinitionState::DeclaredProcedureBodyDeclare { restore_in_declare }
-            }
-            DefinitionState::AwaitingBodyBegin => {
-                begin_after_definition_as = word == "BEGIN";
-                declare_after_definition_as = word == "DECLARE";
-                DefinitionState::None
-            }
-            state => state,
-        };
-        (begin_after_definition_as, declared_procedure_begin, declare_after_definition_as)
-    }
 
     fn pop_block(&mut self) -> Option<Block> {
         let block = self.blocks.pop()?;
