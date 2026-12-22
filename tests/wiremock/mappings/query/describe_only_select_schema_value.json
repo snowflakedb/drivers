@@ -1,0 +1,97 @@
+{
+  "mappings": [
+    {
+      "name": "DESCRIBE SELECT 1 AS SCHEMA_VALUE returns only column metadata",
+      "request": {
+        "urlPathPattern": "/queries/v1/query-request.*",
+        "method": "POST",
+        "bodyPatterns": [
+          {
+            "matchesJsonPath": {
+              "expression": "$.sqlText",
+              "equalTo": "SELECT 1 AS SCHEMA_VALUE"
+            }
+          },
+          {
+            "matchesJsonPath": {
+              "expression": "$.describeOnly",
+              "equalTo": "true"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": true,
+          "data": {
+            "queryId": "01b2c3d4-0000-0000-0000-00000000d001",
+            "statementTypeId": 4096,
+            "queryResultFormat": "json",
+            "rowtype": [
+              {
+                "name": "SCHEMA_VALUE",
+                "type": "fixed",
+                "precision": 38,
+                "scale": 0,
+                "nullable": false
+              }
+            ],
+            "rowset": [],
+            "total": 0,
+            "returned": 0
+          }
+        }
+      },
+      "priority": 1
+    },
+    {
+      "name": "SELECT 1 AS SCHEMA_VALUE returns one numeric column",
+      "request": {
+        "urlPathPattern": "/queries/v1/query-request.*",
+        "method": "POST",
+        "bodyPatterns": [
+          {
+            "matchesJsonPath": {
+              "expression": "$.sqlText",
+              "equalTo": "SELECT 1 AS SCHEMA_VALUE"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": true,
+          "data": {
+            "queryId": "01b2c3d4-0000-0000-0000-00000000d002",
+            "statementTypeId": 4096,
+            "queryResultFormat": "json",
+            "rowtype": [
+              {
+                "name": "SCHEMA_VALUE",
+                "type": "fixed",
+                "precision": 38,
+                "scale": 0,
+                "nullable": false
+              }
+            ],
+            "rowset": [
+              [
+                "1"
+              ]
+            ],
+            "total": 1,
+            "returned": 1
+          }
+        }
+      }
+    }
+  ]
+}
