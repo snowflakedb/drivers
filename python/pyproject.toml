@@ -161,7 +161,7 @@ addopts = [
     "--strict-config",
     "-vv",
     "--disable-warnings",
-    # minimum 8 workers configured via pytest_xdist_auto_num_workers in conftest.py
+    # minimum 4 workers configured via pytest_xdist_auto_num_workers in conftest.py
     "-n", "auto",
     "--max-worker-restart=4",
     # Two extra attempts after the first failure (3 total).

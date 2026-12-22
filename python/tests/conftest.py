@@ -131,8 +131,14 @@ def pytest_addoption(parser):
     )
 
 
+# The tests are mostly I/O-bound (round trips to Snowflake), so run more workers
+# than cores on small CI runners (2 vCPU). Lower this if workers crash or the test
+# warehouse queue limit is hit.
+_MIN_XDIST_WORKERS = 4
+
+
 def pytest_xdist_auto_num_workers(config):
-    return os.cpu_count() or 1
+    return max(os.cpu_count() or 1, _MIN_XDIST_WORKERS)
 
 
 @pytest.hookimpl(optionalhook=True)
