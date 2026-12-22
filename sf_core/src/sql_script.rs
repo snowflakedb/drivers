@@ -595,6 +595,11 @@ mod tests {
                 "select s3://bucket/key;",
                 vec![pair("select s3://bucket/key;", Some(false))],
             ),
+            // Same check for a URL inside a string literal.
+            (
+                "select 'https://snowflake.com/path';",
+                vec![pair("select 'https://snowflake.com/path';", Some(false))],
+            ),
         ] {
             assert_eq!(texts(sql, &removed), expected, "{sql:?}");
         }
@@ -741,6 +746,207 @@ mod tests {
             split_sql_script("select 1;", &options).unwrap_err(),
             EmptySqlDelimiter
         );
+    }
+
+    #[test]
+    fn basic_splitting_preserves_whitespace_and_unterminated_final_statements() {
+        for (sql, expected) in [
+            (
+                "SELECT 1 ; SELECT 2 ;",
+                vec![
+                    pair("SELECT 1 ;", Some(false)),
+                    pair("SELECT 2 ;", Some(false)),
+                ],
+            ),
+            (
+                "select\t1;\tselect 2;",
+                vec![
+                    pair("select\t1;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1;\r\nselect 2;\r\n",
+                vec![
+                    pair("select 1;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select\n  a,\n  b\nfrom t;",
+                vec![pair("select\n  a,\n  b\nfrom t;", Some(false))],
+            ),
+            (
+                "select 'héllo;wörld' as 名前; select 2;",
+                vec![
+                    pair("select 'héllo;wörld' as 名前;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            ("SELECT 1", vec![pair("SELECT 1", Some(false))]),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn multiple_dollar_quotes_and_multiline_strings_keep_internal_delimiters() {
+        for (sql, expected) in [
+            (
+                "select $$a$$, $$b;c$$; select 2;",
+                vec![
+                    pair("select $$a$$, $$b;c$$;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 'a;\nb' as x;\nselect 2;",
+                vec![
+                    pair("select 'a;\nb' as x;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn transaction_statements_split_normally() {
+        for (sql, expected) in [
+            (
+                "BEGIN TRANSACTION; INSERT INTO t VALUES (1); COMMIT;",
+                vec![
+                    pair("BEGIN TRANSACTION;", Some(false)),
+                    pair("INSERT INTO t VALUES (1);", Some(false)),
+                    pair("COMMIT;", Some(false)),
+                ],
+            ),
+            (
+                "BEGIN WORK; SELECT 1; COMMIT;",
+                vec![
+                    pair("BEGIN WORK;", Some(false)),
+                    pair("SELECT 1;", Some(false)),
+                    pair("COMMIT;", Some(false)),
+                ],
+            ),
+            (
+                "BEGIN; SELECT 1; COMMIT;",
+                vec![
+                    pair("BEGIN;", Some(false)),
+                    pair("SELECT 1;", Some(false)),
+                    pair("COMMIT;", Some(false)),
+                ],
+            ),
+            (
+                "begin; select 1; commit;",
+                vec![
+                    pair("begin;", Some(false)),
+                    pair("select 1;", Some(false)),
+                    pair("commit;", Some(false)),
+                ],
+            ),
+            (
+                "BEGIN\nTRANSACTION;\nSELECT 1;\nCOMMIT;",
+                vec![
+                    pair("BEGIN\nTRANSACTION;", Some(false)),
+                    pair("SELECT 1;", Some(false)),
+                    pair("COMMIT;", Some(false)),
+                ],
+            ),
+            (
+                "BEGIN TRANSACTION NAME t1; SELECT 1; COMMIT;",
+                vec![
+                    pair("BEGIN TRANSACTION NAME t1;", Some(false)),
+                    pair("SELECT 1;", Some(false)),
+                    pair("COMMIT;", Some(false)),
+                ],
+            ),
+            (
+                "START TRANSACTION; SELECT 1; ROLLBACK;",
+                vec![
+                    pair("START TRANSACTION;", Some(false)),
+                    pair("SELECT 1;", Some(false)),
+                    pair("ROLLBACK;", Some(false)),
+                ],
+            ),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn begin_end_lookalikes_do_not_change_statement_boundaries() {
+        for (sql, expected) in [
+            (
+                "SELECT CASE WHEN a THEN 1 ELSE 2 END FROM t; SELECT 2;",
+                vec![
+                    pair("SELECT CASE WHEN a THEN 1 ELSE 2 END FROM t;", Some(false)),
+                    pair("SELECT 2;", Some(false)),
+                ],
+            ),
+            (
+                "SELECT begin_date, end_date, \"END\" FROM t; SELECT 2;",
+                vec![
+                    pair("SELECT begin_date, end_date, \"END\" FROM t;", Some(false)),
+                    pair("SELECT 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1 as begin; select 2;",
+                vec![
+                    pair("select 1 as begin;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1 as begin\n; select 2;",
+                vec![
+                    pair("select 1 as begin\n;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1 as begin, 2 as x; select 2;",
+                vec![
+                    pair("select 1 as begin, 2 as x;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select 1 as begin from t; select 2;",
+                vec![
+                    pair("select 1 as begin from t;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "select f(a as begin); select 2;",
+                vec![
+                    pair("select f(a as begin);", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+            (
+                "SELECT CASE WHEN a THEN b ELSE begin END FROM t; SELECT 2;",
+                vec![
+                    pair(
+                        "SELECT CASE WHEN a THEN b ELSE begin END FROM t;",
+                        Some(false),
+                    ),
+                    pair("SELECT 2;", Some(false)),
+                ],
+            ),
+            (
+                "select x$begin, y_begin from t; select 2;",
+                vec![
+                    pair("select x$begin, y_begin from t;", Some(false)),
+                    pair("select 2;", Some(false)),
+                ],
+            ),
+        ] {
+            assert_eq!(default_texts(sql), expected, "{sql:?}");
+        }
     }
 
     fn scalar_slice(sql: &str, start: usize, end: usize) -> String {
