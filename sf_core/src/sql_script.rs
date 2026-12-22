@@ -496,6 +496,15 @@ mod tests {
                     pair("/*\n; */ select 2;", Some(false)),
                 ],
             ),
+            // Quote types and a command together: guards against state leaking across statements.
+            (
+                "select 'a;b'; select $$x;y$$;\n!quit\n",
+                vec![
+                    pair("select 'a;b';", Some(false)),
+                    pair("select $$x;y$$;", Some(false)),
+                    pair("!quit", Some(false)),
+                ],
+            ),
         ] {
             assert_eq!(default_texts(sql), expected, "{sql:?}");
         }
@@ -514,6 +523,11 @@ mod tests {
                 vec![pair("select $$unterminated", Some(false))],
             ),
             ("", vec![]),
+            // An open quote spans a newline and consumes the rest of the script.
+            (
+                "select 'a;b\nselect 2;",
+                vec![pair("select 'a;b\nselect 2;", Some(false))],
+            ),
         ] {
             assert_eq!(default_texts(sql), expected, "{sql:?}");
         }
@@ -575,6 +589,11 @@ mod tests {
             (
                 "select\nc1,\nc2, -- issue's here?\nc3\nfrom test;",
                 vec![pair("select\nc1,\nc2, \nc3\nfrom test;", Some(false))],
+            ),
+            // Ensure `//` in a bare URL is not treated as a comment when remove_comments is true.
+            (
+                "select s3://bucket/key;",
+                vec![pair("select s3://bucket/key;", Some(false))],
             ),
         ] {
             assert_eq!(texts(sql, &removed), expected, "{sql:?}");
