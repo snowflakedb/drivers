@@ -3,9 +3,8 @@
 
 The workflow's "Build and post Slack notification" step parses every JUnit
 artifact under ``test-artifacts/`` and lists the failing testcases in the Slack
-alert body. The flaky lanes (ODBC "Run flaky ODBC tests" steps, Python
-``python_flaky_tests``, Rust "Run flaky tests (non-blocking)") run
-continue-on-error, so they never fail a run, but their result artifacts still
+alert body. The flaky lanes (ODBC "Run flaky ODBC tests" steps, Rust "Run
+flaky tests (non-blocking)") run continue-on-error, so they never fail a run, but their result artifacts still
 upload; the step drops any JUnit path containing ``flaky`` so those failures
 stay out of the alert and out of CI-triage.
 

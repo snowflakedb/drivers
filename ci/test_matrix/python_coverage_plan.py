@@ -67,11 +67,7 @@ def main():
         ]
     print("matrix=" + json.dumps(active))
 
-    extra_wheels = ()
-    if flaky_wheel := os.environ.get("SNOWFLAKE_PYTHON_FLAKY_WHEEL"):
-        artifact, py = flaky_wheel.rsplit("_py", 1)
-        extra_wheels = ((artifact, py),)
-    print("targets=" + json.dumps(generate_matrix.python_build_targets(active, extra_wheels=extra_wheels)))
+    print("targets=" + json.dumps(generate_matrix.python_build_targets(active)))
 
 
 if __name__ == "__main__":

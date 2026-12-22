@@ -968,19 +968,15 @@ def build_targets(
     return python_build_targets(filter_active(gha_rows, level))
 
 
-def python_build_targets(
-    rows: list[dict],
-    *,
-    extra_wheels: tuple[tuple[str, str], ...] = (),
-) -> dict[str, list[str]]:
-    """Return targets for wheel-consuming rows and any extra (artifact, Python version) pairs."""
+def python_build_targets(rows: list[dict]) -> dict[str, list[str]]:
+    """Return targets for wheel-consuming rows."""
     artifact_to_target = {
         meta["wheel_artifact"]: meta["cibw_key"] for meta in PYTHON_PLATFORM.values()
     }
-    matrix_wheels = ((row["wheel_artifact"], row["py"]) for row in rows if row.get("wheel_artifact"))
     targets: dict[str, set[str]] = {}
-    for artifact, py in itertools.chain(matrix_wheels, extra_wheels):
-        targets.setdefault(artifact_to_target[artifact], set()).add(py)
+    for row in rows:
+        if row.get("wheel_artifact"):
+            targets.setdefault(artifact_to_target[row["wheel_artifact"]], set()).add(row["py"])
 
     return {key: sorted(versions) for key, versions in sorted(targets.items())}
 

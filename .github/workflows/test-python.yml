@@ -63,7 +63,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  SNOWFLAKE_PYTHON_FLAKY_WHEEL: manylinux_x86_64_py3.13
   # uv defaults to 3 HTTP retries / 30s timeout. pypi.org flakes take
   # required python_tests (test-pandas hatch install-wheel) down after
   # `Request failed after 3 retries` on python-dateutil (SNOW-4204469).
@@ -1003,122 +1002,6 @@ jobs:
         with:
           name: results-reference-${{ env.MATRIX_KEY }}
           path: python/reports/*-${{ env.MATRIX_KEY }}.*
-
-  # Flaky tests — non-blocking, informational. Runs only tests marked
-  # @pytest.mark.flaky (excluded from every other job by the default
-  # `-m "not flaky"` in python/pyproject.toml addopts). Failures here do
-  # not gate merges and the job is intentionally omitted from python-status.
-  # Skipped on nightly (GHA cron and Buildkite-dispatched schedule) so the
-  # python-flaky quarantine does not noise GHA-vs-BK comparison.
-  python_flaky_tests:
-    needs: build_wheels
-    if: inputs.run_python && (inputs.ci_event || github.event_name) != 'schedule'
-    runs-on: ubuntu-latest
-    name: python_flaky_tests (ubuntu-latest, py3.13, aws)
-    timeout-minutes: 10
-    continue-on-error: true
-    env:
-      MATRIX_KEY: flaky-ubuntu-latest-3.13-aws
-    steps:
-      - name: Set UV cache dir
-        shell: bash
-        run: echo "UV_CACHE_DIR=/tmp/.uv-cache" >> $GITHUB_ENV
-
-      - uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.1
-        with:
-          version: "0.13.5"
-
-      - name: Restore uv cache
-        id: uv-cache-flaky
-        continue-on-error: true
-        uses: actions/cache/restore@v6
-        with:
-          path: /tmp/.uv-cache
-          key: uv-ubuntu-latest-3.13-test-${{ hashFiles('python/uv.lock', 'python/pyproject.toml') }}
-          restore-keys: |
-            uv-ubuntu-latest-3.13-test-
-            uv-ubuntu-latest-3.13-
-            uv-ubuntu-latest-
-
-      - name: Set up Python 3.13
-        shell: bash
-        run: bash ./scripts/ci/uv-python-install.sh 3.13
-
-      - name: Download wheel
-        uses: ./.github/actions/download-artifact-retry
-        with:
-          name: ${{ env.SNOWFLAKE_PYTHON_FLAKY_WHEEL }}
-          path: python/dist
-
-      - name: Decode secrets
-        run: ./scripts/decode_secrets.sh aws
-        env:
-          PARAMETERS_SECRET: ${{ secrets.PARAMETERS_SECRET }}
-          PARAMETERS_JSON_AWS: ${{ secrets.PARAMETERS_JSON_AWS }}
-          PARAMETERS_JSON_GCP: ${{ secrets.PARAMETERS_JSON_GCP }}
-          PARAMETERS_JSON_AZURE: ${{ secrets.PARAMETERS_JSON_AZURE }}
-        shell: bash
-
-      - name: Wait for test host DNS
-        run: ./scripts/wait_for_test_host.sh
-        shell: bash
-
-      - name: Install Hatch
-        run: uv tool install hatch --with "virtualenv<21.0.0"
-
-      - name: Install snowflake ud driver from wheel
-        working-directory: python
-        run: |
-          export WHEEL_PATH
-          WHEEL_PATH="$(python3 ../scripts/ci/select_connector_wheel.py dist 3.13)"
-          echo "Installing wheel: $WHEEL_PATH"
-          hatch run test.py3.13:install-wheel
-
-      - name: Run flaky tests
-        working-directory: python
-        # Exit code 5 means "no tests collected" — expected when no tests are
-        # currently marked @pytest.mark.flaky. Treat it as success.
-        run: |
-          mkdir -p reports
-          set +e
-          hatch run test.py3.13:flaky \
-            --json-report --json-report-file=reports/flaky-${{ env.MATRIX_KEY }}.json \
-            --junitxml=reports/flaky-${{ env.MATRIX_KEY }}.xml
-          status=$?
-          if [[ $status -eq 5 ]]; then
-            echo "::notice::No tests marked @pytest.mark.flaky — skipping."
-            exit 0
-          fi
-          exit $status
-        env:
-          PARAMETER_PATH: ${{ github.workspace }}/parameters.json
-
-
-      - name: Upload test results as GitHub artifact
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: results-flaky-${{ env.MATRIX_KEY }}
-          path: python/reports/flaky-${{ env.MATRIX_KEY }}.*
-
-      - name: Prune uv cache
-        if: always()
-        shell: bash
-        run: uv cache prune --ci
-
-      - name: Save uv cache
-        if: always() && steps.uv-cache-flaky.outputs.cache-hit != 'true'
-        continue-on-error: true
-        timeout-minutes: 10
-        env:
-          ZSTD_NBTHREADS: '2'
-        uses: actions/cache/save@v6
-        with:
-          path: /tmp/.uv-cache
-          key: uv-ubuntu-latest-3.13-test-${{ hashFiles('python/uv.lock', 'python/pyproject.toml') }}
 
   # Compare results between connectors.
   #

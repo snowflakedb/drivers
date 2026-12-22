@@ -168,8 +168,8 @@ addopts = [
     "--reruns", "2",
     # Stock junitxml keeps only the last attempt; this plugin writes flakyFailure.
     "-p", "pytest_junit_retry_plugin",
-    # Flaky tests are excluded by default; the python_flaky_tests CI job
-    # overrides this with `-m flaky` to run them in isolation.
+    # Flaky tests are excluded by default and no CI job runs them; the
+    # `flaky` hatch script overrides this with `-m flaky` locally.
     # Slow tests are on demand (`-m slow`). Packaging overrides this filter.
     "-m", "not flaky and not requires_no_mfa and not slow",
 ]
@@ -184,7 +184,7 @@ markers = [
     "require_vpn: test requires VPN access (skipped outside Jenkins CI)",
     "requires_browser: test requires headless browser container (skipped unless SF_TEST_HEADLESS_BROWSER=true)",
     "requires_no_mfa: uses parameters_aws_local.json (skipped unless SF_TEST_NO_MFA=true)",
-    "flaky: marks tests as flaky; skipped by default, run explicitly via the flaky CI job or `-m flaky` locally",
+    "flaky: marks tests as flaky; skipped by default and in CI, run locally with `-m flaky`",
 ]
 log_cli = false
 log_cli_level = "INFO"
