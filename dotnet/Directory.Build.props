@@ -14,6 +14,17 @@
     <SfDriverAssemblyName Condition="'$(SfReleaseBuild)' == 'true'">Snowflake.Data</SfDriverAssemblyName>
     <SfDriverAssemblyName Condition="'$(SfReleaseBuild)' != 'true'">Snowflake.Data.UD</SfDriverAssemblyName>
   </PropertyGroup>
+  <!--
+    Snowflake.Data.snk is the driver's strong-name key pair (PublicKeyToken=8a103c4effcaf919). Its private key is public:
+    a strong name is an assembly identity, not a security boundary, and NuGet package signing identifies the publisher.
+    The key has never been granted partial-trust permissions. On .NET Framework the token is part of the identity that
+    compiled callers bind to, so signing with a different key produces a different assembly.
+  -->
+  <PropertyGroup Condition="'$(SfReleaseBuild)' == 'true'">
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>$(MSBuildThisFileDirectory)Snowflake.Data.snk</AssemblyOriginatorKeyFile>
+    <PublicKey>0024000004800000940000000602000000240000525341310004000001000100f5bf47c32e9aeab408f9778fe61328f2fb73c3ca661f3cc5321fa2222db6984e75055626baa0b91e6bcf8cf5e5720aa0d7959dbf7cfaa859029546b8c7dbb32e74ed762abad681c829d80868ad122f3b6522cd9c55297f2b15372a6223135045d254ea3dccd0495e0877cad2bfd63b4796d0bedb93da2cb186a04ad9532381c1</PublicKey>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="StyleCop.Analyzers" Version="1.3.180" PrivateAssets="all" Condition="'$(MSBuildProjectName)' != 'Snowflake.Data.Proto'" />
   </ItemGroup>

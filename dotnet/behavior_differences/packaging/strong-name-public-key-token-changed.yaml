@@ -1,0 +1,35 @@
+name: "Snowflake.Data is strong-named with a new key (PublicKeyToken changed)"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: medium
+old_driver_behavior: |
+  Snowflake.Data 4.0.0 through 6.x is strong-named with PublicKeyToken=733e52387ddb17c4
+  (earlier versions are not strong-named, PublicKeyToken=null).
+new_driver_behavior: |
+  Snowflake.Data 7.0 is strong-named with a new key: `Snowflake.Data, Version=7.0.0.0,
+  Culture=neutral, PublicKeyToken=8a103c4effcaf919`. On .NET Framework, an assembly reference
+  or configuration entry that names the old token does not match it: loading fails with
+  FileLoadException (0x80131040), and binding redirects written for the old token no longer
+  apply. .NET Core and .NET 5+ do not use strong names for binding and are not affected.
+description: |
+  On .NET Framework, after upgrading to 7.0:
+  - Rebuild every project and library that references Snowflake.Data. Code compiled against
+    an older version carries the old token, and a binding redirect cannot change the token.
+    A third-party component compiled against an older version needs a release built against 7.0.
+  - Update configuration that names the token, in app.config, web.config, or machine.config:
+    - `DbProviderFactories` registrations:
+      `type="Snowflake.Data.Client.SnowflakeDbFactory, Snowflake.Data, Version=7.0.0.0, Culture=neutral, PublicKeyToken=8a103c4effcaf919"`
+    - Binding redirects: `<assemblyIdentity name="Snowflake.Data" publicKeyToken="8a103c4effcaf919" culture="neutral" />`.
+      Projects with `AutoGenerateBindingRedirects` regenerate them on rebuild.
+  - Update assembly-qualified type names stored as text, for example in `Type.GetType` calls
+    or SSIS packages.
+  - GAC: install 7.0 with `gacutil /i Snowflake.Data.dll`. Old entries have a different
+    identity, stay installed next to it, and can be removed.
+  `sn -T Snowflake.Data.dll` prints the token of an installed assembly.
+rationale: |
+  The old driver's private key is not published. The new driver is signed with a key pair
+  committed to the drivers repository, as Microsoft recommends for open-source libraries:
+  a strong name gives an assembly identity, not security, and a published key lets release
+  builds and anyone rebuilding the driver produce the same identity without a secret.
