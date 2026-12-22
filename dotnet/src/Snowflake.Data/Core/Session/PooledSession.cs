@@ -18,6 +18,7 @@ internal sealed class PooledSession
         IDatabaseDriverService driver,
         DatabaseHandle dbHandle,
         ConnectionHandle connHandle,
+        SessionContext initialContext,
         DateTimeOffset createdAt,
         bool counted)
     {
@@ -25,6 +26,7 @@ internal sealed class PooledSession
         Driver = driver;
         DbHandle = dbHandle;
         ConnHandle = connHandle;
+        InitialContext = initialContext;
         CreatedAt = createdAt;
         Counted = counted;
     }
@@ -40,6 +42,9 @@ internal sealed class PooledSession
 
     /// <summary>The connection handle for this session.</summary>
     internal ConnectionHandle ConnHandle { get; }
+
+    /// <summary>The database, schema, warehouse, and role the session had right after it was opened.</summary>
+    internal SessionContext InitialContext { get; }
 
     /// <summary>When this session was opened.</summary>
     internal DateTimeOffset CreatedAt { get; }

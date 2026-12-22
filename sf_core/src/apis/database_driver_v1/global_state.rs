@@ -130,6 +130,7 @@ pub struct WrapperPresets {
     /// Login method when the caller leaves `authenticator` unset, matching the precedence
     /// the wrapper's old driver gives a password over a private key.
     pub default_authenticator: DefaultAuthenticator,
+    pub use_database_resolves_identifier: bool,
 }
 
 impl Default for WrapperPresets {
@@ -160,6 +161,7 @@ impl Default for WrapperPresets {
             chunk_download_read_timeout_default: None,
             log_in_without_unavailable_token_cache: false,
             default_authenticator: DefaultAuthenticator::PreferKeyPair,
+            use_database_resolves_identifier: false,
         }
     }
 }
@@ -199,6 +201,7 @@ impl WrapperPresets {
             )),
             log_in_without_unavailable_token_cache: false,
             default_authenticator: DefaultAuthenticator::PreferPassword,
+            use_database_resolves_identifier: false,
         }
     }
 
@@ -243,6 +246,7 @@ impl WrapperPresets {
             legacy_empty_get_on_missing: true,
             default_authenticator: DefaultAuthenticator::PreferPassword,
             log_in_without_unavailable_token_cache: true,
+            use_database_resolves_identifier: true,
             ..Self::default()
         }
     }
@@ -1184,5 +1188,15 @@ mod tests {
         assert!(!WrapperPresets::default().log_in_without_unavailable_token_cache);
         assert!(!WrapperPresets::odbc().log_in_without_unavailable_token_cache);
         assert!(!WrapperPresets::jdbc().log_in_without_unavailable_token_cache);
+    }
+
+    #[test]
+    fn should_resolve_use_database_name_as_identifier_only_for_dotnet() {
+        assert!(WrapperPresets::dotnet().use_database_resolves_identifier);
+        assert!(!WrapperPresets::python().use_database_resolves_identifier);
+        assert!(!WrapperPresets::default().use_database_resolves_identifier);
+        assert!(!WrapperPresets::odbc().use_database_resolves_identifier);
+        assert!(!WrapperPresets::jdbc().use_database_resolves_identifier);
+        assert!(!WrapperPresets::nodejs().use_database_resolves_identifier);
     }
 }

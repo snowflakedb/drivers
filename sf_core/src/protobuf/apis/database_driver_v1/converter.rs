@@ -24,6 +24,7 @@ use crate::protobuf::generated::database_driver_v1::result_chunk::Data;
 use crate::protobuf::generated::database_driver_v1::*;
 use crate::query_types::RowType;
 use crate::rest::snowflake::AbortOutcome;
+use crate::sensitive::SensitiveString;
 use arrow::array::RecordBatchReader;
 use arrow::ffi::FFI_ArrowSchema;
 use arrow::ffi_stream::FFI_ArrowArrayStream;
@@ -551,13 +552,24 @@ impl ConnectionGetInfoResponse {
     /// Build from `ConnectionInfo`, optionally revealing `master_token`.
     ///
     /// `master_token` is only populated when `include_master_token` is true
-    /// to minimize accidental exposure of sensitive material.
-    pub(super) fn from_info(info: ConnectionInfo, include_master_token: bool) -> Self {
+    /// to minimize accidental exposure of sensitive material. `session_token`,
+    /// `proxy_password` and `master_token` are left unset when `omit_credentials`
+    /// is true.
+    pub(super) fn from_info(
+        info: ConnectionInfo,
+        include_master_token: bool,
+        omit_credentials: bool,
+    ) -> Self {
+        let reveal = |secret: Option<SensitiveString>| {
+            secret
+                .filter(|_| !omit_credentials)
+                .map(|s| s.reveal().to_string())
+        };
         ConnectionGetInfoResponse {
             host: info.host,
             port: info.port,
             server_url: info.server_url,
-            session_token: info.session_token.map(|t| t.reveal().to_string()),
+            session_token: reveal(info.session_token),
             session_id: info.session_id,
             account: info.account,
             user: info.user,
@@ -565,16 +577,12 @@ impl ConnectionGetInfoResponse {
             database: info.database,
             schema: info.schema,
             warehouse: info.warehouse,
-            master_token: if include_master_token {
-                info.master_token.map(|t| t.reveal().to_string())
-            } else {
-                None
-            },
+            master_token: reveal(info.master_token.filter(|_| include_master_token)),
             user_agent: info.user_agent,
             proxy_host: info.proxy_host,
             proxy_port: info.proxy_port,
             proxy_user: info.proxy_user,
-            proxy_password: info.proxy_password.map(|p| p.reveal().to_string()),
+            proxy_password: reveal(info.proxy_password),
             no_proxy: info.no_proxy,
             session_token_expires_at_ms: info.session_token_expires_at_ms,
             master_token_expires_at_ms: info.master_token_expires_at_ms,
@@ -1710,5 +1718,63 @@ mod tests {
             to_driver_exception(err).kind,
             ErrorKind::InvalidParameterValue as i32
         );
+    }
+
+    fn connection_info_with_credentials() -> ConnectionInfo {
+        ConnectionInfo {
+            host: Some("host".into()),
+            port: Some(443),
+            server_url: Some("https://host".into()),
+            session_token: Some("session-token".into()),
+            session_id: Some(42),
+            account: Some("account".into()),
+            user: Some("user".into()),
+            role: Some("ROLE".into()),
+            database: Some("DB".into()),
+            schema: Some("PUBLIC".into()),
+            warehouse: Some("WH".into()),
+            master_token: Some("master-token".into()),
+            user_agent: Some("agent".into()),
+            proxy_host: Some("proxy".into()),
+            proxy_port: Some(8080),
+            proxy_user: Some("proxy-user".into()),
+            proxy_password: Some("proxy-password".into()),
+            no_proxy: Some("localhost".into()),
+            session_token_expires_at_ms: Some(1),
+            master_token_expires_at_ms: Some(2),
+            server_schema: Some("PUBLIC".into()),
+        }
+    }
+
+    #[test]
+    fn connection_get_info_response_returns_credentials_by_default() {
+        let response =
+            ConnectionGetInfoResponse::from_info(connection_info_with_credentials(), false, false);
+
+        assert_eq!(response.session_token.as_deref(), Some("session-token"));
+        assert_eq!(response.proxy_password.as_deref(), Some("proxy-password"));
+        assert_eq!(response.master_token, None);
+    }
+
+    #[test]
+    fn connection_get_info_response_returns_master_token_only_when_asked() {
+        let response =
+            ConnectionGetInfoResponse::from_info(connection_info_with_credentials(), true, false);
+
+        assert_eq!(response.master_token.as_deref(), Some("master-token"));
+        assert_eq!(response.session_token.as_deref(), Some("session-token"));
+    }
+
+    #[test]
+    fn connection_get_info_response_omits_credentials_when_asked() {
+        let response =
+            ConnectionGetInfoResponse::from_info(connection_info_with_credentials(), true, true);
+
+        assert_eq!(response.session_token, None);
+        assert_eq!(response.proxy_password, None);
+        assert_eq!(response.master_token, None);
+        assert_eq!(response.database.as_deref(), Some("DB"));
+        assert_eq!(response.session_id, Some(42));
+        assert_eq!(response.proxy_user.as_deref(), Some("proxy-user"));
     }
 }

@@ -367,6 +367,9 @@ message ConnectionGetInfoRequest {
   // Opt-in to include sensitive tokens (e.g. master_token) in the response.
   // Defaults to false; only set when the caller needs tokens for REST-compat.
   bool include_master_token = 3;
+  // When true, the response leaves session_token, proxy_password and
+  // master_token unset, whatever include_master_token says. Defaults to false.
+  bool omit_credentials = 4;
 }
 
 message ConnectionGetInfoResponse {

@@ -18,10 +18,11 @@ using Snowflake.Data.Proto;
 
 namespace Snowflake.Data.Client;
 
-public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConnectionHandleWrapper
+public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConnectionHandleWrapper
 {
     private const string UnableToCloseMessage = "Unable to close connection.";
     private const string ClosingCancelledMessage = "Closing the connection was cancelled.";
+    private const string ChangeDatabaseCancelledMessage = "Changing the database was cancelled.";
     private const int DefaultConnectionTimeoutSeconds = 300;
 
     /// <summary>The discard of a session whose open finished after the connection closed is not tied to the open's token.</summary>
@@ -118,15 +119,25 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
         set => _connectionString = value ?? string.Empty;
     }
 
-    public override string Database => string.Empty;
+    /// <summary>The current database of the session while the connection is open and no close is in progress; otherwise an empty string.</summary>
+    /// <exception cref="SnowflakeDbException">sf_core could not report the session of the open connection.</exception>
+    public override string Database => ReadSessionInfo(info => info.HasDatabase ? info.Database : string.Empty);
 
     public override string DataSource => string.Empty;
 
-    public override string ServerVersion => string.Empty;
+    /// <summary>The Snowflake server version while the connection is open and no close is in progress; otherwise an empty string.</summary>
+    /// <exception cref="SnowflakeDbException">sf_core could not report the server version of the open connection.</exception>
+    public override string ServerVersion =>
+        OpenConnHandle is { } handle
+            ? CallDriver(() => _driver.ConnectionGetServerVersion(new ConnectionGetServerVersionRequest { ConnHandle = handle })).ServerVersion
+            : string.Empty;
 
     public override ConnectionState State => _state;
 
-    public string SessionId => throw new NotImplementedException("TODO SNOW-4382580");
+    /// <summary>The Snowflake session id while the connection is open and no close is in progress; otherwise an empty string.</summary>
+    /// <exception cref="SnowflakeDbException">sf_core could not report the session of the open connection.</exception>
+    public string SessionId =>
+        ReadSessionInfo(info => info.HasSessionId ? info.SessionId.ToString(CultureInfo.InvariantCulture) : string.Empty);
 
     // TODO Open() and OpenAsync() do not read these properties; the connection string is the only source of connection options.
     public SecureString Password { get; set => throw new NotImplementedException(SecretSetterNotSupported()); } = null!;
@@ -163,8 +174,26 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
 
     protected override DbProviderFactory DbProviderFactory => new SnowflakeDbFactory();
 
-    public override void ChangeDatabase(string databaseName) =>
-        throw new NotSupportedException();
+    /// <summary>
+    /// The handle that this class passes to sf_core for the open session. It is null whenever
+    /// <see cref="IConnectionHandleWrapper.ConnHandle"/> is, so the metadata members and <see cref="ChangeDatabase"/> treat
+    /// the connection as closed at the same moments as commands and transactions.
+    /// </summary>
+    private ConnectionHandle? OpenConnHandle => ((IConnectionHandleWrapper)this).ConnHandle;
+
+    /// <summary>
+    /// Switches the open session to <paramref name="databaseName"/>, which Snowflake resolves as an identifier: an unquoted
+    /// name matches case-insensitively and a name in double quotes matches exactly.
+    /// </summary>
+    /// <exception cref="SnowflakeConnectionException">
+    /// The connection is not open, or a close is in progress (<see cref="SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION"/>).
+    /// </exception>
+    /// <exception cref="SnowflakeDbException">Snowflake rejected the name, or the database could not be switched.</exception>
+    public override void ChangeDatabase(string databaseName)
+    {
+        var request = UseDatabaseRequest(databaseName);
+        _ = CallDriver(() => _driver.ConnectionUseDatabase(request));
+    }
 
     // TODO this implementation is just PoC and will undergo heavy refactoring.
     /// <summary>Opens the connection with the settings of <see cref="ConnectionString"/>.</summary>
@@ -514,6 +543,54 @@ public class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnection, IConn
             .Where(option => string.Equals(option.Key, "authentication_timeout", StringComparison.OrdinalIgnoreCase))
             .Select(option => option.Value.StringValue)
             .FirstOrDefault();
+
+    private string ReadSessionInfo(Func<ConnectionGetInfoResponse, string> select) =>
+        OpenConnHandle is { } handle
+            ? select(CallDriver(() => _driver.ConnectionGetInfo(SessionOpener.InfoRequest(handle))))
+            : string.Empty;
+
+    /// <exception cref="SnowflakeConnectionException">The connection is not open, or a close is in progress.</exception>
+    private ConnectionUseDatabaseRequest UseDatabaseRequest(string databaseName) =>
+        OpenConnHandle is { } handle
+            ? new ConnectionUseDatabaseRequest { ConnHandle = handle, Database = databaseName ?? string.Empty }
+            : throw PublicExceptionFactory.Create(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION);
+
+    /// <summary>Switches the open session to <paramref name="databaseName"/> as <see cref="ChangeDatabase"/> does, without blocking.</summary>
+    /// <remarks>
+    /// The public <c>ChangeDatabaseAsync</c> override delegates here. <see cref="DbConnection"/> does not declare that
+    /// method on .NET Framework, so the override exists only on .NET.
+    /// </remarks>
+    /// <exception cref="SnowflakeConnectionException">The connection is not open, or a close is in progress.</exception>
+    /// <exception cref="SnowflakeDbException">Snowflake rejected the name, or the database could not be switched.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    private async Task ChangeDatabaseCoreAsync(string databaseName, CancellationToken cancellationToken)
+    {
+        var request = UseDatabaseRequest(databaseName);
+        try
+        {
+            await _driver.ConnectionUseDatabaseAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (IsCancellation(exception, cancellationToken))
+        {
+            throw new OperationCanceledException(ChangeDatabaseCancelledMessage, exception is ServiceException ? null : exception, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            throw PublicExceptionFactory.Create(SnowflakeException.ToCarrier(exception));
+        }
+    }
+
+    private static T CallDriver<T>(Func<T> call)
+    {
+        try
+        {
+            return call();
+        }
+        catch (Exception exception)
+        {
+            throw PublicExceptionFactory.Create(SnowflakeException.ToCarrier(exception));
+        }
+    }
 
     private void DiscardSession()
     {

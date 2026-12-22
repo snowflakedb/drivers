@@ -447,6 +447,7 @@ fn session_database_and_schema(
             conn_handle: Some(conn_handle),
             info_codes: vec![],
             include_master_token: false,
+            omit_credentials: false,
         })
         .await
     })?;

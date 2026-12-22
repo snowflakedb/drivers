@@ -29,7 +29,7 @@ internal sealed class NoReuseSessionSource : ISessionSource
     public PooledSession Acquire(ISnowflakeDbConnectionPoolPartition owner, IDatabaseDriverService driver, SessionOptions options)
     {
         var opened = SessionOpener.Open(driver, options);
-        return Track(owner, driver, opened.DbHandle, opened.ConnHandle);
+        return Track(owner, driver, opened.DbHandle, opened.ConnHandle, opened.Context);
     }
 
     public async Task<PooledSession> AcquireAsync(
@@ -39,7 +39,7 @@ internal sealed class NoReuseSessionSource : ISessionSource
         CancellationToken cancellationToken)
     {
         var opened = await SessionOpener.OpenAsync(driver, options, cancellationToken).ConfigureAwait(false);
-        return Track(owner, driver, opened.DbHandle, opened.ConnHandle);
+        return Track(owner, driver, opened.DbHandle, opened.ConnHandle, opened.Context);
     }
 
     public void Release(PooledSession session)
@@ -79,9 +79,10 @@ internal sealed class NoReuseSessionSource : ISessionSource
         ISnowflakeDbConnectionPoolPartition owner,
         IDatabaseDriverService driver,
         DatabaseHandle dbHandle,
-        ConnectionHandle connHandle)
+        ConnectionHandle connHandle,
+        SessionContext context)
     {
-        var session = new PooledSession(owner, driver, dbHandle, connHandle, DateTimeOffset.UtcNow, _counted);
+        var session = new PooledSession(owner, driver, dbHandle, connHandle, context, DateTimeOffset.UtcNow, _counted);
         if (_counted)
             Interlocked.Increment(ref _liveSessions);
         return session;

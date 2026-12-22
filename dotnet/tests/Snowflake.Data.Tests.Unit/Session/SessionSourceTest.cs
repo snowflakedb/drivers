@@ -222,7 +222,7 @@ public sealed class SessionSourceTest
         var partition = new SnowflakeDbConnectionPool(PoolKeyFactory.From("account=a"), ConnectionPoolConfigParser.Default, source);
         var driver = Substitute.For<IDatabaseDriverService>();
         var options = Options("account=a");
-        var session = new PooledSession(partition, driver, new DatabaseHandle(), new ConnectionHandle(), DateTimeOffset.UtcNow, counted: true);
+        var session = new PooledSession(partition, driver, new DatabaseHandle(), new ConnectionHandle(), new SessionContext(null, null, null, null), DateTimeOffset.UtcNow, counted: true);
         source.Acquire(partition, driver, options).Returns(session);
 
         var acquired = partition.Acquire(driver, options);
@@ -240,7 +240,7 @@ public sealed class SessionSourceTest
         var driver = Substitute.For<IDatabaseDriverService>();
         var options = Options("account=a");
         using var cancellation = new CancellationTokenSource();
-        var session = new PooledSession(partition, driver, new DatabaseHandle(), new ConnectionHandle(), DateTimeOffset.UtcNow, counted: true);
+        var session = new PooledSession(partition, driver, new DatabaseHandle(), new ConnectionHandle(), new SessionContext(null, null, null, null), DateTimeOffset.UtcNow, counted: true);
         source.AcquireAsync(partition, driver, options, cancellation.Token).Returns(session);
 
         var acquired = await partition.AcquireAsync(driver, options, cancellation.Token).ConfigureAwait(false);
@@ -480,7 +480,7 @@ public sealed class SessionSourceTest
         var otherSource = Substitute.For<ISessionSource>();
         var own = new SnowflakeDbConnectionPool(PoolKeyFactory.From("account=a"), ConnectionPoolConfigParser.Default, ownSource);
         var other = new SnowflakeDbConnectionPool(PoolKeyFactory.From("account=b"), ConnectionPoolConfigParser.Default, otherSource);
-        var session = new PooledSession(own, Substitute.For<IDatabaseDriverService>(), new DatabaseHandle(), new ConnectionHandle(), DateTimeOffset.UtcNow, counted: true);
+        var session = new PooledSession(own, Substitute.For<IDatabaseDriverService>(), new DatabaseHandle(), new ConnectionHandle(), new SessionContext(null, null, null, null), DateTimeOffset.UtcNow, counted: true);
         using var cancellation = new CancellationTokenSource();
 
         await ((ISnowflakeDbConnectionPoolPartition)own).DiscardAsync(session, cancellation.Token).ConfigureAwait(false);
@@ -623,6 +623,7 @@ public sealed class SessionSourceTest
             Substitute.For<IDatabaseDriverService>(),
             new DatabaseHandle(),
             new ConnectionHandle(),
+            new SessionContext(null, null, null, null),
             DateTimeOffset.UtcNow,
             counted: true);
 
@@ -638,6 +639,36 @@ public sealed class SessionSourceTest
         session.CompleteRelease();
         Assert.Equal(ReleaseStart.NotCheckedOut, session.BeginRelease());
         Assert.True(session.IsReleased);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnAcquiredSessionRecordsTheContextSfCoreReportsAfterLogin()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(
+            new ConnectionGetInfoResponse { Database = "DB", Schema = "PUBLIC", Role = "ANALYST" });
+
+        var session = source.Acquire(Substitute.For<ISnowflakeDbConnectionPoolPartition>(), driver, Options("account=a"));
+
+        Assert.Equal(new SessionContext("DB", "PUBLIC", null, "ANALYST"), session.InitialContext);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AnAsyncAcquireRecordsTheContextSfCoreReportsAfterLoginAsync()
+    {
+        var source = new NoReuseSessionSource(ConnectionPoolConfigParser.Default);
+        var driver = DriverReturning(new DatabaseHandle { Id = 1, Magic = 1 }, new ConnectionHandle { Id = 2, Magic = 2 });
+        driver.ConnectionGetInfoAsync(Arg.Any<ConnectionGetInfoRequest>(), Arg.Any<CancellationToken>()).Returns(
+            new ConnectionGetInfoResponse { Warehouse = "WH" });
+
+        var session = await source.AcquireAsync(
+            Substitute.For<ISnowflakeDbConnectionPoolPartition>(),
+            driver,
+            Options("account=a"),
+            CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal(new SessionContext(null, null, "WH", null), session.InitialContext);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -706,6 +737,7 @@ public sealed class SessionSourceTest
         driver.ConnectionNew(Arg.Any<ConnectionNewRequest>()).Returns(new ConnectionNewResponse { ConnHandle = conn });
         driver.ConnectionSetOptions(Arg.Any<ConnectionSetOptionsRequest>()).Returns(new ConnectionSetOptionsResponse());
         driver.ConnectionInit(Arg.Any<ConnectionInitRequest>()).Returns(new ConnectionInitResponse());
+        driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(new ConnectionGetInfoResponse());
         driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(new ConnectionCloseResponse());
         driver.ConnectionRelease(Arg.Any<ConnectionReleaseRequest>()).Returns(new ConnectionReleaseResponse());
         driver.DatabaseRelease(Arg.Any<DatabaseReleaseRequest>()).Returns(new DatabaseReleaseResponse());
@@ -714,6 +746,7 @@ public sealed class SessionSourceTest
         driver.ConnectionNewAsync(Arg.Any<ConnectionNewRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionNewResponse { ConnHandle = conn });
         driver.ConnectionSetOptionsAsync(Arg.Any<ConnectionSetOptionsRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionSetOptionsResponse());
         driver.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionInitResponse());
+        driver.ConnectionGetInfoAsync(Arg.Any<ConnectionGetInfoRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionGetInfoResponse());
         return driver;
     }
 

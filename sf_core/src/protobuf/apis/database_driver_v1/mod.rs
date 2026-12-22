@@ -392,6 +392,7 @@ impl DatabaseDriver for DatabaseDriverImpl {
         Ok(ConnectionGetInfoResponse::from_info(
             info,
             input.include_master_token,
+            input.omit_credentials,
         ))
     }
 
@@ -525,10 +526,8 @@ impl DatabaseDriver for DatabaseDriverImpl {
         input: ConnectionUseDatabaseRequest,
     ) -> Result<ConnectionUseDatabaseResponse, DriverException> {
         let conn_handle = required(input.conn_handle, "Connection handle is required")?;
-        // Record the trimmed form so the span matches what actually executes — the
-        // driver's connection_use_database normalises whitespace before running the SQL.
         tracing::Span::current().record("conn_handle", tracing::field::debug(&conn_handle));
-        tracing::Span::current().record("database", input.database.trim());
+        tracing::Span::current().record("database", input.database.as_str());
         self.driver
             .connection_use_database(operation_ctx, conn_handle.into(), &input.database)
             .await

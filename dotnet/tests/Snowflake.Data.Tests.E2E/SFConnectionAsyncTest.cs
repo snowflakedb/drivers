@@ -265,8 +265,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     public async Task ShouldSwitchDbAsync()
     {
         Skip.For(SkipCondition.SkipOnCloudAzure | SkipCondition.SkipOnCloudGCP, "Test is skipped on Azure and GCP.");
-        // TODO(SNOW-4382580): Database returns an empty string and ChangeDatabase throws NotSupportedException
-        Skip.FutureMilestone();
 
         var database = Setting(BaseConnectionString(), "db");
         using var conn = CreateConnection(BaseConnectionString());
@@ -299,8 +297,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     public async Task ShouldFailToSwitchDbForVariousIdentifiersAsync(string databaseName)
     {
         Skip.For(SkipCondition.RunOnlyOnCloudAWS, "Test runs only on AWS.");
-        // TODO(SNOW-4382580): Database returns an empty string and ChangeDatabase throws NotSupportedException
-        Skip.FutureMilestone();
 
         var database = Setting(BaseConnectionString(), "db");
         using var conn = CreateDbConnection(BaseConnectionString());
@@ -325,8 +321,6 @@ public sealed class SFConnectionAsyncTest : LiveE2ETestBase
     public async Task ShouldFailToSwitchDbWhenInvalidIdentifierAsync(string invalidDatabaseName)
     {
         Skip.For(SkipCondition.RunOnlyOnCloudAWS, "Test runs only on AWS.");
-        // TODO(SNOW-4382580): Database returns an empty string and ChangeDatabase throws NotSupportedException
-        Skip.FutureMilestone();
 
         var database = Setting(BaseConnectionString(), "db");
         using var conn = CreateDbConnection(BaseConnectionString());

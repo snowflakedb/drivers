@@ -236,6 +236,13 @@ pub enum ApiError {
         source: ChunkError,
     },
     #[non_exhaustive]
+    #[snafu(display("Failed to encode query bindings"))]
+    BindingEncode {
+        #[snafu(implicit)]
+        location: Location,
+        source: serde_json::Error,
+    },
+    #[non_exhaustive]
     #[snafu(display("Invalid column metadata for '{column}'"))]
     InvalidColumnMetadata {
         column: String,
@@ -391,6 +398,7 @@ impl ApiError {
             | ApiError::JsonChunkDecode { .. }
             | ApiError::BlockingTaskJoin { .. }
             | ApiError::InlineJsonEncode { .. }
+            | ApiError::BindingEncode { .. }
             | ApiError::InvalidColumnMetadata { .. }
             | ApiError::Base64Decode { .. }
             | ApiError::UnsupportedQueryResultFormat { .. }
@@ -447,6 +455,7 @@ impl ApiError {
             | ApiError::JsonChunkDecode { .. }
             | ApiError::BlockingTaskJoin { .. }
             | ApiError::InlineJsonEncode { .. }
+            | ApiError::BindingEncode { .. }
             | ApiError::Base64Decode { .. }
             | ApiError::UnsupportedQueryResultFormat { .. }
             | ApiError::StageBinding { .. }

@@ -38,6 +38,7 @@ public sealed class PublicApiTest
         $"P:get_{nameof(DbConnection.State)}()",
         $"P:get_{nameof(SnowflakeDbConnection.SessionId)}()",
         $"M:{nameof(DbConnection.ChangeDatabase)}({nameof(String)})",
+        $"M:ChangeDatabaseAsync({nameof(String)}, {nameof(CancellationToken)})",
         $"M:{nameof(DbConnection.Open)}()",
         $"M:{nameof(DbConnection.OpenAsync)}({nameof(CancellationToken)})",
         $"M:{nameof(DbConnection.Close)}()",

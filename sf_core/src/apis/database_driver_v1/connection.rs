@@ -116,8 +116,10 @@ impl DatabaseDriverV1 {
         }
     }
 
-    /// Execute `USE DATABASE "<name>"` on the given connection.
-    /// The database name is escaped (internal `"` doubled).
+    /// Execute `USE DATABASE "<name>"` on the given connection, with the trimmed
+    /// name escaped (internal `"` doubled). When the wrapper presets set
+    /// `use_database_resolves_identifier`, it executes `USE DATABASE IDENTIFIER(?)`
+    /// with the name bound unchanged, so the server resolves it as an identifier.
     /// Cancelling aborts the submitted statement and leaves the session cache
     /// unchanged. The server may already have applied the change.
     /// Must only be called after the connection is initialised (`is_post_connect()`).
@@ -140,15 +142,10 @@ impl DatabaseDriverV1 {
         conn_handle: Handle,
         database: &str,
     ) -> Result<(), ApiError> {
-        let db = database.trim();
-        if db.is_empty() {
-            return InvalidArgumentSnafu {
-                argument: "database name must not be empty".to_string(),
-            }
-            .fail();
-        }
-        let escaped = escape_sql_identifier(db);
-        let sql = format!("USE DATABASE \"{escaped}\"");
+        let statement = use_database_statement(
+            database,
+            self.wrapper_presets.use_database_resolves_identifier,
+        )?;
 
         match self.connections.get_obj(conn_handle) {
             Some(conn_ptr) => {
@@ -163,8 +160,14 @@ impl DatabaseDriverV1 {
                         .fail();
                     }
                 }
-                self.execute_session_sql(operation_ctx, report, &conn_ptr, &sql)
-                    .await
+                self.execute_session_sql_with_bindings(
+                    operation_ctx,
+                    report,
+                    &conn_ptr,
+                    &statement.sql,
+                    statement.bindings.as_deref(),
+                )
+                .await
             }
             None => InvalidArgumentSnafu {
                 argument: "Connection handle not found".to_string(),
@@ -318,6 +321,18 @@ impl DatabaseDriverV1 {
         conn_ptr: &Arc<Mutex<Connection>>,
         sql: &str,
     ) -> Result<(), ApiError> {
+        self.execute_session_sql_with_bindings(operation_ctx, report, conn_ptr, sql, None)
+            .await
+    }
+
+    async fn execute_session_sql_with_bindings(
+        &self,
+        operation_ctx: Option<&OperationCtx>,
+        report: &AbortReport,
+        conn_ptr: &Arc<Mutex<Connection>>,
+        sql: &str,
+        bindings: Option<&serde_json::value::RawValue>,
+    ) -> Result<(), ApiError> {
         let transport = query_context(conn_ptr).await?;
         let query_timeout = {
             let conn = conn_ptr.lock().await;
@@ -329,7 +344,10 @@ impl DatabaseDriverV1 {
             report,
             conn_ptr,
             &transport,
-            QueryInput::new(sql),
+            QueryInput {
+                bindings,
+                ..QueryInput::new(sql)
+            },
             QueryExecutionMode::Blocking,
             uuid::Uuid::new_v4(),
             SubmitDeadline::Request(query_timeout),
@@ -2063,6 +2081,39 @@ fn get_session_or_setting(
 // TODO: ensure that this is correct escaping
 fn escape_sql_identifier(name: &str) -> String {
     name.replace('"', "\"\"")
+}
+
+struct SessionStatement {
+    sql: String,
+    bindings: Option<Box<serde_json::value::RawValue>>,
+}
+
+fn use_database_statement(
+    database: &str,
+    resolves_identifier: bool,
+) -> Result<SessionStatement, ApiError> {
+    if resolves_identifier {
+        let bindings = serde_json::value::to_raw_value(&serde_json::json!({
+            "1": { "type": "TEXT", "value": database }
+        }))
+        .context(BindingEncodeSnafu)?;
+        return Ok(SessionStatement {
+            sql: "USE DATABASE IDENTIFIER(?)".to_string(),
+            bindings: Some(bindings),
+        });
+    }
+    let db = database.trim();
+    if db.is_empty() {
+        return InvalidArgumentSnafu {
+            argument: "database name must not be empty".to_string(),
+        }
+        .fail();
+    }
+    let escaped = escape_sql_identifier(db);
+    Ok(SessionStatement {
+        sql: format!("USE DATABASE \"{escaped}\""),
+        bindings: None,
+    })
 }
 
 fn build_use_schema_sql(database: Option<&str>, schema: &str) -> String {
@@ -5943,6 +5994,100 @@ mod tests {
         assert_eq!(
             service_name_headers(&server, "/session").await,
             [Some("cluster-a".to_owned())]
+        );
+        ds.connection_release(handle).unwrap();
+    }
+
+    async fn use_database_query_request(
+        presets: WrapperPresets,
+        database: &str,
+    ) -> (serde_json::Value, Option<String>) {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/queries/v1/query-request"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": true,
+                "data": {
+                    "queryId": "01abcdef-0000-0000-0000-000000000000",
+                    "finalDatabaseName": "MYDB",
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let ds = DatabaseDriverV1::with_providers(DriverProviders {
+            wrapper_presets: presets,
+            ..Default::default()
+        });
+        let handle = setup_connection_for_heartbeat_tests(&ds, &server.uri()).await;
+
+        ds.connection_use_database(None, handle, database)
+            .await
+            .expect("USE DATABASE must succeed");
+
+        let requests = server
+            .received_requests()
+            .await
+            .expect("wiremock records requests");
+        let request = requests.first().expect("one query-request");
+        let body: serde_json::Value =
+            serde_json::from_slice(&request.body).expect("query-request body is JSON");
+        let database_after = ds
+            .connection_get_info(handle)
+            .await
+            .expect("connection info")
+            .database;
+        ds.connection_release(handle).unwrap();
+        (body, database_after)
+    }
+
+    #[tokio::test]
+    async fn use_database_quotes_the_trimmed_name_by_default() {
+        let (body, database_after) =
+            use_database_query_request(WrapperPresets::default(), " my\"db ").await;
+
+        assert_eq!(body["sqlText"], "USE DATABASE \"my\"\"db\"");
+        assert!(body["bindings"].is_null(), "unexpected bindings: {body}");
+        assert_eq!(database_after.as_deref(), Some("MYDB"));
+    }
+
+    #[tokio::test]
+    async fn use_database_binds_the_name_as_an_identifier_for_dotnet() {
+        let (body, database_after) =
+            use_database_query_request(WrapperPresets::dotnet(), "mydb").await;
+
+        assert_eq!(body["sqlText"], "USE DATABASE IDENTIFIER(?)");
+        assert_eq!(
+            body["bindings"],
+            serde_json::json!({ "1": { "type": "TEXT", "value": "mydb" } })
+        );
+        assert_eq!(database_after.as_deref(), Some("MYDB"));
+    }
+
+    #[tokio::test]
+    async fn use_database_sends_a_blank_name_unchanged_for_dotnet() {
+        let (body, _) = use_database_query_request(WrapperPresets::dotnet(), " ").await;
+
+        assert_eq!(body["sqlText"], "USE DATABASE IDENTIFIER(?)");
+        assert_eq!(body["bindings"]["1"]["value"], " ");
+    }
+
+    #[tokio::test]
+    async fn use_database_rejects_a_blank_name_by_default() {
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_heartbeat_tests(&ds, "http://192.0.2.1:9").await;
+
+        let err = ds
+            .connection_use_database(None, handle, "  ")
+            .await
+            .expect_err("a blank name is rejected before any request");
+
+        assert!(
+            matches!(err, ApiError::InvalidArgument { .. }),
+            "expected InvalidArgument, got {err:?}"
         );
         ds.connection_release(handle).unwrap();
     }

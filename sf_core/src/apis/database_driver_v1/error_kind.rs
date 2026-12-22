@@ -266,6 +266,7 @@ fn kind_of(error: &ApiError) -> ErrorKind {
         | ApiError::JsonChunkDecode { .. }
         | ApiError::BlockingTaskJoin { .. }
         | ApiError::InlineJsonEncode { .. }
+        | ApiError::BindingEncode { .. }
         | ApiError::Base64Decode { .. }
         | ApiError::UnsupportedQueryResultFormat { .. }
         // Local temp-file / in-memory spool I/O failure while buffering a

@@ -16,7 +16,7 @@ using Snowflake.Data.Proto;
 namespace Snowflake.Data.Tests.Session;
 
 [Trait("Category", "Unit")]
-public sealed class PooledConnectionTest
+public sealed partial class PooledConnectionTest
 {
     private const string PasscodeMessage =
         "Passcode with MinPoolSize feature of connection pool allowed only for username_password_mfa authentication";
@@ -71,6 +71,7 @@ public sealed class PooledConnectionTest
     [InlineData("ConnectionNew")]
     [InlineData("ConnectionSetOptions")]
     [InlineData("ConnectionInit")]
+    [InlineData("ConnectionGetInfo")]
     public void AFailedAcquireReleasesCreatedHandlesAndLeavesTheCountAtZero(string failAt)
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
@@ -84,6 +85,29 @@ public sealed class PooledConnectionTest
         Assert.Null(opened.Connection.Session);
         Assert.Equal(0, registry.CurrentPoolSize());
         AssertReleasedUpTo(opened, failAt);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AnAsyncAcquireWhoseContextReadFailsLogsTheSessionOutAndReleasesItsHandlesAsync()
+    {
+        var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var failure = new InvalidOperationException("ConnectionGetInfo");
+        var opened = Prepared("account=fail-context-async", registry, "ConnectionGetInfo", failure);
+        using var cancellation = new CancellationTokenSource();
+
+        var thrown = await Assert.ThrowsAsync<SnowflakeConnectionException>(() => opened.Connection.OpenAsync(cancellation.Token)).ConfigureAwait(false);
+
+        Assert.Same(failure, thrown.InnerException);
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        Assert.Equal(0, registry.CurrentPoolSize());
+        Received.InOrder(() =>
+        {
+            _ = opened.Driver.ConnectionGetInfoAsync(Arg.Is<ConnectionGetInfoRequest>(request => request.ConnHandle == opened.Conn && request.OmitCredentials), Arg.Is<CancellationToken>(token => !token.CanBeCanceled));
+            _ = opened.Driver.ConnectionCloseAsync(Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == opened.Conn), Arg.Is<CancellationToken>(token => !token.CanBeCanceled));
+            _ = opened.Driver.ConnectionReleaseAsync(Arg.Is<ConnectionReleaseRequest>(request => request.ConnHandle == opened.Conn), Arg.Is<CancellationToken>(token => !token.CanBeCanceled));
+            _ = opened.Driver.DatabaseReleaseAsync(Arg.Is<DatabaseReleaseRequest>(request => request.DbHandle == opened.Db), Arg.Is<CancellationToken>(token => !token.CanBeCanceled));
+        });
+        opened.Driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -868,6 +892,198 @@ public sealed class PooledConnectionTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void MetadataIsEmptyUntilTheConnectionIsOpen()
+    {
+        var opened = Prepared("account=metadata-closed", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+
+        Assert.Equal(string.Empty, opened.Connection.Database);
+        Assert.Equal(string.Empty, opened.Connection.ServerVersion);
+        Assert.Equal(string.Empty, opened.Connection.SessionId);
+        opened.Driver.DidNotReceive().ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>());
+        opened.Driver.DidNotReceive().ConnectionGetServerVersion(Arg.Any<ConnectionGetServerVersionRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnOpenConnectionReadsMetadataFromSfCore()
+    {
+        var opened = Opened("account=metadata-open", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        opened.Driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(
+            new ConnectionGetInfoResponse { Database = "ANALYTICS", SessionId = 123456789012 });
+        opened.Driver.ClearReceivedCalls();
+
+        Assert.Equal("ANALYTICS", opened.Connection.Database);
+        Assert.Equal("123456789012", opened.Connection.SessionId);
+        Assert.Equal("9.9.9", opened.Connection.ServerVersion);
+        Assert.Equal(string.Empty, opened.Connection.DataSource);
+        opened.Driver.Received(2).ConnectionGetInfo(Arg.Is<ConnectionGetInfoRequest>(request => request.ConnHandle == opened.Conn && request.OmitCredentials));
+        opened.Driver.Received(1).ConnectionGetServerVersion(Arg.Is<ConnectionGetServerVersionRequest>(request => request.ConnHandle == opened.Conn));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void DatabaseIsEmptyWhenSfCoreHasNone()
+    {
+        var opened = Opened("account=metadata-none", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+
+        Assert.Equal(string.Empty, opened.Connection.Database);
+        Assert.Equal(string.Empty, opened.Connection.SessionId);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void MetadataIsEmptyOnABrokenConnection()
+    {
+        var opened = Broken("account=metadata-broken");
+        opened.Driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(new ConnectionGetInfoResponse { Database = "ANALYTICS", SessionId = 123456789012 });
+
+        Assert.Equal(string.Empty, opened.Connection.Database);
+        Assert.Equal(string.Empty, opened.Connection.ServerVersion);
+        Assert.Equal(string.Empty, opened.Connection.SessionId);
+        opened.Driver.DidNotReceive().ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>());
+        opened.Driver.DidNotReceive().ConnectionGetServerVersion(Arg.Any<ConnectionGetServerVersionRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void MetadataIsEmptyAndChangeDatabaseThrowsAfterTheConnectionCloses()
+    {
+        var opened = Opened("account=metadata-after-close", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        opened.Driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(new ConnectionGetInfoResponse { Database = "ANALYTICS", SessionId = 123456789012 });
+        opened.Connection.Close();
+        opened.Driver.ClearReceivedCalls();
+
+        Assert.Equal(string.Empty, opened.Connection.Database);
+        Assert.Equal(string.Empty, opened.Connection.ServerVersion);
+        Assert.Equal(string.Empty, opened.Connection.SessionId);
+        var thrown = Assert.Throws<SnowflakeConnectionException>(() => opened.Connection.ChangeDatabase("DB"));
+
+        Assert.Equal(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION.GetErrorCode(), thrown.ErrorCode);
+        Assert.Equal(ConnectionState.Closed, opened.Connection.State);
+        opened.Driver.DidNotReceive().ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>());
+        opened.Driver.DidNotReceive().ConnectionGetServerVersion(Arg.Any<ConnectionGetServerVersionRequest>());
+        opened.Driver.DidNotReceive().ConnectionUseDatabase(Arg.Any<ConnectionUseDatabaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task MetadataIsEmptyAndChangeDatabaseThrowsWhileACloseIsInProgressAsync()
+    {
+        var opened = Opened("account=metadata-during-close", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        opened.Driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(new ConnectionGetInfoResponse { Database = "ANALYTICS", SessionId = 123456789012 });
+        using var closing = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        GateFirstClose(opened.Driver, closing, finish, null);
+        opened.Driver.ClearReceivedCalls();
+
+        var close = Task.Run(() => opened.Connection.Close());
+        Assert.True(closing.Wait(GateTimeout));
+        var state = opened.Connection.State;
+        var database = opened.Connection.Database;
+        var serverVersion = opened.Connection.ServerVersion;
+        var sessionId = opened.Connection.SessionId;
+        var thrown = Record.Exception(() => opened.Connection.ChangeDatabase("DB"));
+        finish.Set();
+        await close.ConfigureAwait(false);
+
+        Assert.Equal(ConnectionState.Open, state);
+        Assert.Equal(string.Empty, database);
+        Assert.Equal(string.Empty, serverVersion);
+        Assert.Equal(string.Empty, sessionId);
+        Assert.Equal(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION.GetErrorCode(), Assert.IsType<SnowflakeConnectionException>(thrown).ErrorCode);
+        opened.Driver.DidNotReceive().ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>());
+        opened.Driver.DidNotReceive().ConnectionGetServerVersion(Arg.Any<ConnectionGetServerVersionRequest>());
+        opened.Driver.DidNotReceive().ConnectionUseDatabase(Arg.Any<ConnectionUseDatabaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void MetadataIsEmptyAndChangeDatabaseThrowsWhileTheConnectionHoldsAReleasedSession()
+    {
+        var opened = Opened("account=metadata-released-session", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        opened.Driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(new ConnectionGetInfoResponse { Database = "ANALYTICS", SessionId = 123456789012 });
+        var session = opened.Connection.Session!;
+        session.Partition.Release(session);
+        opened.Driver.ClearReceivedCalls();
+
+        Assert.True(session.IsReleased);
+        Assert.Equal(ConnectionState.Open, opened.Connection.State);
+        Assert.Equal(string.Empty, opened.Connection.Database);
+        Assert.Equal(string.Empty, opened.Connection.ServerVersion);
+        Assert.Equal(string.Empty, opened.Connection.SessionId);
+        var thrown = Assert.Throws<SnowflakeConnectionException>(() => opened.Connection.ChangeDatabase("DB"));
+
+        Assert.Equal(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION.GetErrorCode(), thrown.ErrorCode);
+        opened.Driver.DidNotReceive().ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>());
+        opened.Driver.DidNotReceive().ConnectionGetServerVersion(Arg.Any<ConnectionGetServerVersionRequest>());
+        opened.Driver.DidNotReceive().ConnectionUseDatabase(Arg.Any<ConnectionUseDatabaseRequest>());
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(nameof(SnowflakeDbConnection.Database))]
+    [InlineData(nameof(SnowflakeDbConnection.SessionId))]
+    [InlineData(nameof(SnowflakeDbConnection.ServerVersion))]
+    public void AMetadataReadThatSfCoreFailsThrowsAPublicException(string property)
+    {
+        var opened = Opened("account=metadata-fails", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        var failure = SessionGone();
+        opened.Driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(_ => throw failure);
+        opened.Driver.ConnectionGetServerVersion(Arg.Any<ConnectionGetServerVersionRequest>()).Returns(_ => throw failure);
+
+        Func<string> read = property switch
+        {
+            nameof(SnowflakeDbConnection.Database) => () => opened.Connection.Database,
+            nameof(SnowflakeDbConnection.SessionId) => () => opened.Connection.SessionId,
+            _ => () => opened.Connection.ServerVersion,
+        };
+
+        var thrown = Assert.Throws<SnowflakeConnectionException>(() => read());
+
+        Assert.Equal(SFError.SESSION_GONE.GetErrorCode(), thrown.ErrorCode);
+        Assert.Equal("08003", thrown.SqlState);
+        Assert.Equal(ConnectionState.Open, opened.Connection.State);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("Other Db", "Other Db")]
+    [InlineData("\"MyDb\"", "\"MyDb\"")]
+    [InlineData("  ", "  ")]
+    [InlineData("", "")]
+    [InlineData(null, "")]
+    public void ChangeDatabaseSendsTheNameToTheOpenSessionUnchanged(string? name, string sent)
+    {
+        var opened = Opened("account=change-database", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+
+        opened.Connection.ChangeDatabase(name!);
+
+        opened.Driver.Received(1).ConnectionUseDatabase(
+            Arg.Is<ConnectionUseDatabaseRequest>(request => request.ConnHandle == opened.Conn && request.Database == sent));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ChangeDatabaseThrowsWhenTheConnectionIsNotOpen(bool broken)
+    {
+        var opened = broken
+            ? Broken("account=change-database-broken")
+            : Prepared("account=change-database-closed", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+
+        var thrown = Assert.Throws<SnowflakeConnectionException>(() => opened.Connection.ChangeDatabase("DB"));
+
+        Assert.Equal(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION.GetErrorCode(), thrown.ErrorCode);
+        Assert.Equal(broken ? ConnectionState.Broken : ConnectionState.Closed, opened.Connection.State);
+        opened.Driver.DidNotReceive().ConnectionUseDatabase(Arg.Any<ConnectionUseDatabaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ChangeDatabaseThrowsAPublicExceptionWhenSfCoreFails()
+    {
+        var opened = Opened("account=change-database-fails", new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        opened.Driver.ConnectionUseDatabase(Arg.Any<ConnectionUseDatabaseRequest>()).Returns(_ => throw DatabaseDoesNotExist());
+
+        var thrown = Assert.Throws<SnowflakeQueryException>(() => opened.Connection.ChangeDatabase("missing"));
+
+        Assert.Equal(2043, thrown.ErrorCode);
+        Assert.Equal("02000", thrown.SqlState);
+        Assert.Equal(ConnectionState.Open, opened.Connection.State);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ANullConnectionStringIsStoredAsEmpty()
     {
         var connection = new SnowflakeDbConnection(
@@ -902,6 +1118,22 @@ public sealed class PooledConnectionTest
                 ? new DatabaseReleaseResponse()
                 : throw new TimeoutException("The test did not finish the gated handle release.");
         });
+
+    private static OpenedConnection Broken(string connectionString)
+    {
+        var opened = Opened(connectionString, new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance));
+        opened.Driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ => throw new InvalidOperationException("close"));
+        Assert.Throws<SnowflakeDbException>(() => opened.Connection.Close());
+        Assert.Equal(ConnectionState.Broken, opened.Connection.State);
+        opened.Driver.ClearReceivedCalls();
+        return opened;
+    }
+
+    private static ServiceException SessionGone() =>
+        new(new DriverException { Kind = ErrorKind.InternalError, Message = "session gone", VendorCode = SFError.SESSION_GONE.GetErrorCode(), SqlState = "08003" });
+
+    private static ServiceException DatabaseDoesNotExist() =>
+        new(new DriverException { Kind = ErrorKind.QueryFailed, Message = "Database 'MISSING' does not exist or not authorized.", VendorCode = 2043, SqlState = "02000" });
 
     private static OpenedConnection Opened(string connectionString, SnowflakeDbConnectionPool.PartitionRegistry registry)
     {
@@ -1045,15 +1277,23 @@ public sealed class PooledConnectionTest
             failAt == "ConnectionInit",
             () => driver.ConnectionInit(Arg.Any<ConnectionInitRequest>()).Returns(new ConnectionInitResponse()),
             () => driver.ConnectionInit(Arg.Any<ConnectionInitRequest>()).Returns(_ => throw failure!));
+        Step(
+            failAt == "ConnectionGetInfo",
+            () => driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(new ConnectionGetInfoResponse()),
+            () => driver.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(_ => throw failure!));
         driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(new ConnectionCloseResponse());
         driver.ConnectionRelease(Arg.Any<ConnectionReleaseRequest>()).Returns(new ConnectionReleaseResponse());
         driver.DatabaseRelease(Arg.Any<DatabaseReleaseRequest>()).Returns(new DatabaseReleaseResponse());
+        driver.ConnectionGetServerVersion(Arg.Any<ConnectionGetServerVersionRequest>()).Returns(new ConnectionGetServerVersionResponse { ServerVersion = "9.9.9" });
+        driver.ConnectionUseDatabase(Arg.Any<ConnectionUseDatabaseRequest>()).Returns(new ConnectionUseDatabaseResponse());
+        driver.ConnectionUseDatabaseAsync(Arg.Any<ConnectionUseDatabaseRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionUseDatabaseResponse());
 
         StepAsync(failAt == "DatabaseNew", () => driver.DatabaseNewAsync(Arg.Any<DatabaseNewRequest>(), Arg.Any<CancellationToken>()).Returns(new DatabaseNewResponse { DbHandle = db }), () => driver.DatabaseNewAsync(Arg.Any<DatabaseNewRequest>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<DatabaseNewResponse>(failure!)));
         StepAsync(failAt == "DatabaseInit", () => driver.DatabaseInitAsync(Arg.Any<DatabaseInitRequest>(), Arg.Any<CancellationToken>()).Returns(new DatabaseInitResponse()), () => driver.DatabaseInitAsync(Arg.Any<DatabaseInitRequest>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<DatabaseInitResponse>(failure!)));
         StepAsync(failAt == "ConnectionNew", () => driver.ConnectionNewAsync(Arg.Any<ConnectionNewRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionNewResponse { ConnHandle = conn }), () => driver.ConnectionNewAsync(Arg.Any<ConnectionNewRequest>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<ConnectionNewResponse>(failure!)));
         StepAsync(failAt == "ConnectionSetOptions", () => driver.ConnectionSetOptionsAsync(Arg.Any<ConnectionSetOptionsRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionSetOptionsResponse()), () => driver.ConnectionSetOptionsAsync(Arg.Any<ConnectionSetOptionsRequest>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<ConnectionSetOptionsResponse>(failure!)));
         StepAsync(failAt == "ConnectionInit", () => driver.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionInitResponse()), () => driver.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<ConnectionInitResponse>(failure!)));
+        StepAsync(failAt == "ConnectionGetInfo", () => driver.ConnectionGetInfoAsync(Arg.Any<ConnectionGetInfoRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionGetInfoResponse()), () => driver.ConnectionGetInfoAsync(Arg.Any<ConnectionGetInfoRequest>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<ConnectionGetInfoResponse>(failure!)));
     }
 
     private static void Step(bool fail, Action success, Action failAction)
@@ -1086,23 +1326,37 @@ public sealed class PooledConnectionTest
                 && request.WrapperIdentity.DriverName == ".NET"
                 && request.WrapperIdentity.DriverVersion == "7.0.0-rc0"
                 && request.WrapperIdentity.LanguageRuntime.Contains(".NET")));
+            driver.ConnectionGetInfo(Arg.Is<ConnectionGetInfoRequest>(request => request.ConnHandle == conn && request.OmitCredentials));
         });
     }
 
     private static void AssertReleasedUpTo(OpenedConnection opened, string failAt)
     {
         var createdDatabase = failAt is not "DatabaseNew";
-        var createdConnection = failAt is "ConnectionSetOptions" or "ConnectionInit";
+        var createdConnection = failAt is "ConnectionSetOptions" or "ConnectionInit" or "ConnectionGetInfo";
         if (createdDatabase)
             opened.Driver.Received(1).DatabaseRelease(Arg.Is<DatabaseReleaseRequest>(request => request.DbHandle == opened.Db));
         else
             opened.Driver.DidNotReceive().DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
 
-        opened.Driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
         if (createdConnection)
             opened.Driver.Received(1).ConnectionRelease(Arg.Is<ConnectionReleaseRequest>(request => request.ConnHandle == opened.Conn));
         else
             opened.Driver.DidNotReceive().ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
+
+        if (failAt is "ConnectionGetInfo")
+        {
+            Received.InOrder(() =>
+            {
+                opened.Driver.ConnectionClose(Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == opened.Conn));
+                opened.Driver.ConnectionRelease(Arg.Is<ConnectionReleaseRequest>(request => request.ConnHandle == opened.Conn));
+                opened.Driver.DatabaseRelease(Arg.Is<DatabaseReleaseRequest>(request => request.DbHandle == opened.Db));
+            });
+        }
+        else
+        {
+            opened.Driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        }
     }
 
     private sealed class BlockingDsnHandler : IDsnHandler, IDisposable

@@ -863,6 +863,7 @@ fn connect_with_params(
                         conn_handle: Some(conn_handle),
                         info_codes: vec![],
                         include_master_token: false,
+                        omit_credentials: false,
                     })
                     .await?;
                 Ok::<LoginNamespace, crate::api::OdbcError>(LoginNamespace {
@@ -2155,6 +2156,7 @@ fn current_database(dbc: &HandleGuard<Dbc>) -> OdbcResult<Option<String>> {
                         conn_handle: Some(handle),
                         info_codes: vec![],
                         include_master_token: false,
+                        omit_credentials: false,
                     })
                     .await?;
                 Ok::<Option<String>, crate::api::OdbcError>(info.database)
@@ -2346,6 +2348,7 @@ pub fn get_info<E: OdbcEncoding>(
                             conn_handle: Some(handle),
                             info_codes: vec![],
                             include_master_token: false,
+                            omit_credentials: false,
                         })
                         .await?;
                     Ok::<Option<String>, crate::api::OdbcError>(info.user)

@@ -11,22 +11,24 @@ namespace Snowflake.Data.Core.Session;
 internal static class SessionOpener
 {
     /// <summary>
-    /// Cleanup of a failed or cancelled acquire and the handle releases of a close are not tied to the caller's token.
+    /// Cleanup of a failed or cancelled acquire, the context read after the login, and the handle releases of a close are
+    /// not tied to the caller's token. The context read is answered from sf_core's cache without network I/O.
     /// </summary>
     internal static readonly CancellationToken CleanupToken = default;
 
     private static readonly ILogger s_logger = LoggerProvider.GetLogger<LogCategory>();
 
     /// <summary>
-    /// Opens a session. A failure releases any handle this call created and then rethrows; a failure sf_core reports
-    /// is rethrown as a carrier, except a cancellation.
+    /// Opens a session. A failure after the login logs the session out; a failure releases any handle this call created and
+    /// then rethrows. A failure sf_core reports is rethrown as a carrier, except a cancellation.
     /// </summary>
-    internal static (DatabaseHandle DbHandle, ConnectionHandle ConnHandle) Open(
+    internal static (DatabaseHandle DbHandle, ConnectionHandle ConnHandle, SessionContext Context) Open(
         IDatabaseDriverService driver,
         SessionOptions options)
     {
         DatabaseHandle? dbHandle = null;
         ConnectionHandle? connHandle = null;
+        ConnectionHandle? loggedIn = null;
         try
         {
             dbHandle = driver.DatabaseNew(new DatabaseNewRequest()).DbHandle;
@@ -34,10 +36,15 @@ internal static class SessionOpener
             connHandle = driver.ConnectionNew(new ConnectionNewRequest()).ConnHandle;
             LogWarnings(options, driver.ConnectionSetOptions(SetOptions(connHandle, options)));
             driver.ConnectionInit(InitRequest(connHandle, dbHandle));
-            return (dbHandle, connHandle);
+            loggedIn = connHandle;
+            var context = ReadContext(driver, connHandle);
+            return (dbHandle, connHandle, context);
         }
         catch (Exception exception)
         {
+            if (loggedIn is not null)
+                InvokeSwallowed(() => driver.ConnectionClose(new ConnectionCloseRequest { ConnHandle = loggedIn }));
+
             ReleaseCreated(driver, dbHandle, connHandle);
             if (ToCarrier(exception) is { } carrier)
                 throw carrier;
@@ -47,16 +54,17 @@ internal static class SessionOpener
     }
 
     /// <summary>
-    /// Opens a session. A failure releases any handle this call created and then rethrows; a failure sf_core reports
-    /// is rethrown as a carrier, except a cancellation.
+    /// Opens a session. A failure after the login logs the session out; a failure releases any handle this call created and
+    /// then rethrows. A failure sf_core reports is rethrown as a carrier, except a cancellation.
     /// </summary>
-    internal static async Task<(DatabaseHandle DbHandle, ConnectionHandle ConnHandle)> OpenAsync(
+    internal static async Task<(DatabaseHandle DbHandle, ConnectionHandle ConnHandle, SessionContext Context)> OpenAsync(
         IDatabaseDriverService driver,
         SessionOptions options,
         CancellationToken cancellationToken)
     {
         DatabaseHandle? dbHandle = null;
         ConnectionHandle? connHandle = null;
+        ConnectionHandle? loggedIn = null;
         try
         {
             var dbNew = await driver.DatabaseNewAsync(new DatabaseNewRequest(), cancellationToken).ConfigureAwait(false);
@@ -67,10 +75,19 @@ internal static class SessionOpener
             var setOptions = await driver.ConnectionSetOptionsAsync(SetOptions(connHandle, options), cancellationToken).ConfigureAwait(false);
             LogWarnings(options, setOptions);
             await driver.ConnectionInitAsync(InitRequest(connHandle, dbHandle), cancellationToken).ConfigureAwait(false);
-            return (dbHandle, connHandle);
+            loggedIn = connHandle;
+            var context = await ReadContextAsync(driver, connHandle, CleanupToken).ConfigureAwait(false);
+            return (dbHandle, connHandle, context);
         }
         catch (Exception exception)
         {
+            if (loggedIn is not null)
+            {
+                await InvokeSwallowedAsync(
+                    token => driver.ConnectionCloseAsync(new ConnectionCloseRequest { ConnHandle = loggedIn }, token),
+                    CleanupToken).ConfigureAwait(false);
+            }
+
             await ReleaseCreatedAsync(driver, dbHandle, connHandle, CleanupToken).ConfigureAwait(false);
             if (ToCarrier(exception) is { } carrier)
                 throw carrier;
@@ -78,6 +95,24 @@ internal static class SessionOpener
             throw;
         }
     }
+
+    /// <summary>Reads the session context that sf_core currently reports for an open connection.</summary>
+    internal static SessionContext ReadContext(IDatabaseDriverService driver, ConnectionHandle connHandle) =>
+        SessionContext.From(driver.ConnectionGetInfo(InfoRequest(connHandle)));
+
+    /// <summary>Reads the session context that sf_core currently reports for an open connection.</summary>
+    internal static async Task<SessionContext> ReadContextAsync(
+        IDatabaseDriverService driver,
+        ConnectionHandle connHandle,
+        CancellationToken cancellationToken)
+    {
+        var info = await driver.ConnectionGetInfoAsync(InfoRequest(connHandle), cancellationToken).ConfigureAwait(false);
+        return SessionContext.From(info);
+    }
+
+    /// <summary>A <c>ConnectionGetInfo</c> request whose response leaves the session token and other secrets unset.</summary>
+    internal static ConnectionGetInfoRequest InfoRequest(ConnectionHandle connHandle) =>
+        new() { ConnHandle = connHandle, OmitCredentials = true };
 
     /// <summary>
     /// Closes the connection of a session. A failure leaves the handles allocated so the caller can retry, and is thrown as

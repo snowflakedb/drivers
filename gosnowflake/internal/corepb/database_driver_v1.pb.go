@@ -2688,8 +2688,11 @@ type ConnectionGetInfoRequest struct {
 	// Opt-in to include sensitive tokens (e.g. master_token) in the response.
 	// Defaults to false; only set when the caller needs tokens for REST-compat.
 	IncludeMasterToken bool `protobuf:"varint,3,opt,name=include_master_token,json=includeMasterToken,proto3" json:"include_master_token,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// When true, the response leaves session_token, proxy_password and
+	// master_token unset, whatever include_master_token says. Defaults to false.
+	OmitCredentials bool `protobuf:"varint,4,opt,name=omit_credentials,json=omitCredentials,proto3" json:"omit_credentials,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ConnectionGetInfoRequest) Reset() {
@@ -2739,6 +2742,13 @@ func (x *ConnectionGetInfoRequest) GetInfoCodes() []InfoCode {
 func (x *ConnectionGetInfoRequest) GetIncludeMasterToken() bool {
 	if x != nil {
 		return x.IncludeMasterToken
+	}
+	return false
+}
+
+func (x *ConnectionGetInfoRequest) GetOmitCredentials() bool {
+	if x != nil {
+		return x.OmitCredentials
 	}
 	return false
 }
@@ -9481,13 +9491,14 @@ const file_database_driver_v1_proto_rawDesc = "" +
 	"connHandle\"<\n" +
 	"\x1bConnectionIsExpiredResponse\x12\x1d\n" +
 	"\n" +
-	"is_expired\x18\x01 \x01(\bR\tisExpired\"\xd0\x01\n" +
+	"is_expired\x18\x01 \x01(\bR\tisExpired\"\xfb\x01\n" +
 	"\x18ConnectionGetInfoRequest\x12E\n" +
 	"\vconn_handle\x18\x01 \x01(\v2$.database_driver_v1.ConnectionHandleR\n" +
 	"connHandle\x12;\n" +
 	"\n" +
 	"info_codes\x18\x02 \x03(\x0e2\x1c.database_driver_v1.InfoCodeR\tinfoCodes\x120\n" +
-	"\x14include_master_token\x18\x03 \x01(\bR\x12includeMasterToken\"\xe7\b\n" +
+	"\x14include_master_token\x18\x03 \x01(\bR\x12includeMasterToken\x12)\n" +
+	"\x10omit_credentials\x18\x04 \x01(\bR\x0fomitCredentials\"\xe7\b\n" +
 	"\x19ConnectionGetInfoResponse\x12\x17\n" +
 	"\x04host\x18\x01 \x01(\tH\x00R\x04host\x88\x01\x01\x12\x17\n" +
 	"\x04port\x18\x02 \x01(\x03H\x01R\x04port\x88\x01\x01\x12\"\n" +
