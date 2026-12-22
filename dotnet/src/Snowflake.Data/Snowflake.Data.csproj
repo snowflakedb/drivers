@@ -31,6 +31,15 @@
     <ProjectReference Include="..\Snowflake.Data.Proto\Snowflake.Data.Proto.csproj" />
     <ProjectReference Include="..\Snowflake.Data.Generators\Snowflake.Data.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" AdditionalProperties="IncludeAnalyzerDependencies=true" />
     <AdditionalFiles Include="..\..\..\sf_params_spec\generated\dotnet.json" Link="Core\Dsn\dotnet.json" />
+  </ItemGroup>
+
+  <!-- The package ships Snowflake.Data.Proto.dll in lib/ (SfPackProtoAssembly) instead of depending on a Proto package.
+       Other builds keep the reference transitive: the test projects use Proto through it. -->
+  <ItemGroup Condition="'$(SfReleaseBuild)' == 'true'">
+    <ProjectReference Update="..\Snowflake.Data.Proto\Snowflake.Data.Proto.csproj" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(SfReleaseBuild)' != 'true'">
     <InternalsVisibleTo Include="Snowflake.Data.Tests.Unit" />
     <InternalsVisibleTo Include="Snowflake.Data.Tests.Common" />
     <InternalsVisibleTo Include="Snowflake.Data.Tests.E2E" />
@@ -39,5 +48,27 @@
     <InternalsVisibleTo Include="Snowflake.Data.Tests.Interop" />
     <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
   </ItemGroup>
+
+  <!-- build/ is for packages.config projects, which do not read buildTransitive/.
+       SfCoreRuntimesDir holds <rid>/native/<sf_core library> for every shipped RID; the packaging workflow sets it. -->
+  <ItemGroup>
+    <None Remove="buildTransitive\Snowflake.Data.targets" />
+    <None Include="buildTransitive\Snowflake.Data.targets" Pack="true" PackagePath="build\Snowflake.Data.targets" />
+    <None Include="buildTransitive\Snowflake.Data.targets" Pack="true" PackagePath="buildTransitive\Snowflake.Data.targets" />
+    <None Include="$([MSBuild]::EnsureTrailingSlash('$(SfCoreRuntimesDir)'))**\*" Pack="true" PackagePath="runtimes\%(RecursiveDir)%(Filename)%(Extension)" Visible="false" Condition="'$(SfCoreRuntimesDir)' != ''" />
+  </ItemGroup>
+
+  <Target Name="SfPackProtoAssembly" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <BuildOutputInPackage Include="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference' And '%(ReferenceCopyLocalPaths.Extension)' == '.dll'" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="SfPackProtoSymbols" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <TfmSpecificDebugSymbolsFile Include="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference' And '%(ReferenceCopyLocalPaths.Extension)' == '.pdb'" TargetPath="/lib/$(TargetFramework)/%(Filename)%(Extension)" TargetFramework="$(TargetFramework)" />
+    </ItemGroup>
+  </Target>
+
   <Import Project="targets/Snowflake.Data.Framework.targets" Condition="'$(TargetFramework)' == 'net472' OR '$(TargetFramework)' == 'net481'" />
 </Project>
