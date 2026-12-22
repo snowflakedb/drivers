@@ -23,9 +23,11 @@ public sealed class WiremockClient : IDisposable
     private const string WiremockKeystore = "wiremock-keystore.p12";
     private const string WiremockKeystorePassword = "password";
     private const int OutputTailLines = 50;
+    private const int MappingRegisterAttempts = 3;
     private static readonly TimeSpan DefaultHealthTimeout = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan DefaultHealthPollInterval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan OutputDrainTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MappingRegisterRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly Regex HttpPortLine = new(@"^port:\s+(\d+)$");
     private static readonly Regex HttpsPortLine = new(@"^https-port:\s+(\d+)$");
 
@@ -224,19 +226,30 @@ public sealed class WiremockClient : IDisposable
         if (_process is null || _httpPort < 0)
             throw new InvalidOperationException("WiremockClient is not started");
 
-        using var content = new StringContent(mappingJson, Encoding.UTF8, "application/json");
+        // A busy windows runner has stalled WireMock's Jetty while it read the request body, and the
+        // admin API answered 500 "Idle timeout expired" (SNOW-4777475). The stub was not stored, so
+        // posting it again is safe. Any other error still fails at once.
+        for (var attempt = 1; ; attempt++)
+        {
+            using var content = new StringContent(mappingJson, Encoding.UTF8, "application/json");
+            using var response = await _httpClient!.PostAsync($"http://localhost:{_httpPort}/__admin/mappings", content, cancellationToken).ConfigureAwait(false);
 
-        if (_process is null || _httpPort < 0)
-            throw new InvalidOperationException("WiremockClient is not started");
+            if ((int)response.StatusCode is 200 or 201)
+                return;
 
-        using var response = await _httpClient!.PostAsync($"http://localhost:{_httpPort}/__admin/mappings", content, cancellationToken).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            if (attempt < MappingRegisterAttempts && IsJettyIdleTimeout((int)response.StatusCode, body))
+            {
+                await Task.Delay(MappingRegisterRetryDelay, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
 
-        if ((int)response.StatusCode is 200 or 201)
-            return;
-
-        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-        throw new InvalidOperationException($"Failed to register mapping: {(int)response.StatusCode} {body} (payload={mappingJson})");
+            throw new InvalidOperationException($"Failed to register mapping: {(int)response.StatusCode} {body} (payload={mappingJson})");
+        }
     }
+
+    private static bool IsJettyIdleTimeout(int statusCode, string body) =>
+        statusCode == 500 && body.Contains("Idle timeout expired");
 
     private void OnProcessOutput(object sender, DataReceivedEventArgs e)
     {
