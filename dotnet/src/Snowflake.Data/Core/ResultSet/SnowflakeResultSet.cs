@@ -40,7 +40,9 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
     private bool _exhausted;
     private bool _closed;
 
-    /// <param name="interpreter">Resolves the column names passed to <see cref="GetOrdinal"/> to ordinals.</param>
+    /// <param name="getResultSetInterpreter">
+    /// Builds, once per result set, what resolves the column names passed to <see cref="GetOrdinal"/> to ordinals.
+    /// </param>
     /// <param name="batches">The result's batches; the result set takes ownership and disposes it on <see cref="Close"/>.</param>
     /// <param name="converterFactory">Chooses the converter for each column of <paramref name="descriptor"/>.</param>
     /// <param name="options">The conversion mode and result shape passed to every converter.</param>
@@ -48,7 +50,7 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
     /// <param name="recordsAffected">The value reported as <see cref="RecordsAffected"/>.</param>
     /// <param name="logger">Receives the diagnostics of fetching batches.</param>
     internal SnowflakeResultSet(
-        IResultSetInterpreter interpreter,
+        IResultSetInterpreter.GetResultSetInterpreter getResultSetInterpreter,
         IRecordBatchSource batches,
         IColumnConverterFactory converterFactory,
         ConversionOptions options,
@@ -56,7 +58,7 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
         int recordsAffected,
         ILogger<SnowflakeResultSet> logger)
     {
-        _interpreter = interpreter;
+        _interpreter = getResultSetInterpreter(descriptor);
         _batches = batches;
         _descriptor = descriptor;
         RecordsAffected = recordsAffected;
@@ -181,7 +183,7 @@ internal sealed class SnowflakeResultSet : ISnowflakeResultSet
     }
 
     public int GetOrdinal(string name) =>
-         _interpreter.TryGetOrdinal(_descriptor, name, out var ordinal)
+        _interpreter.TryGetOrdinal(name, out var ordinal)
             ? ordinal
             : throw new SnowflakeDriverException(SFError.COLUMN_INDEX_OUT_OF_BOUND, QueryIdOrNull, name);
 

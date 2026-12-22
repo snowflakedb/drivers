@@ -385,7 +385,7 @@ public sealed class SnowflakeResultSetTest
             new NotImplementedColumnConverter(call.Arg<ColumnMetadata>().Type, call.Arg<ConversionOptions>()));
 
         using var resultSet = new SnowflakeResultSet(
-            ResultSetInterpreter.Instance, new FakeRecordBatchSource(), factory, ConversionOptions.Default, IdAndName, -1,
+            ResultSetInterpreter.Create, new FakeRecordBatchSource(), factory, ConversionOptions.Default, IdAndName, -1,
             NullLogger<SnowflakeResultSet>.Instance);
 
         Received.InOrder(() =>
@@ -394,6 +394,24 @@ public sealed class SnowflakeResultSetTest
             factory.Create(IdAndName.Columns[1], ConversionOptions.Default);
         });
         Assert.Equal(2, factory.ReceivedCalls().Count());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void InterpreterIsBuiltOnceForEveryGetOrdinal()
+    {
+        var builds = 0;
+        using var resultSet = new SnowflakeResultSet(
+            descriptor =>
+            {
+                builds++;
+                return ResultSetInterpreter.Create(descriptor);
+            },
+            new FakeRecordBatchSource(), ColumnConverterFactory.Instance, ConversionOptions.Default, IdAndName, -1,
+            NullLogger<SnowflakeResultSet>.Instance);
+
+        Assert.Equal(0, resultSet.GetOrdinal("ID"));
+        Assert.Equal(1, resultSet.GetOrdinal("NAME"));
+        Assert.Equal(1, builds);
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -481,7 +499,7 @@ public sealed class SnowflakeResultSetTest
         var logger = Substitute.For<ILogger<SnowflakeResultSet>>();
         var source = new FakeRecordBatchSource { FailNextWith = new SnowflakeCancellationException(SFError.QUERY_CANCELLED, null, null) };
         using var resultSet = new SnowflakeResultSet(
-            ResultSetInterpreter.Instance, source, ColumnConverterFactory.Instance, ConversionOptions.Default, IdAndName, -1, logger);
+            ResultSetInterpreter.Create, source, ColumnConverterFactory.Instance, ConversionOptions.Default, IdAndName, -1, logger);
         Assert.Throws<SnowflakeCancellationException>(() => resultSet.Read());
         Assert.DoesNotContain(LoggedEntries(logger), entry => entry.Level >= LogLevel.Error);
         Assert.Contains(LoggedEntries(logger), entry => entry.Level == LogLevel.Debug && entry.Message.Contains("was cancelled"));
@@ -502,7 +520,7 @@ public sealed class SnowflakeResultSetTest
         var logger = Substitute.For<ILogger<SnowflakeResultSet>>();
 
         using var resultSet = new SnowflakeResultSet(
-            ResultSetInterpreter.Instance, new FakeRecordBatchSource(), ColumnConverterFactory.Instance,
+            ResultSetInterpreter.Create, new FakeRecordBatchSource(), ColumnConverterFactory.Instance,
             new ConversionOptions(true, json ? ResultShape.Json : ResultShape.Arrow), IdAndName, -1, logger);
 
         var entry = Assert.Single(LoggedEntries(logger));
@@ -518,7 +536,7 @@ public sealed class SnowflakeResultSetTest
         var logger = Substitute.For<ILogger<SnowflakeResultSet>>();
 
         using var resultSet = new SnowflakeResultSet(
-            ResultSetInterpreter.Instance, new FakeRecordBatchSource(), ColumnConverterFactory.Instance,
+            ResultSetInterpreter.Create, new FakeRecordBatchSource(), ColumnConverterFactory.Instance,
             ConversionOptions.Default, IdAndName, -1, logger);
 
         Assert.Empty(LoggedEntries(logger));
@@ -686,7 +704,7 @@ public sealed class SnowflakeResultSetTest
     }
 
     private static SnowflakeResultSet ResultSet(IRecordBatchSource source, ResultSetDescriptor descriptor, int recordsAffected = -1) =>
-        new(ResultSetInterpreter.Instance, source, ColumnConverterFactory.Instance, ConversionOptions.Default, descriptor, recordsAffected, NullLogger<SnowflakeResultSet>.Instance);
+        new(ResultSetInterpreter.Create, source, ColumnConverterFactory.Instance, ConversionOptions.Default, descriptor, recordsAffected, NullLogger<SnowflakeResultSet>.Instance);
 
     private static RecordBatch IdNameBatch(params (long Id, string? Name)[] rows) =>
         UnitBatches.Batch(

@@ -45,7 +45,7 @@ internal sealed class ResultSetReaderFactory : IResultSetReaderFactory
         Create(ResultSet(EmptyRecordBatchSource.Instance, descriptor, recordsAffected: -1, TimeZoneInfo.Local, numberOverflowAsString: false));
 
     private static SnowflakeResultSet ResultSet(IRecordBatchSource batches, ResultSetDescriptor descriptor, int recordsAffected, TimeZoneInfo sessionTimeZone, bool numberOverflowAsString) =>
-        new(ResultSetInterpreter.Instance, batches, ColumnConverterFactory.Instance,
-            ConversionOptions.Resolve(descriptor, numberOverflowAsString: numberOverflowAsString) with { SessionTimeZone = sessionTimeZone },
+        new(ResultSetInterpreter.Create, batches, ColumnConverterFactory.Instance,
+            ConversionOptions.Resolve(descriptor, numberOverflowAsString) with { SessionTimeZone = sessionTimeZone },
             descriptor, recordsAffected, LoggerProvider.GetLogger<SnowflakeResultSet>());
 }

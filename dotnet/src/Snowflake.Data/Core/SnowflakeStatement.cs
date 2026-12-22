@@ -6,7 +6,6 @@ using Google.Protobuf;
 using Microsoft.Extensions.Logging;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
-using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Core.Handles;
@@ -47,7 +46,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
     private static readonly TimeSpan UploadAbortTimeout = TimeSpan.FromSeconds(10);
 
     private readonly IConnectionHandleWrapper _connection;
-    private readonly IResultSetInterpreter _resultSetInterpreter;
+    private readonly IResultSetInterpreter.GetResultSetInterpreter _getResultSetInterpreter;
     private readonly IQueryStatusPoller _queryStatusPoller;
     private readonly IDatabaseDriverService _driverService;
     private readonly IResultSetReaderFactory _resultSetReaderFactory;
@@ -59,14 +58,14 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
 
     internal SnowflakeStatement(
         IConnectionHandleWrapper connection,
-        IResultSetInterpreter resultSetInterpreter,
+        IResultSetInterpreter.GetResultSetInterpreter getResultSetInterpreter,
         IQueryStatusPoller queryStatusPoller,
         IDatabaseDriverService driverService,
         IResultSetReaderFactory resultSetReaderFactory,
         ILogger<SnowflakeStatement> logger)
     {
         _connection = connection;
-        _resultSetInterpreter = resultSetInterpreter;
+        _getResultSetInterpreter = getResultSetInterpreter;
         _queryStatusPoller = queryStatusPoller;
         _driverService = driverService;
         _resultSetReaderFactory = resultSetReaderFactory;
@@ -74,7 +73,7 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
     }
 
     internal SnowflakeStatement(SnowflakeDbConnection connection)
-        : this(connection, ResultSetInterpreter.Instance,
+        : this(connection, ResultSetInterpreter.Create,
             new QueryStatusPoller(new DatabaseDriverServiceClient(SfCoreTransport.Instance), QueryResultsRetryConfig.GetDefault),
             new DatabaseDriverServiceClient(SfCoreTransport.Instance),
             ResultSetReaderFactory.Instance,
@@ -203,7 +202,8 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
 
         var descriptor = resultSet.ResultDescriptor;
         SetLastQueryId(descriptor.QueryId);
-        var count = _resultSetInterpreter.CalculateUpdateCount(descriptor);
+        var interpreter = _getResultSetInterpreter.Invoke(descriptor);
+        var count = interpreter.CalculateUpdateCount();
         if (count < 0)
         {
             // exceeded max int, return -1
@@ -232,7 +232,8 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
             }
 
             using var childHandle = new NativeResultSetHandle(_driverService, child.ResultSetHandle, _logger);
-            var count = _resultSetInterpreter.CalculateUpdateCount(child.ResultDescriptor);
+            var interpreter = _getResultSetInterpreter.Invoke(child.ResultDescriptor);
+            var count = interpreter.CalculateUpdateCount();
             if (count < 0)
             {
                 activity?.AddTelemetryEvent(TelemetryEvents.RowCountNegative);
@@ -419,8 +420,8 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
     /// </summary>
     private async Task<ExecuteQueryResponse> ExecuteQueryAsync(NativeStatementHandle statement, ParameterBindings bindings, CancellationToken cancellationToken)
     {
-        if (await ReachesStageBindingThresholdAsync(bindings, cancellationToken).ConfigureAwait(false)
-            && await GetStageTimeZoneAsync(bindings, cancellationToken).ConfigureAwait(false) is { } stageTimeZone)
+        var pastBindingsThreshold = await ReachesStageBindingThresholdAsync(bindings, cancellationToken).ConfigureAwait(false);
+        if (pastBindingsThreshold && await GetStageTimeZoneAsync(bindings, cancellationToken).ConfigureAwait(false) is { } stageTimeZone)
         {
             try
             {
@@ -524,8 +525,9 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         var batches = await ExportBatchesAsync(resultSet, cancellationToken).ConfigureAwait(false);
         try
         {
-            var recordsAffected = _resultSetInterpreter.CalculateRecordsAffected(descriptor);
-            var sessionTimeZone = await SessionTimeZoneAsync(descriptor, cancellationToken).ConfigureAwait(false);
+            var interpreter = _getResultSetInterpreter.Invoke(descriptor);
+            var recordsAffected = interpreter.CalculateRecordsAffected();
+            var sessionTimeZone = await interpreter.SessionTimeZoneAsync(_connection, _driverService, cancellationToken).ConfigureAwait(false);
             return _resultSetReaderFactory.Create(batches, descriptor, recordsAffected, sessionTimeZone, numberOverflowAsString: _connection.NumberOverflowAsString);
         }
         catch
@@ -594,8 +596,9 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         var batches = await ExportBatchesAsync(child, cancellationToken).ConfigureAwait(false);
         try
         {
-            var recordsAffected = _resultSetInterpreter.CalculateRecordsAffected(child.ResultDescriptor);
-            var sessionTimeZone = await SessionTimeZoneAsync(child.ResultDescriptor, cancellationToken).ConfigureAwait(false);
+            var interpreter = _getResultSetInterpreter.Invoke(child.ResultDescriptor);
+            var recordsAffected = interpreter.CalculateRecordsAffected();
+            var sessionTimeZone = await interpreter.SessionTimeZoneAsync(_connection, _driverService, cancellationToken).ConfigureAwait(false);
             return _resultSetReaderFactory.CreateResultSet(batches, child.ResultDescriptor, recordsAffected, sessionTimeZone, numberOverflowAsString: _connection.NumberOverflowAsString);
         }
         catch
@@ -626,26 +629,6 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
 
         return SfCoreRecordBatchSource.Open(_driverService, stream, resultSet.ResultDescriptor.QueryId);
     }
-
-    /// <summary>
-    /// The time zone the TIMESTAMP_LTZ columns of <paramref name="descriptor"/> are read in. sf_core is asked for
-    /// the session's TIMEZONE only when the connection honors it and the result has a TIMESTAMP_LTZ column.
-    /// </summary>
-    private async Task<TimeZoneInfo> SessionTimeZoneAsync(ResultSetDescriptor descriptor, CancellationToken cancellationToken)
-    {
-        if (!_connection.HonorSessionTimezone || !descriptor.Columns.Any(IsTimestampLtz))
-            return TimeZoneInfo.Local;
-
-        var request = new ConnectionGetParameterRequest { ConnHandle = GetConnectionHandle(), Key = SessionTimeZone.ParameterName };
-        var response = await _driverService.ConnectionGetParameterAsync(request, cancellationToken).ConfigureAwait(false);
-        var name = response.TypedValue is { ValueCase: ConfigSetting.ValueOneofCase.StringValue } setting
-            ? setting.StringValue
-            : null;
-        return SessionTimeZone.Resolve(name, _logger);
-    }
-
-    private static bool IsTimestampLtz(ColumnMetadata column) =>
-        SnowflakeTypes.TryParse(column.Type, out var type) && type == SFDataType.TIMESTAMP_LTZ;
 
     private async Task<NativeStatementHandle> CreateNativeStatementAsync(SnowflakeStatementCtx ctx, bool asyncExecution, CancellationToken cancellationToken)
     {
