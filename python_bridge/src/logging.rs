@@ -1,7 +1,11 @@
+use std::time::Duration;
+
 use pyo3::prelude::*;
 use sf_core::logging::NormalizedEvent;
 
 use crate::Bridge;
+
+const DEFAULT_FLUSH_LOGS_TIMEOUT_MS: u64 = 5_000;
 
 /// Forwards a core tracing event to the Python logger callable from [`crate::init`].
 ///
@@ -64,4 +68,24 @@ pub fn log_event(
         0
     })
     .unwrap_or(2)
+}
+
+/// Block until all previously enqueued core and wrapper logs have been delivered
+/// to the Python logger callback, or `timeout_ms` elapses.
+///
+/// Releases the GIL while waiting so the background drain thread can acquire it
+/// to invoke Python logging handlers. Returns `True` when drained within the
+/// timeout (or when core logging is not yet initialized).
+#[pyfunction]
+#[pyo3(signature = (timeout_ms = None))]
+pub(crate) fn flush_logs(py: Python, timeout_ms: Option<u64>) -> bool {
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_FLUSH_LOGS_TIMEOUT_MS));
+    py.detach(|| {
+        std::panic::catch_unwind(|| {
+            Bridge::get()
+                .map(|bridge| bridge.log_flush_handle.flush(timeout))
+                .unwrap_or(true)
+        })
+        .unwrap_or(false)
+    })
 }

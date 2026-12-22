@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
 use sf_core::apis::database_driver_v1::{DriverProviders, WrapperPresets};
-use sf_core::logging::{CallbackLayer, LogManager, LoggingConfig};
+use sf_core::logging::{AsyncCallbackLayer, LogFlushHandle, LogManager, LoggingConfig};
 use sf_core::perf_timing;
 use sf_core::protobuf::apis::RustTransport;
 use sf_core::telemetry::snowflake_exporter::SessionRegistry;
@@ -26,6 +26,7 @@ static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 
 pub(crate) struct Bridge {
     pub(crate) transport: RustTransport,
+    pub(crate) log_flush_handle: LogFlushHandle,
     pub(crate) token_cache_calls_in_flight: Arc<AtomicUsize>,
     pub(crate) runtime_owner_pid: AtomicU32,
 }
@@ -38,8 +39,9 @@ impl Bridge {
     }
 
     fn new(logger_callback: Py<PyAny>) -> Self {
-        let layer =
-            CallbackLayer::new(move |event| logging::python_log_callback(&logger_callback, event));
+        let (layer, log_flush_handle) = AsyncCallbackLayer::new(move |event| {
+            logging::python_log_callback(&logger_callback, event)
+        });
         let sessions = SessionRegistry::default();
         let lm = LogManager::with_app_sink(LoggingConfig::default(), layer, sessions)
             .expect("Failed to initialize logging");
@@ -53,6 +55,7 @@ impl Bridge {
         };
         Self {
             transport: RustTransport::new_with(providers),
+            log_flush_handle,
             token_cache_calls_in_flight: Arc::new(AtomicUsize::new(0)),
             runtime_owner_pid: AtomicU32::new(0),
         }
@@ -139,6 +142,7 @@ fn split_sql_script(
 fn sf_core_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(init, m)?)?;
     m.add_function(wrap_pyfunction!(logging::log_event, m)?)?;
+    m.add_function(wrap_pyfunction!(logging::flush_logs, m)?)?;
     m.add_function(wrap_pyfunction!(proto::call_proto, m)?)?;
     m.add_function(wrap_pyfunction!(proto::call_proto_async, m)?)?;
     m.add_function(wrap_pyfunction!(config::connection_set_browser_opener, m)?)?;

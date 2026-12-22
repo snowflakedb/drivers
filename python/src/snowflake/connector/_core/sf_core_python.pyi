@@ -56,6 +56,16 @@ def log_event(level: int, message: str, file: str, line: int, function: str, log
     """
     ...
 
+def flush_logs(timeout_ms: int | None = None) -> bool:
+    """Block until all previously enqueued core and wrapper logs have been delivered
+    to the Python logger callback, or `timeout_ms` elapses.
+
+    Releases the GIL while waiting so the background drain thread can acquire it
+    to invoke Python logging handlers. Returns `True` when drained within the
+    timeout (or when core logging is not yet initialized).
+    """
+    ...
+
 def call_proto(api: str, method: str, request: bytes) -> tuple[int, bytes]:
     """Synchronous proto API call. Releases the GIL and blocks until complete.
 
@@ -134,7 +144,7 @@ def config_get_paths() -> tuple[str, str]:
 def config_load_all_sections(config_file: str | None, connections_file: str | None, skip_permissions: bool) -> str:
     ...
 
-def set_token_cache_backend(backend: object | None) -> None:
+def set_token_cache_backend(backend: object | None = None) -> None:
     """Send core token cache reads, writes, and removals to `backend`, or back to
     the core's own cache when `backend` is `None`.
 

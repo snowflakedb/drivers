@@ -1,5 +1,6 @@
 """Initialize the core API with the default logger callback."""
 
+import atexit
 import logging
 
 from snowflake.connector.errors import OperationalError
@@ -87,6 +88,7 @@ def register_default_logger_callback() -> None:
 
 
 register_default_logger_callback()
+atexit.register(sf_core_python.flush_logs, 1000)
 
 from snowflake.connector.version import __version__  # noqa: E402
 

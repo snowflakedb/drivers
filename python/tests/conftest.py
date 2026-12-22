@@ -8,6 +8,7 @@ import os
 import sys
 import sysconfig
 
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlparse
 
@@ -26,6 +27,26 @@ from .wiremock_client import WiremockClient
 Row = tuple[Any, ...]
 
 _PARTNER_MODULES = ("streamlit", "ipykernel", "jupyter_core", "jupyter_client", "snowbooks")
+
+
+@pytest.fixture
+def caplog(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
+    if not IS_UNIVERSAL_DRIVER:
+        return caplog
+    from snowflake.connector._core import sf_core_python
+
+    orig_at_level = caplog.at_level
+
+    @contextmanager
+    def _flushing_at_level(*args: Any, **kwargs: Any):
+        with orig_at_level(*args, **kwargs):
+            try:
+                yield
+            finally:
+                sf_core_python.flush_logs(None)
+
+    caplog.at_level = _flushing_at_level  # type: ignore[method-assign]
+    return caplog
 
 
 @pytest.fixture

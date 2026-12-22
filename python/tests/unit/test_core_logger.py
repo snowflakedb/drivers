@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import inspect
 import logging
+import threading
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
 
+from snowflake.connector._core import sf_core_python
+from snowflake.connector._internal.api_client.client_api import core_driver
 from snowflake.connector._internal.logging import get_logger
 from snowflake.connector._internal.logging.config import LoggingConfiguration
 from snowflake.connector._internal.logging.core_logger import CoreLogger
+from snowflake.connector._internal.protobuf_gen.database_driver_v1_pb2 import WrapperIdentity
+from snowflake.connector.errors import ProgrammingError
 
 
 _SEND = "snowflake.connector._internal.logging.core_logger.sf_core_python.log_event"
@@ -222,3 +229,83 @@ class TestLoggerCallbackDispatch:
         matching = [r for r in caplog.records if r.message == "trace level event"]
         assert len(matching) == 1
         assert matching[0].levelno == logging.DEBUG
+
+
+@contextmanager
+def _capture_handler(on_emit: Callable[[logging.LogRecord], None], *logger_names: str) -> Iterator[None]:
+    errors: list[BaseException] = []
+
+    def _safe_emit(record: logging.LogRecord) -> None:
+        try:
+            on_emit(record)
+        except BaseException as exc:
+            errors.append(exc)
+
+    handler = logging.Handler()
+    handler.emit = _safe_emit  # type: ignore[method-assign]
+    saved = [(py_logger, py_logger.level) for py_logger in map(logging.getLogger, logger_names)]
+    for py_logger, _ in saved:
+        py_logger.setLevel(logging.INFO)
+        py_logger.addHandler(handler)
+    try:
+        yield
+        assert sf_core_python.flush_logs(5000) is True
+        assert errors == []
+    finally:
+        for py_logger, orig_level in saved:
+            py_logger.removeHandler(handler)
+            py_logger.setLevel(orig_level)
+
+
+class TestAsyncLogDelivery:
+    def test_async_log_delivery_and_flush_logs_preserves_fifo_order(self) -> None:
+        logger_name = "snowflake.connector.test_async_fifo"
+        seen: list[tuple[str, int]] = []
+        with _capture_handler(lambda record: seen.append((record.getMessage(), threading.get_ident())), logger_name):
+            for i in range(20):
+                get_logger(logger_name).info("async-fifo-%d", i)
+        assert [msg for msg, _ in seen] == [f"async-fifo-{i}" for i in range(20)]
+        assert all(tid != threading.get_ident() for _, tid in seen)
+
+    def test_recursive_handler_logging_through_core_logger_does_not_loop_or_panic(self) -> None:
+        trigger_name = "snowflake.connector.test_repro_recursive_trigger"
+        recursive_name = "snowflake.connector.test_repro_recursive_inner"
+        received: list[str] = []
+
+        def on_emit(record: logging.LogRecord) -> None:
+            received.append(record.getMessage())
+            if len(received) < 10:
+                get_logger(recursive_name).info("recursive-inner-event")
+
+        with _capture_handler(on_emit, trigger_name, recursive_name):
+            get_logger(trigger_name).info("recursive-trigger-event")
+        assert received == ["recursive-trigger-event"]
+
+    def test_handler_invoking_call_proto_and_handle_release_does_not_panic(self) -> None:
+        db_handle = core_driver.database_new().db_handle
+        conn_handle = core_driver.connection_new().conn_handle
+        released = False
+
+        def on_emit(_record: logging.LogRecord) -> None:
+            nonlocal released
+            if not released:
+                core_driver.database_release(db_handle)
+                released = True
+
+        try:
+            with _capture_handler(on_emit, "snowflake.connector._core"):
+                for _ in range(2):
+                    with pytest.raises(ProgrammingError):
+                        core_driver.connection_init(conn_handle, db_handle, WrapperIdentity(driver_name="test_reentry"))
+        finally:
+            core_driver.connection_release(conn_handle)
+            if not released:
+                core_driver.database_release(db_handle)
+        assert released is True
+
+    def test_reentrant_flush_logs_from_handler_returns_false_without_deadlocking(self) -> None:
+        logger_name = "snowflake.connector.test_reentrant_flush"
+        inner_flush_results: list[bool] = []
+        with _capture_handler(lambda _record: inner_flush_results.append(sf_core_python.flush_logs(None)), logger_name):
+            get_logger(logger_name).info("trigger-reentrant-flush")
+        assert inner_flush_results == [False]

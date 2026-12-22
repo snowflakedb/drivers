@@ -3,13 +3,14 @@
 //! Inspects `#[pyfunction]`-annotated functions and maps Rust types to Python
 //! type annotations. Zero runtime dependencies beyond `syn` and `std`.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
 use syn::{
-    Expr, ExprCall, ExprMethodCall, FnArg, ItemFn, Pat, ReturnType, Type, TypePath, TypeReference,
-    TypeSlice, TypeTuple,
+    Expr, ExprCall, ExprMethodCall, FnArg, Ident, ItemFn, Pat, ReturnType, Token, Type, TypePath,
+    TypeReference, TypeSlice, TypeTuple,
 };
 
 fn main() {
@@ -82,6 +83,8 @@ fn write_stub_function(out: &mut String, func: &ItemFn) {
         })
         .collect();
 
+    let defaults = extract_pyo3_defaults(func);
+
     // Gather parameters, skipping `py: Python` / `_py: Python`.
     let params: Vec<String> = func
         .sig
@@ -100,7 +103,10 @@ fn write_stub_function(out: &mut String, func: &ItemFn) {
                 return None;
             }
             let py_type = rust_type_to_python(&pat_type.ty);
-            Some(format!("{param_name}: {py_type}"))
+            match defaults.get(&param_name) {
+                Some(default) => Some(format!("{param_name}: {py_type} = {default}")),
+                None => Some(format!("{param_name}: {py_type}")),
+            }
         })
         .collect();
 
@@ -302,4 +308,107 @@ fn extract_last_generic_arg(seg: &syn::PathSegment) -> Option<Type> {
         }
     }
     None
+}
+
+fn extract_pyo3_defaults(func: &ItemFn) -> HashMap<String, String> {
+    let mut defaults = HashMap::new();
+    for attr in &func.attrs {
+        if !attr.path().is_ident("pyo3") {
+            continue;
+        }
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("signature") {
+                let value = meta.value()?;
+                let content;
+                syn::parenthesized!(content in value);
+                while !content.is_empty() {
+                    if content.peek(Token![/]) {
+                        let _: Token![/] = content.parse()?;
+                    } else if content.peek(Token![*]) {
+                        let _: Token![*] = content.parse()?;
+                        if content.peek(Token![*]) {
+                            let _: Token![*] = content.parse()?;
+                        }
+                        if content.peek(Ident) {
+                            let _: Ident = content.parse()?;
+                        }
+                    } else {
+                        let ident: Ident = content.parse()?;
+                        if content.peek(Token![=]) {
+                            let _: Token![=] = content.parse()?;
+                            let expr: Expr = content.parse()?;
+                            defaults.insert(ident.to_string(), rust_default_to_python(&expr));
+                        }
+                    }
+                    if content.peek(Token![,]) {
+                        let _: Token![,] = content.parse()?;
+                    }
+                }
+                return Ok(());
+            }
+            if meta.input.peek(Token![=]) {
+                let value = meta.value()?;
+                let _: Expr = value.parse()?;
+            } else if meta.input.peek(syn::token::Paren) {
+                meta.parse_nested_meta(|_| Ok(()))?;
+            }
+            Ok(())
+        });
+    }
+    defaults
+}
+
+fn rust_default_to_python(expr: &Expr) -> String {
+    match expr {
+        Expr::Path(ep) if ep.path.is_ident("None") => "None".to_string(),
+        Expr::Lit(syn::ExprLit { lit, .. }) => match lit {
+            syn::Lit::Bool(b) => if b.value { "True" } else { "False" }.to_string(),
+            syn::Lit::Int(i) => i.base10_digits().to_string(),
+            syn::Lit::Float(f) => f.base10_digits().to_string(),
+            syn::Lit::Str(s) => format!("{:?}", s.value()),
+            _ => "...".to_string(),
+        },
+        _ => "...".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signature_defaults_are_emitted_in_stub() {
+        let func: ItemFn = syn::parse_quote! {
+            #[pyfunction]
+            #[pyo3(signature = (a, b = None, c = false, d = 5))]
+            fn example(_py: Python, a: &str, b: Option<u64>, c: bool, d: u32) -> bool {
+                true
+            }
+        };
+        let mut out = String::new();
+        write_stub_function(&mut out, &func);
+        assert!(
+            out.starts_with(
+                "def example(a: str, b: int | None = None, c: bool = False, d: int = 5) -> bool:\n"
+            ),
+            "unexpected stub:\n{out}"
+        );
+    }
+
+    #[test]
+    fn signature_without_defaults_omits_equals() {
+        let func: ItemFn = syn::parse_quote! {
+            #[pyfunction]
+            #[pyo3(signature = (x, y))]
+            fn example(x: Option<&str>, y: bool) -> String {
+                String::new()
+            }
+        };
+        let mut out = String::new();
+        write_stub_function(&mut out, &func);
+        assert!(
+            out.starts_with("def example(x: str | None, y: bool) -> str:\n"),
+            "unexpected stub:\n{out}"
+        );
+    }
 }
