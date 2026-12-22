@@ -18,14 +18,14 @@
 #![recursion_limit = "256"]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use java_functions::JavaFunctions;
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue};
-use jni::sys::{jint, jlong, jobject, jstring};
+use jni::sys::{jboolean, jint, jlong, jobject, jstring};
 use proto_utils::{CancellableTransport, ProtoError, Transport};
-use sf_core::logging::LogManager;
+use sf_core::logging::{AsyncCallbackLayer, LogFlushHandle, LogManager};
 use sf_core::protobuf::apis::RustTransport;
 use sf_core::protobuf::apis::database_driver_v1::{DriverProviders, WrapperPresets};
 use sf_core::telemetry::snowflake_exporter::SessionRegistry;
@@ -189,6 +189,7 @@ static JDBC_BRIDGE: LazyLock<JdbcBridge> = LazyLock::new(JdbcBridge::new);
 mod sflogger_layer;
 
 static LOGGING_INITIALIZED: AtomicBool = AtomicBool::new(false);
+static LOG_FLUSH_HANDLE: OnceLock<LogFlushHandle> = OnceLock::new();
 
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
@@ -210,10 +211,12 @@ pub extern "system" fn JNI_OnLoad(jvm: *mut jni::sys::JavaVM, _: *mut u8) -> jin
             return -1;
         }
     };
+    let (layer, flush_handle) = AsyncCallbackLayer::new(move |event| layer.deliver_event(event));
     let sessions = SessionRegistry::default();
     match LogManager::with_app_sink(sf_core::logging::LoggingConfig::default(), layer, sessions) {
         Ok(lm) => {
             let dispatch = lm.dispatch().clone();
+            let _ = LOG_FLUSH_HANDLE.set(flush_handle);
             *JDBC_LOG_MANAGER.lock().unwrap_or_else(|e| e.into_inner()) = Some(lm);
             match tracing::dispatcher::set_global_default(dispatch) {
                 Ok(()) => LOGGING_INITIALIZED.store(true, Ordering::Release),
@@ -676,6 +679,20 @@ pub extern "system" fn Java_net_snowflake_client_internal_unicore_CoreLoggingBri
         0
     }))
     .unwrap_or(2)
+}
+
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_net_snowflake_client_internal_unicore_CoreLoggingBridge_nativeFlushLogs(
+    _env: JNIEnv,
+    _class: JClass,
+    timeout_ms: jlong,
+) -> jboolean {
+    let millis = u64::try_from(timeout_ms).unwrap_or(0);
+    let timeout = std::time::Duration::from_millis(millis);
+    u8::from(ffi_guard(false, || {
+        LOG_FLUSH_HANDLE.get().is_none_or(|h| h.flush(timeout))
+    }))
 }
 
 #[cfg(test)]

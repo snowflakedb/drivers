@@ -118,23 +118,30 @@ The flow mirrors Python across JNI instead of the C FFI:
    `jdbc_bridge` via `NativeLibraryLoader`.
 3. `jdbc_bridge` re-emits it on the shared `sf_wrapper` target (the same
    `wrapper_event!` macro the C FFI uses), so every core layer sees it.
-4. The JNI `SFLoggerLayer` synchronously hands it back on the emitting thread.
-   Wrapper events resolve their `logger_name` to a plain delivery logger, which
-   prevents another round-trip. Core events use the cached
+4. `AsyncCallbackLayer` normalizes the event on the emitting thread and enqueues
+   it onto a bounded (4 MB) FIFO channel drained by a dedicated native daemon
+   thread (`sf-log-drain`). On that thread, `SFLoggerLayer` hands the event to
+   Java: wrapper events resolve their `logger_name` to a plain delivery logger
+   (preventing another round-trip), while core events use the cached
    `net.snowflake.client.CoreLogger` delivery logger. Core and dependency
-   DEBUG/TRACE events stop before normalization when that logger has DEBUG
-   disabled; Java wrapper events were already checked before entering JNI.
+   DEBUG/TRACE events skip Java string allocation and delivery on the drain
+   thread when `CoreLogger.isDebugEnabled()` is false; Java wrapper events were
+   already checked before entering JNI. `CoreLoggingBridge.flushLogs()` drains
+   queued events synchronously (and a JVM shutdown hook performs a best-effort
+   flush of up to 1 second on exit).
 
 **Delivery backend.** `net.snowflake.jdbc.loggerImpl` selects the delivery logger,
 defaulting to JUL (`net.snowflake.client.log.JDK14Logger`) for legacy driver
 compatibility. Set to `net.snowflake.client.log.SLF4JLogger` to route delivery
 through SLF4J instead.
 
-**JNI resource reuse.** `SFLoggerLayer` owns the `JavaVM` handle. Java threads
-are already attached; a detached native worker attaches as a daemon on its first
-event and reuses that thread-local attachment until exit. Each event uses a local
+**JNI resource reuse.** `SFLoggerLayer` owns the `JavaVM` handle and caches a
+global reference to `SFLoggerFactory` during `JNI_OnLoad` so delivery works
+even when the driver is loaded by a child classloader. Only the dedicated
+`sf-log-drain` thread attaches to the JVM as a daemon (reusing that attachment
+until exit and naming the Java thread `sf-log-drain`). Each event uses a local
 JNI frame. Core events reuse one global delivery-logger reference, while wrapper
-events continue resolving their originating logger by name.
+events resolve their originating logger by name.
 
 **Initialization / fallback.** `logEvent` returns `0` when accepted and
 non-zero when the pipeline is not live yet (before `JNI_OnLoad`); on any non-zero
@@ -267,8 +274,8 @@ Level filtering is **per output**, not a single global gate. The core owns the
   callback. .NET's callback likewise has no tracing-side filter; it gates on
   `CustomLoggerHolder.Current.IsEnabled`.
 - JDBC maps Rust TRACE to Java DEBUG, and .NET to `LogLevel.Debug`. For non-wrapper DEBUG/TRACE events,
-  `SFLoggerLayer` checks `isDebugEnabled()` before normalizing fields or
-  allocating the Java message; disabled events stop there.
+  `SFLoggerLayer` checks `isDebugEnabled()` on the drain thread before allocating
+  the Java message or invoking the logger; disabled events stop there.
 - The **wrapper** applies its own level and routing rules before anything reaches the host
   application (Python `isEnabledFor`, JDBC JUL/SLF4J config, .NET `ILogger.IsEnabled`).
 
@@ -276,9 +283,9 @@ These filters are independent: tightening the file-layer level does not reduce w
 wrapper sink receives, and wrapper log config does not affect core file output.
 
 > [TODO(SNOW-3744966)]: Mirror the wrapper level in a tracing-layer filter so
-> disabled events can stop before reaching the callback. JDBC currently avoids
-> formatting and message delivery but still enters `SFLoggerLayer` for the
-> authoritative Java level check.
+> disabled events can stop before normalizing or enqueuing. JDBC currently avoids
+> Java message delivery on the drain thread via `isDebugEnabled()`, but still
+> normalizes and enqueues the event first.
 
 ---
 

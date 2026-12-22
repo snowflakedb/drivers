@@ -7,15 +7,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
+import net.snowflake.client.internal.unicore.CoreLoggingBridge;
 import net.snowflake.jdbc.utils.SkipOldDriver;
 import net.snowflake.jdbc.utils.SnowflakeIntegrationTestBase;
 import org.junit.jupiter.api.AfterEach;
@@ -171,6 +171,7 @@ public class LoggingLevelsTests extends SnowflakeIntegrationTestBase {
   }
 
   private List<LogRecord> wrapperRecords() {
+    assertTrue(CoreLoggingBridge.flushLogs());
     return logHandler.records.stream()
         .filter(
             r ->
@@ -181,6 +182,7 @@ public class LoggingLevelsTests extends SnowflakeIntegrationTestBase {
   }
 
   private List<LogRecord> coreRecords() {
+    assertTrue(CoreLoggingBridge.flushLogs());
     return logHandler.records.stream()
         .filter(r -> r.getLoggerName() != null && r.getLoggerName().startsWith(CORE_LOGGER_NAME))
         .collect(Collectors.toList());
@@ -191,7 +193,7 @@ public class LoggingLevelsTests extends SnowflakeIntegrationTestBase {
   }
 
   private static final class CapturingHandler extends Handler {
-    private final List<LogRecord> records = Collections.synchronizedList(new ArrayList<>());
+    private final List<LogRecord> records = new CopyOnWriteArrayList<>();
 
     @Override
     public void publish(LogRecord record) {
@@ -209,6 +211,7 @@ public class LoggingLevelsTests extends SnowflakeIntegrationTestBase {
     }
 
     void clear() {
+      assertTrue(CoreLoggingBridge.flushLogs());
       records.clear();
     }
   }

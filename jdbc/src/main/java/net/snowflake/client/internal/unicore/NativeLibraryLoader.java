@@ -78,6 +78,10 @@ public final class NativeLibraryLoader {
     }
   }
 
+  static boolean isLoaded() {
+    return loaded;
+  }
+
   /**
    * Loads the native library if it is not already loaded. Subsequent calls after a failure rethrow
    * the same {@link SFSQLException}.
@@ -100,6 +104,12 @@ public final class NativeLibraryLoader {
       try {
         load();
         loaded = true;
+        try {
+          Thread hook = new Thread(() -> CoreLoggingBridge.flushLogs(1_000L), "sf-core-log-flush");
+          hook.setContextClassLoader(null);
+          Runtime.getRuntime().addShutdownHook(hook);
+        } catch (IllegalStateException | SecurityException ignored) {
+        }
         logger.info("JDBC driver starting v{}", SnowflakeDriver.getDriverVersion());
       } catch (SFSQLException e) {
         loadFailure = e;

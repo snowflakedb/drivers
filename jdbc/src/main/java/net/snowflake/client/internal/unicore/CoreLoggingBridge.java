@@ -22,10 +22,27 @@ public final class CoreLoggingBridge {
   /** {@link #nativeLogEvent} return code when core accepted the event. */
   public static final int CORE_DELIVERED = 0;
 
+  /** Default timeout in milliseconds for {@link #flushLogs()}. */
+  public static final long DEFAULT_FLUSH_TIMEOUT_MS = 5_000L;
+
   public static int logEvent(
       int level, String message, String file, int line, String function, String loggerName) {
     NativeLibraryLoader.init();
     return nativeLogEvent(level, message, file, line, function, loggerName);
+  }
+
+  /** Flushes pending core logs with {@link #DEFAULT_FLUSH_TIMEOUT_MS}. */
+  public static boolean flushLogs() {
+    return flushLogs(DEFAULT_FLUSH_TIMEOUT_MS);
+  }
+
+  /**
+   * Waits up to {@code timeoutMs} ms (negative uses {@link #DEFAULT_FLUSH_TIMEOUT_MS}) for pending
+   * core logs to reach JVM loggers; returns {@code false} on timeout or from the log drain thread.
+   */
+  public static boolean flushLogs(long timeoutMs) {
+    long effectiveTimeoutMs = timeoutMs < 0 ? DEFAULT_FLUSH_TIMEOUT_MS : timeoutMs;
+    return !NativeLibraryLoader.isLoaded() || nativeFlushLogs(effectiveTimeoutMs);
   }
 
   /**
@@ -76,4 +93,6 @@ public final class CoreLoggingBridge {
       int level, String message, String file, int line, String function, String loggerName);
 
   static native int nativeIsTroubleshooting();
+
+  static native boolean nativeFlushLogs(long timeoutMs);
 }

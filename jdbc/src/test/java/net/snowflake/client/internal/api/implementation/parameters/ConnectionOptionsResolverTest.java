@@ -8,10 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.security.PrivateKey;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -21,6 +21,7 @@ import net.snowflake.client.api.exception.ErrorCode;
 import net.snowflake.client.internal.api.implementation.connection.AutoConnectionRestrictedParameters;
 import net.snowflake.client.internal.api.implementation.connection.ConnectionString;
 import net.snowflake.client.internal.api.implementation.exception.SFSQLException;
+import net.snowflake.client.internal.unicore.CoreLoggingBridge;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -538,7 +539,7 @@ class ConnectionOptionsResolverTest {
   public void shouldLogOverriddenOptionNamesWithoutValues() {
     Logger jdkLogger = Logger.getLogger(ConnectionOptionsResolver.class.getName());
     Level previousLevel = jdkLogger.getLevel();
-    List<String> messages = new ArrayList<>();
+    List<String> messages = new CopyOnWriteArrayList<>();
     Handler handler =
         new Handler() {
           @Override
@@ -559,6 +560,7 @@ class ConnectionOptionsResolverTest {
       input.setProperty("warehouse", "PROP_SECRET");
       ConnectionOptionsResolver.resolve(
           "jdbc:snowflake:auto?proxyHost=url-secret.snowflake.com", input, ignored -> null);
+      assertTrue(CoreLoggingBridge.flushLogs());
     } finally {
       jdkLogger.removeHandler(handler);
       jdkLogger.setLevel(previousLevel);

@@ -13,7 +13,7 @@ use tracing_subscriber::layer::Context;
 use crate::logging::{CLogCallback, NormalizedEvent, WIRE_LEVEL_WARN, normalize_event};
 
 pub const DEFAULT_ASYNC_QUEUE_MAX_BYTES: usize = 4 * 1024 * 1024;
-const DRAIN_THREAD_NAME: &str = "sf-log-drain";
+pub const DRAIN_THREAD_NAME: &str = "sf-log-drain";
 
 type LogCallback = Box<dyn Fn(NormalizedEvent) + Send>;
 

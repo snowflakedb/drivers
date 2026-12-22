@@ -4,12 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import net.snowflake.client.internal.unicore.CoreLoggingBridge;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -120,7 +121,7 @@ class ConnectionStringTest {
   @Test
   void shouldNotLogMalformedUrlContents() {
     String credentialMarker = "test_password";
-    List<String> messages = new ArrayList<>();
+    List<String> messages = new CopyOnWriteArrayList<>();
     Handler handler =
         new Handler() {
           @Override
@@ -150,6 +151,7 @@ class ConnectionStringTest {
     try {
       ConnectionString.parse(
           "jdbc:snowflake://account.snowflakecomputing.com?password=" + credentialMarker + "|");
+      assertTrue(CoreLoggingBridge.flushLogs());
     } finally {
       logger.removeHandler(handler);
     }
