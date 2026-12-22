@@ -66,6 +66,12 @@ def main():
             if row["name"] in required or f"python-{row['name']}" not in skip
         ]
     print("matrix=" + json.dumps(active))
+    # Nightly-level runs include release runs, which publish python-sdist.
+    # Otherwise only rows without a wheel_artifact install the sdist.
+    needs_sdist = os.environ.get("NIGHTLY_LEVEL") == "true" or any(
+        not row.get("wheel_artifact") for row in active
+    )
+    print("needs-sdist=" + str(needs_sdist).lower())
 
     print("targets=" + json.dumps(generate_matrix.python_build_targets(active)))
 

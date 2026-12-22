@@ -79,6 +79,7 @@ jobs:
       coverage-eligible: ${{ steps.coverage-plan.outputs.eligible }}
       nightly-coverage-eligible: ${{ steps.coverage-plan.outputs.nightly-eligible }}
       build-targets: ${{ steps.coverage-plan.outputs.targets }}
+      needs-sdist: ${{ steps.coverage-plan.outputs.needs-sdist }}
       cleanup-clouds: ${{ steps.cleanup-clouds.outputs.clouds }}
     steps:
       - uses: actions/checkout@v7
@@ -94,6 +95,7 @@ jobs:
              [[ "$CI_EVENT" == "push" && "$GITHUB_REF" == refs/heads/release/* ]]; then
             LEVEL_ARG="--level nightly"
           fi
+          echo "nightly-level=$([[ -n "$LEVEL_ARG" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           python ci/test_matrix/generate_matrix.py \
             --driver python --event "$CI_EVENT" --labels "$LABELS" --emit-active $LEVEL_ARG \
             >> "$GITHUB_OUTPUT"
@@ -102,6 +104,7 @@ jobs:
         env:
           ACTIVE_MATRIX: ${{ steps.matrix.outputs.matrix }}
           SNOWFLAKE_SKIP_CELLS: ${{ inputs.skip_cells }}
+          NIGHTLY_LEVEL: ${{ steps.matrix.outputs.nightly-level }}
         run: |
           python ci/test_matrix/python_coverage_plan.py \
             "$RUNNER_TEMP/python-coverage-plan.json" \
@@ -138,6 +141,9 @@ jobs:
     uses: ./.github/workflows/_build-python-wheels.yml
     with:
       targets: ${{ needs.load-python-matrix.outputs.build-targets }}
+      # Release runs publish python-sdist, so every nightly-level run keeps it.
+      # Otherwise only matrix rows without a wheel_artifact download it.
+      build_sdist: ${{ needs.load-python-matrix.outputs.needs-sdist == 'true' }}
 
   # Packaging tests — wheel build path (full workspace, lto = "thin")
   packaging_tests_wheel:
