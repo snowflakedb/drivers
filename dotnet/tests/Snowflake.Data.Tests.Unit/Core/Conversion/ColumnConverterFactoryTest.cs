@@ -281,6 +281,21 @@ public sealed class ColumnConverterFactoryTest
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("vector", false, true)]
+    [InlineData("VECTOR", true, false)]
+    public void VectorColumnsGetTheVectorConverterWithTheResultOptions(string type, bool old, bool arrow)
+    {
+        var options = new ConversionOptions(old, arrow ? ResultShape.Arrow : ResultShape.Json);
+
+        var converter = ColumnConverterFactory.Instance.Create(UnitBatches.Column("C1", type), options);
+
+        var vector = Assert.IsType<VectorColumnConverter>(converter);
+        Assert.Equal(options, vector.Options);
+        Assert.Equal("VECTOR", vector.SnowflakeType);
+        Assert.Equal(typeof(string), vector.FieldType);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
     [InlineData("geography")]
     [InlineData("a_type_the_driver_has_never_seen")]
     public void EveryOtherTypeGetsTheStub(string type)

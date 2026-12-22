@@ -1,0 +1,33 @@
+name: "GetString on VECTOR is invariant text with six decimals per float"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetString` on a VECTOR value returns the elements in brackets, separated by commas, and the
+  text depends on the result format. A JSON result returns the server's text: a VECTOR(INT)
+  element as an integer and a VECTOR(FLOAT) element with six decimals, rounded half to even, so
+  `1e-10` is `0.000000` and `1e10` is `10000000000.000000`. An Arrow result writes each element
+  in the current culture. A VECTOR(INT) element uses the culture's negative sign. A
+  VECTOR(FLOAT) element whose default text has an exponent keeps that text (`1E+10`, `1E-10`),
+  and any other element uses the culture's number format with six decimals, so under en-US
+  `123456789` is `123,456,792.000000` and under pl-PL `1.5` is `1,500000`. The old driver was
+  not run on .NET Framework; that runtime writes a float with seven significant digits, so there
+  a float of eight or more digits would take an exponent instead (`1E+08`). `GetChars`, `GetBytes`,
+  `GetTextReader`, and `GetStream` follow that text, and an Arrow result's `GetBytes` replaces a
+  character outside ASCII with `?`.
+new_driver_behavior: |
+  Default mode returns the JSON text for both result shapes and every culture: a VECTOR(INT)
+  element in invariant digits, and a VECTOR(FLOAT) element as every integer digit of the float,
+  a point, and six decimals rounded half to even from its exact binary value, as the server
+  writes it. `1e30` is `1000000015047466219876688855040.000000` and `-1e-30` is `-0.000000`.
+  NaN and the infinities are `NaN`, `Infinity`, and `-Infinity`. The text is the same on every
+  target framework. `GetChars`, `GetBytes`, `GetTextReader`, and `GetStream` follow it, and
+  `GetBytes` is its UTF-8.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's text for the
+  result's shape.
+rationale: |
+  The old Arrow text changes with the current culture and the runtime, and its group and
+  decimal separators make it unreadable as a list of numbers. Default mode returns one text
+  for both result shapes, the one the server sends for a JSON result.

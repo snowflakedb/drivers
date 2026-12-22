@@ -211,10 +211,40 @@ internal static class UnitBatches
         return new Decimal128Array(data);
     }
 
+    /// <summary>A VECTOR(INT) array: a fixed-size list of <paramref name="dimension"/> 32-bit integers per row.</summary>
+    internal static FixedSizeListArray IntVectors(int dimension, params int[]?[] rows)
+    {
+        var values = new Int32Array.Builder();
+        foreach (var row in rows)
+            values.AppendRange(row ?? new int[dimension]);
+
+        return Vectors(Int32Type.Default, dimension, rows, values.Build());
+    }
+
+    /// <summary>A VECTOR(FLOAT) array: a fixed-size list of <paramref name="dimension"/> floats per row.</summary>
+    internal static FixedSizeListArray FloatVectors(int dimension, params float[]?[] rows)
+    {
+        var values = new FloatArray.Builder();
+        foreach (var row in rows)
+            values.AppendRange(row ?? new float[dimension]);
+
+        return Vectors(FloatType.Default, dimension, rows, values.Build());
+    }
+
     /// <summary>A batch whose columns are <paramref name="columns"/>, named C1, C2, ….</summary>
     internal static RecordBatch Batch(params IArrowArray[] columns)
     {
         var fields = columns.Select((column, i) => new Field($"C{i + 1}", column.Data.DataType, nullable: true));
         return new RecordBatch(new Schema(fields, null), columns, columns.Length == 0 ? 0 : columns[0].Length);
+    }
+
+    private static FixedSizeListArray Vectors(IArrowType elementType, int dimension, object?[] rows, IArrowArray values)
+    {
+        var validity = new ArrowBuffer.BitmapBuilder();
+        foreach (var row in rows)
+            validity.Append(row is not null);
+
+        var type = new FixedSizeListType(new Field("item", elementType, nullable: false), dimension);
+        return new FixedSizeListArray(type, rows.Length, values, validity.Build(), rows.Count(row => row is null));
     }
 }

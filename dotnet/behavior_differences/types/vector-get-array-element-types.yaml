@@ -1,0 +1,36 @@
+name: "GetArray on VECTOR(FLOAT) reads whole numbers as integer types and small exponent elements as decimal"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  `GetArray<T>` on a VECTOR(FLOAT) value throws `SnowflakeDbException` with error code 270061 and
+  the context `when getting an array` for every integer element type, even when every element is a
+  whole number such as `15.0`, and for `string`. It reads `float`, `double`, `decimal` and their
+  nullable forms, and `object` elements. A `decimal` element has no trailing zeros (`1.5`). An
+  `object` element is a `decimal`, except that an element below 0.0001 in magnitude other than
+  zero, or from 1E+15, is a `double`; the same element throws error code 270061 as `decimal`.
+  A VECTOR(INT) value reads `int`, `long`, `short`, `ushort`, `byte`, `sbyte` and their nullable
+  forms, and throws error code 270061 for the first element outside a narrow type, with the
+  context `when reading path $[2]` naming that element. `float`, `double`, `decimal`, `object` and
+  `string` on a VECTOR(INT) value throw error code 270062 with a detail. A NULL value returns null
+  for every element type.
+new_driver_behavior: |
+  A VECTOR(FLOAT) value whose elements are all whole numbers inside an integer type reads as that
+  type: `[15.0, 2.0]` reads as `int[] { 15, 2 }`, `long[]`, `short[]`, and the nullable forms. An
+  element that is fractional, NaN, infinite or outside the type throws `SnowflakeDataConversionException`
+  with error code 270061, as the old driver does, and the context `when reading path $[1]` naming the
+  first such element, where the old driver writes `when getting an array`. `string` on a VECTOR(FLOAT)
+  value still throws error code 270061 with the old context. A `decimal` element that has an exponent
+  in its text and fits, such as `0.00005`, reads as a `decimal`; a `decimal` that does not fit, such as
+  `1e30`, throws error code 270061. Every VECTOR(INT) read, and the NULL result, are as in the old
+  driver, with the same error codes and contexts.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to read as the old driver does: a VECTOR(FLOAT)
+  value never reads as an integer type, and an element whose double text has an exponent is an error
+  as `decimal`, with the old driver's error code and context.
+rationale: |
+  A whole-number float reads into any integer type that holds it, the way `GetInt16` reads a number
+  column; a value that does not fit cannot be read. An element with an exponent in its text fits a
+  `decimal` when its magnitude is inside the `decimal` range, so the old failure was a limit of
+  reading the element through its text.

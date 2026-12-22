@@ -1,0 +1,20 @@
+name: "GetChar and GetBoolean on VECTOR are conversion errors"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetChar` on a VECTOR value returns `[`, the first character of its text, for both result
+  formats. `GetBoolean` returns false for a JSON result and throws `InvalidCastException` for an
+  Arrow result. On a NULL value `GetChar` throws `NullReferenceException` for JSON and
+  `InvalidCastException` for Arrow, and `GetBoolean` throws `InvalidCastException`.
+new_driver_behavior: |
+  Default mode throws `SnowflakeDataConversionException` with error code 270003 for `GetChar` and
+  `GetBoolean` on every VECTOR value, NULL included, for both result shapes.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return `[` from `GetChar`, and false from
+  `GetBoolean` on a JSON result. Every other read, and NULL, still throws error code 270003.
+rationale: |
+  The first character of the text is the same for every vector, and false for a JSON result is
+  not a value of the vector. Default mode rejects both reads. The old setting keeps the old
+  values.

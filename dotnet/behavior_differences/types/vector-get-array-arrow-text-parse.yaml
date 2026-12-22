@@ -1,0 +1,25 @@
+name: "GetArray on an Arrow VECTOR(FLOAT) result does not depend on the culture or on a group separator"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetArray<float>` and `GetArray<double>` on an Arrow VECTOR(FLOAT) value depend on the current culture.
+  Under en-US an element of 1000 or more, such as `1000.5`, makes the call throw
+  `SnowflakeDbException` with error code 270061. Under pl-PL an Arrow `[1.5,2.25,-3.125]` reads as six
+  elements, `1, 500000, 2, 250000, -3, 125000`. A JSON result is not affected.
+new_driver_behavior: |
+  `GetArray<T>` returns one element per vector element, for both result shapes and every culture: the
+  value of the element's six-decimal text, as the old driver returns for a JSON result. An element below 1
+  in magnitude that is written with an exponent, such as `1e-10`, keeps its value, as on the old driver's
+  Arrow result. A `double` element of a float written with an exponent of 1E+15 or more is the value of the
+  float, such as `1.0000000150474662E+30` for `1e30`, where the old Arrow result reads the text `1E+30`.
+  A NULL value returns null.
+  Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to read each element as the old driver does for the
+  result's shape under the invariant culture, so an Arrow element of 1000 or more reads as its value and
+  no element splits.
+rationale: |
+  The old driver builds the array by parsing text that follows the current culture's group and decimal
+  separators, which the JSON parser rejects or reads as element separators. The elements are already
+  numbers, so the new driver reads them without the culture.
