@@ -368,10 +368,15 @@ public sealed class DefaultTableOptionsTest
         AssertLogged(InsecureSchemeEventId, warnings);
     }
 
-    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
-    public void SecondaryRolesAreUpperCased()
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("all", "ALL")]
+    [InlineData("none", "NONE")]
+    [InlineData("default", "DEFAULT")]
+    [InlineData("ALL", "ALL")]
+    [InlineData("Default", "DEFAULT")]
+    public void SecondaryRolesAreUpperCased(string value, string expected)
     {
-        Assert.Equal("ALL", Options("account=myacc;secondary_roles=all")["secondary_roles"]);
+        Assert.Equal(expected, Options($"account=myacc;secondary_roles={value}")["secondary_roles"]);
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]

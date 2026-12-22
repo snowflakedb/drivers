@@ -9,6 +9,7 @@ public sealed class AuthenticationOptionsWiremockTest
 {
     private const int OldDriverMissingPropertyCode = 270006;
     private const int OldDriverUnknownAuthenticatorCode = 270011;
+    private const string QuotedEmptySecondaryRoles = "secondary_roles=\"\"";
 
     private readonly ITestOutputHelper _output;
 
@@ -125,5 +126,64 @@ public sealed class AuthenticationOptionsWiremockTest
         var login = await E2EWiremock.GetSingleLoginRequestDataAsync(wiremock, ct).ConfigureAwait(false);
         Assert.Equal("test_password", login.GetProperty("PASSWORD").GetString());
         Assert.False(login.TryGetProperty("TOKEN", out _));
+    }
+
+    [SnowflakeTheory]
+    [InlineData("test\"with'quotations{}", "test\"with'quotations{}")]
+    [InlineData("\"test\"\"with'quotations{}\"", "test\"with'quotations{}")]
+    [InlineData("'\"lead\"'", "\"lead\"")]
+    public async Task ShouldPreserveLiteralQuotesInLoginPasswordAsync(string passwordValue, string expectedPassword)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var wiremock = await E2EWiremock.StartWithMappingsAsync(
+            ct, "auth/login_success_any.json", "session/logout_success.json").ConfigureAwait(false);
+        using var connection = CreateConnection(_output, E2EWiremock.BuildHttpConnectionStringWithoutCredentials(
+            wiremock, "user=test_user", $"password={passwordValue}", "poolingEnabled=false"));
+
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+
+        var login = await E2EWiremock.GetSingleLoginRequestDataAsync(wiremock, ct).ConfigureAwait(false);
+        Assert.Equal(expectedPassword, login.GetProperty("PASSWORD").GetString());
+    }
+
+    [SnowflakeTheory]
+    [InlineData("all", "ALL")]
+    [InlineData("Default", "DEFAULT")]
+    public async Task ShouldUppercaseSecondaryRolesInLoginRequestAsync(string value, string expected)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var wiremock = await E2EWiremock.StartWithMappingsAsync(
+            ct, "auth/login_success_any.json", "session/logout_success.json").ConfigureAwait(false);
+        using var connection = CreateConnection(
+            _output, E2EWiremock.BuildHttpConnectionString(wiremock, $"secondary_roles={value}", "poolingEnabled=false"));
+
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+
+        var login = await E2EWiremock.GetSingleLoginRequestDataAsync(wiremock, ct).ConfigureAwait(false);
+        Assert.Equal(expected, login.GetProperty("SECONDARY_ROLES").GetString());
+    }
+
+    [SnowflakeTheory]
+    [InlineData((string?)null)]
+    [InlineData("secondary_roles=")]
+    [InlineData(QuotedEmptySecondaryRoles)]
+    public async Task ShouldOmitSecondaryRolesFromLoginRequestAsync(string? setting)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var wiremock = await E2EWiremock.StartWithMappingsAsync(
+            ct, "auth/login_success_any.json", "session/logout_success.json").ConfigureAwait(false);
+        string[] extraSettings = setting is null ? ["poolingEnabled=false"] : [setting, "poolingEnabled=false"];
+        using var connection = CreateConnection(_output, E2EWiremock.BuildHttpConnectionString(wiremock, extraSettings));
+
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+
+        var login = await E2EWiremock.GetSingleLoginRequestDataAsync(wiremock, ct).ConfigureAwait(false);
+        if (setting == QuotedEmptySecondaryRoles && BehaviorDifference.OldDriverOnly("BD#quoted-empty-secondary-roles-sent-in-login"))
+        {
+            Assert.True(login.TryGetProperty("SECONDARY_ROLES", out _));
+            return;
+        }
+
+        Assert.False(login.TryGetProperty("SECONDARY_ROLES", out _));
     }
 }

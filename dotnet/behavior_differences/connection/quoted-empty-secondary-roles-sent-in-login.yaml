@@ -1,0 +1,16 @@
+name: "A quoted empty SECONDARY_ROLES is left out of the login request"
+status: unknown
+type: unknown
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The .NET wrapper does not forward a parameter whose value is empty, and the
+  shared core does not send an empty secondary roles value in the login request.
+old_driver_behavior: |
+  `secondary_roles=""` includes SECONDARY_ROLES in the login request. An unquoted
+  `secondary_roles=` is dropped while the connection string is parsed, so it
+  behaves like an absent key and the login request has no SECONDARY_ROLES.
+new_driver_behavior: |
+  `secondary_roles=""` leaves SECONDARY_ROLES out of the login request, the same
+  as an absent or unquoted-empty `secondary_roles`.
