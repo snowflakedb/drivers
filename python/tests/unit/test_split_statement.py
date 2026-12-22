@@ -59,6 +59,20 @@ def test_put_and_custom_delimiter():
     assert statements == [("select 1 ;", False), ("select 2 ;", False)]
 
 
+def test_delimiter_is_fixed_for_the_whole_stream():
+    # Mutating the delimiter object mid-iteration has no effect; the delimiter
+    # is captured once when split_statements() is called.
+    delimiter = SQLDelimiter()
+    out = []
+    for stmt in split_statements(
+        StringIO("select 1;\nselect 2 GO\nselect 3 GO\n"),
+        delimiter=delimiter,
+    ):
+        out.append(stmt)
+        delimiter.sql_delimiter = "GO"
+    assert out == [("select 1;", False), ("select 2 GO\nselect 3 GO", False)]
+
+
 def test_unterminated_quote_keeps_the_rest_of_the_script():
     assert list(split_statements(StringIO("select 'a;b\nselect 2;"))) == [("select 'a;b\nselect 2;", False)]
 
