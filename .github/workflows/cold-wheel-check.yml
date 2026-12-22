@@ -150,3 +150,8 @@ jobs:
       # Infra PRs and dispatch default to cold so first-build regressions
       # still get a dedicated run. A Buildkite dispatch is a PR run.
       cold_cache: ${{ github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != '' || (github.event_name == 'workflow_dispatch' && inputs.cold_cache) }}
+      # The sdist job ignores cold_cache and nothing reads its artifact here: the
+      # release reads python-sdist from Driver CI's run, and the packaging tests
+      # (python/tests/packaging/test_sdist.py) build and install the sdist from
+      # scratch. Only the mirror still builds it.
+      build_sdist: ${{ github.repository_owner == 'snowflakedb' }}
