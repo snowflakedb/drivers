@@ -18,6 +18,10 @@ on:
         type: string
         required: false
         default: ''
+      skip_odbc_reference_linux_x64:
+        description: "Omit the Linux x64 cell."
+        type: boolean
+        default: false
 
 jobs:
   # Lanes are generated from ci/test_matrix/models/odbc_reference.py. The
@@ -30,9 +34,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: matrix
+        shell: bash
         env:
           CI_EVENT: ${{ inputs.ci_event || github.event_name }}
           LABELS: ${{ inputs.ci_labels || join(github.event.pull_request.labels.*.name, ',') }}
+          SNOWFLAKE_SKIP_ODBC_REFERENCE_LINUX_X64: ${{ inputs.skip_odbc_reference_linux_x64 }}
         run: |
           LEVEL_ARG=""
           # Same level selection as load-odbc-matrix in _test-odbc.yml.
@@ -41,12 +47,17 @@ jobs:
              [[ "$CI_EVENT" == "push" && "$GITHUB_REF" == refs/heads/release/* ]]; then
             LEVEL_ARG="--level nightly"
           fi
-          python ci/test_matrix/generate_matrix.py \
+          matrix=$(python ci/test_matrix/generate_matrix.py \
             --driver odbc_reference --event "$CI_EVENT" --labels "$LABELS" --emit-active $LEVEL_ARG \
-            >> "$GITHUB_OUTPUT"
+            | sed -n 's/^matrix=//p')
+          if [[ "$SNOWFLAKE_SKIP_ODBC_REFERENCE_LINUX_X64" == true ]]; then
+            matrix=$(jq -c 'map(select(.os != "ubuntu-latest"))' <<< "$matrix")
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   odbc_tests_reference:
     needs: load-odbc-reference-matrix
+    if: needs.load-odbc-reference-matrix.outputs.matrix != '[]'
     strategy:
       fail-fast: false
       matrix:

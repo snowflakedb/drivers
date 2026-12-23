@@ -9,6 +9,10 @@ on:
         description: "Omit the Linux x64 debug build and its CTest cells when this Buildkite nightly runs them."
         type: boolean
         default: false
+      skip_odbc_reference_linux_x64:
+        description: "Omit the Linux x64 cell of the reference-driver tests when a Buildkite PR build runs it."
+        type: boolean
+        default: false
       run_odbc:
         description: "Run ODBC tests."
         type: boolean
@@ -172,6 +176,7 @@ jobs:
     with:
       ci_event: ${{ inputs.ci_event }}
       ci_labels: ${{ inputs.ci_labels }}
+      skip_odbc_reference_linux_x64: ${{ inputs.skip_odbc_reference_linux_x64 }}
 
   odbc_tests:
     if: inputs.run_odbc
