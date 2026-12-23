@@ -189,7 +189,9 @@ async fn save_arrow_data(
 
     let mut chunk_metas = Vec::with_capacity(chunk_count);
     for (i, chunk) in chunks.into_iter().enumerate() {
-        let row_count = chunk.row_count;
+        let row_count = chunk
+            .row_count
+            .ok_or("the query response has no row count for a chunk")?;
         let uncompressed_size = chunk.uncompressed_size;
         let compressed_size = chunk.compressed_size;
         let bytes = get_chunk_data(client.clone(), chunk, None).await?;
@@ -262,7 +264,9 @@ async fn save_json_data(
 
     let mut chunk_metas = Vec::with_capacity(chunk_count);
     for (i, chunk) in chunks.into_iter().enumerate() {
-        let row_count = chunk.row_count;
+        let row_count = chunk
+            .row_count
+            .ok_or("the query response has no row count for a chunk")?;
         let uncompressed_size = chunk.uncompressed_size;
         let compressed_size = chunk.compressed_size;
         let bytes = get_chunk_data(client.clone(), chunk, None).await?;

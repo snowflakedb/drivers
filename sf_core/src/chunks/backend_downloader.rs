@@ -10,7 +10,7 @@ use arrow::error::ArrowError;
 use reqwest::Client;
 
 use super::http_downloader::HttpChunkDownloader;
-use super::prefetch::DownloadChunk;
+use super::prefetch::{ChunkRetryState, DownloadChunk};
 use crate::config::retry::RetryPolicy;
 use crate::xp_backend::XpHost;
 
@@ -80,6 +80,24 @@ impl DownloadChunk for ChunkTransport {
         match self {
             Self::Http(downloader) => downloader.download_chunk(chunk).await,
             Self::Backend(downloader) => downloader.download_chunk(chunk).await,
+        }
+    }
+
+    async fn download_chunk_attempt(
+        &self,
+        chunk: &ChunkDownloadData,
+        retries: &mut ChunkRetryState,
+    ) -> Result<Vec<u8>, ArrowError> {
+        match self {
+            Self::Http(downloader) => downloader.download_chunk_attempt(chunk, retries).await,
+            Self::Backend(downloader) => downloader.download_chunk_attempt(chunk, retries).await,
+        }
+    }
+
+    fn damaged_body_retry_delay(&self, retries: &mut ChunkRetryState) -> Option<Duration> {
+        match self {
+            Self::Http(downloader) => downloader.damaged_body_retry_delay(retries),
+            Self::Backend(downloader) => downloader.damaged_body_retry_delay(retries),
         }
     }
 }
@@ -159,7 +177,7 @@ mod tests {
     fn chunk_with_headers() -> ChunkDownloadData {
         ChunkDownloadData {
             url: "https://chunk.test/c1".to_string(),
-            row_count: 1,
+            row_count: Some(1),
             uncompressed_size: 10,
             compressed_size: 10,
             headers: HashMap::from([("x-chunk-token".to_string(), "secret".to_string())]),
