@@ -1,0 +1,16 @@
+name: "PUT auto-detects the compression type of an already compressed file"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: true
+impact: medium
+rationale: |
+  The new driver delegates PUT to the shared core, which inspects the file content for
+  SOURCE_COMPRESSION=AUTO_DETECT and recognizes GZIP, BZIP2, BROTLI, ZSTD and DEFLATE.
+old_driver_behavior: |
+  SOURCE_COMPRESSION=AUTO_DETECT does not recognize an already compressed file. The file is treated as
+  uncompressed, gzipped again and uploaded as `<name>.gz` with source compression "none" and target
+  compression "gzip".
+new_driver_behavior: |
+  The detected compression type is reported for both source and target, and the file is uploaded under its own name
+  without being compressed again.

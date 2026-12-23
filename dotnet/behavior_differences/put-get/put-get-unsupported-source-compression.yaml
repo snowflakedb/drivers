@@ -1,0 +1,14 @@
+name: "PUT rejects a file compressed with an unsupported format under AUTO_DETECT"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: medium
+rationale: |
+  The new driver delegates PUT to the shared core, which fails the statement when
+  SOURCE_COMPRESSION=AUTO_DETECT meets a compression format it cannot handle, for example XZ.
+old_driver_behavior: |
+  The PUT succeeds. The file is treated as uncompressed, gzipped again and uploaded as `<name>.gz` with status
+  "UPLOADED", source compression "none" and target compression "gzip".
+new_driver_behavior: |
+  The PUT fails with an unsupported compression type error and nothing is uploaded.
