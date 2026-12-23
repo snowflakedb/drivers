@@ -119,7 +119,7 @@ jobs:
           fi
 
       - name: Run e2e tests (new driver)
-        run: npm run test:e2e -- --reporter=default --reporter=junit --outputFile=reports/nodejs-e2e.xml
+        run: npm run test:e2e -- --maxWorkers=8 --reporter=default --reporter=junit --outputFile=reports/nodejs-e2e.xml
         working-directory: nodejs
         env:
           PARAMETER_PATH: ${{ github.workspace }}/parameters.json
@@ -201,7 +201,7 @@ jobs:
           PARAMETERS_JSON_AZURE: ${{ secrets.PARAMETERS_JSON_AZURE }}
 
       - name: Run e2e tests (old driver reference)
-        run: npm run test:e2e-old-driver -- --reporter=default --reporter=junit --outputFile=reports/nodejs-e2e-old-driver.xml
+        run: npm run test:e2e-old-driver -- --maxWorkers=8 --reporter=default --reporter=junit --outputFile=reports/nodejs-e2e-old-driver.xml
         working-directory: nodejs
         env:
           PARAMETER_PATH: ${{ github.workspace }}/parameters.json
