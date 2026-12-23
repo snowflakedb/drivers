@@ -11,12 +11,14 @@ old_driver_behavior: |
   for example `"1/1/1970 12:34:56 PM"` in en-US, with no fractional seconds. `GetChars`,
   `GetBytes`, `GetTextReader`, and `GetStream` follow that text. `GetChar` is the first character
   of the JSON text and throws for an Arrow result.
+  The session's `TIME_OUTPUT_FORMAT` does not change this text.
 new_driver_behavior: |
   `GetString` on a TIME value is the time of day with exactly the column scale's fractional
   digits, for example `"12:34:56.123"` in a TIME(3) column and `"12:34:56.123456789"` in a
   TIME(9) column, for both result formats and in every culture. `GetChars`, `GetBytes`,
   `GetTextReader`, and `GetStream` follow that text. `GetChar` throws, because the text is
   longer than one character.
+  The session's `TIME_OUTPUT_FORMAT` does not change this text either.
 rationale: |
   The two legacy result formats disagree on the text of a TIME value, the Arrow text depends on
   the machine's culture, and it drops the fractional seconds. The new driver reads every result

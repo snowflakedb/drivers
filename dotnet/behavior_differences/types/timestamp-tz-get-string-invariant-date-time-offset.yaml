@@ -11,6 +11,7 @@ old_driver_behavior: |
   TIMESTAMP_TZ(3) column. For an Arrow result it is the `DateTimeOffset` formatted in the current
   culture, for example `"1/15/2024 10:30:00 AM +05:30"` in en-US. `GetChars`, `GetBytes`,
   `GetTextReader`, and `GetStream` follow that text.
+  The session's `TIMESTAMP_TZ_OUTPUT_FORMAT` and `TIMESTAMP_OUTPUT_FORMAT` do not change this text.
 new_driver_behavior: |
   `GetString` on a TIMESTAMP_TZ value is the `DateTimeOffset` formatted in the invariant culture with
   exactly the column scale's fractional digits after the seconds, for both result formats:
@@ -18,6 +19,7 @@ new_driver_behavior: |
   `"01/15/2024 10:30:00.123456789 +05:30"` in a TIMESTAMP_TZ(9) column, and
   `"01/15/2024 10:30:00 +05:30"` in a TIMESTAMP_TZ(0) column. `GetChars`, `GetBytes`,
   `GetTextReader`, and `GetStream` follow that text.
+  The session's `TIMESTAMP_TZ_OUTPUT_FORMAT` and `TIMESTAMP_OUTPUT_FORMAT` do not change this text either.
 rationale: |
   The two legacy result formats disagree on the text of a TIMESTAMP_TZ value, and the Arrow text
   depends on the machine's culture and drops the fractional seconds. The new driver reads every

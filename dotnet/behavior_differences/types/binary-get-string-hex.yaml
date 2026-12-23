@@ -8,10 +8,12 @@ old_driver_behavior: |
   On a JSON result, `GetString` and `GetTextReader` return the upper-case
   hexadecimal text of the bytes. On an Arrow result, both return `System.Byte[]`.
   A NULL value returns null from `GetString` and an empty reader from `GetTextReader`.
+  The session's `BINARY_OUTPUT_FORMAT` does not change this text: a JSON result is hexadecimal even when the format is `BASE64`.
 new_driver_behavior: |
   `GetString` and `GetTextReader` return the upper-case hexadecimal text for both
   result shapes. A NULL value returns null from `GetString` and an empty reader
   from `GetTextReader`. Set `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` to return the old driver's value for the result's shape where the old driver returned one. Where the old driver threw, the default result applies.
+  The session's `BINARY_OUTPUT_FORMAT` does not change this text either: the text is hexadecimal even when the format is `BASE64`.
 rationale: |
   Callers that read BINARY as text get the same hex encoding on a JSON result
   and an Arrow result. An Arrow result has no separate text cell, so the driver

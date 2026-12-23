@@ -11,12 +11,14 @@ old_driver_behavior: |
   `DateTimeOffset` in the session time zone formatted in the current culture, for example
   `"1/15/2024 11:30:00 AM +01:00"` in en-US with a `+01:00` time zone. `GetChars`, `GetBytes`,
   `GetTextReader`, and `GetStream` follow that text.
+  The session's `TIMESTAMP_LTZ_OUTPUT_FORMAT` and `TIMESTAMP_OUTPUT_FORMAT` do not change this text.
 new_driver_behavior: |
   `GetString` on a TIMESTAMP_LTZ value is the `DateTimeOffset` in the session time zone formatted
   in the invariant culture with exactly the column scale's fractional digits after the seconds, for
   both result formats: `"01/15/2024 11:30:00.123 +01:00"` in a TIMESTAMP_LTZ(3) column with a
   `+01:00` time zone, and `"01/15/2024 11:30:00 +01:00"` in a TIMESTAMP_LTZ(0) column. `GetChars`,
   `GetBytes`, `GetTextReader`, and `GetStream` follow that text.
+  The session's `TIMESTAMP_LTZ_OUTPUT_FORMAT` and `TIMESTAMP_OUTPUT_FORMAT` do not change this text either.
 rationale: |
   The two legacy result formats disagree on the text of a TIMESTAMP_LTZ value, and the Arrow text
   depends on the machine's culture and drops the fractional seconds. The new driver reads every

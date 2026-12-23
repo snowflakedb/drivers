@@ -10,12 +10,14 @@ old_driver_behavior: |
   `2024-01-15 10:30:00.123` in a TIMESTAMP_NTZ(3) column. For an Arrow result it is the
   `DateTime` formatted in the current culture, for example `"1/15/2024 10:30:00 AM"` in en-US.
   `GetChars`, `GetBytes`, `GetTextReader`, and `GetStream` follow that text.
+  The session's `TIMESTAMP_NTZ_OUTPUT_FORMAT` and `TIMESTAMP_OUTPUT_FORMAT` do not change this text.
 new_driver_behavior: |
   `GetString` on a TIMESTAMP_NTZ value is the `DateTime` formatted in the invariant culture with
   exactly the column scale's fractional digits, for both result formats: `"01/15/2024 10:30:00.123"`
   in a TIMESTAMP_NTZ(3) column, `"01/15/2024 10:30:00.123456789"` in a TIMESTAMP_NTZ(9) column, and
   `"01/15/2024 10:30:00"` in a TIMESTAMP_NTZ(0) column. `GetChars`, `GetBytes`, `GetTextReader`,
   and `GetStream` follow that text.
+  The session's `TIMESTAMP_NTZ_OUTPUT_FORMAT` and `TIMESTAMP_OUTPUT_FORMAT` do not change this text either.
 rationale: |
   The two legacy result formats disagree on the text of a TIMESTAMP_NTZ value, and the Arrow
   text depends on the machine's culture and drops the fractional seconds. The new driver reads
