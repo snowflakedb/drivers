@@ -5,7 +5,7 @@
     "method": "POST",
     "bodyPatterns": [
       {
-        "matchesJsonPath": "$.data[?(@.AUTHENTICATOR == 'USERNAME_PASSWORD_MFA' && @.LOGIN_NAME == 'wiremock_mfa_cached_token_rejected' && @.TOKEN)]"
+        "matchesJsonPath": "$.data[?(@.AUTHENTICATOR =~ /^username_password_mfa$/i && @.LOGIN_NAME == 'wiremock_mfa_cached_token_rejected' && @.TOKEN && @.TOKEN != null && @.TOKEN != '')]"
       }
     ]
   },

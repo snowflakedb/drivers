@@ -1,0 +1,24 @@
+name: "Concurrent MFA logins for one user share one interactive prompt"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The new driver serializes concurrent `username_password_mfa` logins for the
+  same user and host when temporary credential storage is on, so only the
+  first connection runs the interactive step.
+old_driver_behavior: |
+  When several connections for the same user open at the same time with
+  `authenticator=username_password_mfa`, each connection runs its own
+  interactive login. A connection does not wait for another connection to
+  store an MFA token.
+new_driver_behavior: |
+  When several connections for the same user open at the same time with
+  `authenticator=username_password_mfa` and `client_store_temporary_credential`
+  is true, one connection runs the interactive login and stores the MFA
+  token. The others wait and then send that token.
+description: |
+  An application that opens several MFA connections together sees one
+  interactive login on the new driver. On the old driver it sees one
+  interactive login per connection.

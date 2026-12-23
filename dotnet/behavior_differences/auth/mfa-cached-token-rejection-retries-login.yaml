@@ -1,0 +1,24 @@
+name: "A rejected cached MFA token is removed and login is retried"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  sf_core treats an EXT_AUTHN rejection of a token that came from the cache as
+  a cache miss. It removes that token and retries login without reading the
+  cache again, so a failed removal does not send the rejected token on the
+  retry. The old driver removes the token and surfaces the rejection.
+old_driver_behavior: |
+  When a cached MFA token is rejected with an external-authentication error
+  such as 390120, the driver removes the cached token and that login fails.
+new_driver_behavior: |
+  When a cached MFA token is rejected with an external-authentication error
+  such as 390120, the driver removes the cached token and retries login
+  without reading the cache again. The retry is an interactive MFA login
+  and does not resend the rejected token, including when removal fails.
+description: |
+  An application that presents a stale cached MFA token signs in on the retry
+  instead of seeing the external-authentication error. The retry does not
+  read the cache again, so it still goes through the interactive MFA flow
+  when removing the rejected token fails.
