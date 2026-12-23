@@ -1,0 +1,25 @@
+name: "The pool opens no background session for an authenticator that can prompt the user"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  A background login runs while no caller waits for it. With client_store_temporary_credential
+  true, which is the default, a login can be answered from a cached token, but the pool cannot
+  tell beforehand whether the cache holds a valid one. After a cache miss, with an expired or
+  rejected token, or with caching off, a background login would open a browser window, send an
+  MFA push, or replay a passcode that the caller's own login already used, and nobody would
+  answer it.
+old_driver_behavior: |
+  The pool opens background sessions up to MinPoolSize for every
+  authenticator. With username_password_mfa it starts them after the caller's
+  login, so they can use the MFA token that login cached; with externalbrowser
+  and oauth_authorization_code it starts them at the same time as the caller's
+  login.
+new_driver_behavior: |
+  With externalbrowser, oauth_authorization_code, or username_password_mfa the
+  pool opens no background session. Each Open that finds no idle session logs
+  in itself, so CurrentPoolSize can stay below MinPoolSize. With username_password_mfa and
+  caching on, the sessions the old driver warms up reuse the cached token; the new driver
+  opens none.

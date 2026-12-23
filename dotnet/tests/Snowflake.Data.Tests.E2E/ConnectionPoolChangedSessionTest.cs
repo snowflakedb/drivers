@@ -1,9 +1,7 @@
-extern alias OldDriver;
 using System.Globalization;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
-using OldSnowflakeDbConnectionPool = OldDriver::Snowflake.Data.Client.SnowflakeDbConnectionPool;
 
 namespace Snowflake.Data.Tests.E2E;
 
@@ -23,9 +21,6 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldDestroyPooledConnectionWhenSessionPropertiesChangeAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling with changed-session handling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings(
             "application=Destroy;ChangedSession=Destroy;minPoolSize=0;maxPoolSize=3;poolingEnabled=true");
@@ -35,15 +30,12 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
         await ExecuteNonQueryAsync(connection, "USE DATABASE SNOWFLAKE", ct).ConfigureAwait(false);
         await connection.CloseAsync(ct).ConfigureAwait(false);
 
-        Assert.Equal(0, GetOldPoolSize(connectionString));
+        Assert.Equal(0, PoolSize.Of(connectionString));
     }
 
     [SnowflakeFact]
     public async Task ShouldReturnConnectionToPoolWhenSessionPropertiesUnchangedAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings(
             "application=NoSessionChanges;ChangedSession=Destroy;minPoolSize=0;maxPoolSize=3;poolingEnabled=true");
@@ -51,15 +43,12 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
         await connection.OpenAsync(ct).ConfigureAwait(false);
         await connection.CloseAsync(ct).ConfigureAwait(false);
 
-        Assert.Equal(1, GetOldPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
     }
 
     [SnowflakeFact]
     public async Task ShouldReuseSessionWhenSessionPropertiesChangeInOriginalPoolModeAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling with changed-session handling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings(
             "application=OriginalPoolMode;ChangedSession=OriginalPool;minPoolSize=0;maxPoolSize=3;poolingEnabled=true");
@@ -69,7 +58,7 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
         var sessionId = await CurrentSessionIdAsync(connection, ct).ConfigureAwait(false);
         await connection.CloseAsync(ct).ConfigureAwait(false);
 
-        Assert.Equal(1, GetOldPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
         await connection.CloseAsync(ct).ConfigureAwait(false);
 
         using var connection2 = Fixture.Factory.Create(Output, connectionString);
@@ -81,9 +70,6 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldDestroySessionWhenSessionPropertiesChangeInDefaultPoolModeAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling with changed-session handling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings(
             "application=DefaultPoolMode;minPoolSize=0;maxPoolSize=3;poolingEnabled=true");
@@ -93,7 +79,7 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
         var sessionId = await CurrentSessionIdAsync(connection, ct).ConfigureAwait(false);
         await connection.CloseAsync(ct).ConfigureAwait(false);
 
-        Assert.Equal(0, GetOldPoolSize(connectionString));
+        Assert.Equal(0, PoolSize.Of(connectionString));
 
         using var connection2 = Fixture.Factory.Create(Output, connectionString);
         await connection2.OpenAsync(ct).ConfigureAwait(false);
@@ -104,8 +90,7 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldRecreateDestroyedSessionToKeepMinPoolSizeAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling with changed-session handling
-        Skip.FutureMilestone();
+        Skip.OnNewDriver("BD#pool-min-pool-size-filled-after-open", "Closing a connection does not refill the pool to MinPoolSize.");
 
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings(
@@ -116,7 +101,7 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
         await ExecuteNonQueryAsync(connection, "USE SCHEMA INFORMATION_SCHEMA", ct).ConfigureAwait(false);
         await connection.CloseAsync(ct).ConfigureAwait(false);
 
-        Assert.Equal(1, GetOldPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
 
         using var connection2 = Fixture.Factory.Create(Output, connectionString);
         await connection2.OpenAsync(ct).ConfigureAwait(false);
@@ -127,9 +112,6 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReuseSessionWhenUnquotedSessionPropertiesDifferOnlyInCaseAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling with changed-session handling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings(
             "application=CompareCaseInsensitive;ChangedSession=Destroy;minPoolSize=1;maxPoolSize=3;poolingEnabled=true");
@@ -146,7 +128,7 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
             .ConfigureAwait(false);
         await connection.CloseAsync(ct).ConfigureAwait(false);
 
-        Assert.Equal(1, GetOldPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
 
         using var connection2 = Fixture.Factory.Create(Output, connectionString);
         await connection2.OpenAsync(ct).ConfigureAwait(false);
@@ -157,9 +139,6 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldDestroySessionWhenQuotedSessionPropertyChangesAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling with changed-session handling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var quotedSchema = $"\"SomeQuotedSchema_{Guid.NewGuid():N}\"";
         await ExecuteOnSeparateSessionAsync($"CREATE SCHEMA {quotedSchema}", ct).ConfigureAwait(false);
@@ -173,7 +152,7 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
             await ExecuteNonQueryAsync(connection, $"USE SCHEMA {quotedSchema}", ct).ConfigureAwait(false);
             await connection.CloseAsync(ct).ConfigureAwait(false);
 
-            Assert.Equal(1, GetOldPoolSize(connectionString));
+            Assert.Equal(BehaviorDifference.NewDriverOnly("BD#pool-min-pool-size-filled-after-open") ? 0 : 1, PoolSize.Of(connectionString));
 
             using var connection2 = Fixture.Factory.Create(Output, connectionString);
             await connection2.OpenAsync(ct).ConfigureAwait(false);
@@ -225,7 +204,4 @@ public sealed class ConnectionPoolChangedSessionTest : LiveE2ETestBase
         using var probe = Fixture.Factory.Create(Output);
         return PoolConnectionString.Wrap(probe.ConnectionString, settings);
     }
-
-    private static int GetOldPoolSize(string connectionString) =>
-        OldSnowflakeDbConnectionPool.GetPool(connectionString).GetCurrentPoolSize();
 }

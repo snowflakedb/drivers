@@ -8,16 +8,17 @@ namespace Snowflake.Data.Tests.E2E;
 
 public static class PoolConnectionString
 {
-    // The old driver resolves a repeated key from either its first or its last occurrence,
-    // depending on the setting, so the overlay precedes and follows the base string and applies
-    // whichever occurrence is read.
+    // Both drivers key a pool by the exact connection string, so the unique application gives
+    // every call its own pool, which no earlier test or retry has used. The old driver resolves a
+    // repeated key from either its first or its last occurrence, depending on the setting, so its
+    // overlay precedes and follows the base string and applies whichever occurrence is read.
     public static string Wrap(string baseConnectionString, string settings)
     {
-        if (TestDriver.Current != TestDriver.Kind.Old)
-            return baseConnectionString.Trim().TrimEnd(';') + ";" + settings;
         var application = UniqueApplication();
-        var overlay = Overlay(settings, application);
         var basePart = baseConnectionString.Trim().TrimEnd(';');
+        if (TestDriver.Current != TestDriver.Kind.Old)
+            return $"{basePart};application={application};{RemoveSetting(settings, "application")}";
+        var overlay = Overlay(settings, application);
         return overlay + basePart + ";" + overlay;
     }
 
@@ -82,15 +83,16 @@ public static class PoolConnectionString
         return "P" + hex.Substring(0, 8);
     }
 
-    private static bool HasSetting(string settings, string key)
+    private static bool HasSetting(string settings, string key) =>
+        settings.Split(';').Any(part => IsSetting(part, key));
+
+    private static string RemoveSetting(string settings, string key) =>
+        string.Join(";", settings.Split(';').Where(part => !IsSetting(part, key)));
+
+    private static bool IsSetting(string part, string key)
     {
-        foreach (var part in settings.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
-        {
-            var eq = part.IndexOf('=');
-            if (eq > 0 && part.Substring(0, eq).Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
+        var eq = part.IndexOf('=');
+        return eq > 0 && part.Substring(0, eq).Trim().Equals(key, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string StripSetting(string settings, string key)

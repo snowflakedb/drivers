@@ -178,7 +178,7 @@ public sealed class SessionReleaseLogRedactionTest : IDisposable
         _driver.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(new ConnectionCloseResponse());
         _driver.ConnectionRelease(Arg.Any<ConnectionReleaseRequest>()).Returns(new ConnectionReleaseResponse());
         _driver.DatabaseRelease(Arg.Any<DatabaseReleaseRequest>()).Returns(new DatabaseReleaseResponse());
-        var connection = new SnowflakeDbConnection(_driver, "account=redaction", _registry);
+        var connection = new SnowflakeDbConnection(_driver, "account=redaction;minPoolSize=0", _registry);
         connection.Open();
 
         connection.Close();

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Config;
 using Snowflake.Data.Tests.E2E.Config;
@@ -9,6 +10,8 @@ namespace Snowflake.Data.Tests.E2E;
 
 public sealed class TestConnectionFactory : ITestConnectionFactory
 {
+    private const string ResultFormatKey = "DOTNET_QUERY_RESULT_FORMAT";
+
     public TestDriver.Kind Driver { get; } =
         GlobalState.UseOldDriver ? TestDriver.Kind.Old : TestDriver.Kind.New;
 
@@ -20,11 +23,28 @@ public sealed class TestConnectionFactory : ITestConnectionFactory
             return new LegacySnowflakeConnection(connStr);
 
         // An empty connection string reads the connection from connections.toml; any key would stop that.
-        if (connStr.Length == 0)
+        // The pool keys partitions by the exact connection string, so a string that already selects the result format
+        // is passed unchanged. So is a malformed one, which an appended pair can turn into a string that parses.
+        if (connStr.Length == 0 || !NeedsResultFormat(connStr))
             return new NewSnowflakeDbConnection(connStr);
 
-        connStr = connStr.TrimEnd(';') + $";DOTNET_QUERY_RESULT_FORMAT={TestResultFormat.Current}";
+        connStr = connStr.TrimEnd(';') + $";{ResultFormatKey}={TestResultFormat.Current}";
         return new NewSnowflakeDbConnection(connStr);
+    }
+
+    private static bool NeedsResultFormat(string connectionString)
+    {
+        var builder = new DbConnectionStringBuilder();
+        try
+        {
+            builder.ConnectionString = connectionString;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+
+        return !builder.ContainsKey(ResultFormatKey);
     }
 
     private static string BuildConnectionString(ITestOutputHelper? testOutputHelper)

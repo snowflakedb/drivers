@@ -1,0 +1,19 @@
+name: "A session checked out during ClearAllPools is closed when its connection closes"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  ClearAllPools drops every session opened before it, for example after a
+  credential rotation, and retires the partitions it removes. A retired
+  partition keeps nothing, so a session that was checked out at that moment is
+  not handed out again.
+old_driver_behavior: |
+  When the connection of a session that was checked out during ClearAllPools
+  closes, the session goes to a new pool created for its connection string, so
+  GetCurrentPoolSize for that string counts it and the next Open reuses it.
+new_driver_behavior: |
+  When the connection of a session that was checked out during ClearAllPools
+  closes, the session is closed. The new partition for that connection string
+  starts empty.

@@ -265,6 +265,25 @@ public sealed class PartitionRegistryReaperTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void APartitionThatClearAllDetachedOpensNoBackgroundSessionAndKeepsNothing()
+    {
+        const string ConnectionString = "account=a;minPoolSize=3";
+        var driver = Driver();
+        using var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
+        var detached = registry.GetOrCreate(PoolKeyFactory.From(ConnectionString));
+        registry.ClearAll();
+
+        var session = detached.Acquire(driver, Options(ConnectionString));
+        detached.Release(session);
+
+        Assert.Equal(0, detached.CurrentPoolSize);
+        Assert.Equal(0, registry.RegisteredKeyCount);
+        driver.Received(1).DatabaseNew(Arg.Any<DatabaseNewRequest>());
+        driver.DidNotReceive().DatabaseNewAsync(Arg.Any<DatabaseNewRequest>(), Arg.Any<CancellationToken>());
+        driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void AReaperIntervalReapsOnItsOwn()
     {
         var driver = Driver();
@@ -352,7 +371,7 @@ public sealed class PartitionRegistryReaperTest
         var expiration = config.ExpirationTimeout == ConnectionPoolConfigParser.Default.ExpirationTimeout
             ? s_expiration
             : config.ExpirationTimeout;
-        var source = new ReusingSessionSource(config with { ExpirationTimeout = expiration }, _clock.Now);
+        var source = new ReusingSessionSource(config with { ExpirationTimeout = expiration, MinPoolSize = 0 }, _clock.Now);
         lock (_reusingSources)
             _reusingSources.Add(source);
 

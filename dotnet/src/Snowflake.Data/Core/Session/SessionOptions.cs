@@ -16,6 +16,13 @@ internal sealed class SessionOptions
 {
     private const string ConnectionNameKey = "connection_name";
 
+    private static readonly HashSet<string> s_interactiveAuthenticators = new(StringComparer.OrdinalIgnoreCase)
+    {
+        Authenticators.ExternalBrowser,
+        Authenticators.OAuthAuthorizationCode,
+        Authenticators.UsernamePasswordMfa,
+    };
+
     private SessionOptions(IReadOnlyDsnParamStore parameters, MapField<string, ConfigSetting> coreOptions, bool noConnectionDetails)
     {
         Parameters = parameters;
@@ -48,6 +55,20 @@ internal sealed class SessionOptions
         NoConnectionDetails
         || Parameters.TryGetValue(ConnectionNameKey, out _)
         || (Parameters.TryGetValue(DsnParamsRegistry.TokenFilePathName, out var tokenFile) && tokenFile.Length > 0);
+
+    /// <summary>
+    /// True when a login with these options can need the user: the authenticator is <c>externalbrowser</c> or
+    /// <c>oauth_authorization_code</c>, which open a browser, or <c>username_password_mfa</c>, which sends an MFA push
+    /// or uses a one-time passcode.
+    /// </summary>
+    /// <remarks>
+    /// A background login has no caller to answer a prompt, and the pool cannot tell beforehand whether a cached token
+    /// will answer it. Without a valid cached token, which includes <c>client_store_temporary_credential=false</c>, such
+    /// a login opens a browser, sends an MFA push, or replays a passcode.
+    /// </remarks>
+    internal bool LoginMayNeedUser =>
+        Parameters.TryGetValue(DsnParamsRegistry.AuthenticatorName, out var authenticator)
+        && s_interactiveAuthenticators.Contains(authenticator.Trim());
 
     /// <summary>The logger the parameters were loaded with.</summary>
     internal ILogger Logger => Parameters.Logger;

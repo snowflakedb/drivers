@@ -185,7 +185,7 @@ public sealed class SessionSourceTest
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
-    [InlineData("account=a", 1, 1)]
+    [InlineData("account=a;minPoolSize=0", 1, 1)]
     [InlineData("account=a;poolingEnabled=false", 0, 0)]
     public void ARegistryWithoutAFactoryKeepsReleasedSessionsOnlyWhenPoolingIsEnabled(
         string connectionString,

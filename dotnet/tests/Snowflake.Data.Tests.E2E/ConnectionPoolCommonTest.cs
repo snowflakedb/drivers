@@ -5,10 +5,8 @@ using System.Reflection;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
 using NewSnowflakeDbConnection = Snowflake.Data.Client.SnowflakeDbConnection;
-using NewSnowflakeDbConnectionPool = Snowflake.Data.Client.SnowflakeDbConnectionPool;
 using NewSnowflakeDbException = Snowflake.Data.Client.SnowflakeDbException;
 using OldSnowflakeDbConnection = OldDriver::Snowflake.Data.Client.SnowflakeDbConnection;
-using OldSnowflakeDbConnectionPool = OldDriver::Snowflake.Data.Client.SnowflakeDbConnectionPool;
 using OldSnowflakeDbException = OldDriver::Snowflake.Data.Client.SnowflakeDbException;
 
 namespace Snowflake.Data.Tests.E2E;
@@ -41,8 +39,6 @@ public sealed class ConnectionPoolCommonTest : LiveE2ETestBase
     public async Task ShouldNotPoolConnectionThatFailedToOpenAsync(bool useOpenAsync)
     {
         Skip.When(useOpenAsync, "TODO Bug: SNOW-3552882");
-        // TODO(SNOW-4382598): SnowflakeDbConnectionPool.GetPool and per-pool size lookups
-        Skip.FutureMilestone();
         var ct = TestContext.Current.CancellationToken;
         var conn1 = Fixture.Factory.Create(Output, "bad connection string");
 
@@ -58,7 +54,7 @@ public sealed class ConnectionPoolCommonTest : LiveE2ETestBase
         await conn1.CloseAsync(ct).ConfigureAwait(false);
 
         Assert.Equal(ConnectionState.Closed, conn1.State);
-        var thrown = Assert.ThrowsAny<DbException>(() => GetPoolCurrentPoolSize(conn1.ConnectionString));
+        var thrown = Assert.ThrowsAny<DbException>(() => PoolSize.Of("bad connection string"));
         AssertSnowflakeDbErrorCode(thrown, InvalidConnectionStringErrorCode);
         Assert.Contains("Connection string is invalid", thrown.Message);
     }
@@ -78,8 +74,6 @@ public sealed class ConnectionPoolCommonTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldRollBackTransactionOfPooledSessionWhenCommandFailsAsync()
     {
-        // TODO(SNOW-4382598): pooled sessions and SnowflakeDbConnectionPool.GetCurrentPoolSize
-        Skip.FutureMilestone();
         var ct = TestContext.Current.CancellationToken;
         var connectionString = SetPoolWithOneElement();
         string firstOpenedSessionId;
@@ -110,14 +104,12 @@ public sealed class ConnectionPoolCommonTest : LiveE2ETestBase
             Assert.Equal(DBNull.Value, await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false));
         }
 
-        Assert.Equal(1, GetPoolCurrentPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
     }
 
     [SnowflakeFact]
     public async Task ShouldNotTrackTransactionStatusForNonExplicitTransactionCallsAsync()
     {
-        // TODO(SNOW-4382598): pool configuration through maxPoolSize/minPoolSize/poolingEnabled
-        Skip.FutureMilestone();
         var ct = TestContext.Current.CancellationToken;
         var connectionString = SetPoolWithOneElement();
         using var connection = CreateRawConnection(connectionString);
@@ -131,17 +123,15 @@ public sealed class ConnectionPoolCommonTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldRollBackTransactionOfPooledSessionWhenConnectionClosesAsync()
     {
-        // TODO(SNOW-4382598): pooled sessions and SnowflakeDbConnectionPool.GetCurrentPoolSize
-        Skip.FutureMilestone();
         var ct = TestContext.Current.CancellationToken;
         var connectionString = SetPoolWithOneElement();
-        Assert.Equal(0, GetPoolCurrentPoolSize(connectionString));
+        Assert.Equal(0, PoolSize.Of(connectionString));
 
         string firstOpenedSessionId;
         using (var connection1 = CreateRawConnection(connectionString))
         {
             await connection1.OpenAsync(ct).ConfigureAwait(false);
-            Assert.Equal(1, GetPoolCurrentPoolSize(connectionString));
+            Assert.Equal(1, PoolSize.Of(connectionString));
             connection1.BeginTransaction();
             Assert.True(HasActiveExplicitTransaction(connection1));
             firstOpenedSessionId = CurrentSessionId(connection1);
@@ -149,19 +139,19 @@ public sealed class ConnectionPoolCommonTest : LiveE2ETestBase
             command.CommandText = "SELECT CURRENT_TRANSACTION()";
             Assert.NotEqual(DBNull.Value, await command.ExecuteScalarAsync(ct).ConfigureAwait(false));
         }
-        Assert.Equal(1, GetPoolCurrentPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
 
         using (var connection2 = CreateRawConnection(connectionString))
         {
             await connection2.OpenAsync(ct).ConfigureAwait(false);
-            Assert.Equal(1, GetPoolCurrentPoolSize(connectionString));
+            Assert.Equal(1, PoolSize.Of(connectionString));
             Assert.False(HasActiveExplicitTransaction(connection2));
             Assert.Equal(firstOpenedSessionId, CurrentSessionId(connection2));
             using var command = connection2.CreateCommand();
             command.CommandText = "SELECT CURRENT_TRANSACTION()";
             Assert.Equal(DBNull.Value, await command.ExecuteScalarAsync(ct).ConfigureAwait(false));
         }
-        Assert.Equal(1, GetPoolCurrentPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
     }
 
     private async Task OpenAndCloseConnectionAsync(string connectionString, CancellationToken ct)
@@ -231,12 +221,7 @@ public sealed class ConnectionPoolCommonTest : LiveE2ETestBase
             ? new OldSnowflakeDbConnection(connectionString)
             : new NewSnowflakeDbConnection(connectionString);
 
-    private static int GetPoolCurrentPoolSize(string connectionString) =>
-        TestDriver.Current == TestDriver.Kind.Old
-            ? OldSnowflakeDbConnectionPool.GetPool(connectionString).GetCurrentPoolSize()
-            : NewSnowflakeDbConnectionPool.GetCurrentPoolSize(connectionString);
-
-    // The old driver exposes its explicit-transaction tracking only through an internal member.
+    // Both drivers expose their explicit-transaction tracking only through an internal member.
     private static bool HasActiveExplicitTransaction(DbConnection connection) =>
         (bool)connection.GetType()
             .GetMethod("HasActiveExplicitTransaction", BindingFlags.NonPublic | BindingFlags.Instance)!

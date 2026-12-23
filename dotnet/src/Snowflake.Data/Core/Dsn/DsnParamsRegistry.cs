@@ -560,8 +560,7 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
     /// <remarks>
     /// A positive value below 300 seconds is read as 300 seconds. sf_core's <c>retry_timeout</c> bounds a single request
     /// rather than the login retries, so the value is not forwarded to it.
-    /// TODO(SNOW-4534213): the value does not bound the login retries yet; a later pull request in
-    /// this stack applies it.
+    /// TODO(SNOW-4534213): the value does not bound the login retries yet.
     /// </remarks>
     internal static readonly DsnParam<TimeSpan> RetryTimeout = new(
         Name: RetryTimeoutName,

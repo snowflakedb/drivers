@@ -908,6 +908,418 @@ public sealed class ReusingSessionSourceTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ASessionWhoseContextChangedIsKeptWhenChangedSessionIsOriginalPool()
+    {
+        var source = Source(changedSession: ChangedSessionBehavior.OriginalPool);
+        var driver = new FakeDriver();
+        driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(
+            new ConnectionGetInfoResponse { Database = "DB" });
+        var session = Acquire(source, driver.Service);
+        driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(
+            new ConnectionGetInfoResponse { Database = "OTHER" });
+
+        source.Release(session);
+
+        Assert.True(session.IsIdle);
+        driver.Service.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        Assert.Same(session, Acquire(source, driver.Service));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AnAsyncReleaseKeepsASessionWhoseContextChangedWhenChangedSessionIsOriginalPoolAsync()
+    {
+        var source = Source(changedSession: ChangedSessionBehavior.OriginalPool);
+        var driver = new FakeDriver();
+        var session = Acquire(source, driver.Service);
+        driver.Service.ConnectionGetInfoAsync(Arg.Any<ConnectionGetInfoRequest>(), Arg.Any<CancellationToken>()).Returns(
+            new ConnectionGetInfoResponse { Database = "OTHER" });
+
+        await source.ReleaseAsync(session, TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+        Assert.True(session.IsIdle);
+        await driver.Service.DidNotReceive().ConnectionGetInfoAsync(Arg.Any<ConnectionGetInfoRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        await driver.Service.DidNotReceive().ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        Assert.Same(session, Acquire(source, driver.Service));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TheFirstSessionOpensBeforeAnyBackgroundSessionAndTheRestFillTheMinimum()
+    {
+        var source = Source(minPoolSize: 3);
+        var driver = new FakeDriver();
+        var backgroundOpensDuringFirstLogin = -1;
+        driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(_ =>
+        {
+            backgroundOpensDuringFirstLogin = driver.AsyncOpenedCount;
+            return new ConnectionGetInfoResponse();
+        });
+        var first = Acquire(source, driver.Service);
+
+        Assert.Equal(0, backgroundOpensDuringFirstLogin);
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 2, s_patience), "The background sessions did not open.");
+
+        Assert.Equal(3, source.CurrentSize);
+        Assert.Equal(2, driver.AsyncOpenedCount);
+        Assert.Equal(3, driver.OpenedCount);
+        Assert.False(first.IsIdle);
+        var second = Acquire(source, driver.Service);
+        Assert.NotSame(first, second);
+        Assert.Equal(3, driver.OpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AnAsyncFirstSessionAlsoStartsTheBackgroundSessionsAsync()
+    {
+        var source = Source(minPoolSize: 2);
+        var driver = new FakeDriver();
+
+        await AcquireAsync(source, driver.Service, TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience), "The background session did not open.");
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("")]
+    [InlineData("minPoolSize=3")]
+    [InlineData("account=a;connection_name=other")]
+    [InlineData("account=a;user=u;authenticator=oauth;token_file_path=/snowflake/session/token")]
+    public async Task NoBackgroundSessionOpensForOptionsThatReadTheIdentityFromAFileAsync(string connectionString)
+    {
+        var options = SessionOptions.Load(DsnHandler.Instance, connectionString, NullLogger.Instance);
+        var source = Source(minPoolSize: 3);
+        var driver = new FakeDriver();
+
+        var first = source.AcquireSession(_owner, driver.Service, options);
+        await source.AcquireSessionAsync(_owner, driver.Service, options, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        source.Release(first);
+
+        Assert.Equal(2, source.CurrentSize);
+        Assert.Equal(2, driver.OpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void NoBackgroundSessionOpensWhenTheFirstSessionFails()
+    {
+        var source = Source(minPoolSize: 3);
+        var driver = new FakeDriver();
+        driver.Service.ConnectionInit(Arg.Any<ConnectionInitRequest>()).Returns(_ => throw new InvalidOperationException("login"));
+
+        Assert.Throws<InvalidOperationException>(() => Acquire(source, driver.Service));
+
+        Assert.Equal(0, source.CurrentSize);
+        Assert.Equal(1, driver.OpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TheMinimumNeverExceedsTheMaximum()
+    {
+        var source = Source(maxPoolSize: 2, minPoolSize: 5);
+        var driver = new FakeDriver();
+
+        Acquire(source, driver.Service);
+
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience));
+        Assert.Equal(2, source.CurrentSize);
+        Assert.Equal(2, driver.OpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AFailedBackgroundOpenFreesItsSlotAndLeavesTheFirstSessionUsable()
+    {
+        var source = Source(minPoolSize: 2);
+        var driver = new FakeDriver();
+        var calls = 0;
+        driver.Service.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            ++calls == 1 ? Task.FromException<ConnectionInitResponse>(new InvalidOperationException("login")) : Task.FromResult(new ConnectionInitResponse()));
+
+        var first = Acquire(source, driver.Service);
+
+        Assert.True(SpinWait.SpinUntil(() => source.CurrentSize == 1, s_patience), "The failed slot was not freed.");
+        Assert.Equal(0, source.IdleCount);
+        source.Release(first);
+        Assert.True(first.IsIdle);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ABackgroundSessionGoesToAWaitingCaller()
+    {
+        var source = Source(maxPoolSize: 2, minPoolSize: 2);
+        var driver = new FakeDriver();
+        using var openStarted = new ManualResetEventSlim();
+        using var finishOpen = new ManualResetEventSlim();
+        driver.Service.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            openStarted.Set();
+            await Task.Run(() => finishOpen.Wait(s_patience)).ConfigureAwait(false);
+            return new ConnectionInitResponse();
+        });
+        var first = Acquire(source, driver.Service);
+        Assert.True(openStarted.Wait(s_patience));
+        var second = OnThread(() => Acquire(source, driver.Service));
+        WaitUntilWaiting(source, 1);
+
+        finishOpen.Set();
+
+        var received = Await(second);
+        Assert.NotSame(first, received);
+        Assert.Equal(2, driver.OpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AFailedBackgroundOpenAtTheMaximumWakesAWaiterThatThenOpensItsOwnSession()
+    {
+        var source = Source(maxPoolSize: 2, minPoolSize: 2);
+        var driver = new FakeDriver();
+        using var openStarted = new ManualResetEventSlim();
+        using var failOpen = new ManualResetEventSlim();
+        driver.Service.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            openStarted.Set();
+            return Task.Run(FailLogin);
+        });
+        var first = Acquire(source, driver.Service);
+        Assert.True(openStarted.Wait(s_patience));
+        var waiter = OnThread(() => Acquire(source, driver.Service));
+        WaitUntilWaiting(source, 1);
+
+        failOpen.Set();
+
+        var received = Await(waiter);
+        Assert.NotSame(first, received);
+        Assert.Equal(2, source.CurrentSize);
+        Assert.Equal(1, driver.AsyncOpenedCount);
+        Assert.Equal(3, driver.OpenedCount);
+
+        ConnectionInitResponse FailLogin()
+        {
+            failOpen.Wait(s_patience);
+            throw new InvalidOperationException("login");
+        }
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABackgroundOpenStillRunningWhenTheSourceIsClearedOrRetiredFinishesAndIsLoggedOut(bool retire)
+    {
+        var source = Source(minPoolSize: 2);
+        var driver = new FakeDriver();
+        using var openStarted = new ManualResetEventSlim();
+        using var finishOpen = new ManualResetEventSlim();
+        driver.Service.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            var cancellationToken = call.Arg<CancellationToken>();
+            openStarted.Set();
+            await Task.Run(() => finishOpen.Wait(s_patience)).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return new ConnectionInitResponse();
+        });
+        var first = Acquire(source, driver.Service);
+        Assert.True(openStarted.Wait(s_patience));
+
+        if (retire)
+            source.Retire();
+        else
+            source.Clear();
+        finishOpen.Set();
+
+        Assert.True(SpinWait.SpinUntil(() => source.CurrentSize == 1, s_patience), "The background slot was not freed.");
+        Assert.Equal(0, source.IdleCount);
+        driver.Service.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+        Assert.Equal(1, driver.FreedCount);
+        Assert.False(first.IsReleased);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnAcquireThatTakesAnIdleSessionRefillsTheMinimumAfterAFailedBackgroundOpen()
+    {
+        var source = Source(minPoolSize: 2);
+        var driver = new FakeDriver();
+        var calls = 0;
+        driver.Service.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            Interlocked.Increment(ref calls) == 1
+                ? Task.FromException<ConnectionInitResponse>(new InvalidOperationException("login"))
+                : Task.FromResult(new ConnectionInitResponse()));
+        var first = Acquire(source, driver.Service);
+        Assert.True(SpinWait.SpinUntil(() => source.CurrentSize == 1, s_patience), "The failed slot was not freed.");
+        source.Release(first);
+
+        Assert.Same(first, Acquire(source, driver.Service));
+
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience), "The pool was not refilled.");
+        Assert.Equal(2, source.CurrentSize);
+        Assert.Equal(2, driver.AsyncOpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnAcquireThatMeetsExpiredIdleSessionsRefillsTheMinimum()
+    {
+        var clock = new FakeClock();
+        var source = Source(minPoolSize: 2, expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var first = Acquire(source, driver.Service);
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience));
+        source.Release(first);
+        clock.Advance(TimeSpan.FromMinutes(10));
+
+        var fresh = Acquire(source, driver.Service);
+
+        Assert.NotSame(first, fresh);
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience), "The pool was not refilled.");
+        Assert.Equal(2, source.CurrentSize);
+        Assert.Equal(2, driver.AsyncOpenedCount);
+        Assert.Equal(4, driver.OpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnOpenThatFinishesAfterClearStartsNoBackgroundSessionAndLaterAcquiresStillRefill()
+    {
+        var source = Source(minPoolSize: 3);
+        var slow = new FakeDriver();
+        using var loginStarted = new ManualResetEventSlim();
+        using var finishLogin = new ManualResetEventSlim();
+        slow.Service.ConnectionInit(Arg.Any<ConnectionInitRequest>()).Returns(_ =>
+        {
+            loginStarted.Set();
+            finishLogin.Wait(s_patience);
+            return new ConnectionInitResponse();
+        });
+        var stale = OnThread(() => Acquire(source, slow.Service));
+        Assert.True(loginStarted.Wait(s_patience));
+        source.Clear();
+        var driver = new FakeDriver();
+        var current = Acquire(source, driver.Service);
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience), "The background session did not open.");
+
+        finishLogin.Set();
+        var staleSession = Await(stale);
+
+        Assert.Equal(3, source.CurrentSize);
+        Assert.Equal(0, slow.AsyncOpenedCount);
+        source.Release(staleSession);
+        Assert.True(staleSession.IsReleased);
+        Assert.Equal(2, source.CurrentSize);
+        var idle = Acquire(source, driver.Service);
+        Assert.NotSame(current, idle);
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience), "The pool was not refilled.");
+        Assert.Equal(3, source.CurrentSize);
+        Assert.Equal(2, driver.AsyncOpenedCount);
+        Assert.Equal(0, slow.AsyncOpenedCount);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("account=a;user=u;authenticator=externalbrowser")]
+    [InlineData("account=a;user=u;authenticator=oauth_authorization_code")]
+    [InlineData("account=a;user=u;password=p;authenticator=username_password_mfa")]
+    [InlineData("account=a;user=u;password=p;authenticator= USERNAME_PASSWORD_MFA ;passcode=123456")]
+    public async Task NoBackgroundSessionOpensForAnAuthenticatorWhoseLoginCanNeedTheUserAsync(string connectionString)
+    {
+        var options = SessionOptions.Load(DsnHandler.Instance, connectionString, NullLogger.Instance);
+        var source = Source(minPoolSize: 3);
+        var driver = new FakeDriver();
+
+        var first = source.AcquireSession(_owner, driver.Service, options);
+        var second = await source.AcquireSessionAsync(_owner, driver.Service, options, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        source.Release(first);
+        Assert.Same(first, source.AcquireSession(_owner, driver.Service, options));
+
+        Assert.NotSame(first, second);
+        Assert.Equal(2, source.CurrentSize);
+        Assert.Equal(2, driver.OpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnAuthenticatorWhoseLoginNeedsNoUserStartsBackgroundSessions()
+    {
+        var options = SessionOptions.Load(DsnHandler.Instance, "account=a;user=u;password=p;authenticator=snowflake", NullLogger.Instance);
+        var source = Source(minPoolSize: 2);
+        var driver = new FakeDriver();
+
+        source.AcquireSession(_owner, driver.Service, options);
+
+        Assert.Equal(2, source.CurrentSize);
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience), "The background session did not open.");
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void NoBackgroundSessionOpensWhenTheExpirationTimeoutIsZero()
+    {
+        var source = Source(minPoolSize: 2, expiration: TimeSpan.Zero);
+        var driver = new FakeDriver();
+
+        var session = Acquire(source, driver.Service);
+
+        Assert.Equal(1, source.CurrentSize);
+        Assert.Equal(1, driver.OpenedCount);
+        source.Release(session);
+        Assert.Equal(0, source.CurrentSize);
+        Assert.Equal(1, driver.OpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ClearDoesNotStartBackgroundSessions()
+    {
+        var source = Source(minPoolSize: 2);
+        var driver = new FakeDriver();
+        Acquire(source, driver.Service);
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience));
+
+        source.Clear();
+
+        Assert.Equal(1, source.CurrentSize);
+        Assert.Equal(0, source.IdleCount);
+        Assert.Equal(2, driver.OpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ASessionThatReturnsAfterClearDoesNotStartBackgroundSessions()
+    {
+        var source = Source(minPoolSize: 2);
+        var driver = new FakeDriver();
+        var busy = Acquire(source, driver.Service);
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience));
+        source.Clear();
+
+        source.Release(busy);
+
+        Assert.Equal(0, source.CurrentSize);
+        Assert.Equal(2, driver.OpenedCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void EvictionDoesNotStartBackgroundSessions()
+    {
+        var clock = new FakeClock();
+        var source = Source(minPoolSize: 2, expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var first = Acquire(source, driver.Service);
+        Assert.True(SpinWait.SpinUntil(() => source.IdleCount == 1, s_patience));
+        source.Release(first);
+        clock.Advance(TimeSpan.FromMinutes(10));
+
+        source.EvictExpired();
+
+        Assert.Equal(0, source.CurrentSize);
+        Assert.Equal(2, driver.OpenedCount);
+        Assert.True(source.TryRetire());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ARetiredSourceStartsNoBackgroundSessions()
+    {
+        var source = Source(minPoolSize: 2);
+        var driver = new FakeDriver();
+        source.Retire();
+
+        var session = Acquire(source, driver.Service);
+
+        Assert.False(session.Counted);
+        Assert.Equal(0, source.CurrentSize);
+        Assert.Equal(1, driver.OpenedCount);
+        source.Release(session);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ClearClosesIdleSessionsAndClosesBusyOnesWhenTheyReturn()
     {
         var source = Source();
@@ -1316,11 +1728,15 @@ public sealed class ReusingSessionSourceTest
         int maxPoolSize = 10,
         TimeSpan? waitTimeout = null,
         TimeSpan? expiration = null,
-        FakeClock? clock = null) =>
+        FakeClock? clock = null,
+        int minPoolSize = 0,
+        ChangedSessionBehavior changedSession = ChangedSessionBehavior.Destroy) =>
         new(
             ConnectionPoolConfigParser.Default with
             {
                 MaxPoolSize = maxPoolSize,
+                MinPoolSize = minPoolSize,
+                ChangedSession = changedSession,
                 WaitingForIdleSessionTimeout = waitTimeout ?? s_patience,
                 ExpirationTimeout = expiration ?? TimeSpan.FromHours(1),
             },
@@ -1398,6 +1814,7 @@ public sealed class ReusingSessionSourceTest
     {
         private static int s_nextId;
         private int _opened;
+        private int _openedAsync;
         private int _freed;
         private int _open;
         private int _peakOpen;
@@ -1425,6 +1842,7 @@ public sealed class ReusingSessionSourceTest
             });
             Service.DatabaseNewAsync(Arg.Any<DatabaseNewRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
             {
+                Interlocked.Increment(ref _openedAsync);
                 CountOpen();
                 return Task.FromResult(new DatabaseNewResponse { DbHandle = new DatabaseHandle { Id = Interlocked.Increment(ref s_nextId), Magic = 1 } });
             });
@@ -1446,6 +1864,8 @@ public sealed class ReusingSessionSourceTest
         internal IDatabaseDriverService Service { get; }
 
         internal int OpenedCount => Volatile.Read(ref _opened);
+
+        internal int AsyncOpenedCount => Volatile.Read(ref _openedAsync);
 
         internal int FreedCount => Volatile.Read(ref _freed);
 

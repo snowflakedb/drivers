@@ -13,8 +13,8 @@ namespace Snowflake.Data.Core.Dsn;
 /// The parameters are resolved and validated by <see cref="IDsnHandler.Resolve"/>, as for a connection, and each value
 /// is then read through its parameter in <see cref="DsnParamsRegistry"/>, which defines its default, format and read handlers.
 /// This class adds one warning, for a zero wait for an idle session.
-/// TODO(SNOW-4534213): the pool stores the configuration but does not enforce its sizes or timeouts yet; a later pull
-/// request in this stack enforces them.
+/// TODO(SNOW-4534213): the pool enforces every value except <see cref="ConnectionPoolConfig.ConnectionTimeout"/>, which
+/// it only reports; opening a session is not bounded by it yet.
 /// </remarks>
 internal sealed class ConnectionPoolConfigParser : IConnectionPoolConfigParser
 {

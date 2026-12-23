@@ -175,7 +175,7 @@ public sealed partial class PooledConnectionTest
     public void ReleasingASessionOnAnotherPartitionThrowsAndKeepsTheSessionCounted()
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
-        var opened = Opened("account=owner", registry);
+        var opened = Opened("account=owner;minPoolSize=0", registry);
         var other = registry.GetOrCreate(PoolKeyFactory.From("account=other"));
 
         Assert.Throws<InvalidOperationException>(() => other.Release(opened.Connection.Session!));
@@ -184,7 +184,7 @@ public sealed partial class PooledConnectionTest
         opened.Driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
         opened.Connection.Close();
         Assert.Equal(1, registry.CurrentPoolSize());
-        registry.GetOrCreate(PoolKeyFactory.From("account=owner")).Clear();
+        registry.GetOrCreate(PoolKeyFactory.From("account=owner;minPoolSize=0")).Clear();
         Assert.Equal(0, registry.CurrentPoolSize());
         opened.Driver.Received(1).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
     }
@@ -839,7 +839,7 @@ public sealed partial class PooledConnectionTest
     public async Task AnOpenThatFailsAfterTheConnectionReopenedLeavesTheNewTransactionActiveAsync(bool cancelled)
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
-        var opened = PreparedWithTransaction("account=reopened-before-open-fails", registry);
+        var opened = PreparedWithTransaction("account=reopened-before-open-fails;minPoolSize=0", registry);
         var login = new TaskCompletionSource<ConnectionInitResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         opened.Driver.ConnectionInitAsync(Arg.Any<ConnectionInitRequest>(), Arg.Any<CancellationToken>()).Returns(login.Task);
         using var cancellation = new CancellationTokenSource();
@@ -870,7 +870,7 @@ public sealed partial class PooledConnectionTest
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public async Task AnOpenThatReadsItsSettingsAfterTheConnectionReopenedLeavesTheNewSettingsAsync()
     {
-        const string StaleConnectionString = "account=stale-settings;HonorSessionTimezone=true;allow_number_overflow_as_string=true";
+        const string StaleConnectionString = "account=stale-settings;minPoolSize=0;HonorSessionTimezone=true;allow_number_overflow_as_string=true";
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
         var driver = Substitute.For<IDatabaseDriverService>();
         Configure(driver, new DatabaseHandle { Id = 11, Magic = 1 }, new ConnectionHandle { Id = 22, Magic = 2 }, null, null);
@@ -880,7 +880,7 @@ public sealed partial class PooledConnectionTest
         Assert.True(dsnHandler.Entered.Wait(TimeSpan.FromSeconds(10)));
 
         connection.Close();
-        connection.ConnectionString = "account=stale-settings";
+        connection.ConnectionString = "account=stale-settings;minPoolSize=0";
         connection.Open();
         dsnHandler.Release.Set();
         AssertClosedWhileOpening(await Assert.ThrowsAsync<SnowflakeConnectionException>(() => stale).ConfigureAwait(false));
@@ -1105,13 +1105,13 @@ public sealed partial class PooledConnectionTest
     public void ASecondConnectionReusesTheSessionOfAClosedOne()
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
-        var first = Prepared("account=reuse", registry);
+        var first = Prepared("account=reuse;minPoolSize=0", registry);
         first.Connection.Open();
         var session = first.Connection.Session;
         first.Connection.Close();
         Assert.Equal(1, registry.CurrentPoolSize());
         first.Driver.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
-        var second = Prepared("account=reuse", registry);
+        var second = Prepared("account=reuse;minPoolSize=0", registry);
 
         second.Connection.Open();
 
@@ -1124,7 +1124,7 @@ public sealed partial class PooledConnectionTest
     public void APreventedPoolingSessionIsNotReusedAfterClose()
     {
         var registry = new SnowflakeDbConnectionPool.PartitionRegistry(ConnectionPoolConfigParser.Instance);
-        var first = Prepared("account=prevent", registry);
+        var first = Prepared("account=prevent;minPoolSize=0", registry);
         first.Connection.Open();
         first.Connection.PreventPooling();
 

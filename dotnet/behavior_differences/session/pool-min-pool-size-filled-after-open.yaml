@@ -1,0 +1,25 @@
+name: "The pool fills up to MinPoolSize after an Open, not when a connection closes"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The background logins start only after the caller's own login succeeded, so
+  a wrong password or a locked user costs one failed login instead of one per
+  missing session, which could lock the user out. Only an Open starts them, so
+  a partition that callers stopped using, for example after its credentials
+  were rotated, does not keep logging in until its sessions expire.
+old_driver_behavior: |
+  An Open that has to create a session starts the background sessions needed
+  to reach MinPoolSize at the same time as the caller's own login; with
+  username_password_mfa it starts them after that login, on every Open. An
+  Open that takes an idle session starts none. Every time a connection closes,
+  the pool creates sessions up to MinPoolSize again, whether it kept the
+  session or closed it.
+new_driver_behavior: |
+  Every Open that returns a pooled session, newly opened or taken from the idle
+  list, starts the background sessions needed to reach MinPoolSize after the
+  caller has its session. Closing a connection, ClearPool, and the reaper that
+  closes expired idle sessions start none, so CurrentPoolSize can stay below
+  MinPoolSize until the next Open.

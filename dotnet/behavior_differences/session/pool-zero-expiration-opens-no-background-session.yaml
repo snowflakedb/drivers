@@ -1,0 +1,15 @@
+name: "A zero ExpirationTimeout opens no background session"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  With ExpirationTimeout=0 every session has expired by the time it would go
+  idle, so a background session could never be handed out. Opening one would
+  cost a login and a logout for nothing.
+old_driver_behavior: |
+  With ExpirationTimeout=0 the pool still opens background sessions to reach
+  MinPoolSize and closes each one as soon as its login finishes.
+new_driver_behavior: |
+  With ExpirationTimeout=0 the pool opens no background session.

@@ -17,7 +17,6 @@ internal sealed class PasscodePoolingNeedsMfa : IDsnParamValidator<int>
     private const string Message =
         "Passcode with MinPoolSize feature of connection pool allowed only for username_password_mfa authentication";
 
-    private const string MfaAuthenticator = "username_password_mfa";
     private const string PasscodeKey = "PASSCODE";
 
     private PasscodePoolingNeedsMfa()
@@ -49,7 +48,7 @@ internal sealed class PasscodePoolingNeedsMfa : IDsnParamValidator<int>
 
     private static bool IsMfaAuthenticator(IReadOnlyDsnParamStore store) =>
         store.TryGetValue(DsnParamsRegistry.Authenticator.Name, out var authenticator)
-        && MfaAuthenticator.Equals(authenticator, StringComparison.OrdinalIgnoreCase);
+        && Authenticators.UsernamePasswordMfa.Equals(authenticator, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsPoolingEnabled(IReadOnlyDsnParamStore store) =>
         store.TryReadValue(DsnParamsRegistry.PoolingEnabled, out var enabled, []) && enabled;

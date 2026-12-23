@@ -13,11 +13,13 @@ namespace Snowflake.Data.Core.Session;
 /// <remarks>
 /// <para>
 /// Every counter and list is guarded by one lock, and nothing under that lock calls the driver. Sessions are opened,
-/// closed, and discarded after the lock is released. A session whose database, schema, warehouse, or role changed
-/// since login, as <see cref="SessionContext.HasChangedFrom"/> decides, is closed on release instead of being kept,
-/// and so is a session older than <see cref="ConnectionPoolConfig.ExpirationTimeout"/>. A session's age counts from
-/// the moment it was opened, on a monotonic clock. The idle list hands out the session that was released first, as
-/// the old driver does.
+/// closed, and discarded after the lock is released. A session older than
+/// <see cref="ConnectionPoolConfig.ExpirationTimeout"/> is closed on release instead of being kept. A session's age
+/// counts from the moment it was opened, on a monotonic clock. A session whose database, schema, warehouse, or role
+/// changed since login, as <see cref="SessionContext.HasChangedFrom"/> decides, is closed on release when
+/// <see cref="ConnectionPoolConfig.ChangedSession"/> is <see cref="ChangedSessionBehavior.Destroy"/>, and kept with
+/// its changed context when it is <see cref="ChangedSessionBehavior.OriginalPool"/>. The idle list hands out the
+/// session that was released first, as the old driver does.
 /// </para>
 /// <para>
 /// An idle session marked <see cref="PooledSession.PreventPooling"/> after its release, or one that has expired, is
@@ -36,6 +38,16 @@ namespace Snowflake.Data.Core.Session;
 /// released session is closed and an acquire opens a session that is not counted. <see cref="TryRetire"/> retires a
 /// source that holds no session and has not been used for longer than
 /// <see cref="ConnectionPoolConfig.IdleRetirementTimeout"/>; its acquires return null and open nothing.
+/// </para>
+/// <para>
+/// After every acquire that returns a session of the current generation, the source opens sessions in the background
+/// until it holds <see cref="ConnectionPoolConfig.MinPoolSize"/>, capped at
+/// <see cref="ConnectionPoolConfig.MaxPoolSize"/>; idle, checked-out, and opening sessions all count. It opens none
+/// for options whose login identity sf_core reads from a file, for options whose login can need the user, and when
+/// <see cref="ConnectionPoolConfig.ExpirationTimeout"/> is zero. A release, <see cref="Clear"/>,
+/// <see cref="EvictExpired"/>, and a retired source never start that work. A background open still running when
+/// <see cref="Clear"/> or <see cref="Retire"/> runs is not cancelled: its session is closed when it finishes, which
+/// logs it out.
 /// </para>
 /// </remarks>
 internal sealed class ReusingSessionSource : ISessionSource
@@ -107,6 +119,15 @@ internal sealed class ReusingSessionSource : ISessionSource
         {
             lock (_gate)
                 return _retired;
+        }
+    }
+
+    internal int IdleCount
+    {
+        get
+        {
+            lock (_gate)
+                return _idle.Count;
         }
     }
 
@@ -193,19 +214,9 @@ internal sealed class ReusingSessionSource : ISessionSource
         if (reservation.Waiter is { } waiter)
             reservation = Resolve(waiter, WaitForGrant(waiter), UnableToConnectMessage + ". " + WaitTimedOutMessage);
 
-        if (reservation.Session is not null)
-            return reservation.Session;
-
-        try
-        {
-            var opened = SessionOpener.Open(driver, options);
-            return Create(owner, driver, opened.DbHandle, opened.ConnHandle, opened.Context, reservation);
-        }
-        catch
-        {
-            FreeSlot(reservation);
-            throw;
-        }
+        var session = reservation.Session ?? Open(owner, driver, options, reservation);
+        WarmUp(owner, driver, options, reservation.Generation);
+        return session;
     }
 
     public async Task<PooledSession?> AcquireAsync(
@@ -225,19 +236,10 @@ internal sealed class ReusingSessionSource : ISessionSource
             reservation = Resolve(waiter, granted, UnableToConnectMessage);
         }
 
-        if (reservation.Session is not null)
-            return reservation.Session;
-
-        try
-        {
-            var opened = await SessionOpener.OpenAsync(driver, options, cancellationToken).ConfigureAwait(false);
-            return Create(owner, driver, opened.DbHandle, opened.ConnHandle, opened.Context, reservation);
-        }
-        catch
-        {
-            FreeSlot(reservation);
-            throw;
-        }
+        var session = reservation.Session
+            ?? await OpenAsync(owner, driver, options, reservation, cancellationToken).ConfigureAwait(false);
+        WarmUp(owner, driver, options, reservation.Generation);
+        return session;
     }
 
     public void Release(PooledSession session)
@@ -246,7 +248,7 @@ internal sealed class ReusingSessionSource : ISessionSource
         if (!SessionRelease.TryBegin(session))
             return;
 
-        if (MayKeep(session) && !HasChangedContext(session) && TryKeep(session))
+        if (MayKeep(session) && !HasDisallowedChange(session) && TryKeep(session))
             return;
 
         SessionRelease.Close(session, Complete);
@@ -259,7 +261,7 @@ internal sealed class ReusingSessionSource : ISessionSource
             return;
 
         if (MayKeep(session)
-            && !await HasChangedContextAsync(session, cancellationToken).ConfigureAwait(false)
+            && !await HasDisallowedChangeAsync(session, cancellationToken).ConfigureAwait(false)
             && TryKeep(session))
             return;
 
@@ -308,6 +310,13 @@ internal sealed class ReusingSessionSource : ISessionSource
 
     private static SnowflakeDriverException WaitTimedOut(string message) =>
         new(SFError.INTERNAL_ERROR, null, new TimeoutException(WaitTimedOutMessage), message);
+
+    private bool HasDisallowedChange(PooledSession session) =>
+        _config.ChangedSession == ChangedSessionBehavior.Destroy && HasChangedContext(session);
+
+    private async Task<bool> HasDisallowedChangeAsync(PooledSession session, CancellationToken cancellationToken) =>
+        _config.ChangedSession == ChangedSessionBehavior.Destroy
+        && await HasChangedContextAsync(session, cancellationToken).ConfigureAwait(false);
 
     private Reservation? Reserve()
     {
@@ -367,6 +376,108 @@ internal sealed class ReusingSessionSource : ISessionSource
     {
         (removed ??= new List<PooledSession>()).Add(session);
         ReleaseSlot();
+    }
+
+    private PooledSession Open(
+        ISnowflakeDbConnectionPoolPartition owner,
+        IDatabaseDriverService driver,
+        SessionOptions options,
+        Reservation reservation)
+    {
+        try
+        {
+            var opened = SessionOpener.Open(driver, options);
+            return Create(owner, driver, opened.DbHandle, opened.ConnHandle, opened.Context, reservation);
+        }
+        catch
+        {
+            FreeSlot(reservation);
+            throw;
+        }
+    }
+
+    private async Task<PooledSession> OpenAsync(
+        ISnowflakeDbConnectionPoolPartition owner,
+        IDatabaseDriverService driver,
+        SessionOptions options,
+        Reservation reservation,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var opened = await SessionOpener.OpenAsync(driver, options, cancellationToken).ConfigureAwait(false);
+            return Create(owner, driver, opened.DbHandle, opened.ConnHandle, opened.Context, reservation);
+        }
+        catch
+        {
+            FreeSlot(reservation);
+            throw;
+        }
+    }
+
+    private bool MayWarmUp(SessionOptions options) =>
+        _config.ExpirationTimeout != TimeSpan.Zero && !options.ReadsIdentityFromFile && !options.LoginMayNeedUser;
+
+    private void WarmUp(
+        ISnowflakeDbConnectionPoolPartition owner,
+        IDatabaseDriverService driver,
+        SessionOptions options,
+        int generation)
+    {
+        if (!MayWarmUp(options))
+            return;
+
+        int missing;
+        lock (_gate)
+        {
+            if (_retired || generation != _generation)
+                return;
+
+            missing = Math.Min(_config.MinPoolSize, _config.MaxPoolSize) - _total;
+            if (missing <= 0)
+                return;
+
+            _total += missing;
+        }
+
+        var target = new WarmUpTarget(owner, driver, options, generation);
+        for (var i = 0; i < missing; i++)
+            _ = Task.Run(() => WarmUpAsync(target, SessionOpener.CleanupToken));
+    }
+
+    private async Task WarmUpAsync(WarmUpTarget target, CancellationToken cancellationToken)
+    {
+        PooledSession session;
+        try
+        {
+            var opened = await SessionOpener.OpenAsync(target.Driver, target.Options, cancellationToken)
+                .ConfigureAwait(false);
+            session = Create(
+                target.Owner,
+                target.Driver,
+                opened.DbHandle,
+                opened.ConnHandle,
+                opened.Context,
+                new Reservation(null, null, target.Generation, Counted: true, null));
+        }
+        catch (Exception exception)
+        {
+            try
+            {
+                var failure = SnowflakeException.FromCoreOrOriginal(exception);
+                s_logger.SessionWarmUpFailed(failure.GetType().Name, failure.Message);
+            }
+            finally
+            {
+                FreeSlot();
+            }
+
+            return;
+        }
+
+        _ = session.BeginRelease();
+        if (!TryKeep(session))
+            SessionRelease.DiscardBegun(session, Complete);
     }
 
     private bool WaitForGrant(Waiter waiter)
@@ -554,6 +665,12 @@ internal sealed class ReusingSessionSource : ISessionSource
     {
         internal static Grant Rejected => new(null, 0, IsRejected: true);
     }
+
+    private sealed record WarmUpTarget(
+        ISnowflakeDbConnectionPoolPartition Owner,
+        IDatabaseDriverService Driver,
+        SessionOptions Options,
+        int Generation);
 
     private sealed class Waiter
     {

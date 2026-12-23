@@ -1,21 +1,23 @@
-name: "ClearPool does not reset the count of checked-out sessions"
+name: "ClearPool keeps checked-out sessions counted and closes them when they return"
 status: unknown
 type: api_incompatibility
 reviewed: false
 is_breaking_change: false
 impact: low
 rationale: |
-  A session that is still checked out when the pool is cleared stays counted
-  and is closed when its connection closes, so MaxPoolSize still bounds the
-  sessions that are open at once. A session opened before the clear is never
-  reused after it. A session opened while pooling is disabled is not counted.
+  Clearing a pool drops every session opened before it, for example after a
+  credential rotation or a change on the server, so a session that was checked
+  out at that moment is not handed out again. It keeps its slot until it is
+  closed, so the partition never holds more than MaxPoolSize open sessions,
+  which resetting the count would allow.
 old_driver_behavior: |
-  Clearing a pool resets the count of checked-out sessions to 0 while sessions
-  are still checked out. When such a session is closed it returns to the idle
-  list like any other, so a session opened before the clear can be handed out
-  after it. A session opened while pooling is disabled is not counted.
+  ClearPool closes the idle sessions and resets the count of checked-out
+  sessions to 0 while sessions are still checked out, so the pool can open up
+  to MaxPoolSize new sessions next to them. A session that was checked out
+  when the pool was cleared returns to the idle list when its connection
+  closes, unless it has expired or the pool is full.
 new_driver_behavior: |
-  Clear and ClearAllPools close the idle sessions and leave the count of
-  sessions that are still checked out unchanged; those sessions are closed when
-  their connection closes and are not returned to the idle list. A session
-  opened while pooling is disabled is not counted.
+  ClearPool closes the idle sessions and keeps counting the sessions that are
+  still checked out, so CurrentPoolSize includes them and the pool opens new
+  sessions only up to MaxPoolSize in total. A session that was checked out when
+  the pool was cleared is closed when its connection closes.

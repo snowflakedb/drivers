@@ -187,7 +187,7 @@ public sealed class SnowflakeDbConnectionPoolStaticsTest : IDisposable
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void OpenOnTheDefaultRegistryIsCountedByThePublicStatics()
     {
-        const string connectionString = "account=default-registry";
+        const string connectionString = "account=default-registry;minPoolSize=0";
         var transport = Substitute.For<ICoreTransport>();
         transport.HandleMessage(default!, default!, default!).ReturnsForAnyArgs(call => Success(call.ArgAt<string>(1)));
         var connection = new SnowflakeDbConnection(new DatabaseDriverServiceClient(transport), connectionString, SnowflakeDbConnectionPool.Default);

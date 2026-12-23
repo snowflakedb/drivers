@@ -31,24 +31,18 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldAddToPoolOnOpenAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings("minPoolSize=1;poolingEnabled=true");
         using var connection = Fixture.Factory.Create(Output, connectionString);
         await connection.OpenAsync(ct).ConfigureAwait(false);
 
-        Assert.Equal(1, GetOldPoolSize(connection.ConnectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
         await connection.CloseAsync(ct).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldFailForInvalidConnectionAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         const string invalidConnectionString = ";connection_timeout=123";
         using var connection = Fixture.Factory.Create(Output, invalidConnectionString);
 
@@ -56,15 +50,13 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
             () => connection.OpenAsync(TestContext.Current.CancellationToken)).ConfigureAwait(false);
         AssertSnowflakeDbErrorCode(thrownOnOpen, MissingConnectionPropertyErrorCode);
 
-        AssertPoolLookupThrowsMissingProperty(connection.ConnectionString, "Required property ACCOUNT is not provided");
+        if (!BehaviorDifference.NewDriverOnly("BD#pool-lookup-connection-string-not-validated"))
+            AssertPoolLookupThrowsMissingProperty(invalidConnectionString, "Required property ACCOUNT is not provided");
     }
 
     [SnowflakeFact]
     public async Task ShouldRunQueryInSamePoolAfterAbandonedOpenAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connStr = AppendPoolSettings(
             "minPoolSize=0;maxPoolSize=10;application=conn_pool_test_invalid_openasync2;poolingEnabled=true");
@@ -86,45 +78,36 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldFillPoolUpToMinPoolSizeAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings("application=TestMinPoolSizeAsync;minPoolSize=3;poolingEnabled=true");
         using var connection = Fixture.Factory.Create(Output, connectionString);
         await connection.OpenAsync(ct).ConfigureAwait(false);
 
-        var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(1000);
-        while (DateTime.UtcNow < deadline && GetOldPoolSize(connection.ConnectionString) != 3)
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTime.UtcNow < deadline && PoolSize.Of(connectionString) != 3)
             await Task.Delay(50, ct).ConfigureAwait(false);
 
-        Assert.Equal(3, GetOldPoolSize(connection.ConnectionString));
+        Assert.Equal(3, PoolSize.Of(connectionString));
         await connection.CloseAsync(ct).ConfigureAwait(false);
     }
 
     [SnowflakeFact]
     public async Task ShouldPreventConnectionFromReturningToPoolAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings("minPoolSize=0;poolingEnabled=true");
         using var connection = Fixture.Factory.Create(Output, connectionString);
         await connection.OpenAsync(ct).ConfigureAwait(false);
-        Assert.Equal(1, GetOldPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
 
         connection.PreventPooling();
         await connection.CloseAsync(ct).ConfigureAwait(false);
-        Assert.Equal(0, GetOldPoolSize(connectionString));
+        Assert.Equal(0, PoolSize.Of(connectionString));
     }
 
     [SnowflakeFact]
     public async Task ShouldPoolConcurrentConnectionsAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var connStr = AppendPoolSettings(
             "application=TestConcurrentConnectionPoolingAsync2;ExpirationTimeout=3;poolingEnabled=true");
         await ConcurrentPoolingHelperAsync(connStr, true, 5, 5, 3, TestContext.Current.CancellationToken)
@@ -134,9 +117,6 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldPoolConcurrentConnectionsClosedByDisposeAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var connStr = AppendPoolSettings(
             "application=TestConcurrentConnectionPoolingDisposeAsync2;ExpirationTimeout=3;poolingEnabled=true");
         await ConcurrentPoolingHelperAsync(connStr, false, 5, 5, 3, TestContext.Current.CancellationToken)
@@ -146,9 +126,6 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReturnConnectionToPoolOnCloseAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings("minPoolSize=0;maxPoolSize=1;poolingEnabled=true");
         using var conn1 = Fixture.Factory.Create(Output, connectionString);
@@ -157,31 +134,28 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
         await conn1.CloseAsync(ct).ConfigureAwait(false);
 
         Assert.Equal(ConnectionState.Closed, conn1.State);
-        Assert.Equal(1, GetOldPoolSize(connectionString));
-        Assert.Equal(1, GetOldPoolSizeWithoutPassword(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString, null));
     }
 
     [SnowflakeFact]
     public async Task ShouldReuseSessionInConnectionPoolAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings("minPoolSize=1;poolingEnabled=true");
         using var conn1 = Fixture.Factory.Create(Output, connectionString);
         await conn1.OpenAsync(ct).ConfigureAwait(false);
         Assert.Equal(ConnectionState.Open, conn1.State);
         await conn1.CloseAsync(ct).ConfigureAwait(false);
-        Assert.Equal(1, GetOldPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
 
         using var conn2 = Fixture.Factory.Create(Output, connectionString);
         await conn2.OpenAsync(ct).ConfigureAwait(false);
         Assert.Equal(ConnectionState.Open, conn2.State);
-        Assert.Equal(1, GetOldPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
 
         await conn2.CloseAsync(ct).ConfigureAwait(false);
-        Assert.Equal(1, GetOldPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
         Assert.Equal(ConnectionState.Closed, conn1.State);
         Assert.Equal(ConnectionState.Closed, conn2.State);
     }
@@ -189,9 +163,6 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldReuseSessionInConnectionPoolReachingMaxConnectionsAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings("maxPoolSize=2;minPoolSize=1;poolingEnabled=true");
         using var conn1 = Fixture.Factory.Create(Output, connectionString);
@@ -201,11 +172,11 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
         using var conn2 = Fixture.Factory.Create(Output, connectionString);
         await conn2.OpenAsync(ct).ConfigureAwait(false);
         Assert.Equal(ConnectionState.Open, conn2.State);
-        Assert.Equal(2, GetOldPoolSize(connectionString));
+        Assert.Equal(2, PoolSize.Of(connectionString));
 
         await conn1.CloseAsync(ct).ConfigureAwait(false);
         await conn2.CloseAsync(ct).ConfigureAwait(false);
-        Assert.Equal(2, GetOldPoolSize(connectionString));
+        Assert.Equal(2, PoolSize.Of(connectionString));
 
         using var conn3 = Fixture.Factory.Create(Output, connectionString);
         await conn3.OpenAsync(ct).ConfigureAwait(false);
@@ -216,9 +187,9 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
         Assert.Equal(ConnectionState.Open, conn4.State);
 
         await conn3.CloseAsync(ct).ConfigureAwait(false);
-        Assert.Equal(2, GetOldPoolSize(connectionString));
+        Assert.Equal(2, PoolSize.Of(connectionString));
         await conn4.CloseAsync(ct).ConfigureAwait(false);
-        Assert.Equal(2, GetOldPoolSize(connectionString));
+        Assert.Equal(2, PoolSize.Of(connectionString));
 
         Assert.Equal(ConnectionState.Closed, conn1.State);
         Assert.Equal(ConnectionState.Closed, conn2.State);
@@ -229,13 +200,10 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldWaitForTheIdleConnectionWhenExceedingMaxConnectionsLimitAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings(
             "application=TestWaitForMaxSize2;waitingForIdleSessionTimeout=1s;maxPoolSize=2;minPoolSize=1;poolingEnabled=true");
-        Assert.Equal(0, GetOldPoolSize(connectionString));
+        Assert.Equal(0, PoolSize.Of(connectionString));
         using var conn1 = await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false);
         using var conn2 = await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false);
         var started = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -245,7 +213,7 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
 
         AssertPoolWaitTimeoutException(thrown);
         Assert.InRange(elapsed, 1000, long.MaxValue);
-        Assert.Equal(2, GetOldPoolSize(connectionString));
+        Assert.Equal(2, PoolSize.Of(connectionString));
 
         await conn1.CloseAsync(ct).ConfigureAwait(false);
         await conn2.CloseAsync(ct).ConfigureAwait(false);
@@ -254,64 +222,57 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
     [SnowflakeFact]
     public async Task ShouldCountBusyAndIdleConnectionsInPoolSizeAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings("maxPoolSize=2;minPoolSize=1;poolingEnabled=true");
         using var connection = Fixture.Factory.Create(Output, connectionString);
         await connection.OpenAsync(ct).ConfigureAwait(false);
-        Assert.Equal(1, GetOldPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
         await connection.CloseAsync(ct).ConfigureAwait(false);
-        Assert.Equal(1, GetOldPoolSize(connectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
     }
 
     [SnowflakeFact]
     public async Task ShouldNotPoolConnectionWhenPoolingDisabledAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var disabledPoolString = AppendPoolSettings("poolingEnabled=false");
         using var conn1 = Fixture.Factory.Create(Output);
         await conn1.OpenAsync(ct).ConfigureAwait(false);
         Assert.Equal(ConnectionState.Open, conn1.State);
-        Assert.Equal(0, GetOldPoolSize(disabledPoolString));
+        Assert.Equal(0, PoolSize.Of(disabledPoolString));
         await conn1.CloseAsync(ct).ConfigureAwait(false);
         Assert.Equal(ConnectionState.Closed, conn1.State);
-        Assert.Equal(0, GetOldPoolSize(disabledPoolString));
+        Assert.Equal(0, PoolSize.Of(disabledPoolString));
     }
 
     [SnowflakeFact]
     public async Task ShouldClearIdleConnectionsFromAllPoolsAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling
-        Skip.FutureMilestone();
-
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings("maxPoolSize=2;minPoolSize=1;poolingEnabled=true;");
         using var conn1 = Fixture.Factory.Create(Output, connectionString);
         await conn1.OpenAsync(ct).ConfigureAwait(false);
         Assert.Equal(ConnectionState.Open, conn1.State);
 
-        using var conn2 = Fixture.Factory.Create(Output, connectionString + "retryCount=1;");
+        var conn2String = connectionString + "retryCount=1;";
+        var conn3String = connectionString + "retryCount=2;";
+        using var conn2 = Fixture.Factory.Create(Output, conn2String);
         await conn2.OpenAsync(ct).ConfigureAwait(false);
         Assert.Equal(ConnectionState.Open, conn2.State);
 
-        using var conn3 = Fixture.Factory.Create(Output, connectionString + "retryCount=2;");
+        using var conn3 = Fixture.Factory.Create(Output, conn3String);
         await conn3.OpenAsync(ct).ConfigureAwait(false);
         Assert.Equal(ConnectionState.Open, conn3.State);
 
         await conn1.CloseAsync(ct).ConfigureAwait(false);
         await conn2.CloseAsync(ct).ConfigureAwait(false);
-        Assert.Equal(1, GetOldPoolSize(conn1.ConnectionString));
-        Assert.Equal(1, GetOldPoolSize(conn2.ConnectionString));
-        OldSnowflakeDbConnectionPool.ClearAllPools();
-        Assert.Equal(0, GetOldPoolSize(conn1.ConnectionString));
-        Assert.Equal(0, GetOldPoolSize(conn2.ConnectionString));
+        Assert.Equal(1, PoolSize.Of(connectionString));
+        Assert.Equal(1, PoolSize.Of(conn2String));
+        PoolSize.ClearAllPools();
+        Assert.Equal(0, PoolSize.Of(connectionString));
+        Assert.Equal(0, PoolSize.Of(conn2String));
         await conn3.CloseAsync(ct).ConfigureAwait(false);
-        Assert.Equal(1, GetOldPoolSize(conn3.ConnectionString));
+        Assert.Equal(BehaviorDifference.NewDriverOnly("BD#pool-clear-all-closes-returning-sessions") ? 0 : 1, PoolSize.Of(conn3String));
 
         Assert.Equal(ConnectionState.Closed, conn1.State);
         Assert.Equal(ConnectionState.Closed, conn2.State);
@@ -321,20 +282,17 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
     [SnowflakeFact(retriesCount: RetriesCount.Thrice)]
     public async Task ShouldReplaceExpiredSessionsInPoolAsync()
     {
-        // TODO(SNOW-4382598): real connection pooling with expiration
-        Skip.FutureMilestone();
-
         const int expirationTimeoutInSeconds = 10;
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings(
             $"expirationTimeout={expirationTimeoutInSeconds};maxPoolSize=4;minPoolSize=2;poolingEnabled=true");
-        Assert.Equal(0, GetOldPoolSize(connectionString));
+        Assert.Equal(0, PoolSize.Of(connectionString));
 
         using var conn1 = await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false);
         using var conn2 = await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false);
         using var conn3 = await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false);
         using var conn4 = await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false);
-        Assert.Equal(4, GetOldPoolSize(connectionString));
+        Assert.Equal(4, PoolSize.Of(connectionString));
         var sessionIdsBeforeExpiration = new[]
         {
             await QueryCurrentSessionIdAsync(conn1, ct).ConfigureAwait(false),
@@ -348,10 +306,10 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
         await conn2.CloseAsync(ct).ConfigureAwait(false);
         await conn3.CloseAsync(ct).ConfigureAwait(false);
         await conn4.CloseAsync(ct).ConfigureAwait(false);
-        Assert.Equal(2, GetOldPoolSize(connectionString));
+        Assert.Equal(BehaviorDifference.NewDriverOnly("BD#pool-min-pool-size-filled-after-open") ? 0 : 2, PoolSize.Of(connectionString));
 
         using var conn5 = await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false);
-        Assert.Equal(2, GetOldPoolSize(connectionString));
+        Assert.Equal(2, PoolSize.Of(connectionString));
         Assert.Equal(ConnectionState.Open, conn5.State);
         var conn5SessionId = await QueryCurrentSessionIdAsync(conn5, ct).ConfigureAwait(false);
         Assert.DoesNotContain(conn5SessionId, sessionIdsBeforeExpiration);
@@ -441,12 +399,6 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
             await Task.Delay(100, cancellationToken).ConfigureAwait(false);
         }
     }
-
-    private static int GetOldPoolSize(string connectionString) =>
-        OldSnowflakeDbConnectionPool.GetPool(connectionString).GetCurrentPoolSize();
-
-    private static int GetOldPoolSizeWithoutPassword(string connectionString) =>
-        OldSnowflakeDbConnectionPool.GetPool(connectionString, null!).GetCurrentPoolSize();
 
     private static void AssertPoolLookupThrowsMissingProperty(string connectionString, string expectedMessage)
     {

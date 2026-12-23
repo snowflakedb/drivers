@@ -18,4 +18,11 @@ internal static partial class SessionLog
     /// <summary>Reading the session context failed on release, so the session is closed instead of kept.</summary>
     [LoggerMessage(EventId = EventIdBase + 3, Level = LogLevel.Warning, Message = "Reading the session context failed; the session is closed instead of returned to the pool.")]
     internal static partial void SessionContextUnreadable(this ILogger logger, Exception exception);
+
+    /// <summary>
+    /// Opening a session in the background to reach the minimum pool size failed. The failure is handled, so the event
+    /// carries the exception type and message without a stack trace.
+    /// </summary>
+    [LoggerMessage(EventId = EventIdBase + 4, Level = LogLevel.Warning, Message = "Opening a session in the background to reach the minimum pool size failed: {ExceptionType}: {ExceptionMessage}")]
+    internal static partial void SessionWarmUpFailed(this ILogger logger, string exceptionType, string exceptionMessage);
 }
