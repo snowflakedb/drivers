@@ -37,7 +37,7 @@ use scopeguard::defer;
 use crate::common::browser_opener::{
     connect_with_opener, connect_with_opener_api, get_loopback, opener_recording,
 };
-use crate::common::mocks::oauth;
+use crate::common::mocks::{self, oauth};
 use crate::common::snowflake_test_client::SnowflakeTestClient;
 use crate::common::tls_proxy::MockServerWithTls;
 use sf_core::apis::database_driver_v1::{ApiError, DatabaseDriverV1, Setting};
@@ -1398,6 +1398,115 @@ async fn successful_fresh_dpop_login_commits_bundle_and_refresh_token() {
         attempt.token(TokenType::OAuthRefreshToken).as_deref(),
         Some("ac-refresh-token-success")
     );
+}
+
+fn dpop_proof_jwk(request: &wiremock::Request) -> serde_json::Value {
+    let proof = request
+        .headers
+        .get("DPoP")
+        .unwrap_or_else(|| panic!("DPoP header on {}", request.url.path()))
+        .to_str()
+        .expect("DPoP header is ASCII");
+    let header = proof.split('.').next().expect("proof header segment");
+    let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(header)
+        .expect("base64url proof header");
+    serde_json::from_slice::<serde_json::Value>(&header).expect("proof header JSON")["jwk"].clone()
+}
+
+#[tokio::test]
+async fn bound_session_keeps_the_oauth_proof_key_of_an_authorization_code_login() {
+    let server = MockServer::start().await;
+    oauth::idp_token_endpoint_success_authorization_code()
+        .mount(&server)
+        .await;
+    oauth::snowflake_login_success_oauth_dpop_bound("ac-access-token-success")
+        .mount(&server)
+        .await;
+    mocks::query::mount_single_statement_response(&server, 1).await;
+
+    let user = unique_user("oauth_ac_bound_session");
+    let token_url = format!("{}/oauth/token-request", server.uri());
+    let uri = Url::parse(&server.uri()).expect("mock uri");
+    let mut options: HashMap<String, Setting> = [
+        (param_names::ACCOUNT, "testaccount"),
+        (param_names::HOST, uri.host_str().expect("mock host")),
+        (param_names::PROTOCOL, "http"),
+        (param_names::SERVER_URL, server.uri().as_str()),
+        (param_names::AUTHENTICATION_TIMEOUT, "15"),
+        (param_names::AUTHENTICATOR, "OAUTH_AUTHORIZATION_CODE"),
+        (param_names::OAUTH_CLIENT_ID, "test-oauth-client-id"),
+        (param_names::OAUTH_CLIENT_SECRET, "test-oauth-client-secret"),
+        (
+            param_names::OAUTH_AUTHORIZATION_URL,
+            "https://idp.snowflake.com/oauth/authorize",
+        ),
+        (param_names::OAUTH_TOKEN_REQUEST_URL, token_url.as_str()),
+        (param_names::USER, user.as_str()),
+        (param_names::OAUTH_SCOPE, "session:role:test_role"),
+        (param_names::CLIENT_STORE_TEMPORARY_CREDENTIAL, "false"),
+        (param_names::OAUTH_ENABLE_DPOP, "true"),
+        (param_names::ENABLE_DPOP_BOUND_SESSION, "true"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), Setting::String(v.to_string())))
+    .collect();
+    options.insert(
+        param_names::PORT.into(),
+        Setting::Int(i64::from(uri.port().expect("mock port"))),
+    );
+
+    let opener = opener_recording(Arc::new(Mutex::new(None)), |url| {
+        let parsed = Url::parse(url).expect("authorize url");
+        let query = |name: &str| {
+            parsed
+                .query_pairs()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.into_owned())
+        };
+        let redirect = query("redirect_uri").expect("redirect_uri");
+        let state = query("state").unwrap_or_default();
+        std::thread::spawn(move || {
+            let mut loopback = Url::parse(&redirect).expect("redirect url");
+            loopback.set_query(Some(&format!("code=test-code&state={state}")));
+            get_loopback(&loopback).expect("oauth loopback");
+        });
+    });
+
+    let ds = DatabaseDriverV1::new();
+    let db = ds.database_new();
+    ds.database_init(db).expect("database init");
+    let conn = ds.connection_new();
+    ds.connection_set_options(conn, options, false, None)
+        .await
+        .expect("set options");
+    ds.connection_set_browser_opener(conn, opener)
+        .await
+        .expect("set opener");
+    ds.connection_init(None, conn, db)
+        .await
+        .expect("bound authorization-code login should succeed");
+    let stmt = ds.statement_new(conn).expect("statement");
+    ds.statement_set_sql_query(stmt, "SELECT 1".to_string())
+        .await
+        .expect("set query");
+    ds.statement_execute_query(None, stmt, None, None, None, None)
+        .await
+        .expect("query on the bound session");
+    let _ = ds.statement_release(stmt);
+    let _ = ds.connection_release(conn);
+
+    let requests = server.received_requests().await.expect("recorded requests");
+    let jwk_of = |path: &str| {
+        let request = requests
+            .iter()
+            .find(|r| r.url.path().starts_with(path))
+            .unwrap_or_else(|| panic!("no request to {path}"));
+        dpop_proof_jwk(request)
+    };
+    let oauth_key = jwk_of("/oauth/token-request");
+    assert_eq!(jwk_of("/session/v1/login-request"), oauth_key);
+    assert_eq!(jwk_of("/queries/v1/query-request"), oauth_key);
 }
 
 async fn count_login_requests_http(server: &MockServer) -> usize {

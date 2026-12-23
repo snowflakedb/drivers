@@ -1451,6 +1451,16 @@ async fn complete_duo_challenge(
     duo_continuation_failed(push_response)
 }
 
+fn set_bound_session_key(
+    login_parameters: &LoginParameters,
+    data: &mut AuthRequestData,
+) -> Result<(), RestError> {
+    if login_parameters.enable_dpop_bound_session && data.dpop_key.is_none() {
+        data.dpop_key = Some(DPoPKey::generate().context(DPoPBindingSnafu)?);
+    }
+    Ok(())
+}
+
 /// The key and login URL that sign a fresh DPoP proof on each login attempt.
 struct DPoPSigner {
     key: crate::crypto::dpop::DPoPKey,
@@ -1553,10 +1563,14 @@ pub async fn snowflake_login_with_client(
     if login_parameters.enable_dpop_bound_session {
         if !matches!(
             login_parameters.login_method,
-            LoginMethod::PrivateKey { .. } | LoginMethod::WorkloadIdentity(_)
+            LoginMethod::PrivateKey { .. }
+                | LoginMethod::WorkloadIdentity(_)
+                | LoginMethod::OAuthAccessToken { .. }
+                | LoginMethod::OAuthAuthorizationCode(_)
+                | LoginMethod::OAuthClientCredentials(_)
         ) {
             return DPoPBindingUnsupportedSnafu {
-                reason: "requires the SNOWFLAKE_JWT (key-pair) or WORKLOAD_IDENTITY authenticator",
+                reason: crate::config::connection_config::DPOP_BOUND_SESSION_REQUIREMENT,
             }
             .fail();
         }
@@ -1729,9 +1743,7 @@ pub async fn snowflake_login_with_client(
         &mut oauth_attempt,
     )
     .await?;
-    if login_parameters.enable_dpop_bound_session {
-        login_request_data.dpop_key = Some(DPoPKey::generate().context(DPoPBindingSnafu)?);
-    }
+    set_bound_session_key(login_parameters, &mut login_request_data)?;
     tracing::Span::current().record("login_name", &login_request_data.login_name);
     let mut login_request = AuthRequest {
         data: login_request_data,
@@ -1794,7 +1806,7 @@ pub async fn snowflake_login_with_client(
                     token_cache.clone(),
                 )
                 .await;
-                let retry_data = auth_request_data(
+                let mut retry_data = auth_request_data(
                     clients,
                     login_parameters,
                     session_parameters,
@@ -1803,6 +1815,7 @@ pub async fn snowflake_login_with_client(
                     retry_policy,
                 )
                 .await?;
+                set_bound_session_key(login_parameters, &mut retry_data)?;
                 login_request = AuthRequest {
                     data: retry_data,
                     in_flight_ctx: None,
@@ -1880,7 +1893,7 @@ pub async fn snowflake_login_with_client(
             }
             if should_retry {
                 tracing::debug!("Retrying login after OAuth refresh");
-                let retry_data = auth_request_data_with_pending(
+                let mut retry_data = auth_request_data_with_pending(
                     clients,
                     login_parameters,
                     session_parameters,
@@ -1890,6 +1903,7 @@ pub async fn snowflake_login_with_client(
                     &mut oauth_attempt,
                 )
                 .await?;
+                set_bound_session_key(login_parameters, &mut retry_data)?;
                 login_request = AuthRequest {
                     data: retry_data,
                     in_flight_ctx: None,
@@ -6749,11 +6763,10 @@ mod tests {
                 .set_body_json(serde_json::json!({ "success": true, "data": data }))
         }
 
+        type SeenLogin = Arc<Mutex<Option<(Option<String>, String)>>>;
+
         /// Records the `DPoP` header and the key-pair JWT of the last login request.
-        async fn mount_login(
-            server: &MockServer,
-            dpop_bound: Option<bool>,
-        ) -> Arc<Mutex<Option<(Option<String>, String)>>> {
+        async fn mount_login(server: &MockServer, dpop_bound: Option<bool>) -> SeenLogin {
             let seen = Arc::new(Mutex::new(None));
             let seen_by_mock = seen.clone();
             Mock::given(method("POST"))
@@ -6777,6 +6790,13 @@ mod tests {
         }
 
         fn oauth_client_credentials_params(server_url: String) -> LoginParameters {
+            oauth_client_credentials_params_with(server_url, true)
+        }
+
+        fn oauth_client_credentials_params_with(
+            server_url: String,
+            oauth_enable_dpop: bool,
+        ) -> LoginParameters {
             let token_url = Url::parse(&format!("{server_url}/token")).unwrap();
             LoginParameters {
                 server_url,
@@ -6789,7 +6809,7 @@ mod tests {
                         scope: None,
                         credentials_in_body: false,
                         flow_options: crate::config::rest_parameters::OAuthFlowOptions {
-                            enable_dpop: true,
+                            enable_dpop: oauth_enable_dpop,
                             authentication_timeout_secs:
                                 crate::config::rest_parameters::DEFAULT_AUTHENTICATION_TIMEOUT_SECS,
                         },
@@ -6915,6 +6935,117 @@ mod tests {
 
             assert_eq!(session_jkt(&result), proof_jkt(&login_proof));
             assert_eq!(session_jkt(&result), proof_jkt(&token_request_proof));
+        }
+
+        async fn mount_idp_bearer_token(server: &MockServer) {
+            Mock::given(method("POST"))
+                .and(path("/token"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(
+                    r#"{"access_token":"AT-CC","token_type":"Bearer","expires_in":900}"#,
+                    "application/json",
+                ))
+                .mount(server)
+                .await;
+        }
+
+        fn login_proof_jkt(seen: &SeenLogin) -> String {
+            let (proof, _) = seen.lock().unwrap().clone().expect("login request");
+            header_jkt(&decode_jwt(&proof.expect("DPoP header on the login request")).0)
+        }
+
+        #[tokio::test]
+        async fn a_bound_session_option_with_a_bound_oauth_token_keeps_the_idp_key() {
+            let server = MockServer::start().await;
+            let token_request_proof = mount_idp_token(&server).await;
+            let seen = mount_login(&server, Some(true)).await;
+            let params = LoginParameters {
+                enable_dpop_bound_session: true,
+                ..oauth_client_credentials_params(server.uri())
+            };
+
+            let result = login(&params).await.expect("bound OAuth login");
+
+            let idp_jkt = proof_jkt(&token_request_proof);
+            assert_eq!(login_proof_jkt(&seen), idp_jkt, "one key, not two");
+            assert_eq!(session_jkt(&result), idp_jkt);
+        }
+
+        #[tokio::test]
+        async fn a_bound_session_option_with_an_unbound_oauth_token_proves_a_new_key() {
+            let server = MockServer::start().await;
+            mount_idp_bearer_token(&server).await;
+            let seen = mount_login(&server, Some(true)).await;
+            let params = LoginParameters {
+                enable_dpop_bound_session: true,
+                ..oauth_client_credentials_params_with(server.uri(), false)
+            };
+
+            let result = login(&params).await.expect("bound OAuth login");
+
+            assert_eq!(session_jkt(&result), login_proof_jkt(&seen));
+        }
+
+        #[tokio::test]
+        async fn a_bound_session_option_with_a_pre_acquired_token_proves_a_new_key() {
+            let server = MockServer::start().await;
+            let seen = mount_login(&server, Some(true)).await;
+            let params = LoginParameters {
+                server_url: server.uri(),
+                login_method: LoginMethod::OAuthAccessToken {
+                    username: "testuser".to_string(),
+                    token: "pre-acquired".into(),
+                },
+                enable_dpop_bound_session: true,
+                ..test_login_params()
+            };
+
+            let result = login(&params).await.expect("bound OAuth login");
+
+            assert_eq!(session_jkt(&result), login_proof_jkt(&seen));
+        }
+
+        #[tokio::test]
+        async fn a_bound_session_option_fails_an_oauth_login_the_server_did_not_bind() {
+            let server = MockServer::start().await;
+            mount_idp_bearer_token(&server).await;
+            mount_login(&server, None).await;
+            let params = LoginParameters {
+                enable_dpop_bound_session: true,
+                ..oauth_client_credentials_params_with(server.uri(), false)
+            };
+
+            let result = login(&params).await;
+
+            assert!(
+                matches!(result, Err(RestError::DPoPSessionNotBound { .. })),
+                "got {result:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_retried_proof_alone_login_proves_a_key_again() {
+            let server = MockServer::start().await;
+            mount_idp_bearer_token(&server).await;
+            Mock::given(method("POST"))
+                .and(path("/session/v1/login-request"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "success": false,
+                    "code": "390303",
+                    "message": "Invalid OAuth access token."
+                })))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            let seen = mount_login(&server, Some(true)).await;
+            let params = LoginParameters {
+                enable_dpop_bound_session: true,
+                ..oauth_client_credentials_params_with(server.uri(), false)
+            };
+
+            let result = login(&params).await.expect("retried bound OAuth login");
+
+            assert_eq!(session_jkt(&result), login_proof_jkt(&seen));
         }
 
         #[tokio::test]

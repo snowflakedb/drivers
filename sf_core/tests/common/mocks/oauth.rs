@@ -177,6 +177,30 @@ pub fn snowflake_login_success_oauth(expected_token: &str) -> Mock {
         })))
 }
 
+/// Successful Snowflake OAuth login that reports the session as bound to the
+/// login proof's DPoP key (`dpopBound: true`).
+pub fn snowflake_login_success_oauth_dpop_bound(expected_token: &str) -> Mock {
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/session/v1/login-request$"))
+        .and(body_partial_json(json!({
+            "data": {
+                "AUTHENTICATOR": "OAUTH",
+                "TOKEN": expected_token
+            }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "success": true,
+            "data": {
+                "token": "mock_session_token_oauth",
+                "masterToken": "mock_master_token_oauth",
+                "sessionId": 12345,
+                "validityInSeconds": 3600,
+                "masterValidityInSeconds": 14400,
+                "dpopBound": true
+            }
+        })))
+}
+
 fn oauth_gs_failure_message(code: &str) -> &'static str {
     match code {
         "390303" => "OAuth access token is invalid.",

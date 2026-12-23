@@ -362,7 +362,7 @@ pub struct LoginParameters {
     pub spcs_token: Option<SensitiveString>,
     pub disable_parallel_user_prompt: bool,
     /// Bind the session to a per-connection DPoP key. Only valid with
-    /// [`LoginMethod::PrivateKey`] and [`LoginMethod::WorkloadIdentity`].
+    /// [`LoginMethod::PrivateKey`], [`LoginMethod::WorkloadIdentity`] and the OAuth logins.
     pub enable_dpop_bound_session: bool,
     /// Set from `WrapperPresets::validate_session_token`, which documents the
     /// tradeoff. Inert for every login method but [`LoginMethod::SessionToken`].

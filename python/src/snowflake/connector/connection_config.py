@@ -147,8 +147,9 @@ class ConnectionConfig(ConnectionConfigMixin):
     """Run connectivity diagnostics during connect and write a report"""
 
     enable_dpop_bound_session: bool | None = False
-    """Bind the session to a DPoP key (RFC 9449) generated at login, so every request carries a proof from that key
-    (SNOWFLAKE_JWT and WORKLOAD_IDENTITY only).
+    """Bind the session to a DPoP key (RFC 9449), so every request carries a proof from that key: the key an OAuth
+    identity provider bound the token to, or else one generated at login (SNOWFLAKE_JWT, WORKLOAD_IDENTITY and OAuth
+    only). The login fails if Snowflake doesn't bind the session.
 
     Default: False
     """
@@ -240,7 +241,7 @@ class ConnectionConfig(ConnectionConfigMixin):
     oauth_enable_dpop: bool | None = False
     """Ask the OAuth identity provider for an access token bound to a DPoP key (RFC 9449) and prove that key at login
     (OAUTH_AUTHORIZATION_CODE and OAUTH_CLIENT_CREDENTIALS only, JDBC-compatible). On accounts where DPoP-bound sessions
-    are enabled, Snowflake binds the session to that key.
+    are enabled, Snowflake binds the session to that key; to require that, also set enable_dpop_bound_session.
 
     Default: False
     """

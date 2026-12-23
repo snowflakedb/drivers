@@ -742,6 +742,9 @@ fn push_invalid_url_issue(
     }
 }
 
+pub(crate) const DPOP_BOUND_SESSION_REQUIREMENT: &str = "requires the SNOWFLAKE_JWT (key-pair), \
+     WORKLOAD_IDENTITY, OAUTH, OAUTH_AUTHORIZATION_CODE or OAUTH_CLIENT_CREDENTIALS authenticator";
+
 /// Validate settings without building the full config.
 /// Returns a list of all issues found (errors and warnings).
 pub fn validate_settings(settings: &ParamStore) -> Vec<ValidationIssue> {
@@ -1176,8 +1179,15 @@ pub fn validate_settings_with_default_authenticator(
     }
 
     // --- ConflictingParameters: enable_dpop_bound_session + authenticator ---
-    let binds_to_dpop_key =
-        !has_session_token && matches!(auth_upper.as_str(), "SNOWFLAKE_JWT" | "WORKLOAD_IDENTITY");
+    let binds_to_dpop_key = !has_session_token
+        && matches!(
+            auth_upper.as_str(),
+            "SNOWFLAKE_JWT"
+                | "WORKLOAD_IDENTITY"
+                | "OAUTH"
+                | "OAUTH_AUTHORIZATION_CODE"
+                | "OAUTH_CLIENT_CREDENTIALS"
+        );
     if settings
         .get_bool(ENABLE_DPOP_BOUND_SESSION)
         .unwrap_or(false)
@@ -1186,9 +1196,7 @@ pub fn validate_settings_with_default_authenticator(
         issues.push(ValidationIssue {
             severity: ValidationSeverity::Error,
             parameter: ENABLE_DPOP_BOUND_SESSION.into(),
-            message: "'enable_dpop_bound_session' requires the SNOWFLAKE_JWT (key-pair) or \
-                      WORKLOAD_IDENTITY authenticator"
-                .into(),
+            message: format!("'{ENABLE_DPOP_BOUND_SESSION}' {DPOP_BOUND_SESSION_REQUIREMENT}"),
             code: ValidationCode::ConflictingParameters,
         });
     }
@@ -4445,7 +4453,7 @@ mod tests {
     }
 
     #[test]
-    fn dpop_bound_session_is_accepted_for_key_pair_and_workload_identity() {
+    fn dpop_bound_session_is_accepted_for_key_pair_workload_identity_and_oauth() {
         let key_pair = |authenticator: Option<&str>| {
             let mut settings = settings_from(&[
                 (param_names::ACCOUNT, Setting::String("myaccount".into())),
@@ -4461,7 +4469,25 @@ mod tests {
         let mut wif = wif_settings();
         wif.insert(ENABLE_DPOP_BOUND_SESSION, Setting::Bool(true));
 
-        for settings in [key_pair(Some("SNOWFLAKE_JWT")), key_pair(None), wif] {
+        let oauth = |authenticator: &str| {
+            settings_from(&[
+                (param_names::ACCOUNT, Setting::String("myaccount".into())),
+                (
+                    param_names::AUTHENTICATOR,
+                    Setting::String(authenticator.into()),
+                ),
+                (param_names::ENABLE_DPOP_BOUND_SESSION, Setting::Bool(true)),
+            ])
+        };
+
+        for settings in [
+            key_pair(Some("SNOWFLAKE_JWT")),
+            key_pair(None),
+            wif,
+            oauth("OAUTH"),
+            oauth("OAUTH_AUTHORIZATION_CODE"),
+            oauth("OAUTH_CLIENT_CREDENTIALS"),
+        ] {
             let issues = dpop_bound_session_issues(&settings);
             assert!(issues.is_empty(), "got {issues:?}");
         }
