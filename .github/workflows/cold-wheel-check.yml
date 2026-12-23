@@ -68,6 +68,10 @@ on:
         description: 'Scope labels (ci:scope-*) frozen by the route, comma list (Buildkite dispatch)'
         type: string
         required: false
+      skip_linux:
+        description: 'Skip the Linux wheel builds, which Buildkite builds on WLE (Buildkite dispatch)'
+        type: string
+        required: false
       cold_cache:
         description: "Skip Rust/vcpkg cache restores (cold build)."
         type: boolean
@@ -123,6 +127,8 @@ jobs:
           # workflow does not queue the macOS nightly hosts that Driver CI
           # defers. Schedule and a manual dispatch keep the full set.
           STRIP_MACOS: ${{ github.event_name == 'pull_request' || github.event.inputs.buildkite_job_id != '' }}
+          # A Buildkite dispatch that sets skip_linux builds linux_* on WLE.
+          SNOWFLAKE_STRIP_LINUX: ${{ github.event.inputs.buildkite_job_id != '' && github.event.inputs.skip_linux == 'true' }}
         run: |
           python ci/test_matrix/generate_matrix.py \
             --driver python --event schedule --emit-build-targets --level nightly \
@@ -135,6 +141,8 @@ jobs:
           targets = json.loads(line[len(prefix):])
           if os.environ.get("STRIP_MACOS") == "true":
               targets = {k: v for k, v in targets.items() if not k.startswith("macos_")}
+          if os.environ.get("SNOWFLAKE_STRIP_LINUX") == "true":
+              targets = {k: v for k, v in targets.items() if not k.startswith("linux_")}
           print(prefix + json.dumps(targets))
           ' >> "$GITHUB_OUTPUT"
 
