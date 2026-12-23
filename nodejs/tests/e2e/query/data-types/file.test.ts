@@ -150,22 +150,18 @@ describe('FILE data type', () => {
   });
 
   describe('fetchAsString', () => {
-    it('should return FILE as a JSON string when fetchAsString is set', async () => {
+    it('should return FILE as a JSON string when fetchAsString has Object', async () => {
       const { rows } = await executeAsync(connection, `SELECT ${FILE_EXPRESSION}`, {
-        fetchAsString: ['JSON'],
+        fetchAsString: ['Object'],
       });
       const [value] = Object.values(rows[0]);
-      if (isRunningNewDriverWithBD('BD#18')) {
-        expect(typeof value).toBe('string');
-        expect(JSON.parse(value as string)).toEqual(FILE_DOCUMENT);
-      } else {
-        expect(value).toEqual(FILE_DOCUMENT);
-      }
+      expect(typeof value).toBe('string');
+      expect(JSON.parse(value as string)).toEqual(FILE_DOCUMENT);
     });
 
     it("should render a NULL FILE cell as the string 'NULL' when fetchAsString is set", async () => {
       const { rows } = await executeAsync(connection, `SELECT TO_FILE(NULL)`, {
-        fetchAsString: ['JSON'],
+        fetchAsString: ['Object'],
       });
       const expectedNull = isRunningNewDriverWithBD('BD#18') ? 'NULL' : null;
       expect(Object.values(rows[0])).toEqual([expectedNull]);
@@ -174,7 +170,7 @@ describe('FILE data type', () => {
     it('should render a NULL FILE cell as null when representNullAsStringNull is disabled', async () => {
       const nullPreservingConnection = await createLiveNullPreservingConnection();
       const { rows } = await executeAsync(nullPreservingConnection, `SELECT TO_FILE(NULL)`, {
-        fetchAsString: ['JSON'],
+        fetchAsString: ['Object'],
       });
       expect(Object.values(rows[0])).toEqual([null]);
     });

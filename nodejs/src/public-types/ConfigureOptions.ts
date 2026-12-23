@@ -100,8 +100,8 @@ export interface ConfigureOptions {
    * When the parser throws, the driver tries `xmlColumnVariantParser`. When that
    * also throws, the query fails with an `Error` that lists both parse errors.
    *
-   * The parser is not called for SQL NULL, for an empty value, or when
-   * `fetchAsString` includes `'JSON'`.
+   * The parser is not called for SQL NULL, for an empty value, or for a column
+   * that `fetchAsString` returns as a string.
    *
    * @see https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver-consume
    * @see https://docs.snowflake.com/en/sql-reference/parameters#strict-json-output

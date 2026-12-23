@@ -1,8 +1,21 @@
 import type { CoreColumnInstance } from '../core/index.js';
-import type { RowOptions } from './types.js';
+import type { DataType, RowOptions } from './types.js';
 import { variantConverter } from './value-converters.js';
 
-const JSON_COLUMN_TYPES = new Set(['variant', 'object', 'array', 'map']);
+// VARIANT, OBJECT and ARRAY cells come from the Rust bridge as JSON text, and
+// this file parses them into JS values. The user can keep them as text with
+// fetchAsString, for example fetchAsString: ['Object'] for OBJECT columns.
+//
+// The bridge makes the same choice on its side, in
+// `ColumnDecoder::fetch_as_string_type` (nodejs_bridge/src/rows/column_reader.rs).
+// For a column kept as text, it returns NULL as the string 'NULL'. So both sides
+// must map each column type to the same fetchAsString value. Otherwise this file
+// tries to parse 'NULL' and the query fails.
+const FETCH_AS_STRING_TYPE_BY_JSON_COLUMN_TYPE = new Map<string, DataType>([
+  ['variant', 'JSON'],
+  ['object', 'Object'],
+  ['array', 'Array'],
+]);
 
 interface RowFormatterOptions {
   columns: CoreColumnInstance[];
@@ -14,16 +27,11 @@ export type RowFormatter = (rawRow: unknown[]) => unknown[] | Record<string, unk
 export function createRowFormatter({ columns, rowOptions }: RowFormatterOptions): RowFormatter {
   const columnNames = columns.map((column) => column.getName());
 
-  // The bridge returns every cell as its final JS value, except VARIANT, OBJECT, ARRAY and MAP.
-  // Those arrive as JSON text and are parsed here, because the parser is the JS function the
-  // user can set with `snowflake.configure({ jsonColumnVariantParser, xmlColumnVariantParser })`.
-  // With `fetchAsString: ['JSON']` the text is returned as is.
   const jsonColumnIndexes: number[] = [];
-  if (!rowOptions.fetchAsString.includes('JSON')) {
-    for (const column of columns) {
-      if (JSON_COLUMN_TYPES.has(column.getType())) {
-        jsonColumnIndexes.push(column.getIndex());
-      }
+  for (const column of columns) {
+    const fetchAsStringType = FETCH_AS_STRING_TYPE_BY_JSON_COLUMN_TYPE.get(column.getType());
+    if (fetchAsStringType && !rowOptions.fetchAsString.includes(fetchAsStringType)) {
+      jsonColumnIndexes.push(column.getIndex());
     }
   }
 

@@ -13,6 +13,8 @@ pub enum FetchAsStringType {
     #[napi(value = "JSON")]
     Json,
     Buffer,
+    Object,
+    Array,
 }
 
 #[napi(object)]

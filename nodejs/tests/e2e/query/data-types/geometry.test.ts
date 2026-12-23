@@ -219,22 +219,18 @@ describe('GEOMETRY data type', () => {
   });
 
   describe('fetchAsString', () => {
-    it('should return GEOMETRY as a GeoJSON string when fetchAsString is set', async () => {
+    it('should return GEOMETRY as a GeoJSON string when fetchAsString has Object', async () => {
       const { rows } = await executeAsync(connection, `SELECT TO_GEOMETRY('${POINT_SQL}')`, {
-        fetchAsString: ['JSON'],
+        fetchAsString: ['Object'],
       });
       const [value] = Object.values(rows[0]);
-      if (isRunningNewDriverWithBD('BD#18')) {
-        expect(typeof value).toBe('string');
-        expect(JSON.parse(value as string)).toEqual(POINT_GEOJSON);
-      } else {
-        expect(value).toEqual(POINT_GEOJSON);
-      }
+      expect(typeof value).toBe('string');
+      expect(JSON.parse(value as string)).toEqual(POINT_GEOJSON);
     });
 
     it("should render a NULL GEOMETRY cell as the string 'NULL' when fetchAsString is set", async () => {
       const { rows } = await executeAsync(connection, `SELECT NULL::GEOMETRY`, {
-        fetchAsString: ['JSON'],
+        fetchAsString: ['Object'],
       });
       const expectedNull = isRunningNewDriverWithBD('BD#18') ? 'NULL' : null;
       expect(Object.values(rows[0])).toEqual([expectedNull]);
@@ -243,7 +239,7 @@ describe('GEOMETRY data type', () => {
     it('should render a NULL GEOMETRY cell as null when representNullAsStringNull is disabled', async () => {
       const nullPreservingConnection = await createLiveNullPreservingConnection();
       const { rows } = await executeAsync(nullPreservingConnection, `SELECT NULL::GEOMETRY`, {
-        fetchAsString: ['JSON'],
+        fetchAsString: ['Object'],
       });
       expect(Object.values(rows[0])).toEqual([null]);
     });

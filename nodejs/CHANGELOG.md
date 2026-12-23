@@ -32,8 +32,10 @@
 
 #### Bugfixes
 
+- Fixed `fetchAsString` returning `null` instead of `'NULL'` for NULL values in `VARIANT`, `OBJECT`, `ARRAY`, `FILE`, `GEOGRAPHY`, `GEOMETRY`, `DECFLOAT` and `INTERVAL` columns. Every column that `fetchAsString` returns as a string renders NULL as `'NULL'`, unless `representNullAsStringNull` is `false`. If your code checks these values for `null`, check for `'NULL'` instead.
 - Fixed the `additionalLogToConsole` option of `snowflake.configure()` being typed as `boolean | null`. `null` worked the same as the default `true`, so the option is now typed as `boolean`. If your TypeScript code passes `null`, pass `true` or leave the option out.
 - Fixed the `Query result precision loss detected` warning being logged for large `NUMBER` values when `fetchAsString` includes `'Number'`. These values are returned as exact strings, so no precision is lost. The warning is still logged when such a value is returned as a JavaScript `Number`.
+- Fixed `'Object'` and `'Array'` missing from the `DataType` type of `fetchAsString`, so TypeScript code no longer needs a cast to pass them. `'Object'` returns `OBJECT` columns as JSON text, and `'Array'` does the same for `ARRAY` columns. `'Object'` also covers `FILE` columns, and `GEOGRAPHY` and `GEOMETRY` columns in the default GeoJSON format. `DataType` is now typed as `'String' | 'Boolean' | 'Number' | 'Date' | 'JSON' | 'Buffer' | 'Object' | 'Array'`.
 
 ### Beta Changes
 
@@ -41,6 +43,7 @@
 
 #### Bugfixes
 
+- Fixed `fetchAsString: ['JSON']` returning `OBJECT` and `ARRAY` columns as strings. The 4.0.0-beta.0 entry "Fixed `fetchAsString: ['JSON']` returning only `VARIANT` columns as strings" was incorrect: 3.x returns these columns as strings with `'Object'` and `'Array'`, which its `DataType` type left out, so there was nothing to fix. As in 3.x, `'JSON'` covers only `VARIANT` columns. To get `OBJECT`, `ARRAY`, `FILE`, `GEOGRAPHY` and `GEOMETRY` columns as JSON text, add `'Object'` and `'Array'` to `fetchAsString`.
 - Fixed requests that Snowflake answers with an HTTP error status rejecting with a plain `Error` without a `code`. A login, query or query status request that fails this way now rejects with `RequestFailedError` and code `401002`, as in 3.x. For a status that the driver retries, such as `500` or `429`, this happens after the last retry.
 - Fixed Azure workload identity login on Azure ML, where the driver sent its token request to `MSI_ENDPOINT` in the App Service format instead of the Azure ML format, and didn't use `DEFAULT_IDENTITY_CLIENT_ID`.
 - Fixed Azure workload identity login ignoring `AZURE_CLIENT_ID` when selecting the managed identity. `MANAGED_IDENTITY_CLIENT_ID` still takes precedence.

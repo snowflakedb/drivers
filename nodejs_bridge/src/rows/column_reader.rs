@@ -59,7 +59,7 @@ enum ColumnDecoder {
     FixedBigInt(IntColumn),
     Interval(IntColumn),
     Real(FloatColumn),
-    Structured(StringArray),
+    Structured(StringArray, FetchAsStringType),
     Text(StringArray),
     Time(TimeColumn, TimeFormat),
     Timestamp(TimestampColumn, SnowflakeDateFormat),
@@ -155,7 +155,9 @@ impl ColumnDecoder {
             },
             "INTERVAL_YEAR_MONTH" | "INTERVAL_DAY_TIME" => Self::Interval(src.int_column()?),
             "REAL" => Self::Real(src.float_column()?),
-            "TEXT" if column_type.eq_ignore_ascii_case("object") => Self::Structured(src.array()?),
+            "TEXT" if column_type.eq_ignore_ascii_case("object") => {
+                Self::Structured(src.array()?, FetchAsStringType::Object)
+            }
             "TEXT" => Self::Text(src.array()?),
             "TIME" => Self::Time(
                 src.time_column()?,
@@ -189,12 +191,24 @@ impl ColumnDecoder {
                 },
             ),
             "VARIANT" => Self::Variant(src.array()?),
-            "OBJECT" | "ARRAY" => Self::Structured(src.array()?),
+            "OBJECT" if column_type.eq_ignore_ascii_case("map") => {
+                return Err(format!("{} has an unsupported column type map", src.id));
+            }
+            "OBJECT" => Self::Structured(src.array()?, FetchAsStringType::Object),
+            "ARRAY" => Self::Structured(src.array()?, FetchAsStringType::Array),
             "VECTOR" => Self::Vector(src.array()?),
             _ => return Err(format!("{} has an unsupported logicalType", src.id)),
         })
     }
 
+    // Returns the fetchAsString value that keeps this column as a string. For such
+    // a column, NULL comes back as the string 'NULL'.
+    //
+    // Variant and Structured cells reach JS as JSON text, and JS parses them unless
+    // the column is kept as a string. JS decides that with its own table in
+    // nodejs/src/query-result/cell-mapping.ts, by column type: `variant` is Json,
+    // `object` is Object, `array` is Array. The arms below must return the same
+    // values. Otherwise JS tries to parse the string 'NULL' and the query fails.
     fn fetch_as_string_type(&self) -> Option<FetchAsStringType> {
         match self {
             Self::Binary(_) => Some(FetchAsStringType::Buffer),
@@ -208,7 +222,8 @@ impl ColumnDecoder {
             Self::Fixed(..) | Self::FixedBigInt(_) | Self::Real(_) | Self::Vector(_) => {
                 Some(FetchAsStringType::Number)
             }
-            Self::Structured(_) | Self::Variant(_) => Some(FetchAsStringType::Json),
+            Self::Structured(_, data_type) => Some(*data_type),
+            Self::Variant(_) => Some(FetchAsStringType::Json),
         }
     }
 
@@ -264,7 +279,7 @@ impl ColumnDecoder {
                     ColumnOutput::Native => JsCell::Number(value),
                 }
             }
-            Self::Structured(array) | Self::Text(array) | Self::Variant(array) => JsCell::Str(
+            Self::Structured(array, _) | Self::Text(array) | Self::Variant(array) => JsCell::Str(
                 Cow::Borrowed(sf_types::SnowflakeText.read_arrow_type(array, row)?),
             ),
             Self::Time(values, format) => format.to_cell(values.get(format.scale, row)?),
@@ -712,19 +727,35 @@ mod tests {
         assert_eq!(reader.read(1).unwrap(), JsCell::Null);
     }
 
-    #[test]
-    fn object_and_array_as_json_string_keep_text_and_honor_null_as_string() {
+    fn structured_reader(
+        logical_type: &str,
+        column_type: &str,
+        data_type: FetchAsStringType,
+    ) -> ColumnReader {
         let array = StringArray::from(vec![Some("{}"), None]);
-        for logical in ["OBJECT", "ARRAY"] {
-            let reader = try_reader_with_options(
-                &field(logical, DataType::Utf8, &[]),
-                &array,
-                &as_string(FetchAsStringType::Json, true),
-            )
-            .unwrap();
+        ColumnReader::for_field(
+            0,
+            &field(logical_type, DataType::Utf8, &[]),
+            column_type,
+            &array,
+            &session_params("HH24:MI:SS"),
+            &as_string(data_type, true),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn structured_columns_as_string_follow_their_column_type() {
+        let cases = [
+            ("OBJECT", "OBJECT", FetchAsStringType::Object),
+            ("ARRAY", "ARRAY", FetchAsStringType::Array),
+            ("TEXT", "OBJECT", FetchAsStringType::Object),
+        ];
+        for (logical_type, column_type, data_type) in cases {
+            let reader = structured_reader(logical_type, column_type, data_type);
             assert!(
-                matches!(reader.decoder, ColumnDecoder::Structured(_)),
-                "{logical} should route to the Structured arm"
+                matches!(reader.decoder, ColumnDecoder::Structured(_, token) if token == data_type),
+                "{logical_type}/{column_type} should route to Structured with {data_type:?}"
             );
             assert_eq!(reader.read(0).unwrap(), str_cell("{}"));
             assert_eq!(reader.read(1).unwrap(), str_cell("NULL"));
@@ -732,21 +763,25 @@ mod tests {
     }
 
     #[test]
-    fn text_column_typed_object_is_json_under_fetch_as_string() {
-        let field = field("TEXT", DataType::Utf8, &[]);
+    fn structured_columns_ignore_json_fetch_as_string() {
+        for (logical_type, column_type) in
+            [("OBJECT", "OBJECT"), ("ARRAY", "ARRAY"), ("TEXT", "OBJECT")]
+        {
+            let reader = structured_reader(logical_type, column_type, FetchAsStringType::Json);
+            assert_eq!(reader.read(0).unwrap(), str_cell("{}"));
+            assert_eq!(reader.read(1).unwrap(), JsCell::Null);
+        }
+    }
+
+    #[test]
+    fn variant_ignores_object_and_array_fetch_as_string() {
+        let field = field("VARIANT", DataType::Utf8, &[]);
         let array = StringArray::from(vec![Some("{}"), None]);
-        let reader = ColumnReader::for_field(
-            0,
-            &field,
-            "OBJECT",
-            &array,
-            &session_params("HH24:MI:SS"),
-            &as_string(FetchAsStringType::Json, true),
-        )
-        .unwrap();
-        assert!(matches!(reader.decoder, ColumnDecoder::Structured(_)));
-        assert_eq!(reader.read(0).unwrap(), str_cell("{}"));
-        assert_eq!(reader.read(1).unwrap(), str_cell("NULL"));
+        for data_type in [FetchAsStringType::Object, FetchAsStringType::Array] {
+            let reader =
+                try_reader_with_options(&field, &array, &as_string(data_type, true)).unwrap();
+            assert_eq!(reader.read(1).unwrap(), JsCell::Null);
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@ import {
   isRunningNewDriverWithBD,
   snowflake,
   resetGlobalConfig,
+  sendExecute,
 } from '../../utils/index.js';
 import { createLiveNullPreservingConnection } from '../utils.js';
 
@@ -307,51 +308,48 @@ describe('semi-structured data type', () => {
   });
 
   describe('fetchAsString', () => {
-    it('should return VARIANT as the raw text the server sent when fetchAsString is set', async () => {
-      const { rows } = await executeAsync(connection, `SELECT parse_json('{"a": 1}')`, {
-        fetchAsString: ['JSON'],
+    describe.each([
+      {
+        type: 'VARIANT',
+        fetchAs: 'JSON',
+        valueSql: `PARSE_JSON('{"a": 1}')`,
+        expected: '{\n  "a": 1\n}',
+      },
+      {
+        type: 'OBJECT',
+        fetchAs: 'Object',
+        valueSql: `OBJECT_CONSTRUCT('key', 'value')`,
+        expected: '{\n  "key": "value"\n}',
+      },
+      {
+        type: 'ARRAY',
+        fetchAs: 'Array',
+        valueSql: `ARRAY_CONSTRUCT(1, 2, 3)`,
+        expected: '[\n  1,\n  2,\n  3\n]',
+      },
+    ] as const)('$type', ({ type, fetchAs, valueSql, expected }) => {
+      it(`should return ${type} as the raw text the server sent when fetchAsString has ${fetchAs}`, async () => {
+        const { rows } = await executeAsync(connection, `SELECT ${valueSql}`, {
+          fetchAsString: [fetchAs],
+        });
+        expect(Object.values(rows[0])).toEqual([expected]);
       });
-      expect(Object.values(rows[0])).toEqual(['{\n  "a": 1\n}']);
-    });
 
-    it('should return OBJECT, ARRAY and MAP as the raw text the server sent when fetchAsString is set', async () => {
-      const { rows } = await executeAsync(
-        connection,
-        `SELECT
-            OBJECT_CONSTRUCT('key', 'value'),
-            ARRAY_CONSTRUCT(1, 2, 3),
-            {'key': 'value'}::MAP(VARCHAR, VARCHAR)`,
-        { fetchAsString: ['JSON'] },
-      );
-      if (isRunningNewDriverWithBD('BD#18')) {
-        expect(Object.values(rows[0])).toEqual([
-          '{\n  "key": "value"\n}',
-          '[\n  1,\n  2,\n  3\n]',
-          '{\n  "key": "value"\n}',
-        ]);
-      } else {
-        expect(Object.values(rows[0])).toEqual([{ key: 'value' }, [1, 2, 3], { key: 'value' }]);
-      }
-    });
+      it(`should render a NULL ${type} cell as the string 'NULL' when fetchAsString is set`, async () => {
+        const { rows } = await executeAsync(connection, `SELECT NULL::${type}`, {
+          fetchAsString: [fetchAs],
+        });
+        const expectedNull = isRunningNewDriverWithBD('BD#18') ? 'NULL' : null;
+        expect(Object.values(rows[0])).toEqual([expectedNull]);
+      });
 
-    it("should render NULL VARIANT, OBJECT and ARRAY cells as the string 'NULL' when fetchAsString is set", async () => {
-      const { rows } = await executeAsync(
-        connection,
-        `SELECT NULL::VARIANT, NULL::OBJECT, NULL::ARRAY`,
-        { fetchAsString: ['JSON'] },
-      );
-      const expectedNull = isRunningNewDriverWithBD('BD#18') ? 'NULL' : null;
-      expect(Object.values(rows[0])).toEqual([expectedNull, expectedNull, expectedNull]);
-    });
-
-    it('should render NULL VARIANT, OBJECT and ARRAY cells as null when representNullAsStringNull is disabled', async () => {
-      const nullPreservingConnection = await createLiveNullPreservingConnection();
-      const { rows } = await executeAsync(
-        nullPreservingConnection,
-        `SELECT NULL::VARIANT, NULL::OBJECT, NULL::ARRAY`,
-        { fetchAsString: ['JSON'] },
-      );
-      expect(Object.values(rows[0])).toEqual([null, null, null]);
+      it(`should render a NULL ${type} cell as null when representNullAsStringNull is disabled`, async () => {
+        const nullPreservingConnection = await createLiveNullPreservingConnection();
+        const { rows } = await executeAsync(nullPreservingConnection, `SELECT NULL::${type}`, {
+          fetchAsString: [fetchAs],
+        });
+        expect(Object.values(rows[0])).toEqual([null]);
+      });
     });
   });
 
@@ -369,6 +367,45 @@ describe('semi-structured data type', () => {
         expect(mapColumn.isObject()).toBe(false);
       }
       expect(rows[0].MAP_COLUMN).toEqual({ key: 'value' });
+    });
+
+    it('should return MAP as the raw text the server sent when fetchAsString has Object', async () => {
+      const { rows } = await executeAsync(
+        connection,
+        `SELECT {'key': 'value'}::MAP(VARCHAR, VARCHAR)`,
+        { fetchAsString: ['Object'] },
+      );
+      expect(Object.values(rows[0])).toEqual(['{\n  "key": "value"\n}']);
+    });
+
+    it('should report a MAP column as map when structured types are enabled', async () => {
+      const structuredConnection = await createLiveConnection();
+      await executeAsync(
+        structuredConnection,
+        'ALTER SESSION SET ENABLE_STRUCTURED_TYPES_IN_CLIENT_RESPONSE = TRUE',
+      );
+      await executeAsync(
+        structuredConnection,
+        'ALTER SESSION SET IGNORE_CLIENT_VESRION_IN_STRUCTURED_TYPES_RESPONSE = TRUE',
+      );
+      const { statement, completion } = sendExecute(
+        structuredConnection,
+        `SELECT {'key': 'value'}::MAP(VARCHAR, VARCHAR) AS MAP_COLUMN`,
+      );
+      if (isRunningNewDriverWithBD('BD#197')) {
+        await expect(completion).rejects.toMatchObject({
+          error: {
+            name: 'Error',
+            message: 'OBJECT column 0 has an unsupported column type map',
+          },
+        });
+      } else {
+        const { rows } = await completion;
+        expect(rows[0].MAP_COLUMN).toEqual(new Map([['key', 'value']]));
+      }
+      const [column] = statement.getColumns()!;
+      expect(column.getType()).toBe('map');
+      expect(column.isMap()).toBe(true);
     });
   });
 

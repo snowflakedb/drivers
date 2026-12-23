@@ -147,7 +147,7 @@ export interface ExecuteParams {
   describeOnly?: boolean
 }
 
-export type FetchAsStringType = 'String' | 'Number' | 'Boolean' | 'Date' | 'JSON' | 'Buffer'
+export type FetchAsStringType = 'String' | 'Number' | 'Boolean' | 'Date' | 'JSON' | 'Buffer' | 'Object' | 'Array'
 
 export interface FipsStatus {
   isFips: boolean

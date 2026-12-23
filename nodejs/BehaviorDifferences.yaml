@@ -111,9 +111,9 @@ behavior_differences:
       the reported column type, which is correct for semi-structured columns. Structured-type support
       (typed OBJECT/ARRAY/MAP distinguished via `fields`, returning a real JS `Map` for MAP) is a
       separate initiative tracked in SNOW-3445814. Until then, the old driver's opt-in structured
-      MAP (isMap() true, value is a JS `Map`) has no new-driver equivalent. Structured types are a
-      work-in-progress feature and are not public, so that MAP difference is not listed in the
-      changelog.
+      MAP (isMap() true, value is a JS `Map`) has no new-driver equivalent (BD#197). Structured
+      types are a work-in-progress feature and are not public, so that MAP difference is not
+      listed in the changelog.
 
   5:
     name: 'Column.isVariant ignores structured `fields` metadata'
@@ -430,7 +430,7 @@ behavior_differences:
       the driver for a cosmetic difference.
 
   18:
-    name: "fetchAsString covers every type and renders NULL as 'NULL' for each"
+    name: "fetchAsString renders NULL as 'NULL' for every type"
     status: allowed
     type: bugfix
     reviewed: true
@@ -439,22 +439,16 @@ behavior_differences:
     old_driver_behavior: |
       Under fetchAsString a NULL cell becomes the string 'NULL' (representNullAsStringNull, on by
       default), but some types never reach that rule and stay null -- e.g. DECFLOAT, VARIANT,
-      INTERVAL, FILE, GEOGRAPHY and GEOMETRY.
-      Some types cannot be fetched as strings at all. fetchAsString: ['JSON'] returns only
-      VARIANT columns as strings. OBJECT, ARRAY and MAP columns still come back parsed. This
-      includes FILE columns, and GEOGRAPHY and GEOMETRY columns in the default GeoJSON output
-      format, because Column.getType() reports all of them as 'object'.
+      OBJECT, ARRAY, INTERVAL, FILE, GEOGRAPHY and GEOMETRY.
+      No fetchAsString value covers DECFLOAT or INTERVAL.
     new_driver_behavior: |
-      Every type can be fetched as a string. fetchAsString: ['JSON'] returns VARIANT, OBJECT,
-      ARRAY and MAP columns, including FILE, GEOGRAPHY and GEOMETRY in GeoJSON format, as the JSON
-      text Snowflake sent, for example '{\n  "key": "value"\n}'.
+      'String' covers DECFLOAT and INTERVAL, so every type can be fetched as a string.
       Every type fetched as a string renders NULL as 'NULL', with no exceptions.
     description: |
-      The old driver maps 'object', 'array' and 'map' to their own fetchAsString values (OBJECT,
-      ARRAY, MAP) instead of JSON. Its validator accepts those values at runtime, but they are not
-      in the TypeScript DataType type or in the fetchAsString error message.
+      Which fetchAsString value covers VARIANT, OBJECT and ARRAY columns is the same in both
+      drivers; BD#198 covers the 'Object' and 'Array' values and BD#197 covers 'Map'.
     status_rationale: |
-      One rule for every type is easier to rely on than a rule with exceptions, and the old
+      One NULL rule for every type is easier to rely on than a rule with exceptions, and the old
       driver's exceptions came from its internals rather than from a decision.
 
   19:
@@ -4645,3 +4639,68 @@ behavior_differences:
       drops them with the warning, and a value from a profile never gets back to
       JavaScript. Any option that is later handled in JavaScript instead of the core has
       the same problem.
+
+  197:
+    name: "Structured MAP columns are not supported, and fetchAsString does not accept 'Map'"
+    status: allowed
+    type: api_incompatibility
+    reviewed: true
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      - With ENABLE_STRUCTURED_TYPES_IN_CLIENT_RESPONSE and
+        IGNORE_CLIENT_VESRION_IN_STRUCTURED_TYPES_RESPONSE set for the session, a
+        `::MAP(K, V)` column is reported as `map`, and isMap() returns true. The value is a
+        JS `Map`. Keys and values are converted to their MAP types, so MAP(INTEGER, ...) has
+        number keys, and nested MAP, OBJECT(...) and ARRAY(...) values are converted too.
+      - fetchAsString accepts 'Map' at runtime, but the TypeScript DataType type does not
+        list it. For a `map` column it returns the string '{}', because the JSON text of a
+        JS `Map` has no entries. Other columns ignore it.
+    new_driver_behavior: |
+      - With the same session parameters, reading the rows of a query that returns a MAP
+        column fails with "OBJECT column N has an unsupported column type map", or with
+        "MAP column N has an unsupported logicalType" when
+        FORCE_ENABLE_STRUCTURED_TYPES_NATIVE_ARROW_FORMAT is also set.
+      - fetchAsString does not accept 'Map', and DataType does not list it. With 'Map' in
+        the list, reading the rows of any query fails with
+        "value `"Map"` does not match any variant of enum `FetchAsStringType`".
+    description: |
+      The server reports a column as `map` to this driver only when
+      IGNORE_CLIENT_VESRION_IN_STRUCTURED_TYPES_RESPONSE is set (server 10.44, December
+      2026). It does not treat the new driver as a client that supports structured types
+      yet. Without these parameters, the server reports a `::MAP(K, V)` cast as `object`,
+      and the value is a plain JS object on both drivers, which fetchAsString: ['Object']
+      covers (BD#198).
+    status_rationale: |
+      Structured types are a work-in-progress feature in the old driver and are not public.
+      Without the session parameters above, 'Map' does nothing in the old driver, and with
+      them it returns '{}'. The server reports a plain `::MAP(K, V)` cast as `object`, which
+      'Object' already covers, so a 'Map' value would only make users expect it to cover
+      such casts. Support for `map` columns is tracked in SNOW-3445814. Not listed in the
+      changelog.
+
+  198:
+    name: "fetchAsString values 'Object' and 'Array' are missing from the DataType type"
+    status: allowed
+    type: bugfix
+    reviewed: true
+    is_breaking_change: false
+    impact: low
+    old_driver_behavior: |
+      fetchAsString accepts 'Object' and 'Array' at runtime, but the TypeScript DataType
+      type and the "Invalid fetchAsString type" error message list only 'String',
+      'Boolean', 'Number', 'Date', 'JSON' and 'Buffer'. TypeScript code needs a cast to
+      pass them.
+    new_driver_behavior: |
+      DataType lists 'Object' and 'Array', so TypeScript code passes them without a cast.
+      At runtime both drivers pick columns by Column.getType():
+      - 'JSON' covers `variant` columns.
+      - 'Object' covers `object` columns: OBJECT, a `::MAP(K, V)` cast, FILE, and GEOGRAPHY
+        and GEOMETRY in the default GeoJSON format.
+      - 'Array' covers `array` columns.
+    description: |
+      The old driver also accepts 'Map', which the new driver does not (BD#197).
+    status_rationale: |
+      The old type left out values that the old driver supports at runtime, so the new type
+      follows the runtime behavior. Which value covers which column stays as in the old
+      driver.

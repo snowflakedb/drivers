@@ -11,7 +11,15 @@ export function shouldRenameDuplicateColumns(rowMode: RowMode): boolean {
   return rowMode === 'object_with_renamed_duplicated_columns';
 }
 
-export type DataType = 'String' | 'Boolean' | 'Number' | 'Date' | 'JSON' | 'Buffer';
+export type DataType =
+  | 'String'
+  | 'Boolean'
+  | 'Number'
+  | 'Date'
+  | 'JSON'
+  | 'Buffer'
+  | 'Object'
+  | 'Array';
 
 export type CellConverter = (value: unknown) => unknown;
 

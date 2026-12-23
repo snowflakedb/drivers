@@ -217,8 +217,10 @@ export type ConnectionOptions = {
    * * `Boolean` - `BOOLEAN`
    * * `Date` - `DATE` and the `TIMESTAMP_*` types
    * * `Buffer` - `BINARY`, as a hex string
-   * * `JSON` - `VARIANT`, `OBJECT`, `ARRAY` and `MAP`, which are otherwise parsed
-   *   into JavaScript objects and arrays. The JSON text from Snowflake is returned.
+   * * `JSON` - `VARIANT`
+   * * `Object` - `OBJECT`, `MAP` and `FILE`, and `GEOGRAPHY` and `GEOMETRY` in
+   *   the default GeoJSON output format
+   * * `Array` - `ARRAY`
    * * `String` - `TEXT`, `TIME`, `DECFLOAT` and `INTERVAL`. These are already
    *   strings, so only NULL changes (see `representNullAsStringNull`).
    *
