@@ -65,6 +65,11 @@ on:
         description: 'Scope labels (ci:scope-*) frozen by the route, comma list (Buildkite dispatch)'
         type: string
         required: false
+      skip_cells:
+        description: 'Comma list of Linux package cells native Buildkite steps build instead (Buildkite dispatch)'
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   # PR number for PRs; unique run ID for release pushes / dispatch so a later
@@ -112,3 +117,5 @@ jobs:
     with:
       # A Buildkite dispatch is a PR run: no release attestations.
       ci_event: ${{ github.event.inputs.buildkite_job_id != '' && 'pull_request' || github.event_name }}
+      # Only a Buildkite dispatch in snowflakedb/drivers of the commit it names skips cells; every other event builds them all.
+      skip_cells: ${{ github.repository == 'snowflakedb/drivers' && github.event.inputs.buildkite_job_id != '' && github.event.inputs.expected_sha == github.sha && github.event.inputs.skip_cells || '' }}

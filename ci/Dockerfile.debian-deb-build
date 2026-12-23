@@ -15,7 +15,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ruby ruby-dev dpkg-dev tar gzip && \
     rm -rf /var/lib/apt/lists/*
 
-RUN gem install --no-document fpm
+# fpm and every gem it depends on on Ruby 3.1, each at a fixed version.
+RUN gem install --no-document --ignore-dependencies \
+        stud:0.0.23 dotenv:2.8.1 insist:1.0.0 mustache:1.1.3 clamp:1.5.2 \
+        cabin:0.9.1 pleaserun:0.0.35 arr-pm:0.0.12 backports:3.25.3 \
+        fpm:1.18.0
 
 # Debian 12 ships GCC 12. bookworm-backports does not publish gcc-13, and
 # Debian 13's gcc-13 13.3.0-16 package depends on libc6 >= 2.38. This image

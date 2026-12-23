@@ -15,6 +15,11 @@ on:
         type: string
         required: false
         default: ''
+      # Cells a Buildkite PR dispatch builds natively: odbc-packages-deb-x64, odbc-packages-deb-arm64.
+      skip_cells:
+        type: string
+        required: false
+        default: ''
 
 env:
   WIX_VERSION: v7.0.0
@@ -797,31 +802,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            name: Linux x64
-            target: x86_64-unknown-linux-gnu
-            platform: linux-x86_64-glibc
-            arch: x86_64
-            fips: false
-          - os: ubuntu-24.04-arm
-            name: Linux ARM64
-            target: aarch64-unknown-linux-gnu
-            platform: linux-aarch64-glibc
-            arch: aarch64
-            fips: false
-          - os: ubuntu-latest
-            name: Linux x64 FIPS
-            target: x86_64-unknown-linux-gnu
-            platform: linux-x86_64-glibc
-            arch: x86_64
-            fips: true
-          - os: ubuntu-24.04-arm
-            name: Linux ARM64 FIPS
-            target: aarch64-unknown-linux-gnu
-            platform: linux-aarch64-glibc
-            arch: aarch64
-            fips: true
+        # Each row is wrapped as {"run": row} or {"skip": row}, and `.*.run` keeps the rows wrapped as
+        # run. A plain row is skipped when skip_cells names its native step key; the FIPS rows always run,
+        # so the matrix is never empty.
+        include: >-
+          ${{ fromJSON(format('[
+          {{"{0}": {{"os": "ubuntu-latest", "name": "Linux x64", "target": "x86_64-unknown-linux-gnu", "platform": "linux-x86_64-glibc", "arch": "x86_64", "fips": false}}}},
+          {{"{1}": {{"os": "ubuntu-24.04-arm", "name": "Linux ARM64", "target": "aarch64-unknown-linux-gnu", "platform": "linux-aarch64-glibc", "arch": "aarch64", "fips": false}}}},
+          {{"run": {{"os": "ubuntu-latest", "name": "Linux x64 FIPS", "target": "x86_64-unknown-linux-gnu", "platform": "linux-x86_64-glibc", "arch": "x86_64", "fips": true}}}},
+          {{"run": {{"os": "ubuntu-24.04-arm", "name": "Linux ARM64 FIPS", "target": "aarch64-unknown-linux-gnu", "platform": "linux-aarch64-glibc", "arch": "aarch64", "fips": true}}}}
+          ]',
+          contains(format(',{0},', inputs.skip_cells), ',odbc-packages-deb-x64,') && 'skip' || 'run',
+          contains(format(',{0},', inputs.skip_cells), ',odbc-packages-deb-arm64,') && 'skip' || 'run')).*.run }}
     runs-on: ${{ matrix.os }}
     permissions:
       attestations: write
