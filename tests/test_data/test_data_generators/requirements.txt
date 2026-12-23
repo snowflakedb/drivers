@@ -1,0 +1,9 @@
+# The compressor packages the generators in this directory import, pinned with hashes. The test-data job of
+# validations.yml and the Buildkite validations-test-data lane install this file, so both write the same bytes.
+# Versions: those the job resolved on Python 3.12.16. Hashes: the CPython 3.12 manylinux wheels for x86_64 and aarch64.
+brotli==1.2.1 \
+    --hash=sha256:875975f91870682cca4371260522ad3f22d636e845b5c5355c52bc045c0f75c8 \
+    --hash=sha256:4b9dd0173ca5e01d1eb307d3c184fe8c09bdc168ede560889b1018d216d38c61
+zstandard==0.26.0 \
+    --hash=sha256:3f68086548586d383636e038ee2f339ad1b977263c34676a3e7656ac710d160a \
+    --hash=sha256:9ee8f2c780ebbb80bc8e801f27a75d47a9472a278fc2135cca7cec4656e53b34

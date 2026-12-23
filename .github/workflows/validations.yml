@@ -51,6 +51,14 @@ on:
         type: choice
         default: all
         options: [ all, test-data, advisory ]
+      # Set by the Buildkite route only, when a native lane has replaced the job:
+      # a comma list of job names. Ignored unless buildkite_job_id is set and
+      # expected_sha is this commit, so a manual run or a moved branch keeps
+      # every job. Only test_coverage_report is skippable.
+      skip_jobs:
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   # Group by PR number for PRs; fall back to the run ID for push, merge_group
@@ -98,9 +106,7 @@ jobs:
         run: python .buildkite/pipelines/pr-build/catalog.py
 
       - name: Install generator dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install brotli zstandard
+        run: python -m pip install --require-hashes -r tests/test_data/test_data_generators/requirements.txt
 
       - name: Run all generator scripts
         run: |
@@ -216,7 +222,9 @@ jobs:
       github.repository_owner != 'snowflakedb' &&
       !contains(github.event.pull_request.labels.*.name, 'ci:scope-merge-queue') &&
       !contains(needs.route.outputs.labels, 'ci:scope-merge-queue') &&
-      github.event_name != 'merge_group')
+      github.event_name != 'merge_group' &&
+      !(github.event.inputs.buildkite_job_id != '' && github.event.inputs.expected_sha == github.sha &&
+        contains(format(',{0},', github.event.inputs.skip_jobs), ',test_coverage_report,')))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
