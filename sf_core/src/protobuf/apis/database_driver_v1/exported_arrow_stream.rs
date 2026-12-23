@@ -1268,7 +1268,7 @@ mod tests {
                 initial_base64_opt: Some(ipc_base64(&schema(), &[batch(vec![1])])),
                 chunk_download_data: vec![ChunkDownloadData {
                     url: format!("{}/chunk", server.uri()),
-                    row_count: 1,
+                    row_count: Some(1),
                     uncompressed_size: 0,
                     compressed_size: 0,
                     headers: HashMap::new(),

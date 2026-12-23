@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use arrow::array::{Array, RecordBatch, RecordBatchIterator, RecordBatchReader};
@@ -31,12 +32,13 @@ pub fn convert_string_rowset_to_arrow_reader(
         .collect();
 
     for row in rowset {
-        for (col_idx, cell) in row.iter().enumerate() {
+        if row.len() != builders.len() {
+            return Err(column_count_error(builders.len(), row.len())).context(ChunkReadSnafu);
+        }
+        for (builder, cell) in builders.iter_mut().zip(row) {
             match cell {
-                None => builders[col_idx].push_null(),
-                Some(val) => builders[col_idx]
-                    .push_value(val.as_bytes())
-                    .context(ChunkReadSnafu)?,
+                None => builder.push_null(),
+                Some(val) => builder.push_value(val).context(ChunkReadSnafu)?,
             }
         }
     }
@@ -62,15 +64,30 @@ impl ParseChunk for JsonChunkParser {
         level = "trace",
         skip_all
     )]
-    fn parse_chunk(&self, data: Vec<u8>) -> Result<Vec<RecordBatch>, ArrowError> {
+    fn parse_chunk(
+        &self,
+        data: Vec<u8>,
+        expected_rows: Option<i32>,
+    ) -> Result<Vec<RecordBatch>, ArrowError> {
         let expected_cols = self.row_types.len();
-        if expected_cols == 0 || data.is_empty() {
+        // A DatabaseFetchChunk request that omits `columns` reaches here with rows
+        // and no builders to decode them into.
+        if expected_cols == 0 && !data.iter().copied().all(is_row_padding) {
+            // Not a damaged body: another download cannot supply the columns.
+            return Err(ArrowError::InvalidArgumentError(
+                "JSON chunk has data but no column metadata".to_string(),
+            ));
+        }
+
+        // Before any builder reserves space for rows that are not there.
+        if data.is_empty() {
+            check_row_count(expected_rows, 0)?;
             return Ok(empty_batch_from_row_types(&self.row_types)?
                 .into_iter()
                 .collect());
         }
 
-        let capacity_hint = data.len() / (expected_cols * 8);
+        let capacity_hint = data.len() / (expected_cols.max(1) * 8);
         let capacity_hint = capacity_hint.max(64);
 
         let mut builders: Vec<ColumnBuilder> = self
@@ -79,16 +96,79 @@ impl ParseChunk for JsonChunkParser {
             .map(|rt| ColumnBuilder::new(rt, capacity_hint))
             .collect();
 
-        let row_count = parse_json_rows(&data, &mut builders)?;
+        let (row_count, replaced_rows) = parse_json_rows(&data, &mut builders)?;
 
-        if row_count == 0 {
-            return Ok(empty_batch_from_row_types(&self.row_types)?
+        check_row_count(expected_rows, row_count)?;
+
+        let batches = if row_count == 0 {
+            empty_batch_from_row_types(&self.row_types)?
                 .into_iter()
-                .collect());
+                .collect()
+        } else {
+            builders_to_batches(builders, &self.row_types)?
+        };
+
+        // Only once the chunk is accepted: a rejected body is downloaded
+        // again, and its replaced values never reach the caller.
+        if replaced_rows > 0 {
+            tracing::warn!(
+                replaced_rows,
+                row_count,
+                "Replaced invalid UTF-8 in a JSON result chunk with U+FFFD"
+            );
         }
 
-        builders_to_batches(builders, &self.row_types)
+        Ok(batches)
     }
+}
+
+/// Like `String::from_utf8_lossy`, but with one U+FFFD per invalid byte as Go's
+/// JSON decoder writes, where the standard library writes one for a whole
+/// truncated sequence.
+fn replace_invalid_utf8(bytes: &[u8]) -> Cow<'_, str> {
+    if let Ok(valid) = std::str::from_utf8(bytes) {
+        return Cow::Borrowed(valid);
+    }
+    let mut replaced = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        replaced.push_str(chunk.valid());
+        replaced.extend(chunk.invalid().iter().map(|_| char::REPLACEMENT_CHARACTER));
+    }
+    Cow::Owned(replaced)
+}
+
+/// A row the JSON library cannot read is a damaged body, like any other shape
+/// failure. The library's message is dropped: sonic-rs quotes the row in it.
+fn syntax_error<E>(_: E) -> ArrowError {
+    malformed("row is not valid JSON")
+}
+
+fn malformed(detail: impl std::fmt::Display) -> ArrowError {
+    ArrowError::JsonError(format!("Malformed JSON chunk: {detail}"))
+}
+
+fn check_row_count(expected_rows: Option<i32>, row_count: usize) -> Result<(), ArrowError> {
+    match expected_rows {
+        Some(expected_rows) if usize::try_from(expected_rows).ok() != Some(row_count) => {
+            Err(malformed(format_args!(
+                "expected {expected_rows} rows but got {row_count}"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn column_count_error(expected: usize, actual: usize) -> ArrowError {
+    ArrowError::JsonError(if actual > expected {
+        format!("Row has more columns than expected ({expected})")
+    } else {
+        format!("Expected {expected} columns but got {actual}")
+    })
+}
+
+/// Bytes allowed between rows that neither separate nor start one.
+fn is_row_padding(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
 /// Scans JSON chunk bytes, dispatching each cell directly to column builders.
@@ -99,14 +179,34 @@ impl ParseChunk for JsonChunkParser {
 /// `[ "v1", "v2", null ], [ "v3", "v4", null ], ...`. We therefore delimit
 /// rows by scanning for top-level `[...]` arrays (tracking bracket depth and
 /// skipping brackets that appear inside JSON strings) rather than splitting on
-/// `\n`. This also tolerates the legacy newline-delimited shape.
-fn parse_json_rows(data: &[u8], builders: &mut [ColumnBuilder]) -> Result<usize, ArrowError> {
+/// `\n`. This also tolerates the legacy newline-delimited shape and a single
+/// trailing comma, but requires a comma or newline between rows and rejects
+/// leading or repeated commas.
+///
+/// Invalid UTF-8 inside a row is replaced with U+FFFD, as gosnowflake does.
+/// Rows are scanned on the original bytes and replaced one at a time, so
+/// reported offsets are offsets into `data` and a chunk full of invalid bytes
+/// never exists in memory in its expanded form.
+///
+/// Returns the number of rows and how many of them had bytes replaced.
+fn parse_json_rows(
+    data: &[u8],
+    builders: &mut [ColumnBuilder],
+) -> Result<(usize, usize), ArrowError> {
+    enum DelimiterState {
+        RowOnly,
+        CommaOnly,
+        RowOrComma,
+    }
+
     let mut row_count: usize = 0;
+    let mut replaced_rows: usize = 0;
 
     let mut depth: i32 = 0;
     let mut row_start: Option<usize> = None;
     let mut in_string = false;
     let mut escaped = false;
+    let mut delimiter = DelimiterState::RowOnly;
 
     for (i, &b) in data.iter().enumerate() {
         if in_string {
@@ -120,6 +220,26 @@ fn parse_json_rows(data: &[u8], builders: &mut [ColumnBuilder]) -> Result<usize,
             continue;
         }
 
+        if depth == 0 {
+            match b {
+                b',' if !matches!(delimiter, DelimiterState::RowOnly) => {
+                    delimiter = DelimiterState::RowOnly;
+                    continue;
+                }
+                b'\n' => {
+                    if matches!(delimiter, DelimiterState::CommaOnly) {
+                        delimiter = DelimiterState::RowOrComma;
+                    }
+                    continue;
+                }
+                b'[' if !matches!(delimiter, DelimiterState::CommaOnly) => {}
+                b' ' | b'\t' | b'\r' => continue,
+                _ => {
+                    return Err(malformed(format_args!("unexpected byte at offset {i}")));
+                }
+            }
+        }
+
         match b {
             b'"' => in_string = true,
             b'[' => {
@@ -130,27 +250,32 @@ fn parse_json_rows(data: &[u8], builders: &mut [ColumnBuilder]) -> Result<usize,
             }
             b']' => {
                 depth -= 1;
-                if depth == 0 {
-                    if let Some(start) = row_start.take() {
-                        scan_json_row(&data[start..=i], builders)?;
-                        row_count += 1;
+                if depth == 0
+                    && let Some(start) = row_start.take()
+                {
+                    let row = replace_invalid_utf8(&data[start..=i]);
+                    if matches!(row, Cow::Owned(_)) {
+                        replaced_rows += 1;
                     }
-                } else if depth < 0 {
-                    return Err(ArrowError::InvalidArgumentError(
-                        "Malformed JSON chunk: unbalanced ']'".to_string(),
-                    ));
+                    scan_json_row(&row, builders)?;
+                    row_count += 1;
+                    delimiter = DelimiterState::CommaOnly;
                 }
             }
             _ => {}
         }
     }
 
-    Ok(row_count)
+    if depth != 0 {
+        return Err(malformed("truncated row"));
+    }
+
+    Ok((row_count, replaced_rows))
 }
 
-/// Parses a single JSON row `["v1","v2",null]` from raw bytes.
+/// Parses a single JSON row `["v1","v2",null]` from validated UTF-8.
 /// Uses sonic-rs SIMD-accelerated parsing when available, falls back to serde_json.
-fn scan_json_row(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
+fn scan_json_row(line: &str, builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
     #[cfg(feature = "sonic-json")]
     {
         scan_json_row_sonic(line, builders)
@@ -162,24 +287,36 @@ fn scan_json_row(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<(), Arro
 }
 
 #[cfg(feature = "sonic-json")]
-fn scan_json_row_sonic(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
+fn scan_json_row_sonic(line: &str, builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
     use sonic_rs::JsonValueTrait;
 
     let expected_cols = builders.len();
     let mut col_idx = 0;
+    // Held until the row's shape is known: a row that is also cut short or
+    // has the wrong width is a damaged body, which is retried, whereas a bad
+    // value in a well-formed row is not.
+    let mut conversion_error = None;
     for elem in sonic_rs::to_array_iter(line) {
-        let value = elem.map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+        let value = elem.map_err(syntax_error)?;
         if col_idx >= expected_cols {
-            return Err(ArrowError::InvalidArgumentError(format!(
-                "Row has more columns than expected ({expected_cols})",
-            )));
+            return Err(column_count_error(expected_cols, col_idx + 1));
         }
         if value.is_null() {
             builders[col_idx].push_null();
         } else if let Some(s) = value.as_str() {
-            builders[col_idx].push_value(s.as_bytes())?;
+            if conversion_error.is_none()
+                && let Err(error) = builders[col_idx].push_value(s)
+            {
+                conversion_error = Some(error);
+            }
+        } else if value.is_str() {
+            // The lazy iterator accepts the string's extent and defers its
+            // escapes, so a bad escape shows up as a string with no value.
+            return Err(ArrowError::JsonError(format!(
+                "Invalid string escape at column {col_idx}",
+            )));
         } else {
-            return Err(ArrowError::InvalidArgumentError(format!(
+            return Err(ArrowError::JsonError(format!(
                 "Expected string or null at column {col_idx}",
             )));
         }
@@ -187,39 +324,27 @@ fn scan_json_row_sonic(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<()
     }
 
     if col_idx < expected_cols {
-        return Err(ArrowError::InvalidArgumentError(format!(
-            "Expected {expected_cols} columns but got {col_idx}",
-        )));
+        return Err(column_count_error(expected_cols, col_idx));
     }
 
-    Ok(())
+    conversion_error.map_or(Ok(()), Err)
 }
 
 #[cfg(not(feature = "sonic-json"))]
-fn scan_json_row_serde(line: &[u8], builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
-    let arr: Vec<serde_json::Value> =
-        serde_json::from_slice(line).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+fn scan_json_row_serde(line: &str, builders: &mut [ColumnBuilder]) -> Result<(), ArrowError> {
+    let arr: Vec<serde_json::Value> = serde_json::from_str(line).map_err(syntax_error)?;
 
-    let expected_cols = builders.len();
-    if arr.len() > expected_cols {
-        return Err(ArrowError::InvalidArgumentError(format!(
-            "Row has more columns than expected ({expected_cols})",
-        )));
-    }
-    if arr.len() < expected_cols {
-        return Err(ArrowError::InvalidArgumentError(format!(
-            "Expected {expected_cols} columns but got {}",
-            arr.len(),
-        )));
+    if arr.len() != builders.len() {
+        return Err(column_count_error(builders.len(), arr.len()));
     }
 
     for (col_idx, value) in arr.iter().enumerate() {
         if value.is_null() {
             builders[col_idx].push_null();
         } else if let Some(s) = value.as_str() {
-            builders[col_idx].push_value(s.as_bytes())?;
+            builders[col_idx].push_value(s)?;
         } else {
-            return Err(ArrowError::InvalidArgumentError(format!(
+            return Err(ArrowError::JsonError(format!(
                 "Expected string or null at column {col_idx}",
             )));
         }
@@ -584,14 +709,17 @@ impl ColumnBuilder {
         }
     }
 
-    pub(super) fn push_value(&mut self, cell: &[u8]) -> Result<(), ArrowError> {
+    pub(super) fn push_value(&mut self, value: &str) -> Result<(), ArrowError> {
+        let cell = value.as_bytes();
         match self {
             ColumnBuilder::Fixed { scale, storage, .. } => match storage {
                 // Start with i64 for compactness. On the first value that overflows i64,
                 // promote the entire column to Decimal128 and stay there for all
                 // subsequent values in this chunk.
                 FixedStorage::I64 { builder } => {
-                    if cell.len() <= 18 {
+                    // U+FFFD standing in for a damaged byte is not ASCII, and the
+                    // unchecked parser would read its bytes as digits.
+                    if cell.len() <= 18 && cell.is_ascii() {
                         let v = parse_i64_fixed_unchecked(cell, *scale);
                         builder.append_value(v);
                     } else {
@@ -613,9 +741,7 @@ impl ColumnBuilder {
                 }
             },
             ColumnBuilder::Text { builder, .. } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                builder.append_value(s);
+                builder.append_value(value);
             }
             ColumnBuilder::Vector {
                 dimension,
@@ -630,14 +756,16 @@ impl ColumnBuilder {
                     b"true" | b"TRUE" | b"True" | b"1" => true,
                     b"false" | b"FALSE" | b"False" | b"0" => false,
                     _ => {
-                        let s = String::from_utf8_lossy(cell);
+                        let s = value;
                         if s.eq_ignore_ascii_case("true") {
                             true
                         } else if s.eq_ignore_ascii_case("false") {
                             false
                         } else {
                             return Err(ArrowError::InvalidArgumentError(format!(
-                                "Cannot parse boolean: {s}",
+                                // Escaped: a NUL in the message aborts an
+                                // Arrow C stream consumer.
+                                "Cannot parse boolean: {s:?}",
                             )));
                         }
                     }
@@ -645,9 +773,7 @@ impl ColumnBuilder {
                 builder.append_value(v);
             }
             ColumnBuilder::Real { builder } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                let v: f64 = s.parse().map_err(|e: std::num::ParseFloatError| {
+                let v: f64 = value.parse().map_err(|e: std::num::ParseFloatError| {
                     ArrowError::ExternalError(Box::new(e))
                 })?;
                 builder.append_value(v);
@@ -706,9 +832,7 @@ impl ColumnBuilder {
                 builder.append_value(secs * 10i64.pow(*scale as u32) + frac as i64);
             }
             ColumnBuilder::Binary { builder } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                let v = hex::decode(s).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+                let v = hex::decode(value).map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
                 builder.append_value(v);
             }
             ColumnBuilder::Decfloat {
@@ -716,9 +840,7 @@ impl ColumnBuilder {
                 mant_builder,
                 nulls,
             } => {
-                let s = std::str::from_utf8(cell)
-                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
-                let (exp, mantissa) = parse_decfloat_str(s)?;
+                let (exp, mantissa) = parse_decfloat_str(value)?;
                 exp_builder.append_value(exp);
                 mant_builder.append_value(mantissa);
                 nulls.append(true);
@@ -1196,6 +1318,7 @@ fn parse_i128_from_bytes(bytes: &[u8], scale: u32) -> Result<i128, ArrowError> {
     } else {
         let scale_usize = scale as usize;
         if frac_part.len() >= scale_usize {
+            reject_replaced_bytes(&frac_part[scale_usize..], bytes)?;
             parse_uint_bytes(&frac_part[..scale_usize])?
         } else {
             let base: i128 = parse_uint_bytes(frac_part)?;
@@ -1265,6 +1388,18 @@ fn split_tz(cell: &[u8]) -> Result<(&[u8], i32), ArrowError> {
     }
 }
 
+/// Fraction digits past the column's scale are dropped unread, so U+FFFD
+/// standing in for a damaged byte there would vanish from the value.
+fn reject_replaced_bytes(dropped: &[u8], cell: &[u8]) -> Result<(), ArrowError> {
+    if dropped.is_ascii() {
+        return Ok(());
+    }
+    Err(ArrowError::InvalidArgumentError(format!(
+        "invalid digit in numeric value: {:?}",
+        String::from_utf8_lossy(cell),
+    )))
+}
+
 fn parse_epoch_fraction(bytes: &[u8], scale: u64) -> Result<(i64, i32), ArrowError> {
     let negative = bytes.first() == Some(&b'-');
     let (epoch_part, frac_part) = match memchr::memchr(b'.', bytes) {
@@ -1277,6 +1412,7 @@ fn parse_epoch_fraction(bytes: &[u8], scale: u64) -> Result<(i64, i32), ArrowErr
     } else {
         let scale_usize = scale as usize;
         if frac_part.len() >= scale_usize {
+            reject_replaced_bytes(&frac_part[scale_usize..], bytes)?;
             parse_uint_bytes(&frac_part[..scale_usize])?
         } else {
             let base: i32 = parse_uint_bytes(frac_part)?;
@@ -1298,8 +1434,453 @@ mod tests {
     fn parse(row_types: Vec<RowType>, data: &[u8]) -> Vec<RecordBatch> {
         let parser = JsonChunkParser { row_types };
         parser
-            .parse_chunk(data.to_vec())
+            .parse_chunk(data.to_vec(), None)
             .expect("parse_chunk failed")
+    }
+
+    #[test]
+    fn parse_chunk_with_row_count_rejects_mismatch() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for expected_rows in [-1, 0, 1, 3] {
+            let err = parser
+                .parse_chunk(br#"["1"],["2"]"#.to_vec(), Some(expected_rows))
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Json error: Malformed JSON chunk: expected {expected_rows} rows but got 2"
+                ),
+            );
+        }
+        for expected_rows in [Some(2), None] {
+            let batches = parser
+                .parse_chunk(br#"["1"],["2"]"#.to_vec(), expected_rows)
+                .unwrap();
+            assert_eq!(batches[0].num_rows(), 2);
+        }
+        let batches = parser.parse_chunk(vec![], Some(0)).unwrap();
+        assert_eq!(batches[0].num_rows(), 0);
+        assert_eq!(
+            parser.parse_chunk(vec![], Some(1)).unwrap_err().to_string(),
+            "Json error: Malformed JSON chunk: expected 1 rows but got 0",
+        );
+    }
+
+    #[test]
+    fn chunk_data_without_column_metadata_is_rejected() {
+        let parser = JsonChunkParser { row_types: vec![] };
+        for data in [&b"garbage"[..], br#"["1"]"#, b"[]", b" \x0c"] {
+            let err = parser.parse_chunk(data.to_vec(), None).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Invalid argument error: JSON chunk has data but no column metadata",
+            );
+        }
+        for data in [&b""[..], b" \t\r\n"] {
+            let batches = parser.parse_chunk(data.to_vec(), Some(0)).unwrap();
+            assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 0);
+        }
+    }
+
+    #[test]
+    fn truncated_final_row_returns_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        let err = parser
+            .parse_chunk(br#"["1"],["2""#.to_vec(), None)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Json error: Malformed JSON chunk: truncated row"
+        );
+    }
+
+    #[test]
+    fn unterminated_string_returns_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for data in [br#"["1"],["2"#.as_slice(), br#"["ends with \"#.as_slice()] {
+            let err = parser.parse_chunk(data.to_vec(), None).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Json error: Malformed JSON chunk: truncated row"
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_cell_count_in_a_row_returns_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![
+                RowType::text("a", true, 64, 256),
+                RowType::text("b", true, 64, 256),
+            ],
+        };
+        for (data, message) in [
+            (r#"["1"]"#, "Json error: Expected 2 columns but got 1"),
+            (r#"[]"#, "Json error: Expected 2 columns but got 0"),
+            (
+                r#"["1","2","3"]"#,
+                "Json error: Row has more columns than expected (2)",
+            ),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.as_bytes().to_vec(), None)
+                    .unwrap_err()
+                    .to_string(),
+                message,
+            );
+        }
+    }
+
+    /// gosnowflake replaces a lone surrogate escape with U+FFFD; both scanners
+    /// here reject it, along with every other malformed `\u` escape.
+    #[test]
+    fn malformed_unicode_escapes_are_rejected() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for data in [
+            r#"["\ud800"]"#,
+            r#"["\udc00"]"#,
+            r#"["\ud800\u0041"]"#,
+            r#"["\uzzzz"]"#,
+        ] {
+            let err = parser
+                .parse_chunk(data.as_bytes().to_vec(), None)
+                .unwrap_err();
+            #[cfg(feature = "sonic-json")]
+            assert_eq!(
+                err.to_string(),
+                "Json error: Invalid string escape at column 0",
+                "{data}",
+            );
+            #[cfg(not(feature = "sonic-json"))]
+            assert_eq!(
+                err.to_string(),
+                "Json error: Malformed JSON chunk: row is not valid JSON",
+                "{data}",
+            );
+        }
+        let err = parser
+            .parse_chunk(br#"["\u12"]"#.to_vec(), None)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Json error: Malformed JSON chunk: row is not valid JSON",
+        );
+        let batches = parse(
+            vec![RowType::text("t", true, 64, 256)],
+            br#"["\ud83d\ude00"]"#,
+        );
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(col.value(0), "\u{1f600}");
+    }
+
+    #[test]
+    fn garbage_outside_rows_returns_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for (data, offset) in [
+            (br#"["1"] xyz ["2"]"#.as_slice(), 6),
+            (br#""ignored",["1"]"#.as_slice(), 0),
+            (br#"["1"] null"#.as_slice(), 6),
+            (br#"["1"]]"#.as_slice(), 5),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.to_vec(), None)
+                    .unwrap_err()
+                    .to_string(),
+                format!("Json error: Malformed JSON chunk: unexpected byte at offset {offset}"),
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_top_level_commas_return_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for (data, expected_rows, offset) in [
+            (r#",["1"],["2"]"#, 2, 0),
+            (r#",["1"],,["2"]"#, 2, 0),
+            (r#"["1"],,["2"]"#, 2, 6),
+            ("[\"1\"], \n , [\"2\"]", 2, 9),
+            (r#"["1"],,"#, 1, 6),
+            (",", 0, 0),
+            (" \n , \t ", 0, 3),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.as_bytes().to_vec(), Some(expected_rows))
+                    .unwrap_err()
+                    .to_string(),
+                format!("Json error: Malformed JSON chunk: unexpected byte at offset {offset}"),
+            );
+        }
+    }
+
+    #[test]
+    fn rows_without_comma_or_newline_return_error() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for (data, offset) in [
+            (r#"["1"]["2"]"#, 5),
+            (r#"["1"] ["2"]"#, 6),
+            ("[\"1\"]\t [\"2\"]", 7),
+            ("\n[\"1\"][\"2\"]", 6),
+            ("[\n\"1\"][\"2\"]", 6),
+            ("[\"1\"]\r[\"2\"]", 6),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.as_bytes().to_vec(), Some(2))
+                    .unwrap_err()
+                    .to_string(),
+                format!("Json error: Malformed JSON chunk: unexpected byte at offset {offset}"),
+            );
+        }
+    }
+
+    #[test]
+    fn supported_row_delimiters_preserve_values() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for data in [
+            r#"["1"],["2"]"#,
+            "[\"1\"]\n[\"2\"]",
+            "[\"1\"]\r\n[\"2\"],\r\n",
+            " \n [\"1\"] \n , \t [\"2\"] \n , \t ",
+        ] {
+            let batches = parser
+                .parse_chunk(data.as_bytes().to_vec(), Some(2))
+                .unwrap();
+            let col = batches[0]
+                .column(0)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            assert_eq!(col.len(), 2);
+            assert_eq!(col.value(0), "1");
+            assert_eq!(col.value(1), "2");
+        }
+        for data in ["", " \t\r\n"] {
+            let batches = parser
+                .parse_chunk(data.as_bytes().to_vec(), Some(0))
+                .unwrap();
+            assert_eq!(batches[0].num_rows(), 0);
+        }
+    }
+
+    #[test]
+    fn form_feed_and_bom_are_rejected() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        for (data, offset) in [
+            (b"[\"1\"]\x0c,[\"2\"]".as_slice(), 5),
+            (b"\xef\xbb\xbf[\"1\"]".as_slice(), 0),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.to_vec(), None)
+                    .unwrap_err()
+                    .to_string(),
+                format!("Json error: Malformed JSON chunk: unexpected byte at offset {offset}"),
+            );
+        }
+    }
+
+    #[test]
+    fn escaped_quote_and_delimiters_inside_string_preserve_value() {
+        let batches = parse(
+            vec![RowType::text("t", true, 64, 256)],
+            br#"["a\"],b"],["next"]"#,
+        );
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(col.len(), 2);
+        assert_eq!(col.value(0), "a\"],b");
+        assert_eq!(col.value(1), "next");
+    }
+
+    #[test]
+    fn nested_array_value_is_rejected() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        assert_eq!(
+            parser
+                .parse_chunk(br#"[["nested"]]"#.to_vec(), None)
+                .unwrap_err()
+                .to_string(),
+            "Json error: Expected string or null at column 0",
+        );
+    }
+
+    #[test]
+    fn string_rowset_wrong_cell_count_returns_error() {
+        let row_types = vec![RowType::text("t", true, 64, 256)];
+        for (row, message) in [
+            (
+                vec![Some("first".to_string()), None],
+                "Json error: Row has more columns than expected (1)",
+            ),
+            (
+                vec![Some("first".to_string()), Some("extra".to_string())],
+                "Json error: Row has more columns than expected (1)",
+            ),
+            (vec![], "Json error: Expected 1 columns but got 0"),
+        ] {
+            let rowset = vec![vec![Some("full".to_string())], row];
+            let Err(ChunkError::ChunkRead { source, .. }) =
+                convert_string_rowset_to_arrow_reader(&rowset, &row_types)
+            else {
+                panic!("expected a column-count error");
+            };
+            assert_eq!(source.to_string(), message);
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_outside_strings_is_rejected() {
+        let parser = JsonChunkParser {
+            row_types: vec![RowType::text("t", true, 64, 256)],
+        };
+        // The offset counts original bytes: the replaced row before it is three
+        // bytes longer once `\xff` becomes U+FFFD.
+        for (data, message) in [
+            (
+                b"[\"\xff\"]\xff".as_slice(),
+                "Json error: Malformed JSON chunk: unexpected byte at offset 5",
+            ),
+            (
+                b"[\"\xff\"],\xff[\"1\"]".as_slice(),
+                "Json error: Malformed JSON chunk: unexpected byte at offset 6",
+            ),
+        ] {
+            assert_eq!(
+                parser
+                    .parse_chunk(data.to_vec(), None)
+                    .unwrap_err()
+                    .to_string(),
+                message,
+            );
+        }
+        // Inside a row the byte becomes U+FFFD, which the JSON library rejects
+        // with its own message.
+        let err = parser
+            .parse_chunk(b"[\xff\"1\"]".to_vec(), None)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Json error: Malformed JSON chunk: row is not valid JSON",
+        );
+    }
+
+    /// Both scanners must agree, or which failures are retried would depend on
+    /// the JSON library compiled in.
+    #[test]
+    fn a_malformed_row_outranks_a_bad_value_in_it() {
+        let parser = JsonChunkParser {
+            row_types: vec![
+                RowType::boolean("b", true),
+                RowType::text("t", true, 64, 256),
+            ],
+        };
+        for (data, error) in [
+            (
+                &br#"["truefalse"]"#[..],
+                "Json error: Expected 2 columns but got 1",
+            ),
+            (
+                br#"["truefalse","a","b"]"#,
+                "Json error: Row has more columns than expected (2)",
+            ),
+            (
+                br#"["truefalse","a"]"#,
+                "Invalid argument error: Cannot parse boolean: \"truefalse\"",
+            ),
+        ] {
+            let err = parser.parse_chunk(data.to_vec(), None).unwrap_err();
+            assert_eq!(err.to_string(), error);
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_is_replaced() {
+        // Go's JSON decoder writes one U+FFFD for each invalid byte, so a
+        // truncated three-byte sequence gives two.
+        let batches = parse(
+            vec![RowType::text("t", true, 64, 256)],
+            b"[\"a\xffb\"],[\"\xc3\"],[\"\xe2\x82\"],[\"valid\"]",
+        );
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(col.len(), 4);
+        assert_eq!(col.value(0), "a\u{fffd}b");
+        assert_eq!(col.value(1), "\u{fffd}");
+        assert_eq!(col.value(2), "\u{fffd}\u{fffd}");
+        assert_eq!(col.value(3), "valid");
+    }
+
+    /// Replacement is for text. A damaged byte in a value that is converted
+    /// must fail the chunk, not become part of a number.
+    #[test]
+    fn invalid_utf8_in_a_converted_cell_is_rejected() {
+        for row_type in [
+            RowType::fixed("n", true, 10, 0),
+            RowType::fixed("n", true, 10, 2),
+            RowType::fixed("n", true, 38, 0),
+            RowType::real("r", true),
+            RowType::boolean("b", true),
+            RowType::date("d", true),
+            RowType::time("t", true, 9),
+            RowType::timestamp_ntz("ts", true, 9),
+            RowType::timestamp_ltz("ts", true, 9),
+            RowType::timestamp_tz("ts", true, 9),
+            RowType::binary("x", true, 8, 8),
+            // Scales short enough that the damaged byte lies past them.
+            RowType::fixed("n", true, 38, 2),
+            RowType::time("t", true, 0),
+            RowType::timestamp_ntz("ts", true, 0),
+            RowType::timestamp_ltz("ts", true, 3),
+            RowType::timestamp_tz("ts", true, 3),
+        ] {
+            let parser = JsonChunkParser {
+                row_types: vec![row_type.clone()],
+            };
+            for data in [
+                b"[\"1\xff\"]".as_slice(),
+                b"[\"1.\xff\"]",
+                b"[\"\xff1\"]",
+                b"[\"1.234567891\xff\"]",
+            ] {
+                assert!(
+                    parser.parse_chunk(data.to_vec(), None).is_err(),
+                    "{row_type:?} {data:?}",
+                );
+            }
+        }
     }
 
     #[test]
@@ -1639,7 +2220,7 @@ mod tests {
             RowType::text("b", false, 16, 64),
         ];
         let parser = JsonChunkParser { row_types: rt };
-        let result = parser.parse_chunk(b"[\"only_one\"],\n".to_vec());
+        let result = parser.parse_chunk(b"[\"only_one\"],\n".to_vec(), None);
         assert!(result.is_err());
     }
 
@@ -1735,7 +2316,7 @@ mod tests {
         )];
         let data = b"[\"[1,2]\"],\n";
         let parser = JsonChunkParser { row_types: rt };
-        let result = parser.parse_chunk(data.to_vec());
+        let result = parser.parse_chunk(data.to_vec(), None);
         assert!(result.is_err());
     }
 
@@ -1748,7 +2329,7 @@ mod tests {
             crate::query_types::VectorElementType::Int32,
         )];
         let parser = JsonChunkParser { row_types: rt };
-        let result = parser.parse_chunk(b"[\"[1,\\\"foo\\\"]\"],\n".to_vec());
+        let result = parser.parse_chunk(b"[\"[1,\\\"foo\\\"]\"],\n".to_vec(), None);
         assert!(result.is_err());
     }
 
@@ -1761,7 +2342,7 @@ mod tests {
             crate::query_types::VectorElementType::Int32,
         )];
         let parser = JsonChunkParser { row_types: rt };
-        let result = parser.parse_chunk(b"[\"not-json\"],\n".to_vec());
+        let result = parser.parse_chunk(b"[\"not-json\"],\n".to_vec(), None);
         assert!(result.is_err());
     }
 
