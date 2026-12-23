@@ -3,7 +3,7 @@ namespace Snowflake.Data.Core.Session;
 /// <summary>Pool settings for one partition.</summary>
 /// <remarks>
 /// <c>ConnectionPoolConfigParser</c> reads the settings from a connection string and holds the configuration of a
-/// connection string that sets no pool key. The values are stored and not enforced; enforcing them is planned.
+/// connection string that sets no pool key.
 /// </remarks>
 /// <param name="MaxPoolSize">Configured maximum number of sessions.</param>
 /// <param name="MinPoolSize">Configured minimum number of sessions.</param>
@@ -19,4 +19,14 @@ internal sealed record ConnectionPoolConfig(
     TimeSpan WaitingForIdleSessionTimeout,
     TimeSpan ExpirationTimeout,
     bool PoolingEnabled,
-    TimeSpan ConnectionTimeout);
+    TimeSpan ConnectionTimeout)
+{
+    private static readonly TimeSpan s_idleRetirementWithoutExpiration = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// How long a partition that holds no session stays registered after its last use: <see cref="ExpirationTimeout"/>,
+    /// or one hour, the default expiration timeout, when <see cref="ExpirationTimeout"/> is infinite.
+    /// </summary>
+    internal TimeSpan IdleRetirementTimeout =>
+        ExpirationTimeout >= TimeSpan.Zero ? ExpirationTimeout : s_idleRetirementWithoutExpiration;
+}

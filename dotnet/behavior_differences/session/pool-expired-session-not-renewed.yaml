@@ -1,0 +1,24 @@
+name: "An expired pooled session is closed and never renewed"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  sf_core owns the session token and its renewal, including the keep-alive
+  heartbeat, and does not expose when a session last renewed its token. The
+  pool therefore measures a session's age from the moment it was opened, and it
+  logs in again instead of renewing an expired session.
+old_driver_behavior: |
+  A session expires ExpirationTimeout after its login or its last token
+  renewal, and a keep-alive heartbeat that renews the token restarts that
+  period. When CLIENT_SESSION_KEEP_ALIVE is on, an expired idle session is
+  renewed and handed out again; otherwise it is closed. Expired idle sessions
+  are closed only when the pool is used: when a session is returned or an idle
+  session is taken.
+new_driver_behavior: |
+  A session expires ExpirationTimeout after it was opened, whatever
+  CLIENT_SESSION_KEEP_ALIVE says, and an expired session is always closed and
+  never renewed, so the next Open logs in a new session. Expired idle sessions
+  are closed in the background, both when the pool is used and by a reaper
+  that runs about once a minute.

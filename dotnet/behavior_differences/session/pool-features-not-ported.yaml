@@ -1,21 +1,21 @@
-name: "The pool does not warm up to MinPoolSize, expire idle sessions, or honor ChangedSession=OriginalPool"
+name: "The pool does not warm up to MinPoolSize or honor ChangedSession=OriginalPool"
 status: unknown
 type: api_incompatibility
 reviewed: false
 is_breaking_change: true
 impact: medium
 rationale: |
-  The pool partition is ported in steps. Idle reuse, MaxPoolSize, and the wait
-  for an idle session are implemented; MinPoolSize warm-up, expiration, and
+  The pool partition is ported in steps. Idle reuse, MaxPoolSize, the wait for
+  an idle session, and expiration are implemented; MinPoolSize warm-up and
   ChangedSession=OriginalPool are not implemented yet (TODO(SNOW-4382598)).
 old_driver_behavior: |
   The pool creates sessions in the background until it reaches MinPoolSize,
   which defaults to 2, so GetCurrentPoolSize stays at least at that minimum
-  after close. Sessions expire after ExpirationTimeout. A session whose
-  database, schema, warehouse, or role changed is handled according to
-  ChangedSession: with OriginalPool it is returned to the pool.
+  after close. A session whose database, schema, warehouse, or role changed is
+  handled according to ChangedSession: with OriginalPool it is returned to the
+  pool.
 new_driver_behavior: |
   The pool creates no session before Open and none in the background, so
-  CurrentPoolSize can be below MinPoolSize. Idle sessions do not expire. A
-  session whose database, schema, warehouse, or role changed is always closed
-  on release, whatever ChangedSession says.
+  CurrentPoolSize can be below MinPoolSize. A session whose database, schema,
+  warehouse, or role changed is always closed on release, whatever
+  ChangedSession says.

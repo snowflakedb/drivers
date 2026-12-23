@@ -1,0 +1,22 @@
+name: "A pool partition that is idle for a long time is removed, and the static pool aggregates stop counting it"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  A process that connects with many connection strings, such as one per tenant, would
+  otherwise keep a partition for each of them for as long as it runs.
+old_driver_behavior: |
+  A partition stays registered until ClearAllPools. GetMaxPoolSize, GetTimeout, and
+  GetCurrentPoolSize keep including every partition that was created, so differing
+  MaxPoolSize or timeout values across two partitions are reported for as long as the
+  process runs.
+new_driver_behavior: |
+  A background reaper removes a partition that holds no session, has no waiting caller,
+  and has not been used for ExpirationTimeout, or for one hour when ExpirationTimeout is
+  infinite. GetMaxPoolSize, GetTimeout, and GetCurrentPoolSize no longer include a removed
+  partition, so with no partition left they return the defaults, and a conflict that
+  involved only removed partitions is no longer reported. A partition object that a
+  caller still holds keeps working: it acts on the partition registered for the same
+  key, which the next Open creates when needed.

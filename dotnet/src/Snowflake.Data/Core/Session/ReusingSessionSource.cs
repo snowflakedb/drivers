@@ -14,9 +14,15 @@ namespace Snowflake.Data.Core.Session;
 /// <para>
 /// Every counter and list is guarded by one lock, and nothing under that lock calls the driver. Sessions are opened,
 /// closed, and discarded after the lock is released. A session whose database, schema, warehouse, or role changed
-/// since login, as <see cref="SessionContext.HasChangedFrom"/> decides, is closed on release instead of being kept.
-/// The idle list hands out the session that was released first, as the old driver does. An idle session marked
-/// <see cref="PooledSession.PreventPooling"/> after its release is discarded instead of handed out.
+/// since login, as <see cref="SessionContext.HasChangedFrom"/> decides, is closed on release instead of being kept,
+/// and so is a session older than <see cref="ConnectionPoolConfig.ExpirationTimeout"/>. A session's age counts from
+/// the moment it was opened, on a monotonic clock. The idle list hands out the session that was released first, as
+/// the old driver does.
+/// </para>
+/// <para>
+/// An idle session marked <see cref="PooledSession.PreventPooling"/> after its release, or one that has expired, is
+/// removed when a caller meets it, and <see cref="EvictExpired"/> removes the expired ones too. A removed session
+/// frees its slot at once, which wakes a waiter, and is closed in the background, so no caller waits for that close.
 /// </para>
 /// <para>
 /// A caller that finds the partition at its maximum waits for
@@ -26,8 +32,10 @@ namespace Snowflake.Data.Core.Session;
 /// any grant that reached it meanwhile.
 /// </para>
 /// <para>
-/// A retired source keeps nothing: <see cref="Retire"/> closes the idle sessions and fails the waiters, a released
-/// session is closed, and an acquire opens a session that is not counted.
+/// A retired source keeps nothing. After <see cref="Retire"/>, which closes the idle sessions and fails the waiters, a
+/// released session is closed and an acquire opens a session that is not counted. <see cref="TryRetire"/> retires a
+/// source that holds no session and has not been used for longer than
+/// <see cref="ConnectionPoolConfig.IdleRetirementTimeout"/>; its acquires return null and open nothing.
 /// </para>
 /// </remarks>
 internal sealed class ReusingSessionSource : ISessionSource
@@ -39,6 +47,7 @@ internal sealed class ReusingSessionSource : ISessionSource
     private static readonly ILogger s_logger = LoggerProvider.GetLogger<ReusingSessionSource>();
 
     private readonly ConnectionPoolConfig _config;
+    private readonly Func<TimeSpan> _now;
     private readonly TimeSpan _waitTimeout;
     private readonly LockObject _gate = new();
     private readonly PartitionBinding _binding = new();
@@ -47,13 +56,33 @@ internal sealed class ReusingSessionSource : ISessionSource
     private int _total;
     private int _generation;
     private bool _retired;
+    private bool _reaped;
+    private TimeSpan _lastUsed;
 
-    /// <summary>Creates a source that enforces the sizes and the wait timeout of <paramref name="config"/>.</summary>
+    /// <summary>
+    /// Creates a source that enforces the sizes, the wait timeout, and the expiration timeout of
+    /// <paramref name="config"/>.
+    /// </summary>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="config"/> is null.</exception>
     internal ReusingSessionSource(ConnectionPoolConfig config)
+        : this(config, MonotonicClock.Now)
+    {
+    }
+
+    /// <summary>
+    /// Creates a source that reads the time from <paramref name="now"/>, which never moves backward, as
+    /// <see cref="MonotonicClock.Now"/> does.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="config"/> or <paramref name="now"/> is null.
+    /// </exception>
+    internal ReusingSessionSource(ConnectionPoolConfig config, Func<TimeSpan> now)
     {
         ArgumentNullExceptionHelper.ThrowIfNull(config, nameof(config));
+        ArgumentNullExceptionHelper.ThrowIfNull(now, nameof(now));
         _config = config;
+        _now = now;
+        _lastUsed = now();
         _waitTimeout = config.WaitingForIdleSessionTimeout > s_longestWait
             ? s_longestWait
             : config.WaitingForIdleSessionTimeout;
@@ -71,7 +100,7 @@ internal sealed class ReusingSessionSource : ISessionSource
         }
     }
 
-    /// <summary>True once <see cref="Retire"/> has run.</summary>
+    /// <summary>True once <see cref="Retire"/> has run or <see cref="TryRetire"/> has retired the source.</summary>
     internal bool IsRetired
     {
         get
@@ -80,6 +109,8 @@ internal sealed class ReusingSessionSource : ISessionSource
                 return _retired;
         }
     }
+
+    private bool HasExpirationTimeout => _config.ExpirationTimeout >= TimeSpan.Zero;
 
     public void Clear()
     {
@@ -112,13 +143,53 @@ internal sealed class ReusingSessionSource : ISessionSource
         DiscardAll(drained);
     }
 
-    public PooledSession Acquire(
+    public void EvictExpired()
+    {
+        List<PooledSession>? expired = null;
+        lock (_gate)
+        {
+            var now = _now();
+            var count = _idle.Count;
+            for (var i = 0; i < count; i++)
+            {
+                var session = _idle.Dequeue();
+                if (IsExpired(session, now) && session.TryCheckOut())
+                    Remove(session, ref expired);
+                else
+                    _idle.Enqueue(session);
+            }
+        }
+
+        CloseInBackground(expired);
+    }
+
+    public bool TryRetire()
+    {
+        lock (_gate)
+        {
+            if (_retired)
+                return _reaped;
+
+            if (_total != 0
+                || _waiters.Count != 0
+                || _now() - _lastUsed < _config.IdleRetirementTimeout)
+                return false;
+
+            _retired = true;
+            _reaped = true;
+            return true;
+        }
+    }
+
+    public PooledSession? Acquire(
         ISnowflakeDbConnectionPoolPartition owner,
         IDatabaseDriverService driver,
         SessionOptions options)
     {
-        var reservation = Reserve();
-        DiscardAll(reservation.Unusable);
+        if (Reserve() is not { } reservation)
+            return null;
+
+        CloseInBackground(reservation.Unusable);
         if (reservation.Waiter is { } waiter)
             reservation = Resolve(waiter, WaitForGrant(waiter), UnableToConnectMessage + ". " + WaitTimedOutMessage);
 
@@ -137,15 +208,17 @@ internal sealed class ReusingSessionSource : ISessionSource
         }
     }
 
-    public async Task<PooledSession> AcquireAsync(
+    public async Task<PooledSession?> AcquireAsync(
         ISnowflakeDbConnectionPoolPartition owner,
         IDatabaseDriverService driver,
         SessionOptions options,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var reservation = Reserve();
-        DiscardAll(reservation.Unusable);
+        if (Reserve() is not { } reservation)
+            return null;
+
+        CloseInBackground(reservation.Unusable);
         if (reservation.Waiter is { } waiter)
         {
             var granted = await WaitForGrantAsync(waiter, cancellationToken).ConfigureAwait(false);
@@ -233,16 +306,19 @@ internal sealed class ReusingSessionSource : ISessionSource
         }
     }
 
-    private static bool MayKeep(PooledSession session) => !session.PreventPooling;
-
     private static SnowflakeDriverException WaitTimedOut(string message) =>
         new(SFError.INTERNAL_ERROR, null, new TimeoutException(WaitTimedOutMessage), message);
 
-    private Reservation Reserve()
+    private Reservation? Reserve()
     {
         List<PooledSession>? unusable = null;
         lock (_gate)
         {
+            var now = _now();
+            _lastUsed = now;
+            if (_reaped)
+                return null;
+
             if (_retired)
                 return new Reservation(null, null, _generation, Counted: false, unusable);
 
@@ -252,9 +328,9 @@ internal sealed class ReusingSessionSource : ISessionSource
                 if (!session.TryCheckOut())
                     continue;
 
-                if (!MayKeep(session))
+                if (session.PreventPooling || IsExpired(session, now))
                 {
-                    (unusable ??= new List<PooledSession>()).Add(session);
+                    Remove(session, ref unusable);
                     continue;
                 }
 
@@ -271,6 +347,26 @@ internal sealed class ReusingSessionSource : ISessionSource
             waiter.Node = _waiters.AddLast(waiter);
             return new Reservation(null, waiter, _generation, Counted: true, unusable);
         }
+    }
+
+    private static void CloseInBackground(IReadOnlyList<PooledSession>? sessions)
+    {
+        if (sessions is null)
+            return;
+
+        foreach (var session in sessions)
+            _ = Task.Run(() => SessionRelease.DiscardAsync(session, static closed => closed.CompleteRelease(), SessionOpener.CleanupToken));
+    }
+
+    private bool MayKeep(PooledSession session) => !session.PreventPooling && !IsExpired(session, _now());
+
+    private bool IsExpired(PooledSession session, TimeSpan now) =>
+        HasExpirationTimeout && now - session.OpenedAt >= _config.ExpirationTimeout;
+
+    private void Remove(PooledSession session, ref List<PooledSession>? removed)
+    {
+        (removed ??= new List<PooledSession>()).Add(session);
+        ReleaseSlot();
     }
 
     private bool WaitForGrant(Waiter waiter)
@@ -355,6 +451,7 @@ internal sealed class ReusingSessionSource : ISessionSource
     {
         lock (_gate)
         {
+            _lastUsed = _now();
             if (_retired || !MayKeep(session) || session.Generation != _generation || !session.TryReturnToIdle())
                 return false;
 
@@ -388,14 +485,20 @@ internal sealed class ReusingSessionSource : ISessionSource
     {
         lock (_gate)
         {
-            _total--;
-            var waiter = DequeueWaiter();
-            if (waiter is null)
-                return;
-
-            _total++;
-            waiter.Completion.TrySetResult(new Grant(null, _generation));
+            _lastUsed = _now();
+            ReleaseSlot();
         }
+    }
+
+    private void ReleaseSlot()
+    {
+        _total--;
+        var waiter = DequeueWaiter();
+        if (waiter is null)
+            return;
+
+        _total++;
+        waiter.Completion.TrySetResult(new Grant(null, _generation));
     }
 
     private Waiter? DequeueWaiter()
@@ -428,14 +531,14 @@ internal sealed class ReusingSessionSource : ISessionSource
             Discard(session);
     }
 
-    private static PooledSession Create(
+    private PooledSession Create(
         ISnowflakeDbConnectionPoolPartition owner,
         IDatabaseDriverService driver,
         DatabaseHandle dbHandle,
         ConnectionHandle connHandle,
         SessionContext context,
         Reservation reservation) =>
-        new(owner, driver, dbHandle, connHandle, context, DateTimeOffset.UtcNow, reservation.Counted)
+        new(owner, driver, dbHandle, connHandle, context, _now(), reservation.Counted)
         {
             Generation = reservation.Generation,
         };

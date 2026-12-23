@@ -11,6 +11,7 @@ using Snowflake.Data.Proto;
 
 namespace Snowflake.Data.Tests.Session;
 
+[Collection(TimeSensitiveCollection.Name)]
 [Trait("Category", "Unit")]
 public sealed class ReusingSessionSourceTest
 {
@@ -28,14 +29,14 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var first = source.Acquire(_owner, driver.Service, _options);
+        var first = Acquire(source, driver.Service);
 
         source.Release(first);
 
         Assert.Equal(1, source.CurrentSize);
         Assert.True(first.IsIdle);
         driver.Service.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
-        var second = source.Acquire(_owner, driver.Service, _options);
+        var second = Acquire(source, driver.Service);
         Assert.Same(first, second);
         Assert.False(second.IsIdle);
         Assert.Equal(1, driver.OpenedCount);
@@ -48,16 +49,16 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var a = source.Acquire(_owner, driver.Service, _options);
-        var b = source.Acquire(_owner, driver.Service, _options);
-        var c = source.Acquire(_owner, driver.Service, _options);
+        var a = Acquire(source, driver.Service);
+        var b = Acquire(source, driver.Service);
+        var c = Acquire(source, driver.Service);
         source.Release(b);
         source.Release(a);
         source.Release(c);
 
-        Assert.Same(b, source.Acquire(_owner, driver.Service, _options));
-        Assert.Same(a, source.Acquire(_owner, driver.Service, _options));
-        Assert.Same(c, source.Acquire(_owner, driver.Service, _options));
+        Assert.Same(b, Acquire(source, driver.Service));
+        Assert.Same(a, Acquire(source, driver.Service));
+        Assert.Same(c, Acquire(source, driver.Service));
         Assert.Equal(3, source.CurrentSize);
     }
 
@@ -66,13 +67,13 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var session = source.Acquire(_owner, driver.Service, _options);
+        var session = Acquire(source, driver.Service);
 
         source.Release(session);
         source.Release(session);
 
-        Assert.Same(session, source.Acquire(_owner, driver.Service, _options));
-        var other = source.Acquire(_owner, driver.Service, _options);
+        Assert.Same(session, Acquire(source, driver.Service));
+        var other = Acquire(source, driver.Service);
         Assert.NotSame(session, other);
         Assert.Equal(2, driver.OpenedCount);
     }
@@ -82,7 +83,7 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var session = source.Acquire(_owner, driver.Service, _options);
+        var session = Acquire(source, driver.Service);
         session.PreventPooling = true;
 
         source.Release(session);
@@ -98,17 +99,19 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var first = source.Acquire(_owner, driver.Service, _options);
+        var first = Acquire(source, driver.Service);
         source.Release(first);
         first.PreventPooling = true;
 
-        var second = source.Acquire(_owner, driver.Service, _options);
+        var second = Acquire(source, driver.Service);
 
         Assert.NotSame(first, second);
-        Assert.True(first.IsReleased);
         Assert.Equal(1, source.CurrentSize);
         Assert.Equal(0, source.WaitingCount);
-        driver.Service.Received(1).ConnectionClose(Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == first.ConnHandle));
+        WaitUntilReleased(first);
+        driver.Service.Received(1).ConnectionCloseAsync(
+            Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == first.ConnHandle),
+            Arg.Any<CancellationToken>());
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -118,7 +121,7 @@ public sealed class ReusingSessionSourceTest
         var driver = new FakeDriver();
         driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(
             new ConnectionGetInfoResponse { Database = "DB", Schema = "PUBLIC" });
-        var session = source.Acquire(_owner, driver.Service, _options);
+        var session = Acquire(source, driver.Service);
         driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(
             new ConnectionGetInfoResponse { Database = "DB", Schema = "OTHER" });
 
@@ -138,7 +141,7 @@ public sealed class ReusingSessionSourceTest
         var driver = new FakeDriver();
         driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(
             new ConnectionGetInfoResponse { Database = "DB", Schema = "PUBLIC", Warehouse = "WH", Role = "R" });
-        var session = source.Acquire(_owner, driver.Service, _options);
+        var session = Acquire(source, driver.Service);
         driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(
             new ConnectionGetInfoResponse { Database = database, Schema = schema, Warehouse = "WH", Role = "R" });
 
@@ -152,7 +155,7 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var session = source.Acquire(_owner, driver.Service, _options);
+        var session = Acquire(source, driver.Service);
         driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(_ => throw new InvalidOperationException("info"));
 
         source.Release(session);
@@ -166,7 +169,7 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var session = source.Acquire(_owner, driver.Service, _options);
+        var session = Acquire(source, driver.Service);
         using var cancellation = new CancellationTokenSource();
 
         await source.ReleaseAsync(session, cancellation.Token).ConfigureAwait(false);
@@ -187,7 +190,7 @@ public sealed class ReusingSessionSourceTest
         var driver = new FakeDriver();
         driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(
             new ConnectionGetInfoResponse { Database = "DB", Schema = "PUBLIC" });
-        var session = source.Acquire(_owner, driver.Service, _options);
+        var session = Acquire(source, driver.Service);
         driver.Service.ConnectionGetInfoAsync(Arg.Any<ConnectionGetInfoRequest>(), Arg.Any<CancellationToken>()).Returns(
             new ConnectionGetInfoResponse { Database = "DB", Schema = "OTHER" });
         using var cancellation = new CancellationTokenSource();
@@ -207,7 +210,7 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var session = source.Acquire(_owner, driver.Service, _options);
+        var session = Acquire(source, driver.Service);
         session.PreventPooling = true;
         var calls = 0;
         driver.Service.ConnectionClose(Arg.Any<ConnectionCloseRequest>()).Returns(_ =>
@@ -229,7 +232,7 @@ public sealed class ReusingSessionSourceTest
         var driver = new FakeDriver();
         var initial = new ConnectionGetInfoResponse { Database = "DB" };
         driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(initial);
-        var session = source.Acquire(_owner, driver.Service, _options);
+        var session = Acquire(source, driver.Service);
         var changed = new ConnectionGetInfoResponse { Database = "OTHER" };
         driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(changed);
         driver.Service.ConnectionGetInfoAsync(Arg.Any<ConnectionGetInfoRequest>(), Arg.Any<CancellationToken>()).Returns(changed);
@@ -256,8 +259,8 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var held = source.Acquire(_owner, driver.Service, _options);
-        var waiter = OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var held = Acquire(source, driver.Service);
+        var waiter = OnThread(() => Acquire(source, driver.Service));
         WaitUntilWaiting(source, 1);
 
         source.Release(held);
@@ -272,8 +275,8 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var held = await source.AcquireAsync(_owner, driver.Service, _options, CancellationToken.None).ConfigureAwait(false);
-        var waiter = source.AcquireAsync(_owner, driver.Service, _options, CancellationToken.None);
+        var held = await AcquireAsync(source, driver.Service, CancellationToken.None).ConfigureAwait(false);
+        var waiter = AcquireAsync(source, driver.Service, CancellationToken.None);
         WaitUntilWaiting(source, 1);
 
         source.Release(held);
@@ -287,11 +290,11 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1, waitTimeout: s_shortWait);
         var driver = new FakeDriver();
-        var held = source.Acquire(_owner, driver.Service, _options);
+        var held = Acquire(source, driver.Service);
 
         for (var i = 0; i < 3; i++)
         {
-            var thrown = Assert.Throws<SnowflakeDriverException>(() => source.Acquire(_owner, driver.Service, _options));
+            var thrown = Assert.Throws<SnowflakeDriverException>(() => Acquire(source, driver.Service));
 
             AssertWaitTimedOut(thrown, "Unable to connect. " + WaitTimedOutMessage);
             Assert.Equal(0, source.WaitingCount);
@@ -300,7 +303,7 @@ public sealed class ReusingSessionSourceTest
         Assert.Equal(1, source.CurrentSize);
         source.Release(held);
         Assert.True(held.IsIdle);
-        Assert.Same(held, source.Acquire(_owner, driver.Service, _options));
+        Assert.Same(held, Acquire(source, driver.Service));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -308,10 +311,10 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1, waitTimeout: s_shortWait);
         var driver = new FakeDriver();
-        await source.AcquireAsync(_owner, driver.Service, _options, CancellationToken.None).ConfigureAwait(false);
+        await AcquireAsync(source, driver.Service, CancellationToken.None).ConfigureAwait(false);
 
         var thrown = await Assert.ThrowsAsync<SnowflakeDriverException>(
-            () => source.AcquireAsync(_owner, driver.Service, _options, CancellationToken.None)).ConfigureAwait(false);
+            () => AcquireAsync(source, driver.Service, CancellationToken.None)).ConfigureAwait(false);
 
         AssertWaitTimedOut(thrown, "Unable to connect");
         Assert.Equal(0, source.WaitingCount);
@@ -324,9 +327,9 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1, waitTimeout: TimeSpan.FromDays(36500));
         var driver = new FakeDriver();
-        var held = source.Acquire(_owner, driver.Service, _options);
-        var asyncWaiter = acquireAsync ? source.AcquireAsync(_owner, driver.Service, _options, CancellationToken.None) : null;
-        var syncWaiter = acquireAsync ? null : OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var held = Acquire(source, driver.Service);
+        var asyncWaiter = acquireAsync ? AcquireAsync(source, driver.Service, CancellationToken.None) : null;
+        var syncWaiter = acquireAsync ? null : OnThread(() => Acquire(source, driver.Service));
         WaitUntilWaiting(source, 1);
 
         source.Release(held);
@@ -343,14 +346,14 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 2);
         var driver = new FakeDriver();
-        var idle = source.Acquire(_owner, driver.Service, _options);
-        var held = source.Acquire(_owner, driver.Service, _options);
+        var idle = Acquire(source, driver.Service);
+        var held = Acquire(source, driver.Service);
         source.Release(idle);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => source.AcquireAsync(_owner, driver.Service, _options, cancellation.Token)).ConfigureAwait(false);
+            () => AcquireAsync(source, driver.Service, cancellation.Token)).ConfigureAwait(false);
 
         Assert.True(idle.IsIdle);
         Assert.False(held.IsReleased);
@@ -364,9 +367,9 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var held = await source.AcquireAsync(_owner, driver.Service, _options, CancellationToken.None).ConfigureAwait(false);
+        var held = await AcquireAsync(source, driver.Service, CancellationToken.None).ConfigureAwait(false);
         using var cancellation = new CancellationTokenSource();
-        var waiter = source.AcquireAsync(_owner, driver.Service, _options, cancellation.Token);
+        var waiter = AcquireAsync(source, driver.Service, cancellation.Token);
         WaitUntilWaiting(source, 1);
 
         cancellation.Cancel();
@@ -384,12 +387,12 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var held = await source.AcquireAsync(_owner, driver.Service, _options, CancellationToken.None).ConfigureAwait(false);
+        var held = await AcquireAsync(source, driver.Service, CancellationToken.None).ConfigureAwait(false);
         using var cancellation = new CancellationTokenSource();
         if (!releaseBeforeCancelCallbacks)
             cancellation.Token.Register(() => source.Release(held));
 
-        var waiter = source.AcquireAsync(_owner, driver.Service, _options, cancellation.Token);
+        var waiter = AcquireAsync(source, driver.Service, cancellation.Token);
         WaitUntilWaiting(source, 1);
         if (releaseBeforeCancelCallbacks)
             cancellation.Token.Register(() => source.Release(held));
@@ -417,8 +420,8 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1, waitTimeout: TimeSpan.FromMilliseconds(20));
         var driver = new FakeDriver();
-        var held = source.Acquire(_owner, driver.Service, _options);
-        var waiter = OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var held = Acquire(source, driver.Service);
+        var waiter = OnThread(() => Acquire(source, driver.Service));
         WaitUntilWaiting(source, 1);
         SpinWait.SpinUntil(() => waiter.IsCompleted, TimeSpan.FromMilliseconds(20));
 
@@ -444,8 +447,8 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var held = source.Acquire(_owner, driver.Service, _options);
-        var waiter = OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var held = Acquire(source, driver.Service);
+        var waiter = OnThread(() => Acquire(source, driver.Service));
         WaitUntilWaiting(source, 1);
 
         waiter.Interrupt();
@@ -454,7 +457,7 @@ public sealed class ReusingSessionSourceTest
         Assert.Equal(0, source.WaitingCount);
         source.Release(held);
         Assert.True(held.IsIdle);
-        Assert.Same(held, source.Acquire(_owner, driver.Service, _options));
+        Assert.Same(held, Acquire(source, driver.Service));
         Assert.Equal(1, source.CurrentSize);
     }
 
@@ -463,8 +466,8 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var held = source.Acquire(_owner, driver.Service, _options);
-        var waiter = OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var held = Acquire(source, driver.Service);
+        var waiter = OnThread(() => Acquire(source, driver.Service));
         WaitUntilWaiting(source, 1);
 
         source.Discard(held);
@@ -480,8 +483,8 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var held = source.Acquire(_owner, driver.Service, _options);
-        var waiter = OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var held = Acquire(source, driver.Service);
+        var waiter = OnThread(() => Acquire(source, driver.Service));
         WaitUntilWaiting(source, 1);
 
         await source.DiscardAsync(held, CancellationToken.None).ConfigureAwait(false);
@@ -499,9 +502,9 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var held = source.Acquire(_owner, driver.Service, _options);
+        var held = Acquire(source, driver.Service);
         held.PreventPooling = true;
-        var waiter = OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var waiter = OnThread(() => Acquire(source, driver.Service));
         WaitUntilWaiting(source, 1);
 
         source.Release(held);
@@ -523,10 +526,10 @@ public sealed class ReusingSessionSourceTest
             failOpen.Wait(s_patience);
             throw new InvalidOperationException("open");
         });
-        var failed = OnThread(() => source.Acquire(_owner, failing.Service, _options));
+        var failed = OnThread(() => Acquire(source, failing.Service));
         Assert.True(openStarted.Wait(s_patience));
         var healthy = new FakeDriver();
-        var waiter = OnThread(() => source.Acquire(_owner, healthy.Service, _options));
+        var waiter = OnThread(() => Acquire(source, healthy.Service));
         WaitUntilWaiting(source, 1);
 
         failOpen.Set();
@@ -538,12 +541,379 @@ public sealed class ReusingSessionSourceTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnIdleSessionPastItsExpirationIsDiscardedInsteadOfReused()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var old = Acquire(source, driver.Service);
+        source.Release(old);
+        clock.Advance(TimeSpan.FromMinutes(10));
+
+        var fresh = Acquire(source, driver.Service);
+
+        Assert.NotSame(old, fresh);
+        Assert.Equal(1, source.CurrentSize);
+        WaitUntilReleased(old);
+        driver.Service.Received(1).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task AnAsyncAcquireDiscardsAnExpiredIdleSessionAsync()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var old = await AcquireAsync(source, driver.Service, CancellationToken.None).ConfigureAwait(false);
+        source.Release(old);
+        clock.Advance(TimeSpan.FromMinutes(11));
+
+        var fresh = await AcquireAsync(source, driver.Service, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.NotSame(old, fresh);
+        WaitUntilReleased(old);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnIdleSessionBeforeItsExpirationIsReused()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var session = Acquire(source, driver.Service);
+        source.Release(session);
+        clock.Advance(TimeSpan.FromMinutes(9));
+
+        Assert.Same(session, Acquire(source, driver.Service));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExpirationCountsFromTheOpeningOfTheSessionNotFromItsLastUse()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var session = Acquire(source, driver.Service);
+        for (var i = 0; i < 4; i++)
+        {
+            clock.Advance(TimeSpan.FromMinutes(2));
+            source.Release(session);
+            Assert.Same(session, Acquire(source, driver.Service));
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        source.Release(session);
+
+        Assert.True(session.IsReleased);
+        Assert.Equal(0, source.CurrentSize);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASessionThatExpiredWhileCheckedOutIsClosedOnReleaseAsync(bool releaseAsync)
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var session = Acquire(source, driver.Service);
+        clock.Advance(TimeSpan.FromMinutes(10));
+
+        await ReleaseAsync(source, session, releaseAsync, TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+        Assert.True(session.IsReleased);
+        Assert.Equal(0, source.CurrentSize);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnInfiniteExpirationTimeoutNeverExpiresASession()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: Timeout.InfiniteTimeSpan, clock: clock);
+        var driver = new FakeDriver();
+        var session = Acquire(source, driver.Service);
+        source.Release(session);
+        clock.Advance(TimeSpan.FromDays(3650));
+
+        source.EvictExpired();
+
+        Assert.Same(session, Acquire(source, driver.Service));
+        Assert.False(source.TryRetire());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void EvictExpiredClosesOnlyTheExpiredIdleSessionsAndKeepsTheOrderOfTheRest()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var oldest = Acquire(source, driver.Service);
+        clock.Advance(TimeSpan.FromMinutes(6));
+        var middle = Acquire(source, driver.Service);
+        var newest = Acquire(source, driver.Service);
+        var busy = Acquire(source, driver.Service);
+        source.Release(oldest);
+        source.Release(middle);
+        source.Release(newest);
+        clock.Advance(TimeSpan.FromMinutes(5));
+
+        source.EvictExpired();
+
+        Assert.Equal(3, source.CurrentSize);
+        WaitUntilReleased(oldest);
+        Assert.False(busy.IsReleased);
+        Assert.Same(middle, Acquire(source, driver.Service));
+        Assert.Same(newest, Acquire(source, driver.Service));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnExpiredIdleSessionAtTheMaximumLetsTheCallerOpenANewOneWithoutWaiting()
+    {
+        var clock = new FakeClock();
+        var source = Source(maxPoolSize: 1, expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var old = Acquire(source, driver.Service);
+        source.Release(old);
+        clock.Advance(TimeSpan.FromMinutes(10));
+
+        var fresh = Await(OnThread(() => Acquire(source, driver.Service)));
+
+        Assert.NotSame(old, fresh);
+        Assert.Equal(2, driver.OpenedCount);
+        Assert.Equal(1, source.CurrentSize);
+        Assert.Equal(0, source.WaitingCount);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task ManyWorkersAtTheMaximumAllCompleteWhenEverySessionExpiredAsync()
+    {
+        const int Max = 10;
+        var clock = new FakeClock();
+        var source = Source(maxPoolSize: Max, expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var held = Enumerable.Range(0, Max).Select(_ => Acquire(source, driver.Service)).ToArray();
+        foreach (var session in held)
+            source.Release(session);
+        clock.Advance(TimeSpan.FromMinutes(11));
+        var inUse = 0;
+        var peakInUse = 0;
+        var peakSize = 0;
+        using var stop = new CancellationTokenSource();
+        var expirer = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                clock.Advance(TimeSpan.FromMinutes(1));
+                source.EvictExpired();
+                InterlockedMax(ref peakSize, source.CurrentSize);
+                Thread.Yield();
+            }
+        });
+        var workers = Enumerable.Range(0, 40).Select(_ => Task.Run(async () =>
+        {
+            var session = await AcquireAsync(source, driver.Service, CancellationToken.None).ConfigureAwait(false);
+            InterlockedMax(ref peakInUse, Interlocked.Increment(ref inUse));
+            InterlockedMax(ref peakSize, source.CurrentSize);
+            await Task.Yield();
+            Interlocked.Decrement(ref inUse);
+            source.Release(session);
+        })).ToArray();
+
+        await FinishedAsync(Task.WhenAll(workers), s_stressLimit, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        stop.Cancel();
+        await FinishedAsync(expirer, TestContext.Current.CancellationToken).ConfigureAwait(false);
+
+        Assert.InRange(peakInUse, 1, Max);
+        Assert.InRange(peakSize, 0, Max);
+        Assert.Equal(0, source.WaitingCount);
+        WaitUntilReleased(held);
+        Assert.True(
+            SpinWait.SpinUntil(() => driver.OpenedCount - driver.FreedCount == source.CurrentSize, s_patience),
+            "A session closed in the background was not freed.");
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAcquireThatMeetsExpiredSessionsTakesTheirSlotsWithoutWaitingForTheirCloseAsync(bool acquireAsync)
+    {
+        var clock = new FakeClock();
+        var source = Source(maxPoolSize: 3, expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var expired = Enumerable.Range(0, 3).Select(_ => Acquire(source, driver.Service)).ToArray();
+        foreach (var session in expired)
+            source.Release(session);
+        clock.Advance(TimeSpan.FromMinutes(11));
+        var finishClose = new TaskCompletionSource<ConnectionCloseResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var closesStarted = new CountdownEvent(expired.Length);
+        driver.Service.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            closesStarted.Signal();
+            return finishClose.Task;
+        });
+
+        var fresh = acquireAsync
+            ? await FinishedAsync(AcquireAsync(source, driver.Service, CancellationToken.None), TestContext.Current.CancellationToken).ConfigureAwait(false)
+            : Await(OnThread(() => Acquire(source, driver.Service)));
+
+        Assert.NotNull(fresh);
+        Assert.Equal(1, source.CurrentSize);
+        Assert.Equal(0, source.WaitingCount);
+        Assert.True(closesStarted.Wait(s_patience), "The expired sessions were not closed.");
+        Assert.All(expired, session => Assert.False(session.IsReleased));
+        finishClose.SetResult(new ConnectionCloseResponse());
+        WaitUntilReleased(expired);
+        driver.Service.DidNotReceive().ConnectionClose(Arg.Any<ConnectionCloseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ASourceThatHoldsASessionDoesNotRetire()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var session = Acquire(source, driver.Service);
+        source.Release(session);
+        clock.Advance(TimeSpan.FromHours(5));
+
+        Assert.False(source.TryRetire());
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEmptySourceRetiresOnlyAfterTheExpirationTimeoutSinceItsLastUseAsync(bool releaseAsync)
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var session = Acquire(source, driver.Service);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        session.PreventPooling = true;
+        await ReleaseAsync(source, session, releaseAsync, TestContext.Current.CancellationToken).ConfigureAwait(false);
+        clock.Advance(TimeSpan.FromMinutes(9));
+        Assert.False(source.TryRetire());
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.True(source.TryRetire());
+        Assert.True(source.TryRetire());
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAcquireFromASourceThatTryRetireRetiredReturnsNullAndOpensNothingAsync(bool acquireAsync)
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.True(source.TryRetire());
+
+        var session = acquireAsync
+            ? await source.AcquireAsync(_owner, driver.Service, _options, CancellationToken.None).ConfigureAwait(false)
+            : source.Acquire(_owner, driver.Service, _options);
+
+        Assert.Null(session);
+        Assert.Equal(0, driver.OpenedCount);
+        Assert.Equal(0, source.CurrentSize);
+        Assert.True(source.IsRetired);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void TryRetireLeavesASourceThatRetireStoppedAsItIs()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        source.Retire();
+        clock.Advance(TimeSpan.FromHours(1));
+
+        Assert.False(source.TryRetire());
+        var session = Acquire(source, driver.Service);
+        Assert.False(session.Counted);
+        source.Release(session);
+        Assert.True(session.IsReleased);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AZeroExpirationTimeoutKeepsNoSessionAndRetiresAnEmptySourceAtOnce()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.Zero, clock: clock);
+        var driver = new FakeDriver();
+        var first = Acquire(source, driver.Service);
+
+        source.Release(first);
+
+        Assert.True(first.IsReleased);
+        Assert.Equal(0, source.CurrentSize);
+        var second = Acquire(source, driver.Service);
+        Assert.NotSame(first, second);
+        Assert.Equal(2, driver.OpenedCount);
+        source.Release(second);
+        Assert.True(second.IsReleased);
+        Assert.True(source.TryRetire());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void AnEmptySourceWithAnInfiniteExpirationTimeoutRetiresAnHourAfterItsLastUse()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: Timeout.InfiniteTimeSpan, clock: clock);
+        var driver = new FakeDriver();
+        var session = Acquire(source, driver.Service);
+        session.PreventPooling = true;
+        source.Release(session);
+        clock.Advance(TimeSpan.FromMinutes(59));
+        Assert.False(source.TryRetire());
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.True(source.TryRetire());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ADiscardCountsAsAUseSoTheSourceDoesNotRetireRightAfterALongCheckout()
+    {
+        var clock = new FakeClock();
+        var source = Source(expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var session = Acquire(source, driver.Service);
+        clock.Advance(TimeSpan.FromHours(1));
+
+        source.Discard(session);
+
+        Assert.False(source.TryRetire());
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.True(source.TryRetire());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ASourceWithAWaiterDoesNotRetire()
+    {
+        var clock = new FakeClock();
+        var source = Source(maxPoolSize: 1, expiration: TimeSpan.FromMinutes(10), clock: clock);
+        var driver = new FakeDriver();
+        var held = Acquire(source, driver.Service);
+        var waiter = OnThread(() => Acquire(source, driver.Service));
+        WaitUntilWaiting(source, 1);
+        clock.Advance(TimeSpan.FromHours(1));
+
+        Assert.False(source.TryRetire());
+
+        source.Release(held);
+        Assert.NotNull(Await(waiter));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ClearClosesIdleSessionsAndClosesBusyOnesWhenTheyReturn()
     {
         var source = Source();
         var driver = new FakeDriver();
-        var idle = source.Acquire(_owner, driver.Service, _options);
-        var busy = source.Acquire(_owner, driver.Service, _options);
+        var idle = Acquire(source, driver.Service);
+        var busy = Acquire(source, driver.Service);
         source.Release(idle);
 
         source.Clear();
@@ -563,11 +933,11 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var before = source.Acquire(_owner, driver.Service, _options);
+        var before = Acquire(source, driver.Service);
         source.Release(before);
         source.Clear();
 
-        var after = source.Acquire(_owner, driver.Service, _options);
+        var after = Acquire(source, driver.Service);
 
         Assert.NotSame(before, after);
         source.Release(after);
@@ -579,8 +949,8 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var busy = source.Acquire(_owner, driver.Service, _options);
-        var waiter = OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var busy = Acquire(source, driver.Service);
+        var waiter = OnThread(() => Acquire(source, driver.Service));
         WaitUntilWaiting(source, 1);
         source.Clear();
         Assert.Equal(1, source.WaitingCount);
@@ -597,8 +967,8 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var idle = source.Acquire(_owner, driver.Service, _options);
-        var busy = source.Acquire(_owner, driver.Service, _options);
+        var idle = Acquire(source, driver.Service);
+        var busy = Acquire(source, driver.Service);
         source.Release(idle);
 
         source.Retire();
@@ -619,9 +989,9 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var held = source.Acquire(_owner, driver.Service, _options);
-        var asyncWaiter = acquireAsync ? source.AcquireAsync(_owner, driver.Service, _options, CancellationToken.None) : null;
-        var syncWaiter = acquireAsync ? null : OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var held = Acquire(source, driver.Service);
+        var asyncWaiter = acquireAsync ? AcquireAsync(source, driver.Service, CancellationToken.None) : null;
+        var syncWaiter = acquireAsync ? null : OnThread(() => Acquire(source, driver.Service));
         WaitUntilWaiting(source, 1);
 
         source.Retire();
@@ -644,8 +1014,8 @@ public sealed class ReusingSessionSourceTest
         var driver = new FakeDriver();
         source.Retire();
 
-        var first = source.Acquire(_owner, driver.Service, _options);
-        var second = await source.AcquireAsync(_owner, driver.Service, _options, CancellationToken.None).ConfigureAwait(false);
+        var first = Acquire(source, driver.Service);
+        var second = await AcquireAsync(source, driver.Service, CancellationToken.None).ConfigureAwait(false);
 
         Assert.False(first.Counted);
         Assert.False(second.Counted);
@@ -671,7 +1041,7 @@ public sealed class ReusingSessionSourceTest
             finishOpen.Wait(s_patience);
             return new ConnectionInitResponse();
         });
-        var opening = OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var opening = OnThread(() => Acquire(source, driver.Service));
         Assert.True(openStarted.Wait(s_patience));
 
         source.Retire();
@@ -690,7 +1060,7 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var idle = source.Acquire(_owner, driver.Service, _options);
+        var idle = Acquire(source, driver.Service);
         source.Release(idle);
 
         source.Retire();
@@ -705,7 +1075,7 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var slow = source.Acquire(_owner, driver.Service, _options);
+        var slow = Acquire(source, driver.Service);
         slow.PreventPooling = true;
         using var closeStarted = new ManualResetEventSlim();
         using var finishClose = new ManualResetEventSlim();
@@ -718,7 +1088,7 @@ public sealed class ReusingSessionSourceTest
         var closing = OnThread(() => source.Release(slow));
         Assert.True(closeStarted.Wait(s_patience));
 
-        var other = Await(OnThread(() => source.Acquire(_owner, driver.Service, _options)));
+        var other = Await(OnThread(() => Acquire(source, driver.Service)));
         Await(OnThread(() => source.Release(other)));
 
         Assert.False(closing.IsCompleted);
@@ -732,7 +1102,7 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source();
         var driver = new FakeDriver();
-        var session = source.Acquire(_owner, driver.Service, _options);
+        var session = Acquire(source, driver.Service);
         using var readStarted = new ManualResetEventSlim();
         using var finishRead = new ManualResetEventSlim();
         driver.Service.ConnectionGetInfo(Arg.Any<ConnectionGetInfoRequest>()).Returns(_ =>
@@ -760,7 +1130,7 @@ public sealed class ReusingSessionSourceTest
     {
         var source = Source(maxPoolSize: 1);
         var driver = new FakeDriver();
-        var held = source.Acquire(_owner, driver.Service, _options);
+        var held = Acquire(source, driver.Service);
         held.PreventPooling = true;
         var failure = new InvalidOperationException("close");
         using var closeStarted = new ManualResetEventSlim();
@@ -780,7 +1150,7 @@ public sealed class ReusingSessionSourceTest
 
         source.Discard(held);
         var second = Assert.Throws<SnowflakeDriverException>(() => source.Release(held));
-        var waiter = OnThread(() => source.Acquire(_owner, driver.Service, _options));
+        var waiter = OnThread(() => Acquire(source, driver.Service));
         WaitUntilWaiting(source, 1);
         finishClose.Set();
 
@@ -808,11 +1178,11 @@ public sealed class ReusingSessionSourceTest
             finishOpen.Wait(s_patience);
             return new ConnectionInitResponse();
         });
-        var opening = OnThread(() => source.Acquire(_owner, slowDriver.Service, _options));
+        var opening = OnThread(() => Acquire(source, slowDriver.Service));
         Assert.True(openStarted.Wait(s_patience));
         var driver = new FakeDriver();
 
-        var other = Await(OnThread(() => source.Acquire(_owner, driver.Service, _options)));
+        var other = Await(OnThread(() => Acquire(source, driver.Service)));
         Await(OnThread(() => source.Release(other)));
         Await(OnThread(() => source.Clear()));
 
@@ -858,7 +1228,7 @@ public sealed class ReusingSessionSourceTest
                 PooledSession session;
                 try
                 {
-                    session = await source.AcquireAsync(_owner, driver.Service, _options, cancellation.Token).ConfigureAwait(false);
+                    session = await AcquireAsync(source, driver.Service, cancellation.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -888,7 +1258,7 @@ public sealed class ReusingSessionSourceTest
         {
             for (var round = 0; round < Rounds; round++)
             {
-                var session = source.Acquire(_owner, driver.Service, _options);
+                var session = Acquire(source, driver.Service);
                 Take(session);
                 Thread.Yield();
                 Give(session);
@@ -919,6 +1289,7 @@ public sealed class ReusingSessionSourceTest
 
         Assert.Equal(0, shared);
         Assert.InRange(peak, 1, Max);
+        Assert.InRange(driver.PeakOpenCount, 1, Max);
         Assert.Equal(0, Volatile.Read(ref held));
         Assert.Equal(0, source.WaitingCount);
         Assert.InRange(source.CurrentSize, 0, Max);
@@ -928,14 +1299,11 @@ public sealed class ReusingSessionSourceTest
         Assert.Equal(driver.OpenedCount, driver.FreedCount);
     }
 
-    private static ReusingSessionSource Source(int maxPoolSize = 10, TimeSpan? waitTimeout = null) =>
-        new(ConnectionPoolConfigParser.Default with
-        {
-            MaxPoolSize = maxPoolSize,
-            WaitingForIdleSessionTimeout = waitTimeout ?? s_patience,
-        });
-
-    private static Task ReleaseAsync(ReusingSessionSource source, PooledSession session, bool releaseAsync, CancellationToken cancellationToken)
+    private static Task ReleaseAsync(
+        ReusingSessionSource source,
+        PooledSession session,
+        bool releaseAsync,
+        CancellationToken cancellationToken)
     {
         if (releaseAsync)
             return source.ReleaseAsync(session, cancellationToken);
@@ -943,6 +1311,20 @@ public sealed class ReusingSessionSourceTest
         source.Release(session);
         return Task.CompletedTask;
     }
+
+    private static ReusingSessionSource Source(
+        int maxPoolSize = 10,
+        TimeSpan? waitTimeout = null,
+        TimeSpan? expiration = null,
+        FakeClock? clock = null) =>
+        new(
+            ConnectionPoolConfigParser.Default with
+            {
+                MaxPoolSize = maxPoolSize,
+                WaitingForIdleSessionTimeout = waitTimeout ?? s_patience,
+                ExpirationTimeout = expiration ?? TimeSpan.FromHours(1),
+            },
+            (clock ?? new FakeClock()).Now);
 
     private static void AssertWaitTimedOut(SnowflakeDriverException thrown, string message)
     {
@@ -969,6 +1351,22 @@ public sealed class ReusingSessionSourceTest
 
     private static void Await(Pending<bool> pending) => pending.Get();
 
+    private static void WaitUntilReleased(params PooledSession[] sessions)
+    {
+        Assert.True(
+            SpinWait.SpinUntil(() => sessions.All(session => session.IsReleased), s_patience),
+            "A session was not closed.");
+    }
+
+    private static Task FinishedAsync(Task task, CancellationToken cancellationToken) =>
+        FinishedAsync(task, s_patience, cancellationToken);
+
+    private static async Task FinishedAsync(Task task, TimeSpan limit, CancellationToken cancellationToken)
+    {
+        Assert.Same(task, await Task.WhenAny(task, Task.Delay(limit, cancellationToken)).ConfigureAwait(false));
+        await task.ConfigureAwait(false);
+    }
+
     private static async Task<T> FinishedAsync<T>(Task<T> task, CancellationToken cancellationToken)
     {
         Assert.Same(task, await Task.WhenAny(task, Task.Delay(s_patience, cancellationToken)).ConfigureAwait(false));
@@ -987,18 +1385,29 @@ public sealed class ReusingSessionSourceTest
         while (Interlocked.CompareExchange(ref target, value, current) != current);
     }
 
+    private PooledSession Acquire(ReusingSessionSource source, IDatabaseDriverService driver) =>
+        source.AcquireSession(_owner, driver, _options);
+
+    private Task<PooledSession> AcquireAsync(
+        ReusingSessionSource source,
+        IDatabaseDriverService driver,
+        CancellationToken cancellationToken) =>
+        source.AcquireSessionAsync(_owner, driver, _options, cancellationToken);
+
     private sealed class FakeDriver
     {
         private static int s_nextId;
         private int _opened;
         private int _freed;
+        private int _open;
+        private int _peakOpen;
 
         internal FakeDriver()
         {
             Service = Substitute.For<IDatabaseDriverService>();
             Service.DatabaseNew(Arg.Any<DatabaseNewRequest>()).Returns(_ =>
             {
-                Interlocked.Increment(ref _opened);
+                CountOpen();
                 return new DatabaseNewResponse { DbHandle = new DatabaseHandle { Id = Interlocked.Increment(ref s_nextId), Magic = 1 } };
             });
             Service.DatabaseInit(Arg.Any<DatabaseInitRequest>()).Returns(new DatabaseInitResponse());
@@ -1011,12 +1420,12 @@ public sealed class ReusingSessionSourceTest
             Service.ConnectionRelease(Arg.Any<ConnectionReleaseRequest>()).Returns(new ConnectionReleaseResponse());
             Service.DatabaseRelease(Arg.Any<DatabaseReleaseRequest>()).Returns(_ =>
             {
-                Interlocked.Increment(ref _freed);
+                CountFree();
                 return new DatabaseReleaseResponse();
             });
             Service.DatabaseNewAsync(Arg.Any<DatabaseNewRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
             {
-                Interlocked.Increment(ref _opened);
+                CountOpen();
                 return Task.FromResult(new DatabaseNewResponse { DbHandle = new DatabaseHandle { Id = Interlocked.Increment(ref s_nextId), Magic = 1 } });
             });
             Service.DatabaseInitAsync(Arg.Any<DatabaseInitRequest>(), Arg.Any<CancellationToken>()).Returns(new DatabaseInitResponse());
@@ -1029,7 +1438,7 @@ public sealed class ReusingSessionSourceTest
             Service.ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>()).Returns(new ConnectionReleaseResponse());
             Service.DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
             {
-                Interlocked.Increment(ref _freed);
+                CountFree();
                 return Task.FromResult(new DatabaseReleaseResponse());
             });
         }
@@ -1039,6 +1448,20 @@ public sealed class ReusingSessionSourceTest
         internal int OpenedCount => Volatile.Read(ref _opened);
 
         internal int FreedCount => Volatile.Read(ref _freed);
+
+        internal int PeakOpenCount => Volatile.Read(ref _peakOpen);
+
+        private void CountOpen()
+        {
+            Interlocked.Increment(ref _opened);
+            InterlockedMax(ref _peakOpen, Interlocked.Increment(ref _open));
+        }
+
+        private void CountFree()
+        {
+            Interlocked.Increment(ref _freed);
+            Interlocked.Decrement(ref _open);
+        }
     }
 
     private sealed class Pending<T>

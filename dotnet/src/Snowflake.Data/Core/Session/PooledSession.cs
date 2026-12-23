@@ -22,7 +22,7 @@ internal sealed class PooledSession
         DatabaseHandle dbHandle,
         ConnectionHandle connHandle,
         SessionContext initialContext,
-        DateTimeOffset createdAt,
+        TimeSpan openedAt,
         bool counted)
     {
         Partition = partition;
@@ -30,7 +30,7 @@ internal sealed class PooledSession
         DbHandle = dbHandle;
         ConnHandle = connHandle;
         InitialContext = initialContext;
-        CreatedAt = createdAt;
+        OpenedAt = openedAt;
         Counted = counted;
     }
 
@@ -49,8 +49,8 @@ internal sealed class PooledSession
     /// <summary>The database, schema, warehouse, and role the session had right after it was opened.</summary>
     internal SessionContext InitialContext { get; }
 
-    /// <summary>When this session was opened.</summary>
-    internal DateTimeOffset CreatedAt { get; }
+    /// <summary>When this session was opened, as a reading of the <see cref="MonotonicClock"/> its source uses.</summary>
+    internal TimeSpan OpenedAt { get; }
 
     /// <summary>True when this session is included in the partition's live count.</summary>
     internal bool Counted { get; }

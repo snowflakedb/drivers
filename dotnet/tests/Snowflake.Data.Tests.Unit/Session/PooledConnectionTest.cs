@@ -30,6 +30,7 @@ public sealed partial class PooledConnectionTest
     public void OpenChecksOutASessionAndCloseReturnsTheCountToZero()
     {
         var registry = NoReuseRegistry();
+        var before = MonotonicClock.Now();
         var first = Opened("account=a", registry);
         var second = Opened("account=a", registry);
         var other = Opened("account=b", registry);
@@ -37,7 +38,7 @@ public sealed partial class PooledConnectionTest
         Assert.Equal(3, registry.CurrentPoolSize());
         Assert.Equal(2, registry.GetOrCreate(PoolKeyFactory.From("account=a")).CurrentPoolSize);
         Assert.Equal(1, registry.GetOrCreate(PoolKeyFactory.From("account=b")).CurrentPoolSize);
-        Assert.InRange(first.Connection.Session!.CreatedAt, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.InRange(first.Connection.Session!.OpenedAt, before, MonotonicClock.Now());
 
         AssertSequence(first.Driver, first.Db, first.Conn);
         first.Connection.Close();
@@ -1291,8 +1292,8 @@ public sealed partial class PooledConnectionTest
         Assert.True(session.PreventPooling);
         var second = Opened(ConnectionString, registry);
         Assert.NotSame(session, second.Connection.Session);
-        Assert.True(session.IsReleased);
-        first.Driver.Received(1).ConnectionClose(Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == first.Conn));
+        Assert.True(SpinWait.SpinUntil(() => session.IsReleased, GateTimeout), "The unusable idle session was not closed.");
+        _ = first.Driver.Received(1).ConnectionCloseAsync(Arg.Is<ConnectionCloseRequest>(request => request.ConnHandle == first.Conn), Arg.Any<CancellationToken>());
         second.Driver.Received(1).DatabaseNew(Arg.Any<DatabaseNewRequest>());
         Assert.Equal(1, registry.CurrentPoolSize());
     }
@@ -1327,7 +1328,7 @@ public sealed partial class PooledConnectionTest
         first.Connection.Close();
         var second = Opened(ConnectionString, registry);
         Assert.NotSame(session, second.Connection.Session);
-        Assert.True(session.IsReleased);
+        Assert.True(SpinWait.SpinUntil(() => session.IsReleased, GateTimeout), "The unusable idle session was not closed.");
         Assert.Equal(1, registry.CurrentPoolSize());
     }
 
@@ -1812,10 +1813,10 @@ public sealed partial class PooledConnectionTest
 
         public void Retire() => _inner.Retire();
 
-        public PooledSession Acquire(ISnowflakeDbConnectionPoolPartition owner, IDatabaseDriverService driver, SessionOptions options) =>
+        public PooledSession? Acquire(ISnowflakeDbConnectionPoolPartition owner, IDatabaseDriverService driver, SessionOptions options) =>
             _inner.Acquire(owner, driver, options);
 
-        public Task<PooledSession> AcquireAsync(
+        public Task<PooledSession?> AcquireAsync(
             ISnowflakeDbConnectionPoolPartition owner,
             IDatabaseDriverService driver,
             SessionOptions options,
@@ -1838,6 +1839,10 @@ public sealed partial class PooledConnectionTest
 
         public Task DiscardAsync(PooledSession session, CancellationToken cancellationToken) =>
             _inner.DiscardAsync(session, cancellationToken);
+
+        public void EvictExpired() => _inner.EvictExpired();
+
+        public bool TryRetire() => _inner.TryRetire();
     }
 
     private sealed class OpenedConnection

@@ -1,11 +1,13 @@
 using System.Collections.Concurrent;
 using System.Security;
+using Microsoft.Extensions.Logging;
 using Snowflake.Data.Compatibility;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.Dsn;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Session;
 using Snowflake.Data.Interfaces;
+using Snowflake.Data.Logging;
 using Snowflake.Data.Proto;
 
 namespace Snowflake.Data.Client;
@@ -24,6 +26,9 @@ namespace Snowflake.Data.Client;
 /// sf_core reads from a file is closed on release, so every open reads the file again: the connection string sends
 /// sf_core no connection setting or names a <c>connections.toml</c> profile, or it sets <c>token_file_path</c>.
 /// <see cref="ClearAllPools"/> removes every partition and closes the sessions they release later.
+/// A background reaper removes a partition that holds no session and has not been used for a while. A partition the
+/// caller still holds after that keeps working: <see cref="Clear"/>, <see cref="CurrentPoolSize"/>, and opening a
+/// connection act on the partition registered for the same key, which an open creates when needed.
 /// </remarks>
 public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
 {
@@ -34,22 +39,35 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     private const string GlobalSetterMessage =
         "You cannot change connection pool parameters for all the pools. Instead you can change it on a particular pool";
 
-    private static readonly PartitionRegistry s_default = new(ConnectionPoolConfigParser.Instance);
+    private static readonly PartitionRegistry s_default =
+        new(ConnectionPoolConfigParser.Instance, PartitionRegistry.DefaultSourceFactory, PartitionRegistry.DefaultReapInterval);
+    private static readonly ILogger s_logger = LoggerProvider.GetLogger<SnowflakeDbConnectionPool>();
 
     private readonly PoolKey _key;
     private readonly ConnectionPoolConfig _config;
     private readonly ISessionSource _source;
+    private readonly PartitionRegistry? _registry;
+    private volatile bool _reaped;
 
-    /// <summary>Creates a partition for <paramref name="key"/> with <paramref name="config"/> that gets its sessions from <paramref name="source"/>.</summary>
+    /// <summary>
+    /// Creates a partition for <paramref name="key"/> with <paramref name="config"/> that gets its sessions from
+    /// <paramref name="source"/> and belongs to no registry.
+    /// </summary>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="config"/> or <paramref name="source"/> is null.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="source"/> is already bound to another partition.</exception>
     internal SnowflakeDbConnectionPool(PoolKey key, ConnectionPoolConfig config, ISessionSource source)
+        : this(key, config, source, null)
+    {
+    }
+
+    private SnowflakeDbConnectionPool(PoolKey key, ConnectionPoolConfig config, ISessionSource source, PartitionRegistry? registry)
     {
         ArgumentNullExceptionHelper.ThrowIfNull(config, nameof(config));
         ArgumentNullExceptionHelper.ThrowIfNull(source, nameof(source));
         _key = key;
         _config = config;
         _source = source;
+        _registry = registry;
         source.Bind(this);
     }
 
@@ -59,7 +77,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     /// <summary>Configured minimum number of sessions.</summary>
     public int MinPoolSize => _config.MinPoolSize;
 
-    public int CurrentPoolSize => _source.CurrentSize;
+    public int CurrentPoolSize => Live()._source.CurrentSize;
 
     /// <summary>Whether this partition pools sessions.</summary>
     public bool PoolingEnabled => _config.PoolingEnabled;
@@ -311,7 +329,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         SecureString? token = null) =>
         GetPoolPartition(connectionString, password, oauthClientSecret, token).ChangedSession;
 
-    public void Clear() => _source.Clear();
+    public void Clear() => Live()._source.Clear();
 
     PooledSession ISnowflakeDbConnectionPoolPartition.Acquire(IDatabaseDriverService driver, SessionOptions options) =>
         Acquire(driver, options);
@@ -334,16 +352,18 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
 
     /// <inheritdoc cref="ISnowflakeDbConnectionPoolPartition.Acquire"/>
     internal PooledSession Acquire(IDatabaseDriverService driver, SessionOptions options) =>
-        ExcludeFileIdentitySessionFromPooling(_source.Acquire(this, driver, options), options);
+        _source.Acquire(this, driver, options) is { } session
+            ? ExcludeFileIdentitySessionFromPooling(session, options)
+            : Successor().Acquire(driver, options);
 
     /// <inheritdoc cref="ISnowflakeDbConnectionPoolPartition.AcquireAsync"/>
     internal async Task<PooledSession> AcquireAsync(
         IDatabaseDriverService driver,
         SessionOptions options,
         CancellationToken cancellationToken) =>
-        ExcludeFileIdentitySessionFromPooling(
-            await _source.AcquireAsync(this, driver, options, cancellationToken).ConfigureAwait(false),
-            options);
+        await _source.AcquireAsync(this, driver, options, cancellationToken).ConfigureAwait(false) is { } session
+            ? ExcludeFileIdentitySessionFromPooling(session, options)
+            : await Successor().AcquireAsync(driver, options, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc cref="ISnowflakeDbConnectionPoolPartition.Release"/>
     internal void Release(PooledSession session)
@@ -386,6 +406,24 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     /// </summary>
     internal void Retire() => _source.Retire();
 
+    /// <summary>Closes the idle sessions of this partition that outlived <see cref="ExpirationTimeout"/>.</summary>
+    internal void EvictExpired() => _source.EvictExpired();
+
+    /// <summary>
+    /// Retires this partition and returns true when it holds no session, no caller waits in it, and nothing used it for
+    /// longer than <see cref="ConnectionPoolConfig.IdleRetirementTimeout"/>. The registry removes a retired partition,
+    /// and from then on this partition forwards <see cref="Clear"/>, <see cref="CurrentPoolSize"/>, and acquires to the
+    /// partition registered for its key.
+    /// </summary>
+    internal bool TryRetire()
+    {
+        if (!_source.TryRetire())
+            return false;
+
+        _reaped = true;
+        return true;
+    }
+
     private static PooledSession ExcludeFileIdentitySessionFromPooling(PooledSession session, SessionOptions options)
     {
         if (options.ReadsIdentityFromFile)
@@ -393,6 +431,20 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
 
         return session;
     }
+
+    /// <summary>
+    /// Returns the partition registered for this key once the reaper removed this one, and this partition otherwise.
+    /// </summary>
+    /// <remarks>
+    /// A reaped partition holds no session and never takes one, so it answers for its key while no partition is
+    /// registered, and in the moment between the reap and the removal when the registry still returns it.
+    /// </remarks>
+    private SnowflakeDbConnectionPool Live() =>
+        _reaped && _registry?.Find(_key) is { } registered ? registered : this;
+
+    private SnowflakeDbConnectionPool Successor() =>
+        (_registry ?? throw new InvalidOperationException("A partition that belongs to no registry has no successor."))
+            .GetOrCreateSuccessor(_key, _config);
 
     private void ThrowIfNotOwner(PooledSession session)
     {
@@ -402,7 +454,8 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
     }
 
     /// <summary>Maps pool keys to partitions and answers the questions that span every partition.</summary>
-    internal sealed class PartitionRegistry
+    /// <remarks>Disposing a registry stops its reaper.</remarks>
+    internal sealed class PartitionRegistry : IDisposable
     {
         private const string InconsistentMaxPoolSizeMessage = "Multiple pools have different Max Pool Size values";
         private const string InconsistentTimeoutMessage = "Multiple pools have different Timeout values";
@@ -410,10 +463,13 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         private readonly ConcurrentDictionary<PoolKey, SnowflakeDbConnectionPool> _partitions = new();
         private readonly Func<PoolKey, ConnectionPoolConfig, ISessionSource> _sourceFactory;
         private readonly LockObject _createLock = new();
+        private readonly Timer? _reaper;
+        private int _reaping;
 
         /// <summary>
         /// Creates an empty registry that reads the settings of a new partition with <paramref name="configParser"/>.
         /// Its partitions get their sessions from <see cref="DefaultSourceFactory"/>.
+        /// It does not run a reaper; <see cref="Reap"/> does the work on demand.
         /// </summary>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="configParser"/> is null.</exception>
         internal PartitionRegistry(IConnectionPoolConfigParser configParser)
@@ -424,6 +480,7 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         /// <summary>
         /// Creates an empty registry that reads the settings of a new partition with <paramref name="configParser"/>.
         /// Its partitions get their sessions from the source that <paramref name="sourceFactory"/> returns.
+        /// It does not run a reaper; <see cref="Reap"/> does the work on demand.
         /// </summary>
         /// <remarks>
         /// <paramref name="sourceFactory"/> runs once for each partition the registry keeps, under a lock that every
@@ -434,12 +491,30 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         internal PartitionRegistry(
             IConnectionPoolConfigParser configParser,
             Func<PoolKey, ConnectionPoolConfig, ISessionSource> sourceFactory)
+            : this(configParser, sourceFactory, null)
+        {
+        }
+
+        /// <summary>
+        /// Creates an empty registry that reads the settings of a new partition with <paramref name="configParser"/>
+        /// and calls <see cref="Reap"/> every <paramref name="reapInterval"/>, or never when it is null.
+        /// </summary>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="configParser"/> or <paramref name="sourceFactory"/> is null.</exception>
+        internal PartitionRegistry(
+            IConnectionPoolConfigParser configParser,
+            Func<PoolKey, ConnectionPoolConfig, ISessionSource> sourceFactory,
+            TimeSpan? reapInterval)
         {
             ArgumentNullExceptionHelper.ThrowIfNull(configParser, nameof(configParser));
             ArgumentNullExceptionHelper.ThrowIfNull(sourceFactory, nameof(sourceFactory));
             _configParser = configParser;
             _sourceFactory = sourceFactory;
+            if (reapInterval is { } interval)
+                _reaper = StartReaper(this, interval);
         }
+
+        /// <summary>How often the registry behind the static members reaps.</summary>
+        internal static TimeSpan DefaultReapInterval { get; } = TimeSpan.FromMinutes(1);
 
         /// <summary>
         /// Builds a source that reuses sessions when pooling is enabled and opens a new session on every acquire
@@ -452,6 +527,9 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
 
         /// <summary>Returns the number of keys in this registry.</summary>
         internal int RegisteredKeyCount => _partitions.Count;
+
+        /// <summary>Stops the reaper. The partitions stay registered and keep their sessions.</summary>
+        public void Dispose() => _reaper?.Dispose();
 
         /// <summary>
         /// Returns the partition for <paramref name="key"/>.
@@ -497,13 +575,31 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
 
             var config = configFactory();
             lock (_createLock)
-            {
-                if (_partitions.TryGetValue(key, out partition))
-                    return partition;
+                return _partitions.TryGetValue(key, out partition) ? partition : Register(key, config);
+        }
 
-                partition = new SnowflakeDbConnectionPool(key, config, _sourceFactory(key, config));
-                _partitions[key] = partition;
-                return partition;
+        /// <summary>Returns the partition registered for <paramref name="key"/>, or null when there is none.</summary>
+        internal SnowflakeDbConnectionPool? Find(PoolKey key) =>
+            _partitions.TryGetValue(key, out var partition) ? partition : null;
+
+        /// <summary>
+        /// Closes the idle sessions that outlived their partition's expiration timeout, and removes each partition that
+        /// <see cref="SnowflakeDbConnectionPool.TryRetire"/> retires. A failure on one partition is logged and the
+        /// others are still reaped. Overlapping calls do nothing.
+        /// </summary>
+        internal void Reap()
+        {
+            if (Interlocked.CompareExchange(ref _reaping, 1, 0) != 0)
+                return;
+
+            try
+            {
+                foreach (var partition in _partitions.Values)
+                    ReapOne(partition);
+            }
+            finally
+            {
+                Volatile.Write(ref _reaping, 0);
             }
         }
 
@@ -555,15 +651,64 @@ public class SnowflakeDbConnectionPool : ISnowflakeDbConnectionPoolPartition
         /// </summary>
         internal void ClearAll()
         {
-            var removed = new List<SnowflakeDbConnectionPool>();
-            foreach (var key in _partitions.Keys)
+            List<SnowflakeDbConnectionPool> removed;
+            lock (_createLock)
             {
-                if (_partitions.TryRemove(key, out var partition))
-                    removed.Add(partition);
+                removed = _partitions.Values.ToList();
+                _partitions.Clear();
             }
 
             foreach (var partition in removed)
                 partition.Retire();
+        }
+
+        /// <summary>
+        /// Returns the partition registered for <paramref name="key"/>, registering one with <paramref name="config"/>
+        /// when there is none. A partition that was retired and removed meanwhile is never returned.
+        /// </summary>
+        internal SnowflakeDbConnectionPool GetOrCreateSuccessor(PoolKey key, ConnectionPoolConfig config)
+        {
+            lock (_createLock)
+                return _partitions.TryGetValue(key, out var partition) ? partition : Register(key, config);
+        }
+
+        private static Timer StartReaper(PartitionRegistry registry, TimeSpan interval)
+        {
+            if (ExecutionContext.IsFlowSuppressed())
+                return NewReaper(registry, interval);
+
+            using (ExecutionContext.SuppressFlow())
+                return NewReaper(registry, interval);
+        }
+
+        private static Timer NewReaper(PartitionRegistry registry, TimeSpan interval) =>
+            new(static state => ((PartitionRegistry)state!).Reap(), registry, interval, interval);
+
+        private SnowflakeDbConnectionPool Register(PoolKey key, ConnectionPoolConfig config)
+        {
+            var partition = new SnowflakeDbConnectionPool(key, config, _sourceFactory(key, config), this);
+            _partitions[key] = partition;
+            return partition;
+        }
+
+        private void ReapOne(SnowflakeDbConnectionPool partition)
+        {
+            try
+            {
+                partition.EvictExpired();
+                lock (_createLock)
+                {
+                    if (_partitions.TryGetValue(partition.Key, out var registered)
+                        && ReferenceEquals(registered, partition)
+                        && partition.TryRetire())
+                        _partitions.TryRemove(partition.Key, out _);
+                }
+            }
+            catch (Exception exception)
+            {
+                // Reap runs on a timer thread, where an exception that escapes ends the process.
+                s_logger.LogWarning(SnowflakeException.FromCoreOrOriginal(exception), "Reaping a connection pool partition failed.");
+            }
         }
     }
 }

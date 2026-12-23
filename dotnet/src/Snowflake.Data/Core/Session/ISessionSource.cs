@@ -33,15 +33,16 @@ internal interface ISessionSource
 
     /// <summary>
     /// Takes an idle session or opens one, owned by <paramref name="owner"/>. A failure releases any handle this call
-    /// created and leaves the count unchanged.
+    /// created and leaves the count unchanged. Returns null, and takes nothing, once <see cref="TryRetire"/> has retired
+    /// the source; the caller then gets its session from the partition registered for its key.
     /// </summary>
-    PooledSession Acquire(ISnowflakeDbConnectionPoolPartition owner, IDatabaseDriverService driver, SessionOptions options);
+    PooledSession? Acquire(ISnowflakeDbConnectionPoolPartition owner, IDatabaseDriverService driver, SessionOptions options);
 
     /// <summary>
-    /// Takes an idle session or opens one, owned by <paramref name="owner"/>. A failure releases any handle this call
-    /// created and leaves the count unchanged. A token that is already cancelled throws before anything is taken.
+    /// Takes an idle session or opens one, owned by <paramref name="owner"/>, as <see cref="Acquire"/> does. A token that
+    /// is already cancelled throws before anything is taken.
     /// </summary>
-    Task<PooledSession> AcquireAsync(
+    Task<PooledSession?> AcquireAsync(
         ISnowflakeDbConnectionPoolPartition owner,
         IDatabaseDriverService driver,
         SessionOptions options,
@@ -96,4 +97,17 @@ internal interface ISessionSource
     /// whatever the token, so the session is always freed.
     /// </summary>
     Task DiscardAsync(PooledSession session, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Removes the idle sessions that outlived the expiration timeout and closes them in the background. Their slots are
+    /// free when this returns. A session that is checked out is left alone.
+    /// </summary>
+    void EvictExpired();
+
+    /// <summary>
+    /// Retires the source and returns true when it holds no session, no caller waits for one, and nothing used it for
+    /// longer than <see cref="ConnectionPoolConfig.IdleRetirementTimeout"/>. A retired source keeps nothing and its
+    /// acquires return null. Returns true again once retired, and false for a source that <see cref="Retire"/> stopped.
+    /// </summary>
+    bool TryRetire();
 }
