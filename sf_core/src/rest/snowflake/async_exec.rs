@@ -245,13 +245,15 @@ pub async fn submit_statement_async<'a>(
     let server_url = &params.server_url;
     let endpoint = join_server_path(server_url, QUERY_REQUEST_PATH)?;
     // query logging guarded with: log_query_text, log_query_parameters
-    let (sql, bindings) = query_log_fields(params, query_input);
-    info!(
-        request_id = %request_id,
-        sql = sql,
-        bindings = bindings,
-        "Executing async query"
-    );
+    match query_log_fields(params, query_input) {
+        (Some(sql), bindings) => info!(
+            request_id = %request_id,
+            sql = sql,
+            bindings = bindings,
+            "Executing async query"
+        ),
+        (None, _) => debug!(request_id = %request_id, "Executing async query"),
+    }
     let request_body = build_async_query_request(query_input);
     let external_session_header = parse_external_session_header(params.external_session_id_str())?;
     let service_name_header = parse_service_name_header(params.service_name.as_deref())?;
@@ -345,13 +347,15 @@ pub(super) async fn execute_blocking_with_async<'a>(
     policy: &RetryPolicy,
 ) -> Result<query_response::Response, RestError> {
     // query logging guarded with: log_query_text, log_query_parameters
-    let (sql, bindings) = query_log_fields(params, query_input);
-    info!(
-        request_id = %request_id,
-        sql = sql,
-        bindings = bindings,
-        "Executing sync query"
-    );
+    match query_log_fields(params, query_input) {
+        (Some(sql), bindings) => info!(
+            request_id = %request_id,
+            sql = sql,
+            bindings = bindings,
+            "Executing sync query"
+        ),
+        (None, _) => debug!(request_id = %request_id, "Executing sync query"),
+    }
     let mut metrics = AsyncExecutionMetrics::default();
     let submit_start = Instant::now();
     let submitted = submit_statement_async(

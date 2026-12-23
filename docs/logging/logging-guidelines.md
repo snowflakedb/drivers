@@ -123,6 +123,8 @@ Rules for both parameters:
 - Both must be documented as carrying a security risk of exposing confidential information in logs.
 - When either is enabled, the driver must emit a **WARN**-level log message stating this risk.
 
+The per-query `Executing sync query` / `Executing async query` line is **INFO** only when it carries the query text; without `log_query_text` it is **DEBUG**.
+
 ### Rules
 
 - `.ai/review/universal-driver-logging.yaml` (`ud-log-query-text-and-params-gated`) - enforces that query text

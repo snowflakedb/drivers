@@ -2634,13 +2634,15 @@ async fn execute_sync_query<'a>(
     retry_policy: &RetryPolicy,
 ) -> Result<DetachableQueryOutcome, RestError> {
     // guarded with: log_query_text, log_query_parameters
-    let (sql, bindings) = query_log_fields(query_parameters, query_input);
-    tracing::info!(
-        request_id = %request_id,
-        sql = sql,
-        bindings = bindings,
-        "Executing sync query"
-    );
+    match query_log_fields(query_parameters, query_input) {
+        (Some(sql), bindings) => tracing::info!(
+            request_id = %request_id,
+            sql = sql,
+            bindings = bindings,
+            "Executing sync query"
+        ),
+        (None, _) => tracing::debug!(request_id = %request_id, "Executing sync query"),
+    }
 
     let query_request = query_request::Request {
         sql_text: query_input.sql.clone(),

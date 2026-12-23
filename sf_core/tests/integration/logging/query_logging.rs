@@ -1,7 +1,7 @@
 //! Integration tests for query log gating (sf_core/SNOW-3480688).
 //!
 //! Verifies that `log_query_text` / `log_query_parameters` toggle whether the
-//! INFO-level query log line includes the (truncated) SQL and JSON bindings.
+//! query log line is INFO with the (truncated) SQL and JSON bindings, or DEBUG.
 //! Logs are captured via [`tracing_test::internal::MockWriter`] using a
 //! thread-local subscriber so this test does not race with `setup_logging`'s
 //! global subscriber.
@@ -34,6 +34,13 @@ fn capturing_subscriber() -> (tracing::subscriber::DefaultGuard, &'static Mutex<
 
 fn captured_logs(buf: &Mutex<Vec<u8>>) -> String {
     String::from_utf8(buf.lock().unwrap().clone()).unwrap_or_default()
+}
+
+fn log_level_of<'a>(logs: &'a str, message: &str) -> &'a str {
+    logs.lines()
+        .find(|line| line.contains(message))
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or_else(|| panic!("Expected a `{message}` log line, got:\n{logs}"))
 }
 
 fn query_params(
@@ -74,7 +81,7 @@ const SQL_LONG: &str =
     "SELECT a_very_distinctive_marker_token FROM information_schema.tables WHERE 1=2";
 
 #[tokio::test]
-async fn sync_query_emits_info_log_without_sql_when_flag_off() {
+async fn sync_query_emits_debug_log_without_sql_when_flag_off() {
     let (_guard, log_buf) = capturing_subscriber();
 
     let server = MockServer::start().await;
@@ -94,13 +101,10 @@ async fn sync_query_emits_info_log_without_sql_when_flag_off() {
     assert!(result.is_ok(), "Query should succeed");
 
     let logs = captured_logs(log_buf);
-    assert!(
-        logs.contains("Executing sync query"),
-        "Expected the sync entry log to be emitted, got:\n{logs}"
-    );
-    assert!(
-        logs.contains("INFO"),
-        "Sync entry log should be at INFO level, got:\n{logs}"
+    assert_eq!(
+        log_level_of(&logs, "Executing sync query"),
+        "DEBUG",
+        "Sync entry log should be at DEBUG level, got:\n{logs}"
     );
     assert!(
         !logs.contains("a_very_distinctive_marker_token"),
@@ -135,9 +139,10 @@ async fn sync_query_emits_info_log_with_sql_when_text_flag_on() {
     assert!(result.is_ok(), "Query should succeed");
 
     let logs = captured_logs(log_buf);
-    assert!(
-        logs.contains("Executing sync query"),
-        "Expected the sync entry log to be emitted, got:\n{logs}"
+    assert_eq!(
+        log_level_of(&logs, "Executing sync query"),
+        "INFO",
+        "Sync entry log should be at INFO level, got:\n{logs}"
     );
     let truncated: String = SQL_LONG
         .chars()
@@ -180,9 +185,10 @@ async fn sync_query_emits_info_log_with_sql_and_bindings_when_both_flags_on() {
     assert!(result.is_ok(), "Query should succeed");
 
     let logs = captured_logs(log_buf);
-    assert!(
-        logs.contains("Executing sync query"),
-        "Expected the sync entry log to be emitted, got:\n{logs}"
+    assert_eq!(
+        log_level_of(&logs, "Executing sync query"),
+        "INFO",
+        "Sync entry log should be at INFO level, got:\n{logs}"
     );
     assert!(
         logs.contains("SELECT ?"),
@@ -307,6 +313,41 @@ async fn ini_defaults_absent_when_no_log_manager_is_injected() {
 }
 
 #[tokio::test]
+async fn async_submit_emits_debug_log_without_sql_when_flag_off() {
+    let (_guard, log_buf) = capturing_subscriber();
+
+    let server = MockServer::start().await;
+    mount_query_success(&server).await;
+
+    let client = reqwest::Client::new();
+    let result = snowflake_query_with_client(
+        &client,
+        query_params(&server.uri(), false, false, false),
+        "test-token",
+        QueryInput::new(SQL_LONG),
+        QueryOptions {
+            execution_mode: QueryExecutionMode::Async,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+
+    assert!(result.is_ok(), "Async query should succeed");
+
+    let logs = captured_logs(log_buf);
+    assert_eq!(
+        log_level_of(&logs, "Executing async query"),
+        "DEBUG",
+        "Async entry log should be at DEBUG level, got:\n{logs}"
+    );
+    assert!(
+        !logs.contains("a_very_distinctive_marker_token"),
+        "SQL text must NOT appear when log_query_text=false, got:\n{logs}"
+    );
+}
+
+#[tokio::test]
 async fn async_submit_emits_info_log_with_sql_when_text_flag_on() {
     let (_guard, log_buf) = capturing_subscriber();
 
@@ -330,9 +371,10 @@ async fn async_submit_emits_info_log_with_sql_when_text_flag_on() {
     assert!(result.is_ok(), "Async query should succeed");
 
     let logs = captured_logs(log_buf);
-    assert!(
-        logs.contains("Executing async query"),
-        "Expected the async entry log to be emitted, got:\n{logs}"
+    assert_eq!(
+        log_level_of(&logs, "Executing async query"),
+        "INFO",
+        "Async entry log should be at INFO level, got:\n{logs}"
     );
     let truncated: String = SQL_LONG
         .chars()

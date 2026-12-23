@@ -71,15 +71,17 @@ class TestLoggingLevels:
         assert not any(r.levelno == logging.DEBUG for r in wrapper)
         assert any(r.levelno == logging.INFO for r in wrapper)
 
-    def test_should_emit_wrapper_debug_without_core_debug_when_wrapper_log_level_is_debug(self, cursor, caplog):
+    def test_should_emit_wrapper_debug_without_core_debug_when_wrapper_log_level_is_debug(
+        self, cursor_with_query_text_logging, caplog
+    ):
         # Given Logging is configured with wrapper log level DEBUG and core log level INFO
         logging.getLogger(CONNECTOR_LOGGER_NAME).setLevel(logging.DEBUG)
         logging.getLogger(SF_CORE_LOGGER_NAME).setLevel(logging.INFO)
 
         with caplog.at_level(logging.DEBUG):
             # When Query "SELECT 1 AS value" is executed
-            cursor.execute("SELECT 1 AS value")
-            cursor.fetchone()
+            cursor_with_query_text_logging.execute("SELECT 1 AS value")
+            cursor_with_query_text_logging.fetchone()
 
         # Then Wrapper logger emits a DEBUG log
         assert any(r.levelno == logging.DEBUG for r in _wrapper_records(caplog.records))

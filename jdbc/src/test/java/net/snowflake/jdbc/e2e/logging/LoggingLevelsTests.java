@@ -115,8 +115,9 @@ public class LoggingLevelsTests extends SnowflakeIntegrationTestBase {
   public void shouldEmitWrapperDebugWithoutCoreDebugWhenWrapperLogLevelIsDebug() throws Exception {
     // Given Logging is configured with wrapper log level DEBUG and core log level INFO
     configureLogLevels(DEBUG, INFO);
+    Properties props = queryTextLoggingProperties();
 
-    try (Connection connection = openConnection();
+    try (Connection connection = openConnection(props);
         Statement statement = connection.createStatement()) {
       logHandler.clear();
 
