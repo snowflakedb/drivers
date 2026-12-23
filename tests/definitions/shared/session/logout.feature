@@ -1,4 +1,4 @@
-@core @python @odbc
+@core @python @odbc @dotnet
 Feature: Session Logout
 
   # Core-level HTTP protocol details are in core/session/logout.feature
@@ -11,7 +11,8 @@ Feature: Session Logout
 
   # ODBC does not expose session or master tokens on the connection handle.
   # SQLDisconnect invalidates the DBC; applications cannot observe Connection.tokens.
-  @core_e2e @python_e2e @odbc_not_needed
+  # .NET: neither .NET driver exposes session or master tokens on the connection.
+  @core_e2e @python_e2e @odbc_not_needed @dotnet_not_needed
   Scenario Outline: should cleanup all tokens on close regardless of whether logout was sent
     # Tests that tokens are cleared regardless of logout decision
     Given Snowflake client is logged in
@@ -26,7 +27,7 @@ Feature: Session Logout
       | True                      |
       | None                      |
 
-  @core_e2e @python_e2e @odbc_e2e
+  @core_e2e @python_e2e @odbc_e2e @dotnet_e2e
   Scenario: should be idempotent when close called multiple times
     Given Snowflake client is logged in
     When Connection is closed
@@ -39,7 +40,7 @@ Feature: Session Logout
   #                    Post-Logout Session Invalidation
   # ===========================================================================
 
-  @core_e2e @python_e2e @odbc_e2e
+  @core_e2e @python_e2e @odbc_e2e @dotnet_e2e
   Scenario: should reject queries client-side after connection is closed
     Given Snowflake client is logged in
     And Simple query SELECT 1 executes successfully

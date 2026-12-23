@@ -86,19 +86,40 @@ public static class E2EWiremock
         return document.RootElement.GetProperty("data").Clone();
     }
 
-    public static async Task<int> CountQueryRequestsAsync(
+    public static Task<int> CountQueryRequestsAsync(
         WiremockClient wiremock,
         string bodyRegex,
+        CancellationToken cancellationToken) =>
+        CountRequestsAsync(
+            wiremock,
+            JsonSerializer.Serialize(new
+            {
+                method = "POST",
+                urlPathPattern = "/queries/v1/query-request.*",
+                bodyPatterns = new[] { new { matches = bodyRegex } },
+            }),
+            cancellationToken);
+
+    public static Task<int> CountLogoutRequestsAsync(
+        WiremockClient wiremock,
+        CancellationToken cancellationToken) =>
+        CountRequestsAsync(
+            wiremock,
+            JsonSerializer.Serialize(new
+            {
+                method = "POST",
+                urlPath = "/session",
+                queryParameters = new { delete = new { equalTo = "true" } },
+            }),
+            cancellationToken);
+
+    private static async Task<int> CountRequestsAsync(
+        WiremockClient wiremock,
+        string requestPattern,
         CancellationToken cancellationToken)
     {
-        var pattern = JsonSerializer.Serialize(new
-        {
-            method = "POST",
-            urlPathPattern = "/queries/v1/query-request.*",
-            bodyPatterns = new[] { new { matches = bodyRegex } },
-        });
         using var http = new HttpClient();
-        using var content = new StringContent(pattern, Encoding.UTF8, "application/json");
+        using var content = new StringContent(requestPattern, Encoding.UTF8, "application/json");
         using var response = await http.PostAsync(AdminUri(wiremock, "requests/count"), content, cancellationToken)
             .ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
