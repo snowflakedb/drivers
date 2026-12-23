@@ -81,7 +81,10 @@ public sealed class ResultSetInterpreterTest
 
         var timeZone = await interpreter.SessionTimeZoneAsync(connection, driver, CancellationToken.None).ConfigureAwait(false);
 
-        Assert.Same(TimeZoneInfo.Local, timeZone);
+        // Value equality (id and adjustment rules), not reference identity: TimeZoneConverter's type
+        // initializer calls TimeZoneInfo.ClearCachedData() today, so the first TZConvert call in the
+        // process, from this test or one running in parallel, replaces the TimeZoneInfo.Local instance.
+        Assert.Equal(TimeZoneInfo.Local, timeZone);
         _ = driver.DidNotReceiveWithAnyArgs().ConnectionGetParameterAsync(default!, default);
     }
 
@@ -110,7 +113,7 @@ public sealed class ResultSetInterpreterTest
         SessionTimeZoneIs(driver, new ConfigSetting { StringValue = name });
         var interpreter = ResultSetInterpreter.Create(UnitBatches.Descriptor(UnitBatches.TimestampLtzColumn()));
 
-        Assert.Same(TimeZoneInfo.Local, await interpreter.SessionTimeZoneAsync(connection, driver, CancellationToken.None).ConfigureAwait(false));
+        Assert.Equal(TimeZoneInfo.Local, await interpreter.SessionTimeZoneAsync(connection, driver, CancellationToken.None).ConfigureAwait(false));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -120,7 +123,7 @@ public sealed class ResultSetInterpreterTest
         SessionTimeZoneIs(driver, new ConfigSetting { IntValue = 3 });
         var interpreter = ResultSetInterpreter.Create(UnitBatches.Descriptor(UnitBatches.TimestampLtzColumn()));
 
-        Assert.Same(TimeZoneInfo.Local, await interpreter.SessionTimeZoneAsync(connection, driver, CancellationToken.None).ConfigureAwait(false));
+        Assert.Equal(TimeZoneInfo.Local, await interpreter.SessionTimeZoneAsync(connection, driver, CancellationToken.None).ConfigureAwait(false));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
