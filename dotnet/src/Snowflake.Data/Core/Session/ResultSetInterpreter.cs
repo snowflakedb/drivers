@@ -9,6 +9,8 @@ namespace Snowflake.Data.Core.Session;
 
 internal sealed class ResultSetInterpreter : IResultSetInterpreter
 {
+    private const string DateOutputFormatParameter = "DATE_OUTPUT_FORMAT";
+
     private readonly ResultSetDescriptor _resultSetDescriptor;
     private readonly ILogger<ResultSetInterpreter> _logger;
 
@@ -48,22 +50,36 @@ internal sealed class ResultSetInterpreter : IResultSetInterpreter
 
     public async Task<TimeZoneInfo> SessionTimeZoneAsync(IConnectionHandleWrapper connection, IDatabaseDriverService driverService, CancellationToken cancellationToken)
     {
-        if (!connection.HonorSessionTimezone || !_resultSetDescriptor.Columns.Any(IsTimestampLtz))
+        if (!connection.HonorSessionTimezone || !HasColumn(SFDataType.TIMESTAMP_LTZ))
             return TimeZoneInfo.Local;
 
-        var connHandle = connection.ConnHandle ?? throw new SnowflakeDriverException(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION, null);
-        var request = new ConnectionGetParameterRequest { ConnHandle = connHandle, Key = SessionTimeZone.ParameterName };
-        var response = await driverService.ConnectionGetParameterAsync(request, cancellationToken).ConfigureAwait(false);
-        var name = response.TypedValue is { ValueCase: ConfigSetting.ValueOneofCase.StringValue } setting
-            ? setting.StringValue
-            : null;
+        var name = await StringParameterAsync(connection, driverService, SessionTimeZone.ParameterName, cancellationToken).ConfigureAwait(false);
         return SessionTimeZone.Resolve(name, _logger);
+    }
+
+    public async Task<string?> DateOutputFormatAsync(IConnectionHandleWrapper connection, IDatabaseDriverService driverService, CancellationToken cancellationToken)
+    {
+        if (!HasColumn(SFDataType.DATE))
+            return null;
+
+        var format = await StringParameterAsync(connection, driverService, DateOutputFormatParameter, cancellationToken).ConfigureAwait(false);
+        return string.IsNullOrEmpty(format) ? null : format;
     }
 
     internal static IResultSetInterpreter Create(ResultSetDescriptor resultSetDescriptor) => new ResultSetInterpreter(resultSetDescriptor);
 
-    private static bool IsTimestampLtz(ColumnMetadata column) =>
-        SnowflakeTypes.TryParse(column.Type, out var type) && type == SFDataType.TIMESTAMP_LTZ;
+    private bool HasColumn(SFDataType type) =>
+        _resultSetDescriptor.Columns.Any(column => SnowflakeTypes.TryParse(column.Type, out var columnType) && columnType == type);
+
+    private static async Task<string?> StringParameterAsync(IConnectionHandleWrapper connection, IDatabaseDriverService driverService, string key, CancellationToken cancellationToken)
+    {
+        var connHandle = connection.ConnHandle ?? throw new SnowflakeDriverException(SFError.EXECUTE_COMMAND_ON_CLOSED_CONNECTION, null);
+        var request = new ConnectionGetParameterRequest { ConnHandle = connHandle, Key = key };
+        var response = await driverService.ConnectionGetParameterAsync(request, cancellationToken).ConfigureAwait(false);
+        return response.TypedValue is { ValueCase: ConfigSetting.ValueOneofCase.StringValue } setting
+            ? setting.StringValue
+            : null;
+    }
 
     private static int ToInt32OrMinusOne(long rowsAffected) =>
         rowsAffected is < 0x0 or > int.MaxValue ? -1 : (int)rowsAffected;

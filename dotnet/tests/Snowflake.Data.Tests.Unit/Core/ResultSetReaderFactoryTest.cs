@@ -1,6 +1,7 @@
 using System.Numerics;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core;
+using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.ResultSet;
 
@@ -14,7 +15,7 @@ public sealed class ResultSetReaderFactoryTest
     {
         var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int64(42)));
 
-        using var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, TimeZoneInfo.Local, numberOverflowAsString: false);
+        using var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, ConversionOptions.Default);
 
         var snowflakeReader = Assert.IsType<SnowflakeDbDataReader>(reader);
         Assert.Equal("C1", snowflakeReader.GetName(0));
@@ -31,7 +32,7 @@ public sealed class ResultSetReaderFactoryTest
     {
         var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int128(BigInteger.Pow(10, 32) - 1)));
 
-        using var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, TimeZoneInfo.Local, numberOverflowAsString: numberOverflowAsString);
+        using var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, ConversionOptions.Default with { NumberOverflowAsString = numberOverflowAsString });
 
         Assert.True(reader.Read());
         if (numberOverflowAsString)
@@ -48,7 +49,7 @@ public sealed class ResultSetReaderFactoryTest
     {
         var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int128(BigInteger.Pow(10, 32) - 1)));
 
-        using var resultSet = ResultSetReaderFactory.Instance.CreateResultSet(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, TimeZoneInfo.Local, numberOverflowAsString: numberOverflowAsString);
+        using var resultSet = ResultSetReaderFactory.Instance.CreateResultSet(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 1, ConversionOptions.Default with { NumberOverflowAsString = numberOverflowAsString });
 
         Assert.True(resultSet.Read());
         if (numberOverflowAsString)
@@ -58,10 +59,21 @@ public sealed class ResultSetReaderFactoryTest
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void CreateReadsDatesInTheGivenDateOutputFormat()
+    {
+        var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Dates(19_724)));
+
+        using var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.DateColumn()), 1, ConversionOptions.Default with { DateOutputFormat = "DD-MON-YYYY" });
+
+        Assert.True(reader.Read());
+        Assert.Equal("02-Jan-2024", reader.GetString(0));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
     public void ReaderFromCreateDisposesTheBatchesWhenClosed()
     {
         var source = new FakeRecordBatchSource();
-        var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), -1, TimeZoneInfo.Local, numberOverflowAsString: false);
+        var reader = ResultSetReaderFactory.Instance.Create(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), -1, ConversionOptions.Default);
         Assert.Equal(0, source.DisposeCalls);
 
         reader.Close();
@@ -88,7 +100,7 @@ public sealed class ResultSetReaderFactoryTest
     {
         var source = new FakeRecordBatchSource(UnitBatches.Batch(UnitBatches.Int64(42)));
 
-        using var resultSet = ResultSetReaderFactory.Instance.CreateResultSet(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 3, TimeZoneInfo.Local, numberOverflowAsString: false);
+        using var resultSet = ResultSetReaderFactory.Instance.CreateResultSet(source, UnitBatches.Descriptor(UnitBatches.FixedColumn()), 3, ConversionOptions.Default);
 
         Assert.Equal(3, resultSet.RecordsAffected);
         Assert.True(resultSet.Read());
@@ -106,8 +118,7 @@ public sealed class ResultSetReaderFactoryTest
                 queryId == "child-1" ? firstSource : secondSource,
                 UnitBatches.Descriptor(UnitBatches.FixedColumn()),
                 -1,
-                TimeZoneInfo.Local,
-                numberOverflowAsString: false)));
+                ConversionOptions.Default)));
         Assert.True(await multiResultSet.NextResultAsync(CancellationToken.None).ConfigureAwait(false));
         using var reader = factory.Create(multiResultSet);
 

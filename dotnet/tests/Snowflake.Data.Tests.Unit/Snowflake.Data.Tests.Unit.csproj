@@ -27,6 +27,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The sf_output_format crate's tests read the same cases. -->
+    <EmbeddedResource Include="..\..\..\sf_output_format\tests\date_cases.json" LogicalName="date_cases.json" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
     <PackageReference Include="Verify.SourceGenerators" Version="2.5.0" />
     <PackageReference Include="Verify.XunitV3" Version="32.0.1" />

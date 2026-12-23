@@ -1,7 +1,7 @@
 //! Session output formats vs this crate for DATE, TIME, and TIMESTAMP_*.
 //! Built only with `--features e2e`. Nightly Rust Core CI runs it with `--ignored`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
@@ -18,17 +18,13 @@ use sf_core::tls::RootStoreProvider;
 use sf_core::tls::config::TlsConfig;
 use sf_output_format::datetime::{DateTimeFormat, DateTimeValue, Zone};
 
+#[path = "support/date_cases.rs"]
+mod date_cases;
+
 struct TypedSample {
     kind: &'static str,
     sql: String,
     value: DateTimeValue,
-}
-
-struct DateCase {
-    format: &'static str,
-    year: i32,
-    month: u32,
-    day: u32,
 }
 
 fn sql_string(value: &str) -> String {
@@ -590,41 +586,6 @@ fn formats() -> &'static [&'static str] {
     ]
 }
 
-fn extra_date_cases() -> Vec<DateCase> {
-    let mut out = Vec::new();
-    let push = |out: &mut Vec<DateCase>, format: &'static str, year: i32, month: u32, day: u32| {
-        out.push(DateCase {
-            format,
-            year,
-            month,
-            day,
-        });
-    };
-
-    for format in [
-        "MM", "MO", "DD", "D", "HH24", "H24", "HH12", "H12", "MI", "ME", "SS", "S",
-    ] {
-        push(&mut out, format, 2005, 6, 5);
-    }
-    for month in 1..=12 {
-        push(&mut out, "MON", 2024, month, 1);
-        push(&mut out, "MMMM", 2024, month, 1);
-    }
-    for day in 1..=7 {
-        push(&mut out, "DY", 2024, 1, day);
-    }
-    for year in [1, 9, 10, 99, 100, 999, 1000, 1970, 2000, 2005, 2015, 9999] {
-        push(&mut out, "YYYY", year, 1, 1);
-        push(&mut out, "YY", year, 1, 1);
-        push(&mut out, "Y", year, 1, 1);
-        push(&mut out, "UUUU", year, 1, 1);
-    }
-
-    let mut seen = BTreeSet::new();
-    out.retain(|case| seen.insert((case.format, case.year, case.month, case.day)));
-    out
-}
-
 fn set_output_formats_sql(fmt: &str) -> String {
     let quoted = sql_string(fmt);
     format!(
@@ -862,10 +823,10 @@ async fn should_match_session_output_formats_for_date_time_and_timestamps() {
         }
     }
 
-    let mut by_format: BTreeMap<&str, Vec<&DateCase>> = BTreeMap::new();
-    let extra = extra_date_cases();
-    for case in &extra {
-        by_format.entry(case.format).or_default().push(case);
+    let shared = date_cases::date_cases();
+    let mut by_format: BTreeMap<&str, Vec<&date_cases::DateCase>> = BTreeMap::new();
+    for case in &shared {
+        by_format.entry(&case.format).or_default().push(case);
     }
     for (fmt, group) in by_format {
         if let Err(msg) = run_sql(
@@ -883,16 +844,15 @@ async fn should_match_session_output_formats_for_date_time_and_timestamps() {
             let data = run_sql(
                 query_params.clone(),
                 &session_token,
-                format!(
-                    "SELECT {}::VARCHAR",
-                    date_sql(case.year, case.month, case.day)
-                ),
+                format!("SELECT DATE '{}'::VARCHAR", case.date),
                 crl_manager.clone(),
             )
             .await
             .unwrap();
             let backend = cells(&data);
-            let local = render(fmt, &date_value(case.year, case.month, case.day));
+            let kind = format!("date_cases.json DATE {}", case.date);
+            push_diff(&mut diffs, &kind, fmt, &case.expected, &backend[0]);
+            let local = render(fmt, &case.value());
             push_diff(&mut diffs, "DATE", fmt, &local, &backend[0]);
         }
     }

@@ -4,7 +4,7 @@ namespace Snowflake.Data.Interfaces;
 
 /// <summary>
 /// Interprets one <see cref="ResultSetDescriptor"/> for ADO.NET: the rows-affected count, column lookup by name,
-/// and the session time zone used to read TIMESTAMP_LTZ columns.
+/// and the session settings its columns are read with.
 /// </summary>
 internal interface IResultSetInterpreter
 {
@@ -37,5 +37,12 @@ internal interface IResultSetInterpreter
     /// returns <see cref="TimeZoneInfo.Local"/>.
     /// </summary>
     internal Task<TimeZoneInfo> SessionTimeZoneAsync(IConnectionHandleWrapper connection,
+        IDatabaseDriverService driverService, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The session's DATE_OUTPUT_FORMAT, asked of sf_core only when this result has a DATE column. A missing or
+    /// empty value is null.
+    /// </summary>
+    internal Task<string?> DateOutputFormatAsync(IConnectionHandleWrapper connection,
         IDatabaseDriverService driverService, CancellationToken cancellationToken);
 }

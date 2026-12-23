@@ -6,6 +6,7 @@ using Google.Protobuf;
 using Microsoft.Extensions.Logging;
 using Snowflake.Data.Client;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
+using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Extensions;
 using Snowflake.Data.Core.Handles;
@@ -527,8 +528,8 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         {
             var interpreter = _getResultSetInterpreter.Invoke(descriptor);
             var recordsAffected = interpreter.CalculateRecordsAffected();
-            var sessionTimeZone = await interpreter.SessionTimeZoneAsync(_connection, _driverService, cancellationToken).ConfigureAwait(false);
-            return _resultSetReaderFactory.Create(batches, descriptor, recordsAffected, sessionTimeZone, numberOverflowAsString: _connection.NumberOverflowAsString);
+            var options = await ConversionOptionsAsync(interpreter, descriptor, cancellationToken).ConfigureAwait(false);
+            return _resultSetReaderFactory.Create(batches, descriptor, recordsAffected, options);
         }
         catch
         {
@@ -598,8 +599,8 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
         {
             var interpreter = _getResultSetInterpreter.Invoke(child.ResultDescriptor);
             var recordsAffected = interpreter.CalculateRecordsAffected();
-            var sessionTimeZone = await interpreter.SessionTimeZoneAsync(_connection, _driverService, cancellationToken).ConfigureAwait(false);
-            return _resultSetReaderFactory.CreateResultSet(batches, child.ResultDescriptor, recordsAffected, sessionTimeZone, numberOverflowAsString: _connection.NumberOverflowAsString);
+            var options = await ConversionOptionsAsync(interpreter, child.ResultDescriptor, cancellationToken).ConfigureAwait(false);
+            return _resultSetReaderFactory.CreateResultSet(batches, child.ResultDescriptor, recordsAffected, options);
         }
         catch
         {
@@ -629,6 +630,13 @@ internal sealed class SnowflakeStatement : ISnowflakeStatement
 
         return SfCoreRecordBatchSource.Open(_driverService, stream, resultSet.ResultDescriptor.QueryId);
     }
+
+    private async Task<ConversionOptions> ConversionOptionsAsync(IResultSetInterpreter interpreter, ResultSetDescriptor descriptor, CancellationToken cancellationToken) =>
+        ConversionOptions.Resolve(descriptor, _connection.NumberOverflowAsString) with
+        {
+            SessionTimeZone = await interpreter.SessionTimeZoneAsync(_connection, _driverService, cancellationToken).ConfigureAwait(false),
+            DateOutputFormat = await interpreter.DateOutputFormatAsync(_connection, _driverService, cancellationToken).ConfigureAwait(false),
+        };
 
     private async Task<NativeStatementHandle> CreateNativeStatementAsync(SnowflakeStatementCtx ctx, bool asyncExecution, CancellationToken cancellationToken)
     {

@@ -18,3 +18,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = tr
 name = "date_output_format_parity"
 path = "tests/date_output_format_parity.rs"
 required-features = ["e2e"]
+
+[dev-dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

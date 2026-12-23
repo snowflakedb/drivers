@@ -70,7 +70,7 @@ public sealed class UsingScopedHandlesTest
         [
             $"Core/ResultSet/{nameof(SfCoreRecordBatchSource)}.cs:128: TryEnter(...)", // private helper called always as using var
             $"Core/Extensions/{nameof(ResultSetHandleExtensions)}.cs:20: new NativeArrowStream", // explicitly disposed inside
-            $"Core/{nameof(SnowflakeStatement)}.cs:485: new BindingsBufferHandle", // private helper called always as using var
+            $"Core/{nameof(SnowflakeStatement)}.cs:486: new BindingsBufferHandle", // private helper called always as using var
         ];
         AssertUtil.AssertOnViolations(expectedViolations, violations);
     }

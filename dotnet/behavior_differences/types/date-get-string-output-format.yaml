@@ -1,0 +1,28 @@
+name: "GetString on DATE renders DATE_OUTPUT_FORMAT like the server"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: true
+impact: low
+old_driver_behavior: |
+  `GetString` on a DATE value reads the session's `DATE_OUTPUT_FORMAT` in the current culture, for
+  both result formats, but only some formats read as the server prints them. `DD-MON-YYYY` reads
+  `"17-5ON-2013"` for 2013-05-17, `MMMM DD, YYYY DY` reads `"Mai 17, 2013 1713"` in de-DE, and `/`
+  becomes the culture's date separator, so `MM/DD/YYYY` reads `"05.17.2013"` in de-DE. Letters
+  inside a quoted literal change case, so `"Day" DD` reads `"day 17"`. A format that cannot be
+  applied, such as `YYYY'MM`, throws `FormatException`.
+new_driver_behavior: |
+  `GetString` on a DATE value renders `DATE_OUTPUT_FORMAT` with Snowflake's format elements and
+  English month and day names, in every culture and for both result formats. `DD-MON-YYYY` reads
+  `"17-May-2013"`, `MMMM DD, YYYY DY` reads `"May 17, 2013 Fri"`, `MM/DD/YYYY` reads
+  `"05/17/2013"`, and a quoted literal keeps its case, so `"Day" DD` reads `"Day 17"`. Setting
+  `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` restores the old text; in that mode a format the
+  old driver could not apply reads as it does by default, for example `"2013'05"` for `YYYY'MM`.
+description: |
+  The old driver replaces `Y` with `y`, `m` with `M` and `D` with `d` in the session's
+  `DATE_OUTPUT_FORMAT` and passes the result to `DateTime.ToString` in the current culture. The
+  text above follows from that mapping, and a format that is not a valid .NET format makes
+  `DateTime.ToString` throw.
+rationale: |
+  The text matches what the server and the other Snowflake drivers print for the same format. The
+  two drivers agree for formats built from `YYYY`, `MM`, `DD` and separators other than `/`.

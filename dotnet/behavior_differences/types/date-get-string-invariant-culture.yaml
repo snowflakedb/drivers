@@ -5,14 +5,16 @@ reviewed: false
 is_breaking_change: true
 impact: low
 old_driver_behavior: |
-  `GetString` on a DATE value formats the date as `yyyy-MM-dd` in the current culture, for both
-  result formats. A culture whose calendar is not Gregorian writes another year, for example
-  `"2567-01-02"` for 2024-01-02 in th-TH, which uses the Thai Buddhist calendar. For a JSON result
-  `GetChar` is the first character of that text, and for an Arrow result it throws.
+  `GetString` on a DATE value formats the date in the current culture, for both result formats.
+  With the default `DATE_OUTPUT_FORMAT` that is `yyyy-MM-dd`, and a culture whose calendar is not
+  Gregorian writes another year, for example `"2567-01-02"` for 2024-01-02 in th-TH, which uses the
+  Thai Buddhist calendar. For a JSON result `GetChar` is the first character of that text, and for
+  an Arrow result it throws.
 new_driver_behavior: |
-  `GetString` on a DATE value is `yyyy-MM-dd` in the invariant culture, for example
-  `"2024-01-02"`, in every culture and for both result formats. Setting
-  `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` restores the current-culture text.
+  `GetString` on a DATE value is the Gregorian date in every culture, for example `"2024-01-02"`
+  with the default `DATE_OUTPUT_FORMAT`, for both result formats. Setting
+  `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS=1` restores the current-culture text. How other
+  `DATE_OUTPUT_FORMAT` values render is described in BD#date-get-string-output-format.
 rationale: |
-  The text matches the server's default `DATE_OUTPUT_FORMAT` and reads the same on every machine.
-  The two drivers agree in every culture that uses the Gregorian calendar.
+  The text matches what the server prints and reads the same on every machine. The two drivers
+  agree in every culture that uses the Gregorian calendar.

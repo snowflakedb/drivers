@@ -28,6 +28,9 @@ internal static class UnitBatches
     internal static ColumnMetadata TimeColumn(string name = "C1", long scale = 9) =>
         new() { Name = name, Type = "time", Scale = scale, Nullable = true };
 
+    internal static ColumnMetadata DateColumn(string name = "C1") =>
+        new() { Name = name, Type = "date", Nullable = true };
+
     internal static ColumnMetadata Column(string name, string type) =>
         new() { Name = name, Type = type, Nullable = true };
 

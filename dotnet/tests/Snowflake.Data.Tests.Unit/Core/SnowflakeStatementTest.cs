@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.DataConversion.ParameterConversion;
+using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.ResultSet;
 using Snowflake.Data.Interfaces;
@@ -67,7 +68,7 @@ public sealed class SnowflakeStatementTest
         _logger = Substitute.For<ILogger<SnowflakeStatement>>();
         _reader = Substitute.For<DbDataReader>();
         _readerFactory = Substitute.For<IResultSetReaderFactory>();
-        _readerFactory.Create(default!, default!, default, default!, default).ReturnsForAnyArgs(_reader);
+        _readerFactory.Create(default!, default!, default, default).ReturnsForAnyArgs(_reader);
         _readerFactory.CreateForSchemaOnly(default!).ReturnsForAnyArgs(_reader);
         _statementInterpreter = Substitute.For<IResultSetInterpreter>();
 
@@ -394,7 +395,7 @@ public sealed class SnowflakeStatementTest
         ServeChild(FirstChild, handleId: 11, rowsAffected: 2);
         UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
         var first = Substitute.For<ISnowflakeResultSet>();
-        _readerFactory.CreateResultSet(default!, default!, default, default!, default).ReturnsForAnyArgs(first);
+        _readerFactory.CreateResultSet(default!, default!, default, default).ReturnsForAnyArgs(first);
         _statementInterpreter.CalculateRecordsAffected().Returns(2);
         _statementInterpreter.SessionTimeZoneAsync(default!, default!, default).ReturnsForAnyArgs(TimeZoneInfo.Local);
         IReadOnlyList<string>? passedQueryIds = null;
@@ -424,8 +425,7 @@ public sealed class SnowflakeStatementTest
             Arg.Any<IRecordBatchSource>(),
             Arg.Is<ResultSetDescriptor>(descriptor => descriptor.QueryId == FirstChild),
             2,
-            TimeZoneInfo.Local,
-            numberOverflowAsString: false);
+            Arg.Is<ConversionOptions>(options => options.SessionTimeZone == TimeZoneInfo.Local && !options.NumberOverflowAsString));
         _ = _driver.Received(1).ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>());
         _driver.Received(1).ResultSetRelease(Arg.Is<ResultSetReleaseRequest>(request => request.ResultSetHandle.Id == 11));
         _driver.ReceivedWithAnyArgs(1).StatementRelease(default!);
@@ -546,7 +546,7 @@ public sealed class SnowflakeStatementTest
         var producer = new FakeArrowArrayStream(BatchSchema);
         UnitStreamRpcs.ServeGetStream(_driver, producer);
         var failure = new InvalidOperationException("child result set creation failed");
-        _readerFactory.CreateResultSet(default!, default!, default, default!, default).ReturnsForAnyArgs(_ => throw failure);
+        _readerFactory.CreateResultSet(default!, default!, default, default).ReturnsForAnyArgs(_ => throw failure);
 
         var exception = Assert.Throws<InvalidOperationException>(() => _statement.ExecuteReader(PlainCtx));
 
@@ -561,7 +561,7 @@ public sealed class SnowflakeStatementTest
         ServeChild(FirstChild, handleId: 11, rowsAffected: null);
         UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
         var first = Substitute.For<ISnowflakeResultSet>();
-        _readerFactory.CreateResultSet(default!, default!, default, default!, default).ReturnsForAnyArgs(first);
+        _readerFactory.CreateResultSet(default!, default!, default, default).ReturnsForAnyArgs(first);
         WireCreateMultiResultSet();
         var failure = new InvalidOperationException("reader construction failed");
         _readerFactory.Create(Arg.Any<ISnowflakeResultSet>()).Returns(_ => throw failure);
@@ -579,7 +579,7 @@ public sealed class SnowflakeStatementTest
         ServeChild(SecondChild, handleId: 12, rowsAffected: 4);
         UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
         var second = Substitute.For<ISnowflakeResultSet>();
-        _readerFactory.CreateResultSet(default!, default!, default, default!, default).ReturnsForAnyArgs(second);
+        _readerFactory.CreateResultSet(default!, default!, default, default).ReturnsForAnyArgs(second);
         _statementInterpreter.CalculateRecordsAffected().Returns(4);
         _statementInterpreter.SessionTimeZoneAsync(default!, default!, default).ReturnsForAnyArgs(TimeZoneInfo.Local);
         using var cancellation = new CancellationTokenSource();
@@ -595,8 +595,7 @@ public sealed class SnowflakeStatementTest
             Arg.Any<IRecordBatchSource>(),
             Arg.Is<ResultSetDescriptor>(descriptor => descriptor.QueryId == SecondChild),
             4,
-            TimeZoneInfo.Local,
-            numberOverflowAsString: false);
+            Arg.Is<ConversionOptions>(options => options.SessionTimeZone == TimeZoneInfo.Local && !options.NumberOverflowAsString));
         Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
     }
 
@@ -681,7 +680,7 @@ public sealed class SnowflakeStatementTest
         ServeChild(FirstChild, handleId: 11, rowsAffected: null);
         UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
         var first = Substitute.For<ISnowflakeResultSet>();
-        _readerFactory.CreateResultSet(default!, default!, default, default!, default).ReturnsForAnyArgs(first);
+        _readerFactory.CreateResultSet(default!, default!, default, default).ReturnsForAnyArgs(first);
         WireCreateMultiResultSet();
 
         var reader = await _statement.GetResultsFromQueryIdAsync(AsyncQueryId, null, CancellationToken.None).ConfigureAwait(false);
@@ -746,7 +745,7 @@ public sealed class SnowflakeStatementTest
         Assert.Equal(SFError.INTERNAL_ERROR, exception.Error);
         Assert.Equal(1, producer.DisposeCalls);
         _driver.Received(1).ResultSetRelease(Arg.Is<ResultSetReleaseRequest>(request => request.ResultSetHandle.Equals(ResultHandle)));
-        _readerFactory.DidNotReceiveWithAnyArgs().Create(default!, default!, default, default!, default);
+        _readerFactory.DidNotReceiveWithAnyArgs().Create(default!, default!, default, default);
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -764,8 +763,7 @@ public sealed class SnowflakeStatementTest
             Arg.Any<IRecordBatchSource>(),
             Arg.Any<ResultSetDescriptor>(),
             Arg.Any<int>(),
-            Arg.Any<TimeZoneInfo>(),
-            numberOverflowAsString);
+            Arg.Is<ConversionOptions>(options => options.NumberOverflowAsString == numberOverflowAsString));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -777,7 +775,7 @@ public sealed class SnowflakeStatementTest
         _statementInterpreter.CalculateRecordsAffected().Returns(3);
         _statementInterpreter.SessionTimeZoneAsync(default!, default!, default).ReturnsForAnyArgs(TimeZoneInfo.Local);
         IRecordBatchSource? handedOver = null;
-        _readerFactory.Create(Arg.Do<IRecordBatchSource>(source => handedOver = source), Arg.Any<ResultSetDescriptor>(), Arg.Any<int>(), Arg.Any<TimeZoneInfo>(), Arg.Any<bool>());
+        _readerFactory.Create(Arg.Do<IRecordBatchSource>(source => handedOver = source), Arg.Any<ResultSetDescriptor>(), Arg.Any<int>(), Arg.Any<ConversionOptions>());
 
         var reader = _statement.ExecuteReader(PlainCtx);
 
@@ -787,8 +785,7 @@ public sealed class SnowflakeStatementTest
             Arg.Any<IRecordBatchSource>(),
             Arg.Is<ResultSetDescriptor>(descriptor => descriptor.QueryId == ExecutedQueryId),
             3,
-            TimeZoneInfo.Local,
-            numberOverflowAsString: false);
+            Arg.Is<ConversionOptions>(options => options.SessionTimeZone == TimeZoneInfo.Local && !options.NumberOverflowAsString));
         _readerFactory.DidNotReceiveWithAnyArgs().CreateForSchemaOnly(default!);
         Received.InOrder(() =>
         {
@@ -813,7 +810,7 @@ public sealed class SnowflakeStatementTest
         var producer = new FakeArrowArrayStream(BatchSchema);
         UnitStreamRpcs.ServeGetStream(_driver, producer);
         var failure = new InvalidOperationException("reader construction failed");
-        _readerFactory.Create(default!, default!, default, default!, default).ReturnsForAnyArgs(_ => throw failure);
+        _readerFactory.Create(default!, default!, default, default).ReturnsForAnyArgs(_ => throw failure);
 
         var exception = Assert.Throws<InvalidOperationException>(() => _statement.ExecuteReader(PlainCtx));
 
@@ -859,7 +856,7 @@ public sealed class SnowflakeStatementTest
                 && descriptor.Columns.Count == 1
                 && descriptor.Columns[0].Name == "C1"
                 && descriptor.Columns[0].Type == "FIXED"));
-        _readerFactory.DidNotReceiveWithAnyArgs().Create(default!, default!, default, default!, default);
+        _readerFactory.DidNotReceiveWithAnyArgs().Create(default!, default!, default, default);
         _ = _driver.DidNotReceiveWithAnyArgs().StatementExecuteQueryAsync(default!, default);
     }
 
@@ -1265,8 +1262,7 @@ public sealed class SnowflakeStatementTest
                 Arg.Any<IRecordBatchSource>(),
                 Arg.Is<ResultSetDescriptor>(descriptor => descriptor.QueryId == AsyncQueryId.Value),
                 7,
-                TimeZoneInfo.Local,
-                numberOverflowAsString: false);
+                Arg.Is<ConversionOptions>(options => options.SessionTimeZone == TimeZoneInfo.Local && !options.NumberOverflowAsString));
         });
     }
 
@@ -1568,7 +1564,23 @@ public sealed class SnowflakeStatementTest
 
         _ = _statementInterpreter.Received(1).SessionTimeZoneAsync(_connection, _driver, Arg.Any<CancellationToken>());
         _readerFactory.Received(1).Create(
-            Arg.Any<IRecordBatchSource>(), Arg.Any<ResultSetDescriptor>(), Arg.Any<int>(), sessionTimeZone, numberOverflowAsString: false);
+            Arg.Any<IRecordBatchSource>(), Arg.Any<ResultSetDescriptor>(), Arg.Any<int>(),
+            Arg.Is<ConversionOptions>(options => options.SessionTimeZone == sessionTimeZone && !options.NumberOverflowAsString));
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public void ExecuteReaderReadsDatesInTheDateOutputFormatOfTheInterpreter()
+    {
+        _statementInterpreter.DateOutputFormatAsync(default!, default!, default).ReturnsForAnyArgs("DD-MON-YYYY");
+        _driver.StatementExecuteQueryAsync(Arg.Any<StatementExecuteQueryRequest>(), Arg.Any<CancellationToken>()).Returns(SingleResult(ExecutedQueryId));
+        UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
+
+        _statement.ExecuteReader(PlainCtx);
+
+        _ = _statementInterpreter.Received(1).DateOutputFormatAsync(_connection, _driver, Arg.Any<CancellationToken>());
+        _readerFactory.Received(1).Create(
+            Arg.Any<IRecordBatchSource>(), Arg.Any<ResultSetDescriptor>(), Arg.Any<int>(),
+            Arg.Is<ConversionOptions>(options => options.DateOutputFormat == "DD-MON-YYYY"));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -1791,7 +1803,7 @@ public sealed class SnowflakeStatementTest
         ServeMulti(MultiResult(ExecutedQueryId, firstChild, secondChild));
         ServeChild(firstChild, handleId: 11, rowsAffected: null);
         UnitStreamRpcs.ServeGetStream(_driver, new FakeArrowArrayStream(BatchSchema));
-        _readerFactory.CreateResultSet(default!, default!, default, default!, default).ReturnsForAnyArgs(Substitute.For<ISnowflakeResultSet>());
+        _readerFactory.CreateResultSet(default!, default!, default, default).ReturnsForAnyArgs(Substitute.For<ISnowflakeResultSet>());
         Func<string, CancellationToken, Task<ISnowflakeResultSet>>? opener = null;
         _readerFactory.CreateMultiResultSet(default!, default!, default!).ReturnsForAnyArgs(call =>
         {

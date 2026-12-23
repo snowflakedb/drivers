@@ -257,6 +257,8 @@ jobs:
               - 'dotnet/**'
               # Compiled into the dotnet driver by Snowflake.Data.Generators.
               - 'sf_params_spec/generated/dotnet.json'
+              # Embedded in the dotnet unit tests, which check SnowflakeDateFormat against it.
+              - 'sf_output_format/tests/date_cases.json'
               - '.github/workflows/test-dotnet.yml'
               - 'scripts/validate_behavior_differences.py'
             gosnowflake:

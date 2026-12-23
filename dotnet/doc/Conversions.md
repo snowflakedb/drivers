@@ -40,3 +40,15 @@ With `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS` on, `GetValue` returns a string 
 NUMBER(p,0) value outside `long`, even when it fits in `decimal`.
 
 The driver reads the option when the connection opens and does not send it to Snowflake.
+
+## Dates and `DATE_OUTPUT_FORMAT`
+
+`GetString` on a DATE returns the date in the session's `DATE_OUTPUT_FORMAT`, as the server prints
+it: `ALTER SESSION SET DATE_OUTPUT_FORMAT = 'DD-MON-YYYY'` makes 2013-05-17 read `17-May-2013`.
+Month and day names are English and the year is Gregorian in every culture. Without a session
+format the text is `YYYY-MM-DD`. `GetChars`, `GetBytes`, `GetStream`, and `GetTextReader` copy the same text.
+`GetDateTime` and `GetValue` return a `DateTime`, which the format does not change.
+
+With `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS` on, `GetString` reads the format as a .NET custom
+format in the current culture, as Snowflake.Data 6.5.0 does, so `DD-MON-YYYY` reads `17-5ON-2013`.
+A format that is not a valid .NET format, such as `YYYY'MM`, reads as it does with the setting off.

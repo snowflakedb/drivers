@@ -139,6 +139,46 @@ public sealed class ResultSetInterpreterTest
         Assert.Empty(driver.ReceivedCalls());
     }
 
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task DateOutputFormatIsNullWithoutAskingCoreWhenTheResultHasNoDateAsync()
+    {
+        var (connection, driver) = SessionTimeZoneFixtures(honorSessionTimezone: true);
+        var interpreter = ResultSetInterpreter.Create(UnitBatches.Descriptor(UnitBatches.FixedColumn(), UnitBatches.TimestampNtzColumn("C2")));
+
+        Assert.Null(await interpreter.DateOutputFormatAsync(connection, driver, CancellationToken.None).ConfigureAwait(false));
+        _ = driver.DidNotReceiveWithAnyArgs().ConnectionGetParameterAsync(default!, default);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task DateOutputFormatIsTheDateOutputFormatParameterOfTheSessionAsync()
+    {
+        var (connection, driver) = SessionTimeZoneFixtures(honorSessionTimezone: false);
+        driver.ConnectionGetParameterAsync(Arg.Any<ConnectionGetParameterRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new ConnectionGetParameterResponse { TypedValue = new ConfigSetting { StringValue = "DD-MON-YYYY" } });
+        using var cancellation = new CancellationTokenSource();
+        var interpreter = ResultSetInterpreter.Create(UnitBatches.Descriptor(UnitBatches.FixedColumn(), UnitBatches.DateColumn("C2")));
+
+        var format = await interpreter.DateOutputFormatAsync(connection, driver, cancellation.Token).ConfigureAwait(false);
+
+        Assert.Equal("DD-MON-YYYY", format);
+        _ = driver.Received(1).ConnectionGetParameterAsync(
+            Arg.Is<ConnectionGetParameterRequest>(request => request.ConnHandle.Equals(ConnHandle) && request.Key == "DATE_OUTPUT_FORMAT"),
+            cancellation.Token);
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task DateOutputFormatIsNullWhenTheSessionHasNoneAsync(string? format)
+    {
+        var (connection, driver) = SessionTimeZoneFixtures(honorSessionTimezone: false);
+        driver.ConnectionGetParameterAsync(Arg.Any<ConnectionGetParameterRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new ConnectionGetParameterResponse { TypedValue = format is null ? null : new ConfigSetting { StringValue = format } });
+        var interpreter = ResultSetInterpreter.Create(UnitBatches.Descriptor(UnitBatches.DateColumn()));
+
+        Assert.Null(await interpreter.DateOutputFormatAsync(connection, driver, CancellationToken.None).ConfigureAwait(false));
+    }
+
     private static (IConnectionHandleWrapper Connection, IDatabaseDriverService Driver) SessionTimeZoneFixtures(bool honorSessionTimezone)
     {
         var connection = Substitute.For<IConnectionHandleWrapper>();

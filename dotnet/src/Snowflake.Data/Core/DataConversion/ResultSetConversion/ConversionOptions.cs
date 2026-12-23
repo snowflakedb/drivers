@@ -44,6 +44,9 @@ internal readonly record struct ConversionOptions(bool OldConversions, ResultSha
         init => _sessionTimeZone = value;
     }
 
+    /// <summary>The session's <c>DATE_OUTPUT_FORMAT</c>, or null when the server default <c>YYYY-MM-DD</c> applies.</summary>
+    internal string? DateOutputFormat { get; init; }
+
     internal ConversionMode Mode => !OldConversions
         ? ConversionMode.Default
         : Shape == ResultShape.Json ? ConversionMode.OldJson : ConversionMode.OldArrow;

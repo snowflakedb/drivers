@@ -3,6 +3,7 @@ using System.Text;
 using Snowflake.Data.Core;
 using Snowflake.Data.Core.DataConversion.ResultSetConversion;
 using Snowflake.Data.Core.Errors;
+using Snowflake.Data.Tests.Utilities;
 
 namespace Snowflake.Data.Tests.Core.Conversion;
 
@@ -47,16 +48,24 @@ public sealed class DateColumnConverterTest
     public void StringIgnoresTheCurrentCulture()
     {
         _converter.Bind(UnitBatches.Dates(19_724));
-        var original = CultureInfo.CurrentCulture;
-        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("th-TH");
-        try
-        {
-            Assert.Equal("2024-01-02", _converter.Get<string>(0));
-        }
-        finally
-        {
-            CultureInfo.CurrentCulture = original;
-        }
+        using var _ = CultureScope.Set("th-TH");
+        Assert.Equal("2024-01-02", _converter.Get<string>(0));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData("YYYY-MM-DD", "2024-01-02")]
+    [InlineData("MM/DD/YYYY", "01/02/2024")]
+    [InlineData("DD-MON-YYYY", "02-Jan-2024")]
+    [InlineData("MMMM DD, YYYY DY", "January 02, 2024 Tue")]
+    [InlineData("\"Day\" DD", "Day 02")]
+    public void StringIsTheDateInTheSessionDateOutputFormatInEveryCulture(string format, string expected)
+    {
+        var converter = Bound(ConversionOptions.Default with { DateOutputFormat = format }, 19_724);
+        var chars = new char[expected.Length];
+        using var _ = CultureScope.Set("de-DE");
+        Assert.Equal(expected, converter.Get<string>(0));
+        Assert.Equal(expected.Length, converter.GetChars(0, 0, chars, 0, chars.Length));
+        Assert.Equal(expected, new string(chars));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -216,16 +225,33 @@ public sealed class DateColumnConverterTest
     public void OldStringUsesTheCalendarOfTheCurrentCulture(bool arrow)
     {
         var converter = Bound(arrow ? OldArrow : OldJson, 19_724);
-        var original = CultureInfo.CurrentCulture;
-        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("th-TH");
-        try
-        {
-            Assert.Equal("2567-01-02", converter.Get<string>(0));
-        }
-        finally
-        {
-            CultureInfo.CurrentCulture = original;
-        }
+        using var _ = CultureScope.Set("th-TH");
+        Assert.Equal("2567-01-02", converter.Get<string>(0));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false, "MM/DD/YYYY", "01.02.2024")]
+    [InlineData(true, "MM/DD/YYYY", "01.02.2024")]
+    [InlineData(false, "DD-MON-YYYY", "02-1ON-2024")]
+    [InlineData(false, "MMMM DD, YYYY DY", "Januar 02, 2024 224")]
+    [InlineData(false, "\"Day\" DD", "day 02")]
+    public void OldStringIsTheSessionFormatReadAsADotNetFormatInTheCurrentCulture(bool arrow, string format, string expected)
+    {
+        var converter = Bound((arrow ? OldArrow : OldJson) with { DateOutputFormat = format }, 19_724);
+        using var _ = CultureScope.Set("de-DE");
+        Assert.Equal(expected, converter.Get<string>(0));
+    }
+
+    [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OldStringIsTheDefaultTextWhereTheSessionFormatIsNotAValidDotNetFormat(bool arrow)
+    {
+        var converter = new DateColumnConverter((arrow ? OldArrow : OldJson) with { DateOutputFormat = "YYYY'MM" });
+        converter.Bind(UnitBatches.Dates(19_724, 19_782));
+
+        Assert.Equal("2024'01", converter.Get<string>(0));
+        Assert.Equal("2024'02", converter.Get<string>(1));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
@@ -241,22 +267,14 @@ public sealed class DateColumnConverterTest
     public void OldArrowCopiesTheDateTimeInTheCurrentCulture()
     {
         var converter = Bound(OldArrow, 19_724);
-        var original = CultureInfo.CurrentCulture;
-        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
-        try
-        {
-            const string expected = "02.01.2024 00:00:00";
-            var bytes = new byte[expected.Length];
+        using var _ = CultureScope.Set("de-DE");
+        const string expected = "02.01.2024 00:00:00";
+        var bytes = new byte[expected.Length];
 
-            Assert.Equal("2024-01-02", converter.Get<string>(0));
-            Assert.Equal(expected.Length, converter.GetBytes(0, 0, bytes, 0, bytes.Length));
-            Assert.Equal(expected, Encoding.ASCII.GetString(bytes));
-            Assert.Equal(expected.Length, converter.GetChars(0, 0, null, 0, 0));
-        }
-        finally
-        {
-            CultureInfo.CurrentCulture = original;
-        }
+        Assert.Equal("2024-01-02", converter.Get<string>(0));
+        Assert.Equal(expected.Length, converter.GetBytes(0, 0, bytes, 0, bytes.Length));
+        Assert.Equal(expected, Encoding.ASCII.GetString(bytes));
+        Assert.Equal(expected.Length, converter.GetChars(0, 0, null, 0, 0));
     }
 
     [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
