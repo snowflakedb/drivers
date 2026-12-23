@@ -1,0 +1,15 @@
+name: "PUT resolves symlinked source paths to the link target before upload"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: true
+impact: low
+rationale: |
+  The new driver resolves each matched local source path to its canonical form
+  (current directory applied, `..` collapsed, symlinks followed) before upload.
+old_driver_behavior: |
+  A symlinked source file keeps the symlink's own name as the stage object name,
+  for example `link.csv` for `link.csv -> real.csv`.
+new_driver_behavior: |
+  A symlinked source file is uploaded under the target's name,
+  for example `real.csv` for `link.csv -> real.csv`.

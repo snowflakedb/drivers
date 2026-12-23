@@ -33,4 +33,13 @@ public class FileShims
         File.AppendAllText(path, content);
 #endif
     }
+
+    public static void CreateSymbolicLink(string path, string pathToTarget)
+    {
+#if NETFRAMEWORK
+        throw new PlatformNotSupportedException("File.CreateSymbolicLink is not available on .NET Framework.");
+#else
+        File.CreateSymbolicLink(path, pathToTarget);
+#endif
+    }
 }
