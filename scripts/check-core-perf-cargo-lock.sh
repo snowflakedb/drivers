@@ -53,7 +53,6 @@ case "$mode" in
     ;;
   refresh)
     cargo_metadata rewrite
-    cargo_metadata locked
     echo "Wrote $root/tests/performance/drivers/core/app/Cargo.lock"
     ;;
   *)

@@ -55,5 +55,7 @@ if [[ "${1:-}" == "--check" ]]; then
 fi
 
 mkdir -p "$(dirname "${OUTPUT}")"
-cp "${generated}" "${OUTPUT}"
+if ! cmp -s "${generated}" "${OUTPUT}"; then
+    cp "${generated}" "${OUTPUT}"
+fi
 echo "wrote ${OUTPUT#"${REPO_ROOT}/"}"

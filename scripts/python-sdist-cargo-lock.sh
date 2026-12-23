@@ -59,7 +59,6 @@ case "$mode" in
   refresh)
     cargo_metadata rewrite
     cp "$tmp/Cargo.lock" "$root/python/Cargo.lock.sdist"
-    cargo_metadata locked
     echo "Wrote $root/python/Cargo.lock.sdist"
     ;;
   *)
