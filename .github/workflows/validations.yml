@@ -54,7 +54,7 @@ on:
       # Set by the Buildkite route only, when a native lane has replaced the job:
       # a comma list of job names. Ignored unless buildkite_job_id is set and
       # expected_sha is this commit, so a manual run or a moved branch keeps
-      # every job. Only test_coverage_report is skippable.
+      # every job. Only test_coverage_report and test_matrix are skippable.
       skip_jobs:
         required: false
         type: string
@@ -190,7 +190,13 @@ jobs:
 
   test-matrix:
     needs: [ route ]
-    if: "!cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'test-data') && (github.repository_owner != 'snowflakedb')"
+    if: >-
+      !cancelled() &&
+      (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) &&
+      (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'test-data') &&
+      (github.repository_owner != 'snowflakedb') &&
+      !(github.event.inputs.buildkite_job_id != '' && github.event.inputs.expected_sha == github.sha &&
+        contains(format(',{0},', github.event.inputs.skip_jobs), ',test_matrix,'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
