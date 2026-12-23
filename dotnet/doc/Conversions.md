@@ -52,3 +52,12 @@ format the text is `YYYY-MM-DD`. `GetChars`, `GetBytes`, `GetStream`, and `GetTe
 With `SNOWFLAKE_DOTNET_ENFORCE_OLD_CONVERSIONS` on, `GetString` reads the format as a .NET custom
 format in the current culture, as Snowflake.Data 6.5.0 does, so `DD-MON-YYYY` reads `17-5ON-2013`.
 A format that is not a valid .NET format, such as `YYYY'MM`, reads as it does with the setting off.
+
+## Other output format parameters
+
+`TIME_OUTPUT_FORMAT`, `TIMESTAMP_NTZ_OUTPUT_FORMAT`, `TIMESTAMP_LTZ_OUTPUT_FORMAT`,
+`TIMESTAMP_TZ_OUTPUT_FORMAT`, `TIMESTAMP_OUTPUT_FORMAT`, and `BINARY_OUTPUT_FORMAT` do not change
+what the getters return, as in Snowflake.Data 6.5.0. `GetString` on a TIME, TIMESTAMP_NTZ,
+TIMESTAMP_LTZ, TIMESTAMP_TZ, or BINARY column reads the same text whatever these parameters are
+set to, so `BINARY_OUTPUT_FORMAT = 'BASE64'` still reads upper-case hex. Only `DATE_OUTPUT_FORMAT`
+is applied.
