@@ -188,7 +188,21 @@ runs:
             $nasmUrl = "https://www.nasm.us/pub/nasm/releasebuilds/$nasmVersion/win64/$nasmZipName"
             $nasmSha256 = "3EE4782247BCB874378D02F7EAB4E294A84D3D15F3F6EE2DE2F47A46AA7226E6"
             $ProgressPreference = "SilentlyContinue"
-            Invoke-WebRequest -Uri $nasmUrl -OutFile $nasmZip
+            # www.nasm.us has refused connections on main push (SNOW-4741274).
+            # Retry with backoff; the SHA256 check below still gates the zip.
+            $maxAttempts = 4
+            for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+              try {
+                Invoke-WebRequest -Uri $nasmUrl -OutFile $nasmZip
+                break
+              } catch {
+                Remove-Item -Path $nasmZip -Force -ErrorAction SilentlyContinue
+                if ($attempt -eq $maxAttempts) { throw }
+                $delay = 10 * [math]::Pow(2, $attempt - 1)
+                Write-Host "NASM download attempt $attempt/$maxAttempts failed: $($_.Exception.Message); retrying in $delay s"
+                Start-Sleep -Seconds $delay
+              }
+            }
             $actualSha256 = (Get-FileHash -Algorithm SHA256 -Path $nasmZip).Hash
             if ($actualSha256 -ne $nasmSha256) {
               throw "NASM zip SHA256 $actualSha256 did not match $nasmSha256"
