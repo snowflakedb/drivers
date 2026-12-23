@@ -46,7 +46,6 @@ pub(crate) mod file_cache;
 mod keyring_cache;
 
 use aws_lc_rs::digest;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub use backend::{BackendCallError, BackendTokenCache, TokenCacheBackend};
@@ -274,14 +273,33 @@ fn is_oauth_type(token_type: TokenType) -> bool {
 /// For MFA and ID token flows (`MfaToken`, `IdToken`): `snowflake`, `username` (2 fields).
 /// `token_type` is intentionally excluded — it appears in the key prefix.
 fn serialize_cache_key(key: &CacheKey) -> String {
-    let mut map = BTreeMap::new();
     if is_oauth_type(key.token_type) {
-        map.insert("idp", key.idp.as_str());
-        map.insert("role", key.role.as_str());
+        #[derive(serde::Serialize)]
+        struct OAuthKey<'a> {
+            idp: &'a str,
+            role: &'a str,
+            snowflake: &'a str,
+            username: &'a str,
+        }
+        serde_json::to_string(&OAuthKey {
+            idp: key.idp.as_str(),
+            role: key.role.as_str(),
+            snowflake: key.snowflake.as_str(),
+            username: key.username.as_str(),
+        })
+        .expect("OAuthKey serialization is infallible")
+    } else {
+        #[derive(serde::Serialize)]
+        struct MfaKey<'a> {
+            snowflake: &'a str,
+            username: &'a str,
+        }
+        serde_json::to_string(&MfaKey {
+            snowflake: key.snowflake.as_str(),
+            username: key.username.as_str(),
+        })
+        .expect("MfaKey serialization is infallible")
     }
-    map.insert("snowflake", key.snowflake.as_str());
-    map.insert("username", key.username.as_str());
-    serde_json::to_string(&map).expect("BTreeMap<&str, &str> serialization is infallible")
 }
 
 /// Validates that `snowflake` and `username` are non-empty.

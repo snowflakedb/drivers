@@ -94,13 +94,13 @@ impl FromStr for Jitter {
     /// Parse a jitter strategy name case-insensitively. Unknown values return
     /// `Err(())` so callers fall back to the default rather than guessing.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "none" => Ok(Jitter::None),
-            "full" => Ok(Jitter::Full),
-            "decorrelated" => Ok(Jitter::Decorrelated),
-            "symmetric" => Ok(Jitter::Symmetric),
-            _ => Err(()),
-        }
+        const JITTERS: &[(&str, Jitter)] = &[
+            ("none", Jitter::None),
+            ("full", Jitter::Full),
+            ("decorrelated", Jitter::Decorrelated),
+            ("symmetric", Jitter::Symmetric),
+        ];
+        crate::utils::find_ignore_ascii_case(JITTERS, s.trim()).ok_or(())
     }
 }
 

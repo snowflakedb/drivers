@@ -1747,8 +1747,9 @@ impl Connection {
 
     /// Server URL + client fingerprint for query and refresh calls (transport snapshot).
     pub(crate) async fn query_transport_parameters(&self) -> Result<QueryParameters, ApiError> {
-        let empty = ParamStore::new();
-        let settings = self.resolved_connect.as_ref().unwrap_or(&empty);
+        static EMPTY_SETTINGS: std::sync::LazyLock<ParamStore> =
+            std::sync::LazyLock::new(ParamStore::new);
+        let settings = self.resolved_connect.as_ref().unwrap_or(&EMPTY_SETTINGS);
 
         Ok(QueryParameters {
             server_url: self
@@ -1901,7 +1902,7 @@ impl Connection {
                             param_name = %p.name,
                             "Detected ALTER SESSION SET, updating cache optimistically"
                         );
-                        (p.name.clone(), Setting::String(p.value.clone()))
+                        (p.name, Setting::String(p.value))
                     }),
             );
         }

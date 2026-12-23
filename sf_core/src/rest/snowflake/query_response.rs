@@ -923,7 +923,7 @@ impl TryFrom<&RowType> for query_types::RowType {
     type Error = QueryResponseError;
 
     fn try_from(value: &RowType) -> Result<Self, Self::Error> {
-        let name = value.name.clone();
+        let name = &value.name;
         let nullable = value.nullable;
         let effective_type = value
             .ext_type_name
@@ -943,7 +943,7 @@ impl TryFrom<&RowType> for query_types::RowType {
                     .unwrap_or(length.saturating_mul(DEFAULT_TEXT_BYTE_LENGTH_MULTIPLIER));
 
                 Ok(query_types::RowType::text(
-                    &name,
+                    name,
                     nullable,
                     length,
                     byte_length,
@@ -963,27 +963,27 @@ impl TryFrom<&RowType> for query_types::RowType {
                 })?;
 
                 Ok(query_types::RowType::fixed(
-                    &name, nullable, precision, scale,
+                    name, nullable, precision, scale,
                 ))
             }
-            "REAL" => Ok(query_types::RowType::real(&name, nullable)),
-            "DATE" => Ok(query_types::RowType::date(&name, nullable)),
+            "REAL" => Ok(query_types::RowType::real(name, nullable)),
+            "DATE" => Ok(query_types::RowType::date(name, nullable)),
             "TIMESTAMP_NTZ" => {
                 let scale = value.scale.unwrap_or(9);
-                Ok(query_types::RowType::timestamp_ntz(&name, nullable, scale))
+                Ok(query_types::RowType::timestamp_ntz(name, nullable, scale))
             }
             "TIMESTAMP_LTZ" => {
                 let scale = value.scale.unwrap_or(9);
-                Ok(query_types::RowType::timestamp_ltz(&name, nullable, scale))
+                Ok(query_types::RowType::timestamp_ltz(name, nullable, scale))
             }
             "TIMESTAMP_TZ" => {
                 let scale = value.scale.unwrap_or(9);
-                Ok(query_types::RowType::timestamp_tz(&name, nullable, scale))
+                Ok(query_types::RowType::timestamp_tz(name, nullable, scale))
             }
-            "BOOLEAN" => Ok(query_types::RowType::boolean(&name, nullable)),
+            "BOOLEAN" => Ok(query_types::RowType::boolean(name, nullable)),
             "TIME" => {
                 let scale = value.scale.unwrap_or(9);
-                Ok(query_types::RowType::time(&name, nullable, scale))
+                Ok(query_types::RowType::time(name, nullable, scale))
             }
             "BINARY" => {
                 let length = value.length.context(MissingParameterSnafu {
@@ -995,7 +995,7 @@ impl TryFrom<&RowType> for query_types::RowType {
                 })?;
 
                 Ok(query_types::RowType::binary(
-                    &name,
+                    name,
                     nullable,
                     length,
                     byte_length,
@@ -1003,14 +1003,14 @@ impl TryFrom<&RowType> for query_types::RowType {
             }
             "DECFLOAT" => {
                 let precision = value.precision.unwrap_or(38);
-                Ok(query_types::RowType::decfloat(&name, nullable, precision))
+                Ok(query_types::RowType::decfloat(name, nullable, precision))
             }
-            "OBJECT" => Ok(query_types::RowType::object(&name, nullable)),
-            "ARRAY" => Ok(query_types::RowType::array(&name, nullable)),
-            "MAP" => Ok(query_types::RowType::map(&name, nullable)),
-            "FILE" => Ok(query_types::RowType::file(&name, nullable)),
-            "IPADDRESS" => Ok(query_types::RowType::ip_address(&name, nullable)),
-            "VARIANT" => Ok(query_types::RowType::variant(&name, nullable)),
+            "OBJECT" => Ok(query_types::RowType::object(name, nullable)),
+            "ARRAY" => Ok(query_types::RowType::array(name, nullable)),
+            "MAP" => Ok(query_types::RowType::map(name, nullable)),
+            "FILE" => Ok(query_types::RowType::file(name, nullable)),
+            "IPADDRESS" => Ok(query_types::RowType::ip_address(name, nullable)),
+            "VARIANT" => Ok(query_types::RowType::variant(name, nullable)),
             "INTERVAL_YEAR_MONTH" => {
                 let precision = value.precision.context(MissingParameterSnafu {
                     parameter: format!(
@@ -1021,7 +1021,7 @@ impl TryFrom<&RowType> for query_types::RowType {
                     parameter: format!("row type -> scale for INTERVAL_YEAR_MONTH column '{name}'"),
                 })?;
                 Ok(query_types::RowType::interval_year_month(
-                    &name, nullable, precision, scale,
+                    name, nullable, precision, scale,
                 ))
             }
             "INTERVAL_DAY_SECOND" | "INTERVAL_DAY_TIME" => {
@@ -1036,20 +1036,20 @@ impl TryFrom<&RowType> for query_types::RowType {
                     ),
                 })?;
                 Ok(query_types::RowType::interval_day_second(
-                    &name, nullable, precision, scale,
+                    name, nullable, precision, scale,
                 ))
             }
             "GEOGRAPHY" => Ok(query_types::RowType::geography(
-                &name,
+                name,
                 nullable,
                 geo_representation(&value.type_),
             )),
             "GEOMETRY" => Ok(query_types::RowType::geometry(
-                &name,
+                name,
                 nullable,
                 geo_representation(&value.type_),
             )),
-            "VECTOR" => parse_vector_row_type(&name, nullable, value),
+            "VECTOR" => parse_vector_row_type(name, nullable, value),
             other => InvalidFormatSnafu {
                 message: format!("Unsupported column type '{other}' for column '{name}'"),
             }

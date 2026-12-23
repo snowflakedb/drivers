@@ -68,18 +68,9 @@ pub fn split_sql_script(
     options: &SplitOptions,
 ) -> Result<Vec<StatementSpan>, EmptySqlDelimiter> {
     let mut lexer = Lexer::new(options)?;
-    let mut byte_start = 0;
     let mut char_base = 0usize;
-    for (i, c) in sql.char_indices() {
-        if c == '\n' {
-            let line = &sql[byte_start..=i];
-            lexer.push_line(char_base, line);
-            char_base += line.chars().count();
-            byte_start = i + c.len_utf8();
-        }
-    }
-    if byte_start < sql.len() {
-        lexer.push_line(char_base, &sql[byte_start..]);
+    for line in sql.split_inclusive('\n') {
+        char_base += lexer.push_line(char_base, line);
     }
     lexer.finish();
     Ok(lexer.out)
@@ -161,7 +152,8 @@ impl Lexer {
         })
     }
 
-    fn push_line(&mut self, line_base: usize, line: &str) {
+    /// Lexes one line and returns its length in chars.
+    fn push_line(&mut self, line_base: usize, line: &str) -> usize {
         let chars: Vec<char> = line.chars().collect();
         let mut col = 0usize;
         let mut col0 = 0usize;
@@ -306,6 +298,7 @@ impl Lexer {
             }
             col += 1;
         }
+        chars.len()
     }
 
     fn finish_line(&mut self, line_base: usize, line: &[char], col0: usize, col: usize) {
@@ -373,14 +366,20 @@ impl Lexer {
 }
 
 fn concatenate(pieces: &[(String, bool)]) -> (String, Option<bool>) {
-    let mut joined = String::new();
+    let total_len: usize = pieces.iter().map(|(text, _)| text.len()).sum();
+    let mut joined = String::with_capacity(total_len);
     let mut is_file_transfer = None;
     for (text, is_statement) in pieces {
         joined.push_str(text);
-        if is_file_transfer.is_none() && *is_statement && python_trim(text).chars().count() >= 3 {
-            let prefix: String = text.chars().take(3).collect();
-            let prefix = prefix.to_uppercase();
-            is_file_transfer = Some(prefix == "PUT" || prefix == "GET");
+        if is_file_transfer.is_none() && *is_statement && python_trim(text).chars().nth(2).is_some()
+        {
+            // The prefix is read from the untrimmed piece (as Python's `statement[:3]` does), so a
+            // piece with leading whitespace is not a PUT/GET. PUT and GET are ASCII, so comparing
+            // the first three bytes is enough.
+            let prefix = text.as_bytes().get(..3);
+            is_file_transfer = Some(prefix.is_some_and(|prefix| {
+                prefix.eq_ignore_ascii_case(b"PUT") || prefix.eq_ignore_ascii_case(b"GET")
+            }));
         }
     }
     (python_trim(&joined).to_owned(), is_file_transfer)
@@ -460,6 +459,48 @@ mod tests {
 
     fn pair(text: &str, flag: Option<bool>) -> (String, Option<bool>) {
         (text.to_owned(), flag)
+    }
+
+    #[test]
+    fn file_transfer_flag_reads_prefix_of_untrimmed_piece() {
+        assert_eq!(
+            default_texts("PUT file:///a @s; get @s/b file:///c;"),
+            vec![
+                pair("PUT file:///a @s;", Some(true)),
+                pair("get @s/b file:///c;", Some(true))
+            ]
+        );
+    }
+
+    #[test]
+    fn concatenate_reads_file_transfer_prefix_from_untrimmed_piece() {
+        let flag = |text: &str| concatenate(&[(text.to_owned(), true)]).1;
+        assert_eq!(flag("PUT x"), Some(true));
+        assert_eq!(flag("gEt x"), Some(true));
+        // First three chars are " PU": not a PUT, even though the trimmed text starts with PUT.
+        assert_eq!(flag(" PUT x"), Some(false));
+        assert_eq!(flag("\nGET x"), Some(false));
+        // Fewer than three non-blank chars leaves the flag unset.
+        assert_eq!(flag(" PU "), None);
+        assert_eq!(flag("  "), None);
+        // Non-statement pieces never set the flag; the first statement piece decides.
+        assert_eq!(
+            concatenate(&[("PUT".to_owned(), false), ("select 1".to_owned(), true)]).1,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn offsets_count_unicode_scalars_across_multibyte_lines() {
+        let sql = "select 'zażółć 😀';\nselect 2;\n  select 'ł';";
+        let spans = split_sql_script(sql, &SplitOptions::default()).unwrap();
+        let chars: Vec<char> = sql.chars().collect();
+        assert_eq!(spans.len(), 3);
+        for span in &spans {
+            let source: String = chars[span.start..span.end].iter().collect();
+            assert!(source.trim().ends_with(';'), "{source:?}");
+        }
+        assert_eq!(spans[2].end, chars.len());
     }
 
     #[test]

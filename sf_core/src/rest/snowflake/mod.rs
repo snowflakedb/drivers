@@ -2059,7 +2059,7 @@ pub async fn snowflake_login_with_client(
     // Extract session parameters from auth response
     let session_params = auth_response.data._parameters.map(|params| {
         params
-            .iter()
+            .into_iter()
             .filter_map(|param| {
                 Setting::from_session_parameter_json(&param._value)
                     .map(|setting| (param._name.to_uppercase(), setting))

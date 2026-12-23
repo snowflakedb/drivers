@@ -668,13 +668,13 @@ impl WifProvider {
 
     /// Parse from a connection-string value (case-insensitive).
     pub fn parse_str(s: &str) -> Option<Self> {
-        match s.to_ascii_uppercase().as_str() {
-            "AWS" => Some(WifProvider::Aws),
-            "AZURE" => Some(WifProvider::Azure),
-            "GCP" => Some(WifProvider::Gcp),
-            "OIDC" => Some(WifProvider::Oidc),
-            _ => None,
-        }
+        const PROVIDERS: &[(&str, WifProvider)] = &[
+            ("AWS", WifProvider::Aws),
+            ("AZURE", WifProvider::Azure),
+            ("GCP", WifProvider::Gcp),
+            ("OIDC", WifProvider::Oidc),
+        ];
+        crate::utils::find_ignore_ascii_case(PROVIDERS, s)
     }
 
     /// Comma-separated list of accepted provider names for error messages.

@@ -47,27 +47,34 @@ impl StageTransferOptions {
     }
 
     fn render(&self) -> String {
-        self.0
-            .iter()
-            .map(|(name, value)| format!("{name}={value}"))
-            .collect::<Vec<_>>()
-            .join(" ")
+        let mut out = String::new();
+        for (i, (name, value)) in self.0.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            out.push_str(name);
+            out.push('=');
+            out.push_str(value);
+        }
+        out
     }
 
     /// Reads the options an XP upload honors. Other names are ignored.
     fn resolve_for_xp_put(&self) -> Result<XpPutOptions, ApiError> {
         let mut resolved = XpPutOptions::default();
         for (name, value) in &self.0 {
-            match name.to_ascii_uppercase().as_str() {
-                "AUTO_COMPRESS" => resolved.auto_compress = parse_bool(name, value)?,
-                "OVERWRITE" => resolved.overwrite = parse_bool(name, value)?,
-                "SOURCE_COMPRESSION" => {
+            match StageOption::from_name(name) {
+                Some(StageOption::AutoCompress) => {
+                    resolved.auto_compress = parse_bool(name, value)?
+                }
+                Some(StageOption::Overwrite) => resolved.overwrite = parse_bool(name, value)?,
+                Some(StageOption::SourceCompression) => {
                     resolved.source_compression = SourceCompressionParam::from_name(value)
                         .with_context(|| InvalidArgumentSnafu {
                             argument: format!("Unknown SOURCE_COMPRESSION value: {value}"),
                         })?;
                 }
-                "PARALLEL" => validate_parallel(value)?,
+                Some(StageOption::Parallel) => validate_parallel(value)?,
                 _ => {}
             }
         }
@@ -79,15 +86,39 @@ impl StageTransferOptions {
     fn resolve_for_xp_get(&self) -> Result<Option<String>, ApiError> {
         let mut pattern = None;
         for (name, value) in &self.0 {
-            match name.to_ascii_uppercase().as_str() {
-                "PARALLEL" => validate_parallel(value)?,
-                "PATTERN" if !value.trim().is_empty() => {
+            match StageOption::from_name(name) {
+                Some(StageOption::Parallel) => validate_parallel(value)?,
+                Some(StageOption::Pattern) if !value.trim().is_empty() => {
                     pattern = Some(sql_string_literal(value.trim())?);
                 }
                 _ => {}
             }
         }
         Ok(pattern)
+    }
+}
+
+/// Stage transfer option names the driver interprets; other names are ignored.
+#[derive(Clone, Copy)]
+enum StageOption {
+    AutoCompress,
+    Overwrite,
+    SourceCompression,
+    Parallel,
+    Pattern,
+}
+
+impl StageOption {
+    /// Resolves an option name case-insensitively, without allocating.
+    fn from_name(name: &str) -> Option<Self> {
+        const NAMES: &[(&str, StageOption)] = &[
+            ("AUTO_COMPRESS", StageOption::AutoCompress),
+            ("OVERWRITE", StageOption::Overwrite),
+            ("SOURCE_COMPRESSION", StageOption::SourceCompression),
+            ("PARALLEL", StageOption::Parallel),
+            ("PATTERN", StageOption::Pattern),
+        ];
+        crate::utils::find_ignore_ascii_case(NAMES, name)
     }
 }
 
@@ -102,10 +133,10 @@ fn validate_parallel(value: &str) -> Result<(), ApiError> {
 }
 
 fn parse_bool(name: &str, value: &str) -> Result<bool, ApiError> {
-    match value.trim().to_ascii_uppercase().as_str() {
-        "TRUE" => Ok(true),
-        "FALSE" => Ok(false),
-        _ => InvalidArgumentSnafu {
+    const BOOLS: &[(&str, bool)] = &[("TRUE", true), ("FALSE", false)];
+    match crate::utils::find_ignore_ascii_case(BOOLS, value.trim()) {
+        Some(parsed) => Ok(parsed),
+        None => InvalidArgumentSnafu {
             argument: format!("{name} must be TRUE or FALSE: {value}"),
         }
         .fail(),

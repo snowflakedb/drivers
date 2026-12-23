@@ -313,19 +313,19 @@ pub enum SourceCompressionParam {
 impl SourceCompressionParam {
     /// Parses a PUT `SOURCE_COMPRESSION` value, case-insensitively.
     pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name.to_ascii_uppercase().as_str() {
-            "AUTO_DETECT" => Self::AutoDetect,
-            "GZIP" => Self::Gzip,
-            "BZIP2" => Self::Bzip2,
-            "BROTLI" => Self::Brotli,
-            "ZSTD" => Self::Zstd,
-            "DEFLATE" => Self::Deflate,
-            "RAW_DEFLATE" => Self::RawDeflate,
-            "PARQUET" => Self::Parquet,
-            "ORC" => Self::Orc,
-            "NONE" => Self::None,
-            _ => return None,
-        })
+        const NAMES: &[(&str, SourceCompressionParam)] = &[
+            ("AUTO_DETECT", SourceCompressionParam::AutoDetect),
+            ("GZIP", SourceCompressionParam::Gzip),
+            ("BZIP2", SourceCompressionParam::Bzip2),
+            ("BROTLI", SourceCompressionParam::Brotli),
+            ("ZSTD", SourceCompressionParam::Zstd),
+            ("DEFLATE", SourceCompressionParam::Deflate),
+            ("RAW_DEFLATE", SourceCompressionParam::RawDeflate),
+            ("PARQUET", SourceCompressionParam::Parquet),
+            ("ORC", SourceCompressionParam::Orc),
+            ("NONE", SourceCompressionParam::None),
+        ];
+        crate::utils::find_ignore_ascii_case(NAMES, name)
     }
 }
 

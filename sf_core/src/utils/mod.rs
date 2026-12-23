@@ -6,20 +6,41 @@ pub(crate) fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|value| value.eq_ignore_ascii_case("true") || value == "1")
 }
 
+/// Looks `key` up in a name table, ignoring ASCII case, without allocating.
+///
+/// Keeps a "name -> value" parser as one table, so adding a case is one row, while avoiding the
+/// `to_uppercase()` copy a `match` on a case-folded string needs.
+pub(crate) fn find_ignore_ascii_case<T: Clone>(table: &[(&str, T)], key: &str) -> Option<T> {
+    table
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(key))
+        .map(|(_, value)| value.clone())
+}
+
 pub(crate) fn parse_bool_token(value: &str) -> Option<bool> {
-    match value.to_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" => Some(true),
-        "false" | "0" | "no" | "off" => Some(false),
-        _ => None,
-    }
+    const TOKENS: &[(&str, bool)] = &[
+        ("true", true),
+        ("1", true),
+        ("yes", true),
+        ("on", true),
+        ("false", false),
+        ("0", false),
+        ("no", false),
+        ("off", false),
+    ];
+    find_ignore_ascii_case(TOKENS, value)
 }
 
 pub(crate) fn parse_setting_bool_token(value: &str) -> Option<bool> {
-    match value.to_lowercase().as_str() {
-        "true" | "1" | "on" => Some(true),
-        "false" | "0" | "off" => Some(false),
-        _ => None,
-    }
+    const TOKENS: &[(&str, bool)] = &[
+        ("true", true),
+        ("1", true),
+        ("on", true),
+        ("false", false),
+        ("0", false),
+        ("off", false),
+    ];
+    find_ignore_ascii_case(TOKENS, value)
 }
 
 #[cfg(test)]
@@ -67,5 +88,14 @@ mod tests {
         for value in ["yes", "no", "", " true ", "trueish"] {
             assert_eq!(parse_setting_bool_token(value), None, "{value}");
         }
+    }
+
+    #[test]
+    fn find_ignore_ascii_case_matches_any_case_only() {
+        let table = [("GZIP", 1), ("NONE", 2)];
+        assert_eq!(find_ignore_ascii_case(&table, "gzip"), Some(1));
+        assert_eq!(find_ignore_ascii_case(&table, "None"), Some(2));
+        assert_eq!(find_ignore_ascii_case(&table, " gzip"), None);
+        assert_eq!(find_ignore_ascii_case(&table, ""), None);
     }
 }
