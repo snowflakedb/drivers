@@ -13,13 +13,15 @@ from collections.abc import Callable, Iterable
 from functools import partial, wraps
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
-from ._common.extras import pandas, requires_dependency, sqlalchemy
+from ._common.extras import pandas, pyarrow, requires_dependency, sqlalchemy
 from ._internal.decorators import api_telemetry
 from ._internal.errorhandler import route_exception
 from ._internal.write_pandas_operation import (
-    WritePandasConfig,
-    WritePandasOperation,
-    WritePandasResult,
+    WriteArrowStreamProvider,
+    WriteDataFrameConfig,
+    WriteDataFrameOperation,
+    WriteDataFrameResult,
+    WritePandasProvider,
     qualify_name,
 )
 from .errors import Error, ProgrammingError
@@ -30,6 +32,7 @@ if TYPE_CHECKING:
     from pandas.io.sql import SQLTable
     from sqlalchemy import engine
 
+    from ._internal.write_pandas_operation import SupportsArrowStream
     from .connection import Connection
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -96,16 +99,16 @@ def write_pandas(
     use_vectorized_scanner: bool = False,
     use_scoped_temp_object: bool | None = None,
     **kwargs: Any,
-) -> WritePandasResult:
+) -> WriteDataFrameResult:
     """Write a pandas DataFrame to a Snowflake table via Parquet stage upload.
 
-    Returns a WritePandasResult named tuple (success, nchunks, nrows, copy_results).
+    Returns a WriteDataFrameResult named tuple (success, nchunks, nrows, copy_results).
     Backward-compatible with plain tuple unpacking and indexing.
     """
     try:
-        cfg = WritePandasConfig(
+        cfg = WriteDataFrameConfig(
             conn,
-            df,
+            WritePandasProvider(df=df),
             table_name,
             database=database,
             schema=schema,
@@ -125,7 +128,7 @@ def write_pandas(
             use_scoped_temp_object=use_scoped_temp_object,
             **kwargs,
         )
-        return WritePandasOperation(cfg).execute()
+        return WriteDataFrameOperation(cfg).execute()
     except Error as exc:
         route_exception(conn, None, exc)
 
@@ -191,3 +194,60 @@ def pd_writer(
         schema=table.schema,
         **kwargs,
     )
+
+
+@requires_dependency(pyarrow)
+@api_telemetry
+def write_arrow(
+    conn: Connection,
+    df: SupportsArrowStream,
+    table_name: str,
+    database: str | None = None,
+    schema: str | None = None,
+    chunk_size: int | None = None,
+    compression: Literal["gzip", "snappy"] = "gzip",
+    on_error: str = "abort_statement",
+    parallel: int = 4,
+    quote_identifiers: bool = True,
+    infer_schema: bool = False,
+    auto_create_table: bool = False,
+    overwrite: bool = False,
+    table_type: Literal["", "temp", "temporary", "transient"] = "",
+    use_logical_type: bool | None = None,
+    iceberg_config: dict[str, str] | None = None,
+    bulk_upload_chunks: bool = False,
+    use_vectorized_scanner: bool = False,
+    use_scoped_temp_object: bool | None = None,
+    **kwargs: Any,
+) -> WriteDataFrameResult:
+    """Write an Arrow stream to a Snowflake table via Parquet stage upload.
+
+    Returns a WriteDataFrameResult named tuple (success, nchunks, nrows, copy_results).
+    Backward-compatible with plain tuple unpacking and indexing.
+    """
+    try:
+        cfg = WriteDataFrameConfig(
+            conn,
+            WriteArrowStreamProvider(source=df),
+            table_name,
+            database=database,
+            schema=schema,
+            chunk_size=chunk_size,
+            compression=compression,
+            on_error=on_error,
+            parallel=parallel,
+            quote_identifiers=quote_identifiers,
+            infer_schema=infer_schema,
+            auto_create_table=auto_create_table,
+            overwrite=overwrite,
+            table_type=table_type,
+            use_logical_type=use_logical_type,
+            iceberg_config=iceberg_config,
+            bulk_upload_chunks=bulk_upload_chunks,
+            use_vectorized_scanner=use_vectorized_scanner,
+            use_scoped_temp_object=use_scoped_temp_object,
+            **kwargs,
+        )
+        return WriteDataFrameOperation(cfg).execute()
+    except Error as exc:
+        route_exception(conn, None, exc)
