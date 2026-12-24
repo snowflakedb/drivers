@@ -1,24 +1,33 @@
-"""Unit tests for pandas_tools module.
+"""Unit tests for pandas_tools and write_pandas_operation modules.
 
-Uses MagicMock for DataFrames — no pandas dependency required.
+Uses MagicMock and lightweight fakes for DataFrames and Arrow streams — no
+pandas or pyarrow dependency required.
 """
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import re
 
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 import snowflake.connector._internal.write_pandas_operation as _wpo
 import snowflake.connector.aio.pandas_tools as _aio_pt
+import snowflake.connector.pandas_tools as _pt
 
+from snowflake.connector._common import extras as _extras
 from snowflake.connector._internal.write_pandas_operation import (
-    WritePandasConfig,
-    WritePandasOperation,
-    WritePandasResult,
+    WriteArrowStreamProvider,
+    WriteDataFrameConfig,
+    WriteDataFrameOperation,
+    WriteDataFrameProvider,
+    WriteDataFrameResult,
+    WritePandasProvider,
+    WriteParquetFileResult,
     _convert_value_to_sql_option,
     escape_path_for_sql,
     generate_temp_name,
@@ -36,7 +45,7 @@ from snowflake.connector.pandas_tools import make_pd_writer, pd_writer
 
 
 def _mock_df(columns=None, length=10, dtypes=None, index=None):
-    """Build a MagicMock that satisfies WritePandasConfig's DataFrame contract."""
+    """Build a MagicMock that satisfies WritePandasProvider's DataFrame contract."""
     df = MagicMock()
     df.__len__ = MagicMock(return_value=length)
     df.columns = columns or ["COL_A", "COL_B"]
@@ -53,22 +62,68 @@ def _mock_conn():
 
 
 def _make_cfg(**overrides):
-    """Create a WritePandasConfig with sensible mock defaults."""
+    """Create a WriteDataFrameConfig with sensible mock defaults."""
     defaults = {
         "conn": _mock_conn(),
-        "df": _mock_df(),
         "table_name": "TARGET",
     }
     defaults.update(overrides)
     conn = defaults.pop("conn")
-    df = defaults.pop("df")
     table_name = defaults.pop("table_name")
-    return WritePandasConfig(conn, df, table_name, **defaults)
+    df = defaults.pop("df", None)
+    df_provider = defaults.pop("df_provider", None)
+    if df_provider is None:
+        df_provider = WritePandasProvider(df if df is not None else _mock_df())
+    return WriteDataFrameConfig(conn, df_provider, table_name, **defaults)
 
 
-def _make_op(**overrides):
-    """Create a WritePandasOperation from a config with mock defaults."""
-    return WritePandasOperation(_make_cfg(**overrides))
+def _make_op(**overrides) -> WriteDataFrameOperation:
+    """Create a WriteDataFrameOperation from a config with mock defaults."""
+    return WriteDataFrameOperation(_make_cfg(**overrides))
+
+
+class _FakeBatch:
+    def __init__(self, num_rows: int) -> None:
+        self.num_rows = num_rows
+
+    def slice(self, offset: int, length: int) -> _FakeBatch:
+        assert 0 <= offset and length >= 0 and offset + length <= self.num_rows
+        return _FakeBatch(length)
+
+
+def _mock_arrow_source():
+    return SimpleNamespace(__arrow_c_stream__=lambda requested_schema=None: None)
+
+
+def _mock_arrow(batches=(), *, columns=None, fields=None):
+    cols = columns if columns is not None else ["A", "B"]
+    fields = (
+        fields
+        if fields is not None
+        else [SimpleNamespace(name=c, type=SimpleNamespace(is_timestamp=False, tz=None)) for c in cols]
+    )
+    schema = MagicMock(names=[f.name for f in fields])
+    schema.__iter__.side_effect = lambda: iter(fields)
+    reader = MagicMock(schema=schema)
+    reader.__enter__.return_value = reader
+    reader.__iter__.side_effect = lambda: iter(batches)
+
+    mock_pa = MagicMock()
+    mock_pa.RecordBatchReader.from_stream.return_value = reader
+    mock_pa.types.is_timestamp.side_effect = lambda t: getattr(t, "is_timestamp", False)
+    mock_pa.Table.from_batches.side_effect = lambda batch_list, schema=None: list(batch_list)
+
+    writers = []
+
+    def _new_writer(path, schema_arg, **kwargs):
+        writer = MagicMock(path=path, writer_kwargs=kwargs)
+        writer.__enter__.return_value = writer
+        writers.append(writer)
+        return writer
+
+    mock_pq = MagicMock()
+    mock_pq.ParquetWriter.side_effect = _new_writer
+    return reader, mock_pa, mock_pq, writers
 
 
 # ---------------------------------------------------------------------------
@@ -145,8 +200,8 @@ class TestEscapePathForSql:
 class TestGenerateTempName:
     def test_format(self):
         name = generate_temp_name("STAGE")
-        assert name.startswith("__WRITE_PANDAS_STAGE_")
-        assert len(name) > len("__WRITE_PANDAS_STAGE_")
+        assert name.startswith("__WRITE_DATAFRAME_STAGE_")
+        assert len(name) > len("__WRITE_DATAFRAME_STAGE_")
 
 
 class TestConvertValueToSqlOption:
@@ -170,7 +225,7 @@ class TestConvertValueToSqlOption:
 
 
 # ---------------------------------------------------------------------------
-# WritePandasConfig — Validation
+# WriteDataFrameConfig — Validation
 # ---------------------------------------------------------------------------
 
 
@@ -191,9 +246,9 @@ class TestConfigValidation:
         with pytest.raises(ProgrammingError, match="UNKNOWN_KEY"):
             _make_cfg(iceberg_config={"UNKNOWN_KEY": "val"})
 
-    def test_should_default_chunk_size_to_df_length(self):
+    def test_should_default_chunk_size_to_none(self):
         cfg = _make_cfg(df=_mock_df(length=42))
-        assert cfg.chunk_size == 42
+        assert cfg.chunk_size is None
 
     def test_should_respect_explicit_chunk_size(self):
         cfg = _make_cfg(chunk_size=5)
@@ -209,7 +264,7 @@ class TestConfigValidation:
 
 
 # ---------------------------------------------------------------------------
-# WritePandasConfig — Branching properties
+# WriteDataFrameConfig — Branching properties
 # ---------------------------------------------------------------------------
 
 
@@ -261,7 +316,7 @@ class TestBranchingProperties:
 
 
 # ---------------------------------------------------------------------------
-# WritePandasConfig — qualify
+# WriteDataFrameConfig — qualify
 # ---------------------------------------------------------------------------
 
 
@@ -280,36 +335,223 @@ class TestConfigQualify:
 
 
 # ---------------------------------------------------------------------------
-# WritePandasConfig — DataFrame inspection
+# WritePandasProvider — DataFrame inspection & chunking
 # ---------------------------------------------------------------------------
 
 
 class TestDataFrameInspection:
+    def test_columns_normalizes_non_string_labels(self):
+        provider = WritePandasProvider(_mock_df(columns=[0, "B"]))
+        assert list(provider.columns) == ["0", "B"]
+
     def test_has_tz_aware_columns_false(self):
         cfg = _make_cfg()
-        assert not cfg.has_tz_aware_columns()
+        assert not cfg.df_provider.has_tz_aware_columns()
 
     def test_has_tz_aware_columns_true(self):
         tz_dtype = MagicMock()
         tz_dtype.tz = "UTC"
         cfg = _make_cfg(df=_mock_df(dtypes=[tz_dtype, MagicMock(spec=[])]))
-        assert cfg.has_tz_aware_columns()
+        assert cfg.df_provider.has_tz_aware_columns()
 
-    def test_is_standard_range_index_true(self):
+    def test_is_standard_index_true(self):
         idx = MagicMock()
         idx.start = 0
         idx.step = 1
-        with patch.object(_wpo, "pandas", new=MagicMock(RangeIndex=type(idx))):
+        with patch.object(_wpo, "pd", new=MagicMock(RangeIndex=type(idx))):
             cfg = _make_cfg(df=_mock_df(index=idx))
-            assert cfg.is_standard_range_index()
+            assert cfg.df_provider.is_standard_index()
 
-    def test_is_standard_range_index_false_wrong_start(self):
+    def test_is_standard_index_false_wrong_start(self):
         idx = MagicMock()
         idx.start = 5
         idx.step = 1
-        with patch.object(_wpo, "pandas", new=MagicMock(RangeIndex=type(idx))):
+        with patch.object(_wpo, "pd", new=MagicMock(RangeIndex=type(idx))):
             cfg = _make_cfg(df=_mock_df(index=idx))
-            assert not cfg.is_standard_range_index()
+            assert not cfg.df_provider.is_standard_index()
+
+
+# ---------------------------------------------------------------------------
+# WritePandasProvider — Iter chunks
+# ---------------------------------------------------------------------------
+
+
+class TestIterChunks:
+    def test_single_chunk(self):
+        chunks = list(WritePandasProvider(_mock_df(length=5))._iter_chunks(10))
+        assert [idx for idx, _ in chunks] == [0]
+
+    def test_multiple_chunks(self):
+        chunks = list(WritePandasProvider(_mock_df(length=5))._iter_chunks(2))
+        assert [idx for idx, _ in chunks] == [0, 1, 2]
+
+    def test_empty_df(self):
+        chunks = list(WritePandasProvider(_mock_df(length=0))._iter_chunks(10))
+        assert [idx for idx, _ in chunks] == [0]
+
+
+# ---------------------------------------------------------------------------
+# WritePandasProvider — Write Parquet
+# ---------------------------------------------------------------------------
+
+
+class TestWriteParquetFiles:
+    def test_multiple_files(self, tmp_path):
+        df = _mock_df(length=5)
+        df.iloc.__getitem__.side_effect = lambda s: _mock_df(length=len(range(*s.indices(5))))
+        files = list(WritePandasProvider(df).write_parquet_files(tmp_path, 2, "gzip"))
+        assert files == [
+            WriteParquetFileResult(tmp_path / "part0.parquet", 2),
+            WriteParquetFileResult(tmp_path / "part1.parquet", 2),
+            WriteParquetFileResult(tmp_path / "part2.parquet", 1),
+        ]
+
+    def test_none_chunk_size_defaults_to_df_length(self, tmp_path):
+        df = _mock_df(length=5)
+        df.iloc.__getitem__.side_effect = lambda s: _mock_df(length=len(range(*s.indices(5))))
+        files = list(WritePandasProvider(df).write_parquet_files(tmp_path, None, "gzip"))
+        assert files == [WriteParquetFileResult(tmp_path / "part0.parquet", 5)]
+
+    def test_empty_df_yields_one_file(self, tmp_path):
+        provider = WritePandasProvider(_mock_df(length=0))
+        files = list(provider.write_parquet_files(tmp_path, None, "gzip"))
+        assert files == [WriteParquetFileResult(tmp_path / "part0.parquet", 0)]
+        provider.df.to_parquet.assert_called_once()
+
+    def test_forwards_compression_and_kwargs(self, tmp_path):
+        provider = WritePandasProvider(_mock_df(length=0))
+        list(provider.write_parquet_files(tmp_path, None, "snappy", engine="pyarrow"))
+        kw = provider.df.to_parquet.call_args.kwargs
+        assert kw["compression"] == "snappy"
+        assert kw["engine"] == "pyarrow"
+
+
+# ---------------------------------------------------------------------------
+# WriteArrowStreamProvider
+# ---------------------------------------------------------------------------
+
+
+class TestWriteArrowStreamProvider:
+    @pytest.mark.parametrize("bad_source", [object(), SimpleNamespace(__arrow_c_stream__=None)])
+    def test_raises_for_invalid_source(self, bad_source):
+        with pytest.raises(ProgrammingError, match="__arrow_c_stream__"):
+            WriteArrowStreamProvider(bad_source)
+
+    def test_columns_and_is_standard_index(self):
+        _, mock_pa, _, _ = _mock_arrow(columns=["ID", "NAME"])
+        with patch.object(_wpo, "pa", mock_pa):
+            provider = WriteArrowStreamProvider(_mock_arrow_source())
+
+        assert list(provider.columns) == ["ID", "NAME"]
+        assert provider.is_standard_index() is True
+
+    @pytest.mark.parametrize(
+        "fields,expected",
+        [
+            ([SimpleNamespace(name="a", type=SimpleNamespace(is_timestamp=False))], False),
+            ([SimpleNamespace(name="ts", type=SimpleNamespace(is_timestamp=True, tz=None))], False),
+            ([SimpleNamespace(name="ts", type=SimpleNamespace(is_timestamp=True, tz="UTC"))], True),
+        ],
+    )
+    def test_has_tz_aware_columns(self, fields, expected):
+        _, mock_pa, _, _ = _mock_arrow(fields=fields)
+        with patch.object(_wpo, "pa", mock_pa):
+            assert WriteArrowStreamProvider(_mock_arrow_source()).has_tz_aware_columns() is expected
+
+    @pytest.mark.parametrize("chunk_size", [None, 0])
+    def test_unbounded_chunk_size_skips_empty_batches(self, tmp_path, chunk_size):
+        reader, mock_pa, mock_pq, writers = _mock_arrow([_FakeBatch(3), _FakeBatch(0), _FakeBatch(2)])
+        with patch.object(_wpo, "pa", mock_pa), patch.object(_wpo, "pq", mock_pq):
+            files = list(
+                WriteArrowStreamProvider(_mock_arrow_source()).write_parquet_files(tmp_path, chunk_size, "gzip")
+            )
+
+        assert files == [WriteParquetFileResult(tmp_path / "part0.parquet", 5)]
+        assert len(writers) == 1
+        assert [b.num_rows for b in writers[0].write_table.call_args.args[0]] == [3, 2]
+        assert (
+            writers[0].write_table.call_args.kwargs["row_group_size"] == WriteArrowStreamProvider.DEFAULT_ROW_GROUP_SIZE
+        )
+        reader.__enter__.assert_called_once()
+        reader.__exit__.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "row_counts,expected_nrows",
+        [
+            ([5], [2, 2, 1]),
+            ([1, 1, 2], [2, 2]),
+        ],
+    )
+    def test_chunk_size_splits_and_coalesces_without_trailing_empty_file(self, tmp_path, row_counts, expected_nrows):
+        _, mock_pa, mock_pq, writers = _mock_arrow([_FakeBatch(n) for n in row_counts])
+        with patch.object(_wpo, "pa", mock_pa), patch.object(_wpo, "pq", mock_pq):
+            files = list(WriteArrowStreamProvider(_mock_arrow_source()).write_parquet_files(tmp_path, 2, "gzip"))
+
+        assert files == [WriteParquetFileResult(tmp_path / f"part{i}.parquet", n) for i, n in enumerate(expected_nrows)]
+        assert len(writers) == len(expected_nrows)
+
+    @pytest.mark.parametrize("batches", [[], [_FakeBatch(0)]])
+    def test_empty_stream_yields_one_empty_parquet_file(self, tmp_path, batches):
+        _, mock_pa, mock_pq, writers = _mock_arrow(batches)
+        with patch.object(_wpo, "pa", mock_pa), patch.object(_wpo, "pq", mock_pq):
+            files = list(WriteArrowStreamProvider(_mock_arrow_source()).write_parquet_files(tmp_path, 2, "gzip"))
+
+        assert files == [WriteParquetFileResult(tmp_path / "part0.parquet", 0)]
+        assert len(writers) == 1
+        writers[0].write_table.assert_not_called()
+
+    def test_flushes_row_groups_when_threshold_reached(self, tmp_path):
+        _, mock_pa, mock_pq, writers = _mock_arrow([_FakeBatch(2), _FakeBatch(2), _FakeBatch(1)])
+        with patch.object(_wpo, "pa", mock_pa), patch.object(_wpo, "pq", mock_pq):
+            files = list(
+                WriteArrowStreamProvider(_mock_arrow_source()).write_parquet_files(
+                    tmp_path, None, "gzip", row_group_size=3
+                )
+            )
+
+        assert files == [WriteParquetFileResult(tmp_path / "part0.parquet", 5)]
+        calls = writers[0].write_table.call_args_list
+        assert [[b.num_rows for b in c.args[0]] for c in calls] == [[2, 2], [1]]
+        assert all(c.kwargs["row_group_size"] == 3 for c in calls)
+
+    def test_closes_writer_before_yielding_each_file(self, tmp_path):
+        _, mock_pa, mock_pq, writers = _mock_arrow([_FakeBatch(2), _FakeBatch(1)])
+        with patch.object(_wpo, "pa", mock_pa), patch.object(_wpo, "pq", mock_pq):
+            provider = WriteArrowStreamProvider(_mock_arrow_source())
+            for idx, _ in enumerate(provider.write_parquet_files(tmp_path, 2, "gzip")):
+                assert len(writers) == idx + 1
+                assert writers[idx].__exit__.call_count == 1
+
+    def test_pops_row_group_size_and_forwards_writer_kwargs(self, tmp_path):
+        _, mock_pa, mock_pq, writers = _mock_arrow([_FakeBatch(1)])
+        with patch.object(_wpo, "pa", mock_pa), patch.object(_wpo, "pq", mock_pq):
+            list(
+                WriteArrowStreamProvider(_mock_arrow_source()).write_parquet_files(
+                    tmp_path, None, "snappy", row_group_size=128, use_dictionary=False
+                )
+            )
+
+        assert writers[0].writer_kwargs == {"compression": "snappy", "use_dictionary": False}
+        assert writers[0].write_table.call_args.kwargs["row_group_size"] == 128
+
+    def test_rejects_reconsumption(self, tmp_path):
+        _, mock_pa, mock_pq, _ = _mock_arrow([_FakeBatch(1)])
+        with patch.object(_wpo, "pa", mock_pa), patch.object(_wpo, "pq", mock_pq):
+            provider = WriteArrowStreamProvider(_mock_arrow_source())
+            list(provider.write_parquet_files(tmp_path, None, "gzip"))
+            with pytest.raises(ValueError, match="already been consumed"):
+                provider.write_parquet_files(tmp_path, None, "gzip")
+
+    @pytest.mark.parametrize("chunk_size,row_group_size", [(-1, None), (None, 0), (None, -5)])
+    def test_rejects_invalid_chunk_or_row_group_size_without_consuming(self, tmp_path, chunk_size, row_group_size):
+        _, mock_pa, mock_pq, _ = _mock_arrow([_FakeBatch(1)])
+        with patch.object(_wpo, "pa", mock_pa), patch.object(_wpo, "pq", mock_pq):
+            provider = WriteArrowStreamProvider(_mock_arrow_source())
+            with pytest.raises(ValueError):
+                provider.write_parquet_files(tmp_path, chunk_size, "gzip", row_group_size=row_group_size)
+            files = list(provider.write_parquet_files(tmp_path, None, "gzip"))
+
+        assert files == [WriteParquetFileResult(tmp_path / "part0.parquet", 1)]
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +561,7 @@ class TestDataFrameInspection:
 
 class TestBuildCreateStageSql:
     def test_basic(self):
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_create_stage_sql("MY_STAGE")
         assert "CREATE TEMPORARY STAGE IDENTIFIER(?)" in result["operation"]
         assert "MY_STAGE" not in result["operation"]
@@ -328,17 +570,17 @@ class TestBuildCreateStageSql:
         assert "COMPRESSION=auto" in result["operation"]
 
     def test_snappy(self):
-        op: WritePandasOperation = _make_op(compression="snappy")
+        op: WriteDataFrameOperation = _make_op(compression="snappy")
         result = op._build_create_stage_sql("MY_STAGE")
         assert "COMPRESSION=snappy" in result["operation"]
 
     def test_with_binary_as_text_false(self):
-        op: WritePandasOperation = _make_op(auto_create_table=True)
+        op: WriteDataFrameOperation = _make_op(auto_create_table=True)
         result = op._build_create_stage_sql("MY_STAGE")
         assert "BINARY_AS_TEXT=FALSE" in result["operation"]
 
     def test_without_binary_as_text(self):
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_create_stage_sql("MY_STAGE")
         assert "BINARY_AS_TEXT" not in result["operation"]
 
@@ -350,7 +592,7 @@ class TestBuildCreateStageSql:
 
 class TestBuildCreateFileFormatSql:
     def test_basic(self):
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_create_file_format_sql("MY_FF")
         assert "CREATE TEMPORARY FILE FORMAT IDENTIFIER(?)" in result["operation"]
         assert "MY_FF" not in result["operation"]
@@ -359,12 +601,12 @@ class TestBuildCreateFileFormatSql:
         assert "COMPRESSION=auto" in result["operation"]
 
     def test_with_use_logical_type_true(self):
-        op: WritePandasOperation = _make_op(use_logical_type=True)
+        op: WriteDataFrameOperation = _make_op(use_logical_type=True)
         result = op._build_create_file_format_sql("MY_FF")
         assert "USE_LOGICAL_TYPE=TRUE" in result["operation"]
 
     def test_with_use_logical_type_false(self):
-        op: WritePandasOperation = _make_op(use_logical_type=False)
+        op: WriteDataFrameOperation = _make_op(use_logical_type=False)
         result = op._build_create_file_format_sql("MY_FF")
         assert "USE_LOGICAL_TYPE=FALSE" in result["operation"]
 
@@ -392,18 +634,18 @@ def in_stored_procedure(monkeypatch):
 class TestScopedTempObjects:
     def test_outside_a_stored_procedure_objects_are_temporary(self):
         cfg = _make_cfg(conn=_conn_with_scoped_parameter(None))
-        op = WritePandasOperation(cfg)
+        op = WriteDataFrameOperation(cfg)
 
         assert not cfg.use_scoped_temp_object
         assert op._build_create_stage_sql("S")["operation"].startswith("CREATE TEMPORARY STAGE ")
         assert op._build_create_file_format_sql("F")["operation"].startswith("CREATE TEMPORARY FILE FORMAT ")
-        assert cfg.temp_object_name("STAGE").startswith("__WRITE_PANDAS_STAGE_")
+        assert cfg.temp_object_name("STAGE").startswith("__WRITE_DATAFRAME_STAGE_")
 
     @pytest.mark.usefixtures("in_stored_procedure")
     @pytest.mark.parametrize("parameter", [None, True, "true", "TRUE"])
     def test_inside_a_stored_procedure_objects_are_scoped_by_default(self, parameter):
         cfg = _make_cfg(conn=_conn_with_scoped_parameter(parameter))
-        op = WritePandasOperation(cfg)
+        op = WriteDataFrameOperation(cfg)
 
         assert cfg.use_scoped_temp_object
         assert op._build_create_stage_sql("S")["operation"].startswith("CREATE SCOPED TEMPORARY STAGE ")
@@ -441,10 +683,8 @@ class TestScopedTempObjects:
 
     @pytest.mark.usefixtures("_bypass_deps")
     def test_write_pandas_forwards_the_flag(self):
-        from snowflake.connector import pandas_tools
-
-        with patch.object(pandas_tools, "WritePandasOperation") as operation:
-            pandas_tools.write_pandas(_conn_with_scoped_parameter(None), _mock_df(), "T", use_scoped_temp_object=True)
+        with patch.object(_pt, "WriteDataFrameOperation") as operation:
+            _pt.write_pandas(_conn_with_scoped_parameter(None), _mock_df(), "T", use_scoped_temp_object=True)
 
         assert operation.call_args.args[0].use_scoped_temp_object
 
@@ -456,7 +696,7 @@ class TestScopedTempObjects:
 
 class TestBuildCopyIntoSql:
     def test_basic_with_quoting(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["A", "B"]))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["A", "B"]))
         result = op._build_copy_into_sql("@MY_STAGE", "MY_TABLE", None)
         assert "COPY INTO IDENTIFIER(?)" in result["operation"]
         assert '$1:"A" AS "A"' in result["operation"]
@@ -467,28 +707,28 @@ class TestBuildCopyIntoSql:
         assert result["parameters"] == ("MY_TABLE", "abort_statement")
 
     def test_with_column_type_map(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["A"]))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["A"]))
         result = op._build_copy_into_sql("@MY_STAGE", "MY_TABLE", {"A": "NUMBER(38,0)"})
         assert '$1:"A"::NUMBER(38,0)' in result["operation"]
 
     def test_no_quoting(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["A"]), quote_identifiers=False)
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["A"]), quote_identifiers=False)
         result = op._build_copy_into_sql("@MY_STAGE", "MY_TABLE", None)
         assert '$1:"A" AS A' in result["operation"]
         assert '"A" AS "A"' not in result["operation"]
 
     def test_no_quoting_valid_name_produces_unquoted_alias_and_quoted_parquet_path(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["AB"]), quote_identifiers=False)
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["AB"]), quote_identifiers=False)
         sql = op._build_copy_into_sql("@MY_STAGE", "MY_TABLE", None)["operation"]
         assert '$1:"AB" AS AB' in sql
 
     def test_parquet_field_quotes_internal_double_quotes(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=['has"quote']))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=['has"quote']))
         result = op._build_copy_into_sql("@MY_STAGE", "MY_TABLE", None)
         assert '$1:"has""quote"' in result["operation"]
 
     def test_parquet_field_does_not_close_early_on_internal_quote(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=['a"b']))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=['a"b']))
         sql = op._build_copy_into_sql("@MY_STAGE", "MY_TABLE", None)["operation"]
         assert '$1:"a""b"' in sql
         assert '$1:"a"b"' not in sql
@@ -500,31 +740,31 @@ class TestBuildCopyIntoSql:
             _make_op(df=_mock_df(columns=['A"B']), quote_identifiers=False)
 
     def test_with_vectorized_scanner(self):
-        op: WritePandasOperation = _make_op(use_vectorized_scanner=True)
+        op: WriteDataFrameOperation = _make_op(use_vectorized_scanner=True)
         result = op._build_copy_into_sql("@MY_STAGE", "MY_TABLE", None)
         assert "USE_VECTORIZED_SCANNER=TRUE" in result["operation"]
 
     def test_target_location_is_not_interpolated_into_sql(self):
         target = '"mydb"."myschema"."mytable"'
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_copy_into_sql("@MY_STAGE", target, None)
         assert target not in result["operation"]
         assert result["parameters"][0] == target
 
     def test_on_error_is_not_interpolated_into_sql(self):
         payload = "CONTINUE ->>\n EXECUTE IMMEDIATE $$DROP TABLE foo$$;--"
-        op: WritePandasOperation = _make_op(on_error=payload)
+        op: WriteDataFrameOperation = _make_op(on_error=payload)
         result = op._build_copy_into_sql("@MY_STAGE", "MY_TABLE", None)
         assert payload not in result["operation"]
         assert result["parameters"][1] == payload
 
     def test_params_order_is_target_then_on_error(self):
-        op: WritePandasOperation = _make_op(on_error="continue")
+        op: WriteDataFrameOperation = _make_op(on_error="continue")
         result = op._build_copy_into_sql("@MY_STAGE", "MY_TARGET", None)
         assert result["parameters"] == ("MY_TARGET", "continue")
 
     def test_full_query_and_parameters(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["A"]))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["A"]))
         result = op._build_copy_into_sql("MY_STAGE", "MY_TABLE", None)
         assert result == {
             "operation": (
@@ -539,7 +779,7 @@ class TestBuildCopyIntoSql:
         }
 
     def test_projects_exactly_the_dataframe_columns(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["a", "b"]))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["a", "b"]))
         sql = op._build_copy_into_sql("MY_STAGE", "MY_TABLE", None)["operation"]
         assert sql == (
             'COPY INTO IDENTIFIER(?) ("a", "b") '
@@ -561,7 +801,7 @@ class TestBuildCopyIntoSql:
         ],
     )
     def test_special_column_names_are_quoted_in_select_list(self, columns):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=columns))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=columns))
         sql = op._build_copy_into_sql("@MY_STAGE", "MY_TABLE", None)["operation"]
         for col in columns:
             quoted = quote_identifier(col)
@@ -575,7 +815,7 @@ class TestBuildCopyIntoSql:
 
 class TestDropObject:
     def test_uses_identifier_binding(self):
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_drop_object_sql('"mydb"."myschema"."mytable"', "TABLE")
         assert "IDENTIFIER(?)" in result["operation"]
         assert '"mydb"."myschema"."mytable"' not in result["operation"]
@@ -583,14 +823,14 @@ class TestDropObject:
         assert result["_force_qmark_paramstyle"] is True
 
     def test_object_type_is_literal(self):
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_drop_object_sql("MY_TABLE", "STAGE")
         assert result["operation"] == "DROP STAGE IF EXISTS IDENTIFIER(?)"
 
 
 class TestBuildTruncateTableSql:
     def test_uses_identifier_binding(self):
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_truncate_table_sql('"db"."schema"."tbl"')
         assert result["operation"] == "TRUNCATE TABLE IF EXISTS IDENTIFIER(?)"
         assert '"db"."schema"."tbl"' not in result["operation"]
@@ -600,7 +840,7 @@ class TestBuildTruncateTableSql:
 
 class TestBuildCreateTableSql:
     def test_target_location_uses_identifier_binding(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["A"]))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["A"]))
         result = op._build_create_table_sql('"db"."schema"."tbl"', None)
         assert "IDENTIFIER(?)" in result["operation"]
         assert '"db"."schema"."tbl"' not in result["operation"]
@@ -608,22 +848,22 @@ class TestBuildCreateTableSql:
         assert result["_force_qmark_paramstyle"] is True
 
     def test_column_type_from_map(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["A"]))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["A"]))
         result = op._build_create_table_sql("MY_TABLE", {"A": "NUMBER(38,0)"})
         assert "NUMBER(38,0)" in result["operation"]
 
     def test_column_type_defaults_to_variant(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["A"]))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["A"]))
         result = op._build_create_table_sql("MY_TABLE", None)
         assert "VARIANT" in result["operation"]
 
     def test_table_type_prefix(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["A"]), table_type="temp")
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["A"]), table_type="temp")
         result = op._build_create_table_sql("MY_TABLE", None)
         assert "TEMP TABLE" in result["operation"]
 
     def test_preserves_case_distinct_column_names(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(columns=["number", "Number"]))
+        op: WriteDataFrameOperation = _make_op(df=_mock_df(columns=["number", "Number"]))
         sql = op._build_create_table_sql("MY_TABLE", None)["operation"]
         assert '"number" VARIANT' in sql
         assert '"Number" VARIANT' in sql
@@ -635,7 +875,7 @@ class TestBuildCreateTableSql:
 
 class TestBuildInferColumnTypesSql:
     def test_stage_and_format_are_bound_params(self):
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_infer_column_types_sql("MY_STAGE", "MY_FILE_FORMAT")
         assert result["operation"] == "SELECT * FROM TABLE(INFER_SCHEMA(LOCATION => ?, FILE_FORMAT => ?))"
         assert result["parameters"] == ("@MY_STAGE", "MY_FILE_FORMAT")
@@ -646,7 +886,7 @@ class TestBuildPutFileSql:
     def test_full_query(self):
         from pathlib import Path as _Path
 
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_put_file_sql("MY_STAGE", _Path("/tmp/file0.txt"))
         assert result == {
             "operation": (
@@ -659,7 +899,7 @@ class TestBuildPutFileSql:
     def test_parallel_from_config(self):
         from pathlib import Path as _Path
 
-        op: WritePandasOperation = _make_op(parallel=8)
+        op: WriteDataFrameOperation = _make_op(parallel=8)
         result = op._build_put_file_sql("MY_STAGE", _Path("/tmp/file0.txt"))
         assert result == {
             "operation": (
@@ -672,7 +912,7 @@ class TestBuildPutFileSql:
     def test_no_bindings_in_dict(self):
         from pathlib import Path as _Path
 
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_put_file_sql("MY_STAGE", _Path("/tmp/file0.txt"))
         assert "parameters" not in result
         assert "_force_qmark_paramstyle" not in result
@@ -680,7 +920,7 @@ class TestBuildPutFileSql:
 
 class TestBuildPutDirectorySql:
     def test_full_query(self):
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_put_directory_sql("MY_STAGE", "/tmp/upload_dir")
         assert result == {
             "operation": (
@@ -691,7 +931,7 @@ class TestBuildPutDirectorySql:
         }
 
     def test_no_bindings_in_dict(self):
-        op: WritePandasOperation = _make_op()
+        op: WriteDataFrameOperation = _make_op()
         result = op._build_put_directory_sql("MY_STAGE", "/tmp/upload_dir")
         assert "parameters" not in result
         assert "_force_qmark_paramstyle" not in result
@@ -699,42 +939,17 @@ class TestBuildPutDirectorySql:
 
 class TestBuildRenameTableSql:
     def test_uses_identifier_bindings(self):
-        op: WritePandasOperation = _make_op(table_name="TARGET", quote_identifiers=False)
+        op: WriteDataFrameOperation = _make_op(table_name="TARGET", quote_identifiers=False)
         result = op._build_rename_table_sql('"db"."schema"."tmp_tbl"')
         assert result["operation"] == "ALTER TABLE IDENTIFIER(?) RENAME TO IDENTIFIER(?)"
         assert result["parameters"] == ('"db"."schema"."tmp_tbl"', "TARGET")
         assert result["_force_qmark_paramstyle"] is True
 
     def test_original_table_not_in_sql(self):
-        op: WritePandasOperation = _make_op(table_name="MY_TABLE", quote_identifiers=False)
+        op: WriteDataFrameOperation = _make_op(table_name="MY_TABLE", quote_identifiers=False)
         result = op._build_rename_table_sql("TMP_TABLE")
         assert "MY_TABLE" not in result["operation"]
         assert "TMP_TABLE" not in result["operation"]
-
-
-# ---------------------------------------------------------------------------
-# Iter chunks
-# ---------------------------------------------------------------------------
-
-
-class TestIterChunks:
-    def test_single_chunk(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(length=5), chunk_size=10)
-        chunks = list(op._iter_chunks())
-        assert len(chunks) == 1
-        assert chunks[0][0] == 0
-
-    def test_multiple_chunks(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(length=5), chunk_size=2)
-        chunks = list(op._iter_chunks())
-        assert len(chunks) == 3
-        assert [idx for idx, _ in chunks] == [0, 1, 2]
-
-    def test_empty_df(self):
-        op: WritePandasOperation = _make_op(df=_mock_df(length=0))
-        chunks = list(op._iter_chunks())
-        assert len(chunks) == 1
-        assert chunks[0][0] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -747,7 +962,7 @@ class TestPipelineFlow:
 
     @pytest.fixture(autouse=True)
     def _patch_pandas(self):
-        with patch.object(_wpo, "pandas", new=MagicMock(RangeIndex=MagicMock)):
+        with patch.object(_wpo, "pd", new=MagicMock(RangeIndex=MagicMock)):
             yield
 
     @pytest.fixture()
@@ -757,7 +972,7 @@ class TestPipelineFlow:
         return c
 
     def test_basic_flow(self, conn):
-        op: WritePandasOperation = _make_op(conn=conn)
+        op: WriteDataFrameOperation = _make_op(conn=conn)
         with (
             patch.object(op, "_create_stage", return_value="@STAGE") as mock_stage,
             patch.object(op, "_upload_to_stage", return_value=(1, 10)) as mock_upload,
@@ -765,13 +980,13 @@ class TestPipelineFlow:
         ):
             result = op.execute()
 
-        assert result == WritePandasResult(True, 1, 10, [("f", "LOADED")])
+        assert result == WriteDataFrameResult(True, 1, 10, [("f", "LOADED")])
         mock_stage.assert_called_once()
         mock_upload.assert_called_once()
         mock_copy.assert_called_once()
 
     def test_auto_create_triggers_inference_and_create_table(self, conn):
-        op: WritePandasOperation = _make_op(conn=conn, auto_create_table=True, table_type="temp")
+        op: WriteDataFrameOperation = _make_op(conn=conn, auto_create_table=True, table_type="temp")
         with (
             patch.object(op, "_create_stage", return_value="@STAGE"),
             patch.object(op, "_upload_to_stage", return_value=(1, 10)),
@@ -788,7 +1003,7 @@ class TestPipelineFlow:
         mock_create.assert_called_once()
 
     def test_overwrite_with_auto_create_triggers_swap(self, conn):
-        op: WritePandasOperation = _make_op(conn=conn, overwrite=True, auto_create_table=True, table_type="temp")
+        op: WriteDataFrameOperation = _make_op(conn=conn, overwrite=True, auto_create_table=True, table_type="temp")
         with (
             patch.object(op, "_create_stage", return_value="@STAGE"),
             patch.object(op, "_upload_to_stage", return_value=(1, 5)),
@@ -804,7 +1019,7 @@ class TestPipelineFlow:
         mock_swap.assert_called_once()
 
     def test_overwrite_without_auto_create_triggers_truncate(self, conn):
-        op: WritePandasOperation = _make_op(conn=conn, overwrite=True)
+        op: WriteDataFrameOperation = _make_op(conn=conn, overwrite=True)
         with (
             patch.object(op, "_create_stage", return_value="@STAGE"),
             patch.object(op, "_upload_to_stage", return_value=(1, 5)),
@@ -820,7 +1035,7 @@ class TestPipelineFlow:
         mock_truncate.assert_called_once()
 
     def test_failed_copy_returns_failure(self, conn):
-        op: WritePandasOperation = _make_op(conn=conn)
+        op: WriteDataFrameOperation = _make_op(conn=conn)
         with (
             patch.object(op, "_create_stage", return_value="@STAGE"),
             patch.object(op, "_upload_to_stage", return_value=(1, 5)),
@@ -829,6 +1044,117 @@ class TestPipelineFlow:
             result = op.execute()
 
         assert not result.success
+
+    @pytest.mark.parametrize("bulk", [False, True])
+    def test_upload_to_stage_uses_provider_files(self, bulk):
+        seen_during_put = []
+        created = []
+
+        def _write_files(directory, chunk_size, compression, **kwargs):
+            for idx, nrows in enumerate((3, 2)):
+                p = directory / f"part{idx}.parquet"
+                p.write_bytes(b"data")
+                created.append(p)
+                yield WriteParquetFileResult(p, nrows)
+                if not bulk:
+                    assert not p.exists()
+
+        provider = MagicMock(spec=WriteDataFrameProvider)
+        provider.columns = ["A"]
+        provider.write_parquet_files.side_effect = _write_files
+        op = _make_op(
+            df_provider=provider,
+            chunk_size=3,
+            compression="snappy",
+            bulk_upload_chunks=bulk,
+            engine="pyarrow",
+        )
+
+        with (
+            patch.object(
+                op,
+                "_put_file",
+                side_effect=lambda c, s, p: seen_during_put.append((p.name, p.exists())),
+            ) as mock_put_file,
+            patch.object(
+                op,
+                "_put_directory",
+                side_effect=lambda c, s, d: seen_during_put.extend(p.exists() for p in created),
+            ) as mock_put_dir,
+        ):
+            nchunks, nrows = op._upload_to_stage(MagicMock(), "MY_STAGE")
+
+        assert (nchunks, nrows) == (2, 5)
+        provider.write_parquet_files.assert_called_once()
+        assert provider.write_parquet_files.call_args.args[1:] == (3, "snappy")
+        assert provider.write_parquet_files.call_args.kwargs == {"engine": "pyarrow"}
+        if bulk:
+            mock_put_file.assert_not_called()
+            mock_put_dir.assert_called_once()
+            assert seen_during_put == [True, True]
+        else:
+            assert seen_during_put == [("part0.parquet", True), ("part1.parquet", True)]
+            mock_put_dir.assert_not_called()
+
+
+class TestAsyncPipelineFlow:
+    """Verify _AsyncWriteDataFrameOperation execution and upload loop."""
+
+    @pytest.fixture(autouse=True)
+    def _patch_pandas(self):
+        with patch.object(_wpo, "pd", new=MagicMock(RangeIndex=MagicMock)):
+            yield
+
+    def test_async_execute_basic_flow(self):
+        conn = _mock_conn()
+        conn.cursor.return_value = MagicMock()
+        op = _aio_pt._AsyncWriteDataFrameOperation(_make_cfg(conn=conn))
+        with (
+            patch.object(op, "_create_stage", AsyncMock(return_value="@STAGE")),
+            patch.object(op, "_upload_to_stage", AsyncMock(return_value=(1, 10))),
+            patch.object(op, "_copy_into", AsyncMock(return_value=[("f", "LOADED")])),
+        ):
+            assert asyncio.run(op.execute()) == WriteDataFrameResult(True, 1, 10, [("f", "LOADED")])
+
+    @pytest.mark.parametrize("bulk", [False, True])
+    def test_async_upload_to_stage_uses_provider_files(self, bulk):
+        seen_during_put = []
+        created = []
+
+        def _write_files(directory, chunk_size, compression, **kwargs):
+            for idx, nrows in enumerate((4, 1)):
+                p = directory / f"part{idx}.parquet"
+                p.write_bytes(b"data")
+                created.append(p)
+                yield WriteParquetFileResult(p, nrows)
+                if not bulk:
+                    assert not p.exists()
+
+        provider = MagicMock(spec=WriteDataFrameProvider)
+        provider.columns = ["A"]
+        provider.write_parquet_files.side_effect = _write_files
+        op = _aio_pt._AsyncWriteDataFrameOperation(_make_cfg(df_provider=provider, bulk_upload_chunks=bulk))
+
+        async def _put_file(cur, stage, path):
+            seen_during_put.append((path.name, path.exists()))
+
+        async def _put_dir(cur, stage, directory):
+            seen_during_put.extend(p.exists() for p in created)
+
+        with (
+            patch.object(op, "_put_file", AsyncMock(side_effect=_put_file)) as mock_put_file,
+            patch.object(op, "_put_directory", AsyncMock(side_effect=_put_dir)) as mock_put_dir,
+        ):
+            nchunks, nrows = asyncio.run(op._upload_to_stage(MagicMock(), "MY_STAGE"))
+
+        assert (nchunks, nrows) == (2, 5)
+        if bulk:
+            mock_put_file.assert_not_awaited()
+            mock_put_dir.assert_awaited_once()
+            assert seen_during_put == [True, True]
+        else:
+            assert seen_during_put == [("part0.parquet", True), ("part1.parquet", True)]
+            mock_put_dir.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -923,21 +1249,85 @@ class TestMakePdWriter:
 
 
 # ---------------------------------------------------------------------------
-# Sync / async write_pandas signature parity
+# write_arrow / async write_pandas & write_arrow wrappers
+# ---------------------------------------------------------------------------
+
+
+class TestWriteArrowAndAsyncWrappers:
+    @pytest.mark.usefixtures("_bypass_deps")
+    def test_sync_write_arrow_uses_arrow_provider_and_executes(self):
+        _, mock_pa, _, _ = _mock_arrow()
+        expected = WriteDataFrameResult(True, 1, 5, [("f", "LOADED")])
+        with patch.object(_wpo, "pa", mock_pa), patch.object(_pt, "WriteDataFrameOperation") as mock_op:
+            mock_op.return_value.execute.return_value = expected
+            result = _pt.write_arrow(_mock_conn(), _mock_arrow_source(), "MY_TABLE", chunk_size=10)
+
+        cfg = mock_op.call_args.args[0]
+        assert isinstance(cfg.df_provider, WriteArrowStreamProvider)
+        assert cfg.chunk_size == 10
+        assert result == expected
+
+    @pytest.mark.usefixtures("_bypass_deps")
+    @pytest.mark.parametrize(
+        "async_fn,provider_cls,factory",
+        [
+            (_aio_pt.write_pandas, WritePandasProvider, _mock_df),
+            (_aio_pt.write_arrow, WriteArrowStreamProvider, _mock_arrow_source),
+        ],
+    )
+    def test_async_wrappers_use_expected_provider_and_execute(self, async_fn, provider_cls, factory):
+        _, mock_pa, _, _ = _mock_arrow()
+        expected = WriteDataFrameResult(True, 1, 5, [("f", "LOADED")])
+        with patch.object(_wpo, "pa", mock_pa), patch.object(_aio_pt, "_AsyncWriteDataFrameOperation") as mock_op:
+            mock_op.return_value.execute = AsyncMock(return_value=expected)
+            result = asyncio.run(async_fn(_mock_conn(), factory(), "MY_TABLE", chunk_size=7))
+
+        cfg = mock_op.call_args.args[0]
+        assert isinstance(cfg.df_provider, provider_cls)
+        assert cfg.chunk_size == 7
+        assert result == expected
+
+    @pytest.mark.parametrize("write_fn", [_pt.write_arrow, _aio_pt.write_arrow])
+    def test_write_arrow_checks_pyarrow_dependency(self, write_fn):
+        with patch(
+            "snowflake.connector._common.extras.check_dependency",
+            side_effect=ProgrammingError(msg="missing pyarrow"),
+        ) as mock_check:
+            with pytest.raises(ProgrammingError, match="missing pyarrow"):
+                write_fn(_mock_conn(), _mock_arrow_source(), "MY_TABLE")
+
+        mock_check.assert_called_once_with(_extras.pyarrow)
+
+    @pytest.mark.usefixtures("_bypass_deps")
+    def test_sync_and_async_write_arrow_route_errors(self):
+        conn = _mock_conn()
+        with patch.object(_pt, "route_exception", wraps=_pt.route_exception) as mock_route:
+            with pytest.raises(ProgrammingError, match="__arrow_c_stream__"):
+                _pt.write_arrow(conn, object(), "MY_TABLE")
+        assert mock_route.call_args.args[0] is conn
+
+        with patch.object(_aio_pt, "route_exception", wraps=_aio_pt.route_exception) as mock_route:
+            with pytest.raises(ProgrammingError, match="__arrow_c_stream__"):
+                asyncio.run(_aio_pt.write_arrow(conn, object(), "MY_TABLE"))
+        assert mock_route.call_args.args[0] is conn
+
+
+# ---------------------------------------------------------------------------
+# Sync / async write_pandas and write_arrow signature parity
 # ---------------------------------------------------------------------------
 
 
 class TestWritePandasSignatureParity:
-    def test_sync_and_async_write_pandas_have_identical_signatures(self):
-        """aio.write_pandas must accept exactly the same kwargs as the sync version."""
-        from snowflake.connector.pandas_tools import write_pandas as sync_wp
-
-        sync_params = inspect.signature(sync_wp).parameters
-        async_params = inspect.signature(_aio_pt.write_pandas).parameters
-
-        sync_names = {n for n, p in sync_params.items() if p.kind != inspect.Parameter.VAR_KEYWORD}
-        async_names = {n for n, p in async_params.items() if p.kind != inspect.Parameter.VAR_KEYWORD}
-
-        assert sync_names == async_names, (
-            f"Signature mismatch — sync-only: {sync_names - async_names!r}, async-only: {async_names - sync_names!r}"
-        )
+    @pytest.mark.parametrize(
+        "left,right",
+        [
+            (_pt.write_pandas, _aio_pt.write_pandas),
+            (_pt.write_arrow, _aio_pt.write_arrow),
+            (_pt.write_pandas, _pt.write_arrow),
+        ],
+    )
+    def test_write_signatures_match(self, left, right):
+        """Sync/async write_pandas and write_arrow must expose identical parameters."""
+        left_spec = [(n, p.kind, p.default) for n, p in inspect.signature(left).parameters.items()]
+        right_spec = [(n, p.kind, p.default) for n, p in inspect.signature(right).parameters.items()]
+        assert left_spec == right_spec
