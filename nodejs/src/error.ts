@@ -26,8 +26,16 @@ export function tryWithErrorReporter<T>(
 }
 
 export function invalidParameterError(message: string): SnowflakeError {
+  return driverError('InvalidParameterError', message);
+}
+
+export function clientError(message: string): SnowflakeError {
+  return driverError('ClientError', message);
+}
+
+function driverError(name: string, message: string): SnowflakeError {
   return Object.assign(new Error(message) as SnowflakeError, {
-    name: 'InvalidParameterError',
+    name,
     // Every driver error has a `code` key, even when it has no code, as in 3.x.
     code: undefined,
   });

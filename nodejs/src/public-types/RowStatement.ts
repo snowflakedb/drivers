@@ -117,10 +117,14 @@ export interface RowStatement {
    * Streams the rows of the current result. Each item of the stream is one row,
    * in the shape set by `rowMode`.
    *
-   * Needs `streamResult: true`, set on the connection or on the statement. Without
-   * it, `complete` gets the full result instead. The rows are ready when `complete`
-   * is called. For a multi-statement query, call it again after
-   * {@link RowStatement.NextResult}.
+   * When a `complete` callback is passed, needs `streamResult: true`, set on the
+   * connection or on the statement. Without it, `complete` gets the full result
+   * instead, and this method throws a `ClientError`. Without a `complete`
+   * callback, `streamResult` is not needed.
+   *
+   * The stream waits for the query to finish. For a multi-statement query, call
+   * this method again after {@link RowStatement.NextResult} to stream the next
+   * result.
    *
    * `options.fetchAsString` sets the data types returned as strings, for this
    * stream only. Without it, the stream uses the `fetchAsString` of the statement
@@ -141,7 +145,8 @@ export interface RowStatement {
 
   /**
    * Moves to the next result of a multi-statement query. The `complete` callback
-   * passed to `execute()` is called again with this statement.
+   * passed to `execute()` is called again with this statement, and with the rows
+   * of the next result unless `streamResult` is `true`.
    *
    * When the query succeeded and {@link RowStatement.hasNext} is `false`, it does
    * nothing: `complete` is not called and the statement keeps its current result.

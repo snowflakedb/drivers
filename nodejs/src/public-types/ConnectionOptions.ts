@@ -235,7 +235,8 @@ export type ConnectionOptions = {
   /**
    * When `true`, the `complete` callback of every statement on this connection gets
    * no rows. Read the rows with `statement.streamRows()` instead. This keeps a large
-   * result out of memory.
+   * result out of memory. When a `complete` callback is passed and this option is
+   * not `true`, `statement.streamRows()` throws a `ClientError`.
    *
    * Applies to `execute()`, `fetchResult()` and `getResultsFromQueryId()`, which
    * also take their own `streamResult`.

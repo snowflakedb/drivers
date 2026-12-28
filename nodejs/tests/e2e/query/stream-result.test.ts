@@ -1,10 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import type { Connection, FetchResultOptions, RowStatement } from '../../types/sdk-types.js';
 import { createLiveConnection } from '../utils/fixtures.js';
-import { executeAsync, fetchResultAsync, getResultsFromQueryIdAsync } from '../utils/index.js';
+import {
+  executeAsync,
+  fetchResultAsync,
+  getResultFromQueryIdForTest,
+  getResultsFromQueryIdAsync,
+  isRunningNewDriverWithBD,
+} from '../utils/index.js';
 
 const SQL = 'SELECT seq4() AS ID FROM table(generator(rowCount => 3)) ORDER BY ID';
 const EXPECTED_ROWS = [{ ID: 0 }, { ID: 1 }, { ID: 2 }];
+
+async function expectStreamRowsRejected(statement: RowStatement): Promise<void> {
+  if (isRunningNewDriverWithBD('BD#199')) {
+    expect(() => statement.streamRows()).toThrow(
+      expect.objectContaining({
+        name: 'ClientError',
+        code: undefined,
+        message:
+          'streamRows() requires streamResult: true when a complete callback is passed. Without it, the rows are passed to the complete callback.',
+      }),
+    );
+  } else {
+    expect(await statement.streamRows().toArray()).toEqual(EXPECTED_ROWS);
+  }
+}
 
 describe('streamResult', () => {
   describe('execute', () => {
@@ -39,6 +60,7 @@ describe('streamResult', () => {
           expect(await statement.streamRows().toArray()).toEqual(EXPECTED_ROWS);
         } else {
           expect(rows).toEqual(EXPECTED_ROWS);
+          await expectStreamRowsRejected(statement);
         }
       },
     );
@@ -116,14 +138,23 @@ describe('streamResult', () => {
       expect(asStrings).toEqual([{ ID: '0' }, { ID: '1' }, { ID: '2' }]);
     });
 
-    // TODO(SNOW-4368795): decide how to handle a case where user didn't set streamResult: true
-    // and the result is already drained (see RowStatementImpl.streamRows).
-    it('should allow calling streamRows after execute without streamResult', async () => {
-      const connection = await createLiveConnection({ streamResult: false });
-      const { statement, rows } = await executeAsync(connection, SQL);
-
-      expect(rows).toEqual(EXPECTED_ROWS);
+    it('should stream rows without streamResult when no complete callback is passed', async () => {
+      const connection = await createLiveConnection();
+      const statement = connection.execute({ sqlText: SQL });
       expect(await statement.streamRows().toArray()).toEqual(EXPECTED_ROWS);
+    });
+
+    it('should emit the query error on the stream when no complete callback is passed', async () => {
+      const connection = await createLiveConnection();
+      const statement = connection.execute({
+        sqlText: 'SELECT * FROM A_TABLE_THAT_DOES_NOT_EXIST',
+      });
+      await expect(statement.streamRows().toArray()).rejects.toMatchObject({
+        name: 'OperationFailedError',
+        code: '002003',
+        sqlState: '42S02',
+        message: expect.stringContaining("Object 'A_TABLE_THAT_DOES_NOT_EXIST' does not exist"),
+      });
     });
   });
 
@@ -133,16 +164,23 @@ describe('streamResult', () => {
       connection: Connection,
       options: FetchResultOptions,
     ) => Promise<{ statement: RowStatement; rows: Record<string, unknown>[] }>;
+    fetchWithoutComplete: (
+      connection: Connection,
+      options: Omit<FetchResultOptions, 'complete'>,
+    ) => RowStatement | Promise<RowStatement>;
   }>([
     {
       method: 'fetchResult',
       fetch: (connection, options) => fetchResultAsync(connection, options).completion,
+      fetchWithoutComplete: (connection, options) => connection.fetchResult(options),
     },
     {
       method: 'getResultsFromQueryId',
       fetch: (connection, options) => getResultsFromQueryIdAsync(connection, options),
+      fetchWithoutComplete: (connection, options) =>
+        getResultFromQueryIdForTest(connection, options),
     },
-  ])('$method', ({ fetch }) => {
+  ])('$method', ({ fetch, fetchWithoutComplete }) => {
     async function runQuery(connection: Connection): Promise<string> {
       const { statement } = await executeAsync(connection, SQL);
       return statement.getQueryId()!;
@@ -159,8 +197,24 @@ describe('streamResult', () => {
     it('should let its own streamResult override the connection streamResult', async () => {
       const connection = await createLiveConnection({ streamResult: true });
       const queryId = await runQuery(connection);
-      const { rows } = await fetch(connection, { queryId, streamResult: false });
+      const { statement, rows } = await fetch(connection, { queryId, streamResult: false });
       expect(rows).toEqual(EXPECTED_ROWS);
+      await expectStreamRowsRejected(statement);
+    });
+
+    it('should reject streamRows when a complete callback is passed and streamResult is not set', async () => {
+      const connection = await createLiveConnection();
+      const queryId = await runQuery(connection);
+      const { statement, rows } = await fetch(connection, { queryId });
+      expect(rows).toEqual(EXPECTED_ROWS);
+      await expectStreamRowsRejected(statement);
+    });
+
+    it('should stream rows without streamResult when no complete callback is passed', async () => {
+      const connection = await createLiveConnection();
+      const queryId = await runQuery(connection);
+      const statement = await fetchWithoutComplete(connection, { queryId });
+      expect(await statement.streamRows().toArray()).toEqual(EXPECTED_ROWS);
     });
   });
 });

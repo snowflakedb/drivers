@@ -4704,3 +4704,36 @@ behavior_differences:
       The old type left out values that the old driver supports at runtime, so the new type
       follows the runtime behavior. Which value covers which column stays as in the old
       driver.
+
+  199:
+    name: 'streamRows() throws when the complete callback gets the rows'
+    status: allowed
+    type: api_incompatibility
+    reviewed: true
+    is_breaking_change: true
+    impact: medium
+    old_driver_behavior: |
+      statement.streamRows() returns the rows whether streamResult is set or not. When a
+      complete callback is passed and streamResult is not true, complete gets every row, and
+      streamRows() reads the result again.
+    new_driver_behavior: |
+      statement.streamRows() throws ClientError, with no code, when the complete callback gets
+      the rows: a complete callback is passed, streamResult is not true on the call or on the
+      connection, and asyncExec is not true. The message is "streamRows() requires
+      streamResult: true when a complete callback is passed. Without it, the rows are passed
+      to the complete callback." This applies to statements from execute(), fetchResult() and
+      getResultsFromQueryId(), which all take a complete callback.
+      Without a complete callback, the driver does not read the rows, and streamRows() works
+      without streamResult, as in the old driver. For example,
+      `(await connection.getResultsFromQueryId({ queryId })).streamRows()` works.
+      For a multi-statement query without streamResult, complete gets the rows of each result,
+      as in the old driver.
+    description: |
+      Without streamResult, the driver reads every row of the result into an array for the
+      complete callback, so the whole result is in memory before a stream could start. A
+      stream would also read the result a second time, and for a result in remote chunks it
+      downloads every chunk again.
+    status_rationale: |
+      The error makes the caller pick one way to get the rows, an array in complete or a
+      stream, so a large result is not read twice by mistake. The error names the fix: set
+      streamResult: true on the call or on the connection.

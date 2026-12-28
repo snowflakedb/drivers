@@ -167,7 +167,9 @@ Ensure the public API of the statement returned by `connection.execute` is fully
 - `integration/testStreamRows.js` — pending. `Test Stream Rows HighWaterMark` asserts at most
   `highWaterMark` rows per `readable` event; the new driver pushes rows synchronously, so one
   `readable` drain can exceed it. Buffer-level backpressure (`readableLength` stops at the mark)
-  is covered by `nodejs/tests/e2e/query/row-stream-high-water-mark.test.ts`.
+  is covered by `nodejs/tests/e2e/query/row-stream-high-water-mark.test.ts`. Most of its tests
+  call `streamRows()` inside `complete` without `streamResult: true`, which throws in the new
+  driver (BD#199), so a port sets `streamResult: true`.
 - `integration/testUpdatedRows.js` — migrated to `nodejs/tests/e2e/query/num-updated-rows.test.ts`.
 
 ### Query binding

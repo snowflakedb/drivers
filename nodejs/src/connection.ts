@@ -228,25 +228,23 @@ export class ConnectionImpl implements Connection {
   ): RowStatement {
     const { complete, sqlText, asyncExec, rowOptions } = options;
     const streamResult = options.streamResult ?? this.#defaultStreamResult;
+    const isCompleteCallbackGettingRows =
+      complete !== undefined && !streamResult && asyncExec !== true;
     const statement = new RowStatementImpl(
       this.#core,
       coreStatement,
       rowOptions,
+      isCompleteCallbackGettingRows,
       sqlText,
       complete,
     );
     (async () => {
       try {
         await coreStatement.waitForCompletion();
-        if (asyncExec === true || streamResult === true || coreStatement.hasNext()) {
-          complete?.(undefined, statement, undefined);
-        } else {
-          complete?.(
-            undefined,
-            statement,
-            await collectRows(this.#core, coreStatement, rowOptions),
-          );
-        }
+        const rows = isCompleteCallbackGettingRows
+          ? await collectRows(this.#core, coreStatement, rowOptions)
+          : undefined;
+        complete?.(undefined, statement, rows);
       } catch (err) {
         complete?.(err as SnowflakeError, statement, undefined);
       }

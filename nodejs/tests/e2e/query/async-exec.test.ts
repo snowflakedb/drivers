@@ -100,10 +100,7 @@ describe('Async Query Execution', () => {
     });
 
     it('should return rows via stream', async () => {
-      const resultQuery = await connection.getResultsFromQueryId({
-        queryId,
-        streamResult: true,
-      });
+      const resultQuery = await connection.getResultsFromQueryId({ queryId });
       const rows = await resultQuery.streamRows().toArray();
       expect(rows).toEqual([{ SYSTEM$WAIT: EXPECTED_WAIT_RESULT }]);
       expect(await connection.getQueryStatus(queryId)).toBe('SUCCESS');

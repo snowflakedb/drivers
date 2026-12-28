@@ -30,8 +30,13 @@ describe('Multi Statement', () => {
       connection.execute({
         sqlText: 'select ?; select ?,3; select ?,5,6',
         binds: [1, 2, 4],
+        streamResult: true,
         complete: (err, stmt) => {
           if (err) return reject(err);
+          // With streamResult: true, the old driver calls complete first with the
+          // outer multi-statement wrapper (no NextResult or rows), then with each
+          // child statement.
+          if (!('NextResult' in stmt)) return;
           stmt
             .streamRows()
             .on('error', reject)
@@ -48,8 +53,26 @@ describe('Multi Statement', () => {
         },
       });
     });
-
     expect(cellCount).toBe(6);
+  });
+
+  it('should pass the rows of every sub-result to complete when streamResult is not set', async () => {
+    const rowsPerResult: unknown[] = [];
+    await new Promise<void>((resolve, reject) => {
+      connection.execute({
+        sqlText: 'select 1 as a; select 2 as b, 3 as c',
+        complete: (err, stmt, rows) => {
+          if (err) return reject(err);
+          rowsPerResult.push(rows);
+          if ('hasNext' in stmt && stmt.hasNext()) {
+            stmt.NextResult();
+          } else {
+            resolve();
+          }
+        },
+      });
+    });
+    expect(rowsPerResult).toEqual([[{ A: 1 }], [{ B: 2, C: 3 }]]);
   });
 
   it('should expose multi-statement navigation on RowStatement', async () => {
@@ -100,13 +123,15 @@ describe('Multi Statement', () => {
 async function executeMultiStatementAsync(
   connection: Connection,
   sqlText: string,
+  streamResult?: boolean,
 ): Promise<{ statement: RowStatement; nextResultAsync: () => Promise<RowStatement> }> {
   let settleNextResult:
     | ((error: SnowflakeError | undefined, statement: RowStatement) => void)
     | undefined;
-  const statement = await new Promise<RowStatement>((resolve, reject) => {
+  const statement = await new Promise<RowStatement & { NextResult(): void }>((resolve, reject) => {
     connection.execute({
       sqlText,
+      streamResult,
       complete: (error, completedStatement) => {
         if (settleNextResult) {
           const settle = settleNextResult;
@@ -114,7 +139,10 @@ async function executeMultiStatementAsync(
           settle(error, completedStatement);
         } else if (error) {
           reject(error);
-        } else {
+        } else if ('NextResult' in completedStatement) {
+          // With streamResult: true, the old driver calls complete first with the
+          // outer multi-statement wrapper (no NextResult or rows), then with the
+          // first child statement.
           resolve(completedStatement);
         }
       },
@@ -123,9 +151,6 @@ async function executeMultiStatementAsync(
   const nextResultAsync = () =>
     new Promise<RowStatement>((resolve, reject) => {
       settleNextResult = (error, nextStatement) => (error ? reject(error) : resolve(nextStatement));
-      if (!('NextResult' in statement)) {
-        throw new Error('statement does not expose NextResult');
-      }
       statement.NextResult();
     });
   return { statement, nextResultAsync };
@@ -238,6 +263,7 @@ describe('NextResult with Wiremock', () => {
     const { statement, nextResultAsync } = await executeMultiStatementAsync(
       connection,
       'select 1 as A; select 2 as B',
+      true,
     );
     const { advanced } = await startDelayedNextResult(nextResultAsync);
 

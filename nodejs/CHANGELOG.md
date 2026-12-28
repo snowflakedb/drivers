@@ -10,6 +10,7 @@
 
 - Query Execution
   - Changed `PUT` of a symbolic link to store the file under the name of the file that the link points to, not the name of the link. For example, when `link.csv` points to `real.csv`, the stage gets `real.csv.gz`, and the `target` column of the `PUT` result shows that name. If your code reads such files back by the link name, use the name of the file that the link points to.
+  - Changed `statement.streamRows()` to throw a `ClientError` when a `complete` callback is passed and `streamResult` is not `true`. In that case `complete` already gets every row, so a stream would read the whole result a second time. This applies to `connection.execute()`, `connection.fetchResult()` and `connection.getResultsFromQueryId()`. Without a `complete` callback, `streamRows()` works without `streamResult`, as in 3.x, for example after `const statement = await connection.getResultsFromQueryId({ queryId })`. If you call `streamRows()` in `complete`, set `streamResult: true` on that call or on the connection.
 - Changed errors to follow one contract, which the JSDoc of the `SnowflakeError` type documents field by field. In 3.x, the error fields were not documented, and different parts of the driver set them differently. The changes are:
   - Removed `LargeResultSetError`. A large query result download that cloud storage answers with an HTTP error status fails with `RequestFailedError`, with the same `code` `402002` and message. Check `error.code === 402002` instead of the name.
   - Changed `InvalidParameterError` to never have a `code`, because one error can name several invalid values. Check `error.name` instead of the code.
@@ -43,6 +44,7 @@
 
 #### Bugfixes
 
+- Fixed the `complete` callback getting no rows for a multi-statement query. When `streamResult` is not `true`, it gets the rows of each result, as in 3.x.
 - Fixed `fetchAsString: ['JSON']` returning `OBJECT` and `ARRAY` columns as strings. The 4.0.0-beta.0 entry "Fixed `fetchAsString: ['JSON']` returning only `VARIANT` columns as strings" was incorrect: 3.x returns these columns as strings with `'Object'` and `'Array'`, which its `DataType` type left out, so there was nothing to fix. As in 3.x, `'JSON'` covers only `VARIANT` columns. To get `OBJECT`, `ARRAY`, `FILE`, `GEOGRAPHY` and `GEOMETRY` columns as JSON text, add `'Object'` and `'Array'` to `fetchAsString`.
 - Fixed requests that Snowflake answers with an HTTP error status rejecting with a plain `Error` without a `code`. A login, query or query status request that fails this way now rejects with `RequestFailedError` and code `401002`, as in 3.x. For a status that the driver retries, such as `500` or `429`, this happens after the last retry.
 - Fixed Azure workload identity login on Azure ML, where the driver sent its token request to `MSI_ENDPOINT` in the App Service format instead of the Azure ML format, and didn't use `DEFAULT_IDENTITY_CLIENT_ID`.

@@ -14,6 +14,9 @@ export interface FetchResultOptions {
    *   `fetchAsString`.
    * - On failure, `err` is the error and `rows` is `undefined`.
    * - When `streamResult` is `true`, `rows` is `undefined`.
+   *
+   * Without `complete`, the driver does not read the rows. Read them with
+   * `statement.streamRows()`.
    */
   complete?: StatementCallback;
 
