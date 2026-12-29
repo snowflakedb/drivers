@@ -386,7 +386,20 @@ jobs:
       fail-fast: false
       matrix:
         # macOS is nightly-only (PR, merge queue, and push-to-main omit it).
-        os: ${{ ((inputs.ci_event || github.event_name) == 'schedule' || (inputs.ci_event || github.event_name) == 'workflow_dispatch' || ((inputs.ci_event || github.event_name) == 'push' && startsWith(github.ref, 'refs/heads/release/')) || contains(github.event.pull_request.labels.*.name, 'ci:scope-nightly') || contains(format(',{0},', inputs.ci_labels), ',ci:scope-nightly,')) && fromJSON('["ubuntu-latest","ubuntu-24.04-arm","macos-latest","windows-latest"]') || fromJSON('["ubuntu-latest","ubuntu-24.04-arm","windows-latest"]') }}
+        # `name` of a Linux row is the key of the native Buildkite step that runs the same cell. Each row is
+        # wrapped as {"run": row} or {"skip": row}, and `.*.run` keeps only the rows wrapped as run. A Linux
+        # row is skipped when skip_cells names it: Driver CI passes skip_cells only for an exact-SHA Buildkite
+        # dispatch that admitted the native step. Windows always runs, so the matrix is never empty.
+        include: >-
+          ${{ fromJSON(format('[
+          {{"{0}": {{"os": "ubuntu-latest", "name": "python-packaging-fips-x64"}}}},
+          {{"{1}": {{"os": "ubuntu-24.04-arm", "name": "python-packaging-fips-arm64"}}}},
+          {{"{2}": {{"os": "macos-latest"}}}},
+          {{"run": {{"os": "windows-latest"}}}}
+          ]',
+          contains(format(',{0},', inputs.skip_cells), ',python-packaging-fips-x64,') && 'skip' || 'run',
+          contains(format(',{0},', inputs.skip_cells), ',python-packaging-fips-arm64,') && 'skip' || 'run',
+          ((inputs.ci_event || github.event_name) == 'schedule' || (inputs.ci_event || github.event_name) == 'workflow_dispatch' || ((inputs.ci_event || github.event_name) == 'push' && startsWith(github.ref, 'refs/heads/release/')) || contains(github.event.pull_request.labels.*.name, 'ci:scope-nightly') || contains(format(',{0},', inputs.ci_labels), ',ci:scope-nightly,')) && 'run' || 'skip')).*.run }}
     runs-on: ${{ matrix.os }}
     name: packaging_tests_fips (${{ matrix.os }})
     timeout-minutes: 180

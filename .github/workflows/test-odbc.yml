@@ -13,6 +13,10 @@ on:
         description: "Omit the Linux x64 cell of the reference-driver tests when a Buildkite PR build runs it."
         type: boolean
         default: false
+      skip_odbc_long_running:
+        description: "Omit the on-demand long-running job when a Buildkite PR build runs it."
+        type: boolean
+        default: false
       run_odbc:
         description: "Run ODBC tests."
         type: boolean
@@ -199,11 +203,14 @@ jobs:
   # and on the nightly schedule. Single Linux x64 / AWS lane. Intentionally NOT a
   # dependency of `odbc-status`, so it never blocks a merge — it is an on-demand
   # diagnostic lane, mirroring the label-gated `full_put_get_tests` workflow.
+  # A Buildkite PR build that runs the native odbc-long-running-aws step sets skip_odbc_long_running;
+  # the schedule run is never skipped.
   odbc_long_running:
     if: >-
       (inputs.ci_event || github.event_name) == 'schedule'
-      || contains(github.event.pull_request.labels.*.name, 'run_long_running_tests')
-      || contains(format(',{0},', inputs.ci_labels), ',run_long_running_tests,')
+      || (!inputs.skip_odbc_long_running
+          && (contains(github.event.pull_request.labels.*.name, 'run_long_running_tests')
+              || contains(format(',{0},', inputs.ci_labels), ',run_long_running_tests,')))
     runs-on: ubuntu-latest
     # About 20 minutes of setup before the tests, which get up to 40 minutes each (--timeout below).
     timeout-minutes: 75
