@@ -90,6 +90,10 @@ impl ParamStore {
         self.get(key).and_then(Setting::coerce_bool)
     }
 
+    pub fn get_string_list(&self, key: ParamKey) -> Option<&[String]> {
+        self.get(key).and_then(Setting::as_string_list)
+    }
+
     /// Create a `ParamStore` pre-populated with all registry defaults.
     ///
     /// Use this in tests that call `ConnectionConfig::build()` directly,

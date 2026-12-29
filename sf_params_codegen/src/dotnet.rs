@@ -154,6 +154,7 @@ fn value_type_name(value_type: ValueType) -> &'static str {
         ValueType::Double => "double",
         ValueType::Bytes => "bytes",
         ValueType::Bool => "bool",
+        ValueType::StringList => "string_list",
     }
 }
 

@@ -759,6 +759,7 @@ pub enum ValueType {
     #[allow(dead_code)]
     Bytes,
     Bool,
+    StringList,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

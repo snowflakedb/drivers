@@ -128,6 +128,7 @@ pub(super) fn read_private_key(settings: &dyn Settings) -> Result<SensitiveStrin
             Setting::Int(_) => "int",
             Setting::Double(_) => "double",
             Setting::Bool(_) => "bool",
+            Setting::StringList(_) => "array",
         };
         return InvalidParameterValueSnafu {
             parameter: param_names::PRIVATE_KEY,

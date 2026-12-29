@@ -626,6 +626,7 @@ pub(super) fn config_setting_to_setting(cs: ConfigSetting) -> Option<Setting> {
         config_setting::Value::DoubleValue(d) => Some(Setting::Double(d)),
         config_setting::Value::BytesValue(b) => Some(Setting::Bytes(b)),
         config_setting::Value::BoolValue(b) => Some(Setting::Bool(b)),
+        config_setting::Value::StringListValue(list) => Some(Setting::StringList(list.values)),
     }
 }
 
@@ -1932,5 +1933,16 @@ mod tests {
         assert_eq!(response.database.as_deref(), Some("DB"));
         assert_eq!(response.session_id, Some(42));
         assert_eq!(response.proxy_user.as_deref(), Some("proxy-user"));
+    }
+
+    #[test]
+    fn config_setting_roundtrips_string_list() {
+        let non_empty = Setting::StringList(vec!["Number".to_owned(), "Date".to_owned()]);
+        let proto: ConfigSetting = non_empty.clone().into();
+        assert_eq!(config_setting_to_setting(proto), Some(non_empty));
+
+        let empty = Setting::StringList(vec![]);
+        let proto: ConfigSetting = empty.clone().into();
+        assert_eq!(config_setting_to_setting(proto), Some(empty));
     }
 }

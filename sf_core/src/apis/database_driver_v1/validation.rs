@@ -23,6 +23,7 @@ fn setting_matches_value_type(setting: &Setting, expected: ValueType) -> bool {
             | (Setting::Int(_), ValueType::Double)
             | (Setting::Bytes(_), ValueType::Bytes)
             | (Setting::Bool(_), ValueType::Bool)
+            | (Setting::StringList(_), ValueType::StringList)
     )
 }
 
@@ -42,6 +43,7 @@ fn value_type_name(vt: ValueType) -> &'static str {
         ValueType::Double => "Double",
         ValueType::Bytes => "Bytes",
         ValueType::Bool => "Bool",
+        ValueType::StringList => "StringList",
     }
 }
 
@@ -66,7 +68,7 @@ fn try_coerce_to_value_type(setting: &Setting, expected: ValueType) -> Option<Se
         ValueType::Int => s.parse::<i64>().ok().map(Setting::Int),
         ValueType::Double => s.parse::<f64>().ok().map(Setting::Double),
         ValueType::Bool => crate::utils::parse_setting_bool_token(s).map(Setting::Bool),
-        ValueType::String | ValueType::Bytes => None,
+        ValueType::String | ValueType::Bytes | ValueType::StringList => None,
     }
 }
 
@@ -77,6 +79,7 @@ fn setting_type_name(setting: &Setting) -> &'static str {
         Setting::Double(_) => "Double",
         Setting::Bytes(_) => "Bytes",
         Setting::Bool(_) => "Bool",
+        Setting::StringList(_) => "StringList",
     }
 }
 
@@ -194,7 +197,7 @@ pub(crate) fn convert_alias_unit(unit: AliasUnit, value: Setting) -> Setting {
             Ok(v) => v,
             Err(_) => return value,
         },
-        Setting::Bool(_) | Setting::Bytes(_) => return value,
+        Setting::Bool(_) | Setting::Bytes(_) | Setting::StringList(_) => return value,
     };
     if !millis.is_finite() {
         return value;
@@ -626,7 +629,7 @@ fn session_parameter_value(value: &Setting) -> Option<String> {
         Setting::Int(value) => Some(value.to_string()),
         Setting::Bool(value) => Some(value.to_string()),
         Setting::Double(value) => Some(value.to_string()),
-        Setting::Bytes(_) => None,
+        Setting::Bytes(_) | Setting::StringList(_) => None,
     }
 }
 

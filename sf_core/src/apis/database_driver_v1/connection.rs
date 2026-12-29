@@ -2038,6 +2038,7 @@ fn setting_as_display_string(setting: &Setting) -> Option<String> {
         Setting::Int(i) => Some(i.to_string()),
         Setting::Bool(b) => Some(b.to_string()),
         Setting::Double(d) => Some(d.to_string()),
+        Setting::StringList(items) => Some(items.join(",")),
         Setting::Bytes(_) => None,
     }
 }
@@ -6627,5 +6628,20 @@ mod tests {
         );
         assert_eq!(config.chunk_retry_policy.max_elapsed, None);
         assert_eq!(config.chunk_retry_policy.per_request_timeout, None);
+    }
+
+    #[test]
+    fn setting_as_display_string_formats_string_list() {
+        assert_eq!(
+            setting_as_display_string(&Setting::StringList(vec![
+                "Number".to_owned(),
+                "Date".to_owned(),
+            ])),
+            Some("Number,Date".to_owned())
+        );
+        assert_eq!(
+            setting_as_display_string(&Setting::StringList(vec![])),
+            Some(String::new())
+        );
     }
 }

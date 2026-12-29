@@ -34,6 +34,7 @@ fn py_type(vt: ValueType) -> &'static str {
         ValueType::Double => "float",
         ValueType::Bytes => "bytes",
         ValueType::Bool => "bool",
+        ValueType::StringList => "list[str]",
     }
 }
 

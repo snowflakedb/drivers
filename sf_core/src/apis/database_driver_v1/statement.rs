@@ -1045,6 +1045,7 @@ fn setting_to_json_value(setting: &Setting) -> serde_json::Value {
         Setting::Double(d) => serde_json::json!(d),
         Setting::Bool(b) => serde_json::Value::Bool(*b),
         Setting::Bytes(b) => serde_json::Value::String(String::from_utf8_lossy(b).into_owned()),
+        Setting::StringList(items) => serde_json::json!(items),
     }
 }
 

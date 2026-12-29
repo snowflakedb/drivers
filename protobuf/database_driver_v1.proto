@@ -1077,6 +1077,10 @@ enum ValidationCode {
   VALIDATION_CODE_CONFLICTING_WIF_PARAMETERS = 7;
 }
 
+message StringList {
+  repeated string values = 1;
+}
+
 // Config setting value (union type)
 message ConfigSetting {
   oneof value {
@@ -1085,6 +1089,7 @@ message ConfigSetting {
     double double_value = 3;
     bytes bytes_value = 4;
     bool bool_value = 5;
+    StringList string_list_value = 6;
   }
 }
 

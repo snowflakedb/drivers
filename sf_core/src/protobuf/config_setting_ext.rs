@@ -1,4 +1,4 @@
-use super::generated::database_driver_v1::{ConfigSetting, config_setting};
+use super::generated::database_driver_v1::{ConfigSetting, StringList, config_setting};
 use crate::apis::database_driver_v1::Setting;
 use crate::config::ParamKey;
 
@@ -50,6 +50,16 @@ impl From<Vec<u8>> for ConfigSetting {
     }
 }
 
+impl From<Vec<String>> for ConfigSetting {
+    fn from(values: Vec<String>) -> Self {
+        ConfigSetting {
+            value: Some(config_setting::Value::StringListValue(StringList {
+                values,
+            })),
+        }
+    }
+}
+
 impl From<Setting> for ConfigSetting {
     fn from(setting: Setting) -> Self {
         match setting {
@@ -58,6 +68,7 @@ impl From<Setting> for ConfigSetting {
             Setting::Int(i) => i.into(),
             Setting::Double(d) => d.into(),
             Setting::Bool(b) => b.into(),
+            Setting::StringList(items) => items.into(),
         }
     }
 }

@@ -1,5 +1,5 @@
 use super::connection_config::{ValidationCode, ValidationIssue, ValidationSeverity};
-use super::param_registry::Wrapper;
+use super::param_registry::{ValueType, Wrapper};
 use super::path_resolver::{ConfigPaths, get_config_paths};
 use super::settings::Setting;
 use super::toml_loader::{FilePermissionCheck, load_toml_file};
@@ -120,13 +120,19 @@ fn resolve_toml_table(
         if let Some(setting) = toml_value_to_setting(value) {
             scalars.push((key.clone(), setting));
         } else if let Some(resolved) = registry.resolve_toml_option_for(wrapper, key) {
+            let got = if matches!(value, toml::Value::Array(_))
+                && resolved.def.value_type == ValueType::StringList
+            {
+                "array with non-string elements"
+            } else {
+                value.type_str()
+            };
             non_scalar_issues.push(ValidationIssue {
                 severity: ValidationSeverity::Error,
                 parameter: key.clone(),
                 message: format!(
-                    "Expected type {} for parameter '{key}', got {}",
+                    "Expected type {} for parameter '{key}', got {got}",
                     value_type_names(resolved.def.value_type, resolved.def.additional_value_type),
-                    value.type_str(),
                 ),
                 code: ValidationCode::InvalidType,
             });
@@ -263,6 +269,11 @@ fn toml_value_to_setting(value: &toml::Value) -> Option<Setting> {
         toml::Value::Integer(i) => Some(Setting::Int(*i)),
         toml::Value::Float(f) => Some(Setting::Double(*f)),
         toml::Value::Boolean(b) => Some(Setting::Bool(*b)),
+        toml::Value::Array(items) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<String>>>()
+            .map(Setting::StringList),
         _ => None,
     }
 }
@@ -1696,5 +1707,29 @@ private_key_password = "supersecret"
             matches!(settings.get(param_names::ACCOUNT.as_str()), Some(Setting::String(s)) if s == "myaccount"),
             "other canonical keys must be preserved unchanged"
         );
+    }
+
+    #[test]
+    fn test_toml_value_to_setting_string_list() {
+        let strings = toml::Value::Array(vec![
+            toml::Value::String("Number".to_owned()),
+            toml::Value::String("Date".to_owned()),
+        ]);
+        assert!(matches!(
+            toml_value_to_setting(&strings),
+            Some(Setting::StringList(ref items)) if items == &["Number", "Date"]
+        ));
+
+        let empty = toml::Value::Array(vec![]);
+        assert!(matches!(
+            toml_value_to_setting(&empty),
+            Some(Setting::StringList(ref items)) if items.is_empty()
+        ));
+
+        let mixed = toml::Value::Array(vec![
+            toml::Value::String("Number".to_owned()),
+            toml::Value::Integer(1),
+        ]);
+        assert!(toml_value_to_setting(&mixed).is_none());
     }
 }

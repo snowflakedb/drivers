@@ -9,6 +9,7 @@ pub enum Setting {
     Int(i64),
     Double(f64),
     Bool(bool),
+    StringList(Vec<String>),
 }
 
 /// Materialize a registry [`DefaultValue`] (the `sf_core`-independent IR from
@@ -59,6 +60,14 @@ impl Setting {
         }
     }
 
+    pub(crate) fn as_string_list(&self) -> Option<&[String]> {
+        if let Setting::StringList(value) = self {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
     fn as_bool(&self) -> Option<&bool> {
         if let Setting::Bool(value) = self {
             Some(value)
@@ -88,6 +97,7 @@ impl Setting {
             Setting::Int(i) => i.to_string(),
             Setting::Double(d) => d.to_string(),
             Setting::Bool(b) => b.to_string(),
+            Setting::StringList(items) => items.join(","),
         }
     }
 
