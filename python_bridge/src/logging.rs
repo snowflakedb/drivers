@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -10,6 +11,24 @@ use tracing_subscriber::{Layer, layer::Context};
 use crate::Bridge;
 
 const DEFAULT_FLUSH_LOGS_TIMEOUT_MS: u64 = 5_000;
+
+thread_local! {
+    static IN_SYNC_DELIVERY: Cell<bool> = const { Cell::new(false) };
+}
+
+struct SyncDeliveryGuard;
+
+impl SyncDeliveryGuard {
+    fn enter() -> Option<Self> {
+        IN_SYNC_DELIVERY.with(|active| (!active.replace(true)).then_some(Self))
+    }
+}
+
+impl Drop for SyncDeliveryGuard {
+    fn drop(&mut self) {
+        IN_SYNC_DELIVERY.with(|active| active.set(false));
+    }
+}
 
 pub(crate) struct PythonLogLayer {
     runtime_owner_pid: Arc<AtomicU32>,
@@ -38,7 +57,13 @@ impl PythonLogLayer {
 impl<S: Subscriber> Layer<S> for PythonLogLayer {
     fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
         match self.runtime_owner_pid.load(Ordering::Acquire) {
-            0 => self.sync_layer.on_event(event, context),
+            0 => {
+                // A same-thread event emitted while a synchronous delivery is running is
+                // dropped so a Python log handler calling `log_event` cannot recurse.
+                if let Some(_guard) = SyncDeliveryGuard::enter() {
+                    self.sync_layer.on_event(event, context);
+                }
+            }
             owner if owner == std::process::id() => self.async_layer.on_event(event, context),
             _ => {}
         }
@@ -177,6 +202,34 @@ mod tests {
                 "unexpected events: {events:?}"
             );
         });
+    }
+
+    #[test]
+    fn drops_events_emitted_by_the_callback_before_runtime_starts() {
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let record = move |event: NormalizedEvent| {
+            let is_outer = event.message == "guard_outer";
+            sink.lock().unwrap().push(event.message);
+            if is_outer {
+                tracing::info!("guard_emitted_by_callback");
+            }
+        };
+        let (layer, _flush) = PythonLogLayer::new(record, Arc::new(AtomicU32::new(0)));
+        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer))
+            .expect("no other global tracing subscriber is installed in this test binary");
+
+        tracing::info!("guard_outer");
+        tracing::info!("guard_after_outer");
+
+        let guard_events: Vec<String> = delivered
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|message| message.starts_with("guard_"))
+            .cloned()
+            .collect();
+        assert_eq!(guard_events, ["guard_outer", "guard_after_outer"]);
     }
 
     #[test]
