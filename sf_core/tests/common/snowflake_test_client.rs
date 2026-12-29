@@ -960,6 +960,17 @@ impl SnowflakeTestClient {
             .unwrap();
     }
 
+    /// Releases the connection handle without closing the session first.
+    #[allow(clippy::result_large_err)]
+    pub fn connection_release_blocking(
+        &self,
+    ) -> Result<ConnectionReleaseResponse, Box<ProtoError<DriverException>>> {
+        self.client
+            .connection_release_blocking(ConnectionReleaseRequest {
+                conn_handle: Some(self.conn_handle),
+            })
+    }
+
     pub fn open_another_connection(&mut self) {
         let conn_response = self
             .client

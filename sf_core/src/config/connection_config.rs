@@ -22,6 +22,7 @@ use crate::config::{
     ConfigError, InvalidParameterValueSnafu, MissingParameterSnafu, ValidationSnafu,
 };
 use crate::sensitive::SensitiveString;
+use crate::telemetry::flush_config::TelemetryFlushConfig;
 use crate::tls::config::{ProxyConfig, TlsConfig, TlsVersion};
 
 // ---------------------------------------------------------------------------
@@ -41,6 +42,7 @@ pub struct ConnectionConfig {
     pub diagnostic: DiagnosticConfig,
     /// Secondary-roles activation mode sent at login (e.g. `ALL` or `NONE`).
     pub secondary_roles: Option<String>,
+    pub telemetry_flush: TelemetryFlushConfig,
 }
 
 /// Configuration for SnowCD-style connectivity diagnostics.
@@ -536,6 +538,7 @@ impl ConnectionConfig {
         let enable_dpop_bound_session = settings
             .get_bool(ENABLE_DPOP_BOUND_SESSION)
             .unwrap_or(false);
+        let telemetry_flush = TelemetryFlushConfig::from_params(settings)?;
 
         Ok(Self {
             server: ServerConfig {
@@ -562,6 +565,7 @@ impl ConnectionConfig {
                 DiagnosticConfig::Disabled
             },
             secondary_roles: settings.get_string(SECONDARY_ROLES),
+            telemetry_flush,
         })
     }
 }
@@ -803,6 +807,26 @@ pub fn validate_settings_with_default_authenticator(
             message: err.to_string(),
             code: ValidationCode::InvalidValue,
         });
+    }
+
+    for (parameter, error) in [
+        (
+            TELEMETRY_FLUSH_SIZE,
+            TelemetryFlushConfig::size_from_params(settings).err(),
+        ),
+        (
+            TELEMETRY_FLUSH_INTERVAL_MS,
+            TelemetryFlushConfig::interval_from_params(settings).err(),
+        ),
+    ] {
+        if let Some(err) = error {
+            issues.push(ValidationIssue {
+                severity: ValidationSeverity::Error,
+                parameter: parameter.into(),
+                message: err.to_string(),
+                code: ValidationCode::InvalidValue,
+            });
+        }
     }
 
     if let Err(err) = upload_stream_spill_threshold(settings.get(UPLOAD_STREAM_MAX_BUFFER_BYTES)) {
@@ -2439,6 +2463,88 @@ mod tests {
                 "expected jwt_timeout validation error for {invalid:?}: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn invalid_telemetry_flush_settings_return_validation_error() {
+        for (parameter, invalid) in [
+            (TELEMETRY_FLUSH_SIZE, Setting::Int(0)),
+            (TELEMETRY_FLUSH_SIZE, Setting::Int(10_001)),
+            (TELEMETRY_FLUSH_SIZE, Setting::String("many".into())),
+            (TELEMETRY_FLUSH_INTERVAL_MS, Setting::Int(999)),
+            (TELEMETRY_FLUSH_INTERVAL_MS, Setting::String("1.5".into())),
+        ] {
+            let settings = settings_from(&[
+                (ParamKey::new("account"), Setting::String("acct".into())),
+                (ParamKey::new("user"), Setting::String("u".into())),
+                (ParamKey::new("password"), Setting::String("p".into())),
+                (parameter, invalid.clone()),
+            ]);
+            let err = ConnectionConfig::build(&settings).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Validation { ref issues, .. }
+                    if issues.iter().any(|issue|
+                        issue.parameter == parameter.as_str()
+                            && issue.code == ValidationCode::InvalidValue
+                            && issue.message.contains("must be an integer from"))),
+                "expected {parameter} validation error for {invalid:?}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_telemetry_flush_settings_build() {
+        let settings = settings_from(&[
+            (ParamKey::new("account"), Setting::String("acct".into())),
+            (ParamKey::new("user"), Setting::String("u".into())),
+            (ParamKey::new("password"), Setting::String("p".into())),
+            (ParamKey::new("host"), Setting::String("h.com".into())),
+            (TELEMETRY_FLUSH_SIZE, Setting::String("50".into())),
+            (TELEMETRY_FLUSH_INTERVAL_MS, Setting::Int(5_000)),
+        ]);
+
+        let config = ConnectionConfig::build(&settings).unwrap();
+
+        assert_eq!(
+            config.telemetry_flush,
+            TelemetryFlushConfig {
+                size: 50,
+                interval: std::time::Duration::from_secs(5),
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_telemetry_flush_size_and_interval_are_both_reported() {
+        let settings = settings_from(&[
+            (ParamKey::new("account"), Setting::String("acct".into())),
+            (ParamKey::new("user"), Setting::String("u".into())),
+            (ParamKey::new("password"), Setting::String("p".into())),
+            (TELEMETRY_FLUSH_SIZE, Setting::Int(0)),
+            (TELEMETRY_FLUSH_INTERVAL_MS, Setting::Int(999)),
+        ]);
+
+        let flush_issues: Vec<_> = validate_settings(&settings)
+            .into_iter()
+            .filter(|issue| issue.message.contains("must be an integer from"))
+            .map(|issue| (issue.parameter, issue.code, issue.severity))
+            .collect();
+
+        assert_eq!(
+            flush_issues,
+            vec![
+                (
+                    TELEMETRY_FLUSH_SIZE.as_str().to_string(),
+                    ValidationCode::InvalidValue,
+                    ValidationSeverity::Error,
+                ),
+                (
+                    TELEMETRY_FLUSH_INTERVAL_MS.as_str().to_string(),
+                    ValidationCode::InvalidValue,
+                    ValidationSeverity::Error,
+                ),
+            ]
+        );
     }
 
     #[test]

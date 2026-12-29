@@ -3,6 +3,7 @@ mod common;
 mod connection_lifecycle;
 mod exporter_pipeline;
 mod log_batch;
+mod periodic_flush;
 pub mod platform_detection;
 mod rest_endpoint;
 mod serialization;

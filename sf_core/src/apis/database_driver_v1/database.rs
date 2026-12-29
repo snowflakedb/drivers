@@ -66,8 +66,8 @@ impl DatabaseDriverV1 {
 
     pub fn database_release(&self, db_handle: Handle) -> Result<(), ApiError> {
         match self.databases.delete_handle(db_handle) {
-            true => Ok(()),
-            false => InvalidArgumentSnafu {
+            Some(_) => Ok(()),
+            None => InvalidArgumentSnafu {
                 argument: "Failed to release database handle".to_string(),
             }
             .fail(),

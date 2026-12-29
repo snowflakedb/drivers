@@ -651,13 +651,20 @@ mod tests {
     }
 
     fn http_session(server_url: &str) -> Arc<dyn Session> {
+        http_session_with_retry_policy(server_url, crate::config::retry::RetryPolicy::default())
+    }
+
+    fn http_session_with_retry_policy(
+        server_url: &str,
+        retry_policy: crate::config::retry::RetryPolicy,
+    ) -> Arc<dyn Session> {
         Arc::new(HttpSession::new(
             reqwest::Client::new(),
             server_url.to_string(),
             crate::config::rest_parameters::test_fixtures::test_client_info(),
             None,
             None,
-            crate::config::retry::RetryPolicy::default(),
+            retry_policy,
             SessionTokens {
                 session_token: "session".into(),
                 master_token: "master".into(),
@@ -1261,7 +1268,14 @@ mod tests {
 
     #[tokio::test]
     async fn should_leave_the_session_alone_when_a_renewal_cannot_reach_the_server() {
-        let mut ctx = session_gone_context("http://127.0.0.1:1");
+        let single_attempt = crate::config::retry::RetryPolicy {
+            max_attempts: 1,
+            ..Default::default()
+        };
+        let mut ctx = RefreshContext::from_parts(
+            http_session_with_retry_policy("http://127.0.0.1:1", single_attempt),
+            Arc::new(SessionRenewal::new()),
+        );
         ctx.refresh_token(None).await.unwrap();
 
         ctx.refresh_token(Some(RestError::SessionExpired {

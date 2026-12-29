@@ -108,7 +108,7 @@ impl DatabaseDriverV1 {
     }
 
     pub fn statement_release(&self, stmt_handle: Handle) -> Result<(), ApiError> {
-        match self.statements.delete_handle(stmt_handle) {
+        match self.statements.delete_handle(stmt_handle).is_some() {
             true => Ok(()),
             false => InvalidArgumentSnafu {
                 argument: "Failed to release statement handle".to_string(),

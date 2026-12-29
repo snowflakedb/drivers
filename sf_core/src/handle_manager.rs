@@ -108,8 +108,8 @@ impl<T> HandleManager<T> {
         }
     }
 
-    pub fn delete_handle(&self, handle: Handle) -> bool {
-        self.take_obj(handle).is_some()
+    pub fn delete_handle(&self, handle: Handle) -> Option<Arc<T>> {
+        self.take_obj(handle)
     }
 
     /// Deregisters and returns every currently-live value matching `pred`,
@@ -190,7 +190,7 @@ mod tests {
         let deleted = manager.add_handle(1);
         let kept = manager.add_handle(2);
 
-        assert!(manager.delete_handle(deleted));
+        assert_eq!(manager.delete_handle(deleted).as_deref(), Some(&1));
 
         assert!(manager.get_obj(deleted).is_none());
         assert_eq!(manager.get_obj(kept).as_deref(), Some(&2));
@@ -202,15 +202,15 @@ mod tests {
         let manager = HandleManager::new();
         let handle = manager.add_handle(1);
 
-        assert!(manager.delete_handle(handle));
-        assert!(!manager.delete_handle(handle));
+        assert_eq!(manager.delete_handle(handle).as_deref(), Some(&1));
+        assert!(manager.delete_handle(handle).is_none());
     }
 
     #[test]
     fn delete_unknown_id_fails() {
         let manager = HandleManager::<i32>::new();
 
-        assert!(!manager.delete_handle(Handle { id: 42, magic: 0 }));
+        assert!(manager.delete_handle(Handle { id: 42, magic: 0 }).is_none());
     }
 
     #[test]
@@ -218,7 +218,11 @@ mod tests {
         let manager = HandleManager::new();
         let handle = manager.add_handle(1);
 
-        assert!(!manager.delete_handle(with_magic(handle, handle.magic.wrapping_add(1))));
+        assert!(
+            manager
+                .delete_handle(with_magic(handle, handle.magic.wrapping_add(1)))
+                .is_none()
+        );
 
         assert_eq!(manager.get_obj(handle).as_deref(), Some(&1));
         assert_eq!(live_count(&manager), 1);
@@ -228,7 +232,7 @@ mod tests {
     fn ids_are_not_reused_after_delete() {
         let manager = HandleManager::new();
         let first = manager.add_handle(1);
-        assert!(manager.delete_handle(first));
+        assert_eq!(manager.delete_handle(first).as_deref(), Some(&1));
 
         let second = manager.add_handle(2);
 
@@ -242,7 +246,10 @@ mod tests {
         let handle = manager.add_handle(String::from("value"));
         let held = manager.get_obj(handle);
 
-        assert!(manager.delete_handle(handle));
+        assert_eq!(
+            manager.delete_handle(handle).as_deref().map(String::as_str),
+            Some("value")
+        );
 
         assert_eq!(held.as_deref().map(String::as_str), Some("value"));
     }
@@ -253,7 +260,7 @@ mod tests {
 
         for i in 0..1000 {
             let handle = manager.add_handle(i);
-            assert!(manager.delete_handle(handle));
+            assert_eq!(manager.delete_handle(handle).as_deref(), Some(&i));
         }
 
         assert_eq!(live_count(&manager), 0);
@@ -276,7 +283,7 @@ mod tests {
         assert_eq!(manager.get_obj(handles[1]).as_deref(), Some(&1));
         assert!(manager.get_obj(handles[2]).is_none());
         assert_eq!(manager.get_obj(handles[3]).as_deref(), Some(&3));
-        assert!(!manager.delete_handle(handles[0]));
+        assert!(manager.delete_handle(handles[0]).is_none());
     }
 
     #[test]
@@ -300,7 +307,7 @@ mod tests {
         let manager = HandleManager::new();
         let deleted = manager.add_handle(1);
         manager.add_handle(2);
-        assert!(manager.delete_handle(deleted));
+        assert_eq!(manager.delete_handle(deleted).as_deref(), Some(&1));
 
         let drained: Vec<i32> = manager
             .drain_matching(|_| true)

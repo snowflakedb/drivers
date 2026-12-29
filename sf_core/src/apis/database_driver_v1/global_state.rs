@@ -127,6 +127,12 @@ pub struct WrapperPresets {
     /// inactivity timer and `retry_timeout` does not apply to them.
     pub chunk_download_read_timeout_default: Option<Duration>,
     pub log_in_without_unavailable_token_cache: bool,
+    /// Whether a connection applies its `telemetry_flush_size` and
+    /// `telemetry_flush_interval_ms` settings, flushing its buffered telemetry
+    /// every interval so a mostly idle connection does not hold it until it
+    /// closes. When false, buffered telemetry is sent only when the buffer
+    /// reaches the default size or the connection closes. Only dotnet sets it.
+    pub periodic_telemetry_flush: bool,
     /// Login method when the caller leaves `authenticator` unset, matching the precedence
     /// the wrapper's old driver gives a password over a private key.
     pub default_authenticator: DefaultAuthenticator,
@@ -160,6 +166,7 @@ impl Default for WrapperPresets {
             use_proxy_env_default: false,
             chunk_download_read_timeout_default: None,
             log_in_without_unavailable_token_cache: false,
+            periodic_telemetry_flush: false,
             default_authenticator: DefaultAuthenticator::PreferKeyPair,
             use_database_resolves_identifier: false,
         }
@@ -189,19 +196,16 @@ impl WrapperPresets {
             put_get_fastfail_default: false,
             put_compress_level_default: 6,
             legacy_empty_get_on_missing: true,
-            honor_put_get_disable: false,
             clear_query_context_on_null_entries: false,
-            optimistic_alter_session_param_cache: false,
-            honor_scoped_temp_bind_stage: false,
             serialize_session_operations: true,
             validate_session_token: true,
-            use_proxy_env_default: false,
             chunk_download_read_timeout_default: Some(Duration::from_secs(
                 DEFAULT_CHUNK_DOWNLOAD_READ_TIMEOUT_SECS,
             )),
             log_in_without_unavailable_token_cache: false,
             default_authenticator: DefaultAuthenticator::PreferPassword,
             use_database_resolves_identifier: false,
+            ..Self::default()
         }
     }
 
@@ -238,12 +242,13 @@ impl WrapperPresets {
         }
     }
 
-    /// Presets for the .NET wrapper.
+    /// Presets for the dotnet wrapper.
     pub fn dotnet() -> Self {
         Self {
             configuration_flavor: Wrapper::DotNet,
             put_get_resultset_flavor: PutGetResultsetFlavor::DotNet,
             legacy_empty_get_on_missing: true,
+            periodic_telemetry_flush: true,
             default_authenticator: DefaultAuthenticator::PreferPassword,
             log_in_without_unavailable_token_cache: true,
             use_database_resolves_identifier: true,
@@ -482,8 +487,13 @@ impl DatabaseDriverV1 {
         }
     }
 
-    /// Flush buffered telemetry for a specific connection.
+    /// Buffer the platform-detection report for `telemetry_id` when detection
+    /// produced one, then flush the connection's buffered telemetry, that report
+    /// included.
     pub(super) async fn flush_telemetry_connection(&self, telemetry_id: u64) {
+        if let Some(telemetry) = self.session_telemetry() {
+            self.platform_detector.report(telemetry, telemetry_id);
+        }
         if let Some(ref lm) = self.log_manager {
             lm.flush_connection(telemetry_id).await;
         }
@@ -624,6 +634,20 @@ mod tests {
     use opentelemetry::KeyValue;
 
     #[test]
+    fn only_the_dotnet_preset_starts_a_periodic_telemetry_flush() {
+        assert!(WrapperPresets::dotnet().periodic_telemetry_flush);
+        for presets in [
+            WrapperPresets::default(),
+            WrapperPresets::python(),
+            WrapperPresets::odbc(),
+            WrapperPresets::jdbc(),
+            WrapperPresets::nodejs(),
+        ] {
+            assert!(!presets.periodic_telemetry_flush);
+        }
+    }
+
+    #[test]
     fn platform_detector_reuses_the_injected_root_store_provider() {
         let roots = RootStoreProvider::new();
         let driver = DatabaseDriverV1::with_providers(DriverProviders {
@@ -696,6 +720,19 @@ mod tests {
         conn.telemetry_id = telemetry_id;
         conn.wrapper_identity = identity;
         drop(conn);
+        if let Some(id) = telemetry_id {
+            driver
+                .telemetry_sessions()
+                .unwrap()
+                .write()
+                .unwrap()
+                .insert(
+                    id,
+                    crate::telemetry::session_telemetry::tests::exporter_session(
+                        "http://127.0.0.1:1",
+                    ),
+                );
+        }
         (driver, handle)
     }
 
@@ -788,6 +825,71 @@ mod tests {
             telemetry(&driver).buffered_record_count(),
             0,
             "the wrapper-supplied telemetry id is not used for routing"
+        );
+    }
+
+    #[tokio::test]
+    async fn connection_release_unregisters_telemetry_and_stops_periodic_flush() {
+        let (driver, handle) = driver_with_periodic_flush().await;
+
+        driver.connection_release(handle).unwrap();
+
+        assert_telemetry_unregistered(&driver, handle.id);
+    }
+
+    #[tokio::test]
+    async fn unregister_telemetry_stops_periodic_flush() {
+        let (driver, handle) = driver_with_periodic_flush().await;
+
+        driver.unregister_telemetry(handle.id);
+        assert_telemetry_unregistered(&driver, handle.id);
+    }
+
+    async fn driver_with_periodic_flush() -> (DatabaseDriverV1, Handle) {
+        let (driver, handle) = driver_with_connection(None, None).await;
+        let telemetry_id = handle.id;
+        driver
+            .connections
+            .get_obj(handle)
+            .unwrap()
+            .lock()
+            .await
+            .telemetry_id = Some(telemetry_id);
+        driver
+            .telemetry_sessions()
+            .unwrap()
+            .write()
+            .unwrap()
+            .insert(
+                telemetry_id,
+                crate::telemetry::session_telemetry::tests::exporter_session("http://127.0.0.1:1"),
+            );
+        let telemetry = driver.session_telemetry().unwrap();
+        telemetry.register_connection_for_periodic_flush(
+            telemetry_id,
+            crate::telemetry::flush_config::TelemetryFlushConfig {
+                size: 100,
+                interval: Duration::from_secs(3600),
+            },
+        );
+        assert!(telemetry.has_periodic_flush(telemetry_id));
+        (driver, handle)
+    }
+
+    fn assert_telemetry_unregistered(driver: &DatabaseDriverV1, telemetry_id: u64) {
+        assert!(
+            !driver
+                .telemetry_sessions()
+                .unwrap()
+                .read()
+                .unwrap()
+                .contains_key(&telemetry_id)
+        );
+        assert!(
+            !driver
+                .session_telemetry()
+                .unwrap()
+                .has_periodic_flush(telemetry_id)
         );
     }
 

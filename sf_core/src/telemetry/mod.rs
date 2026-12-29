@@ -1,4 +1,5 @@
 pub mod environment;
+pub mod flush_config;
 pub mod types;
 
 // These modules are public for integration tests but are not part of the stable API.

@@ -379,12 +379,11 @@ impl DatabaseDriverV1 {
             .context(InvalidArgumentSnafu {
                 argument: "Upload stream handle not found",
             })?;
-        if !self.upload_streams.delete_handle(upload_handle) {
-            return InvalidArgumentSnafu {
+        self.upload_streams
+            .delete_handle(upload_handle)
+            .context(InvalidArgumentSnafu {
                 argument: "Upload stream handle not found",
-            }
-            .fail();
-        }
+            })?;
 
         let buffer = {
             let mut guard = session.buffer.lock().await;
@@ -421,13 +420,12 @@ impl DatabaseDriverV1 {
         &self,
         upload_handle: Handle,
     ) -> Result<(), ApiError> {
-        if self.upload_streams.delete_handle(upload_handle) {
-            Ok(())
-        } else {
-            InvalidArgumentSnafu {
+        match self.upload_streams.delete_handle(upload_handle) {
+            Some(_) => Ok(()),
+            None => InvalidArgumentSnafu {
                 argument: "Upload stream handle not found",
             }
-            .fail()
+            .fail(),
         }
     }
 

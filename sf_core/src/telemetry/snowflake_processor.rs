@@ -45,7 +45,7 @@ impl SpanProcessor for SnowflakeSpanProcessor {
     /// await here. The authoritative flush that guarantees the POST completes
     /// while session tokens are still alive is
     /// [`SessionTelemetry::flush_connection`], called from
-    /// `flush_connection_telemetry` on connection close.
+    /// `flush_telemetry_connection` on connection close.
     fn force_flush(&self) -> OTelSdkResult {
         self.telemetry.force_flush_all();
         Ok(())
@@ -60,21 +60,17 @@ impl SpanProcessor for SnowflakeSpanProcessor {
 mod tests {
     use super::*;
     use crate::telemetry::TELEMETRY_ID_FIELD;
-    use crate::telemetry::snowflake_exporter::SessionRegistry;
     use opentelemetry::InstrumentationScope;
     use opentelemetry::KeyValue;
     use opentelemetry::trace::{
         SpanContext, SpanId, SpanKind, Status, TraceFlags, TraceId, TraceState,
     };
-    use std::collections::HashMap;
-    use std::sync::{Arc, RwLock};
     use std::time::UNIX_EPOCH;
 
     fn empty_telemetry() -> SessionTelemetry {
-        // add_span buffers regardless of registry membership (it drops at send),
-        // so an empty registry is enough to assert routing/sampling here.
-        let registry: SessionRegistry = Arc::new(RwLock::new(HashMap::new()));
-        SessionTelemetry::new(registry)
+        SessionTelemetry::new(
+            crate::telemetry::session_telemetry::tests::registry_with_all(&[1, 2, 7]),
+        )
     }
 
     fn test_span(telemetry_id: Option<u64>, sampled: bool) -> SpanData {

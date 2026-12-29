@@ -477,6 +477,12 @@ impl DatabaseDriverV1 {
 
                 warn_query_logging_risk(&resolved_snapshot);
 
+                let flush_config = config.telemetry_flush;
+                tracing::debug!(
+                    telemetry_flush_interval = ?flush_config.interval,
+                    "resolved telemetry flush interval"
+                );
+
                 let timeout_config = crate::config::retry::TimeoutConfig::from_params(
                     &resolved_snapshot,
                     self.wrapper_presets.chunk_download_read_timeout_default,
@@ -860,6 +866,17 @@ impl DatabaseDriverV1 {
                         if let Some(telemetry) = self.session_telemetry() {
                             connection_crl.flush_stats(telemetry, telemetry_id);
                             rest_crl.flush_stats(telemetry, telemetry_id);
+                            if self.wrapper_presets.periodic_telemetry_flush {
+                                telemetry.register_connection_for_periodic_flush(
+                                    telemetry_id,
+                                    flush_config,
+                                );
+                            }
+                        }
+
+                        if self.connections.get_obj(conn_handle).is_none() {
+                            self.unregister_telemetry(telemetry_id);
+                            return Ok(());
                         }
 
                         let env_info = conn
@@ -899,33 +916,23 @@ impl DatabaseDriverV1 {
         }
     }
 
-    /// Flush all telemetry for this connection and remove it from the telemetry
-    /// registry. Called from `connection_close`; `connection_release` does not
-    /// call it.
+    /// Remove `telemetry_id` from the exporter registry and discard its periodic
+    /// flush, flush threshold, and buffered records. Idempotent, and a no-op for an
+    /// id that never registered.
     ///
-    /// Order matters:
-    /// 1. Flush the connection's buffered telemetry — awaited export to
-    ///    `/telemetry/send` while session tokens are still alive for authentication.
-    /// 2. Remove the connection from the exporter registry so it no longer resolves.
-    ///
-    /// Must be called while session tokens are still alive (before logout).
-    /// Idempotent. Each driver operation emits a bounded span that ends when the
-    /// operation returns, so there is no long-lived parent span to drop here.
-    pub async fn flush_connection_telemetry(&self, conn_handle: Handle) {
-        let telemetry_id = self.telemetry_id_for_conn(conn_handle).await;
-
-        if let Some(id) = telemetry_id {
-            if let Some(telemetry) = self.session_telemetry() {
-                self.platform_detector.report(telemetry, id);
-            }
-            self.flush_telemetry_connection(id).await;
-
-            if let Some(sessions) = self.telemetry_sessions() {
-                sessions
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
-            }
+    /// `connection_close` calls it after [`Self::flush_telemetry_connection`] and
+    /// before logout, so buffered records go out while the session tokens are still
+    /// alive, and a record produced after this call is dropped rather than sent
+    /// with revoked tokens.
+    pub(super) fn unregister_telemetry(&self, telemetry_id: u64) {
+        if let Some(sessions) = self.telemetry_sessions() {
+            sessions
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&telemetry_id);
+        }
+        if let Some(telemetry) = self.session_telemetry() {
+            telemetry.discard_connection(telemetry_id);
         }
     }
 
@@ -1160,11 +1167,12 @@ impl DatabaseDriverV1 {
 
     pub fn connection_release(&self, conn_handle: Handle) -> Result<(), ApiError> {
         match self.connections.delete_handle(conn_handle) {
-            true => {
+            Some(_conn) => {
                 self.reap_connection_streams(conn_handle);
+                self.unregister_telemetry(conn_handle.id);
                 Ok(())
             }
-            false => InvalidArgumentSnafu {
+            None => InvalidArgumentSnafu {
                 argument: "Failed to release connection handle".to_string(),
             }
             .fail(),
@@ -3065,7 +3073,11 @@ impl DatabaseDriverV1 {
 
         // Flush telemetry before logout — session tokens are still alive and
         // telemetry records the connection's lifetime events (session_init, api_usage).
-        self.flush_connection_telemetry(conn_handle).await;
+        let telemetry_id = self.telemetry_id_for_conn(conn_handle).await;
+        if let Some(telemetry_id) = telemetry_id {
+            self.flush_telemetry_connection(telemetry_id).await;
+            self.unregister_telemetry(telemetry_id);
+        }
 
         // Execute logout — network I/O, lock must not be held
         let raw_result = match logout_data {
@@ -3255,7 +3267,7 @@ async fn cleanup_connection(conn_ptr: &Arc<Mutex<Connection>>) -> Result<(), Api
     conn.storage_http_client_cache = None;
     tracing::debug!("Cleared session tokens, DPoP key and HTTP client");
 
-    // Telemetry is flushed before logout in connection_close (flush_connection_telemetry).
+    // Telemetry is flushed before logout in connection_close (flush_telemetry_connection).
     // TODO: Implement QCC (query result cache) clearing
     // Upload/download stream sessions are reaped in connection_close, before
     // logout I/O, and in connection_release, via

@@ -687,6 +687,18 @@
     },
     {
       "alternative_names": [],
+      "canonical_name": "telemetry_flush_interval_ms",
+      "dotnet_name": "TELEMETRY_FLUSH_INTERVAL_MS",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
+      "canonical_name": "telemetry_flush_size",
+      "dotnet_name": "TELEMETRY_FLUSH_SIZE",
+      "value_type": "int"
+    },
+    {
+      "alternative_names": [],
       "canonical_name": "timezone",
       "dotnet_name": "TIMEZONE",
       "value_type": "string"

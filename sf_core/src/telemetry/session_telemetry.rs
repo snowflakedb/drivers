@@ -16,15 +16,21 @@
 //! The session id is read from the connection's tokens at that point and stamped
 //! on span entries when known.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use opentelemetry_sdk::trace::SpanData;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
+use super::flush_config::TelemetryFlushConfig;
 use super::serialization::{
     log_entry, logs_payload, span_to_log_entries, wrapper_span_to_log_entries,
 };
 use super::session_batch::{SessionBuffer, flush_bounded, spawn_best_effort};
 use super::snowflake_exporter::{SessionRegistry, extract_telemetry_id, send_with_token};
-use crate::utils::sync::RwLockRecoverExt;
+use crate::utils::sync::{MutexRecoverExt, RwLockRecoverExt};
 
 /// Buffered records per connection before an automatic flush. One record is one
 /// span or one raw-log entry (a span may expand to several log entries at send).
@@ -86,6 +92,7 @@ impl TelemetryRecord {
 pub struct SessionTelemetry {
     buffer: SessionBuffer<TelemetryRecord>,
     sessions: SessionRegistry,
+    periodic_flushes: Arc<Mutex<HashMap<u64, CancellationToken>>>,
 }
 
 impl SessionTelemetry {
@@ -96,7 +103,61 @@ impl SessionTelemetry {
         Self {
             buffer: SessionBuffer::new(FLUSH_THRESHOLD),
             sessions,
+            periodic_flushes: Arc::default(),
         }
+    }
+
+    /// Apply a connection's flush settings: its buffer drains once `config.size`
+    /// records are buffered, and every `config.interval` while the connection
+    /// stays registered, so a mostly idle connection does not hold records until
+    /// it closes. Called once per connection when it registers. The interval task
+    /// stops when [`Self::discard_connection`] runs for the connection. No periodic
+    /// task starts outside a tokio runtime.
+    pub fn register_connection_for_periodic_flush(
+        &self,
+        telemetry_id: u64,
+        config: TelemetryFlushConfig,
+    ) {
+        self.buffer.set_threshold(telemetry_id, config.size);
+        self.start_periodic_flush(telemetry_id, config.interval);
+    }
+
+    /// Flush `telemetry_id`'s buffer every `interval`. The task ends as soon as
+    /// [`Self::discard_connection`] cancels it, or at the first tick after the
+    /// connection leaves the registry. Starting a task for an id that already has
+    /// one cancels the earlier task. Returns `None`, and starts nothing, outside a
+    /// tokio runtime.
+    fn start_periodic_flush(
+        &self,
+        telemetry_id: u64,
+        interval: Duration,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let this = self.clone();
+        let stop = CancellationToken::new();
+        if let Some(previous) = self
+            .periodic_flushes
+            .lock_recover()
+            .insert(telemetry_id, stop.clone())
+        {
+            previous.cancel();
+        }
+        Some(runtime.spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = ticker.tick() => {}
+                }
+                if !this.sessions.read_recover().contains_key(&telemetry_id) {
+                    break;
+                }
+                let records = this.buffer.take(telemetry_id);
+                this.send_records(telemetry_id, records).await;
+            }
+        }))
     }
 
     /// The shared session registry. Connections register on init and deregister
@@ -122,14 +183,17 @@ impl SessionTelemetry {
     }
 
     /// Buffer one driver-instrumented span, routed by its `snowflake.telemetry.id`
-    /// attribute. A span without it doesn't belong to a Snowflake connection and
-    /// is dropped. On threshold overflow the drained batch's POST is spawned. No
+    /// attribute. A span without it, or for a connection that is not registered,
+    /// doesn't belong to a live Snowflake connection and is dropped. On threshold overflow the drained batch's POST is spawned. No
     /// JSON work here — serialization is deferred to [`Self::send_records`], so
     /// the span-end hot path stays cheap.
     pub fn add_span(&self, span: SpanData) {
         let Some(telemetry_id) = extract_telemetry_id(&span.attributes) else {
             return;
         };
+        if !self.sessions.read_recover().contains_key(&telemetry_id) {
+            return;
+        }
         if let Some(batch) = self
             .buffer
             .push(telemetry_id, TelemetryRecord::Span(Box::new(span)))
@@ -162,8 +226,18 @@ impl SessionTelemetry {
     /// buffer is drained synchronously before the awaited send, so it is empty by
     /// the time this returns even on timeout.
     pub async fn flush_connection(&self, telemetry_id: u64) {
-        let records = self.buffer.take(telemetry_id);
+        let records = self.buffer.remove_session(telemetry_id);
         flush_bounded(telemetry_id, self.send_records(telemetry_id, records)).await;
+    }
+
+    /// Final cleanup once a connection is deregistered: stops its periodic flush,
+    /// drops its flush threshold, and drops any record buffered since
+    /// [`Self::flush_connection`], so a late span cannot leave a buffer behind.
+    pub fn discard_connection(&self, telemetry_id: u64) {
+        if let Some(stop) = self.periodic_flushes.lock_recover().remove(&telemetry_id) {
+            stop.cancel();
+        }
+        drop(self.buffer.remove_session(telemetry_id));
     }
 
     /// Drain every connection best-effort. Backs the span processor's `force_flush`
@@ -228,6 +302,14 @@ impl SessionTelemetry {
     }
 
     #[cfg(test)]
+    pub(crate) fn has_periodic_flush(&self, telemetry_id: u64) -> bool {
+        self.periodic_flushes
+            .lock_recover()
+            .get(&telemetry_id)
+            .is_some_and(|stop| !stop.is_cancelled())
+    }
+
+    #[cfg(test)]
     pub(crate) fn buffered_record_count(&self) -> usize {
         self.buffer.total_len()
     }
@@ -262,7 +344,7 @@ impl SessionTelemetry {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::rest_parameters::QueryParameters;
     use crate::rest::snowflake::SessionTokens;
@@ -280,7 +362,7 @@ mod tests {
     use super::super::snowflake_exporter::ExporterSession;
     use crate::apis::database_driver_v1::session::HostSession;
 
-    fn exporter_session(server_url: &str) -> Arc<ExporterSession> {
+    pub(crate) fn exporter_session(server_url: &str) -> Arc<ExporterSession> {
         use crate::config::rest_parameters::test_fixtures::test_client_info;
         let tokens = SessionTokens {
             session_token: SensitiveString::from("test_token"),
@@ -306,6 +388,14 @@ mod tests {
             session: Arc::new(HostSession::new(tokens)),
             session_parameters: Default::default(),
         })
+    }
+
+    pub(crate) fn registry_with_all(telemetry_ids: &[u64]) -> SessionRegistry {
+        let map = telemetry_ids
+            .iter()
+            .map(|id| (*id, exporter_session("http://127.0.0.1:1")))
+            .collect();
+        Arc::new(RwLock::new(map))
     }
 
     fn registry_with(telemetry_id: u64) -> SessionRegistry {
@@ -377,6 +467,87 @@ mod tests {
         let t = SessionTelemetry::new(registry_with(1));
         t.add_span(test_span(Some(1)));
         assert_eq!(t.buffer_len(1), 1);
+    }
+
+    #[test]
+    fn should_drop_span_for_unregistered_connection() {
+        let t = SessionTelemetry::new(Arc::new(RwLock::new(HashMap::new())));
+        t.add_span(test_span(Some(1)));
+        assert_eq!(t.buffer_len(1), 0);
+    }
+
+    #[test]
+    fn should_drop_late_span_after_connection_is_deregistered() {
+        let registry = registry_with(1);
+        let t = SessionTelemetry::new(registry.clone());
+        t.add_span(test_span(Some(1)));
+        registry.write().unwrap().remove(&1);
+
+        t.discard_connection(1);
+        t.add_span(test_span(Some(1)));
+
+        assert_eq!(t.buffer_len(1), 0);
+    }
+
+    #[tokio::test]
+    async fn should_stop_periodic_flush_task_on_discard_connection() {
+        let t = SessionTelemetry::new(registry_with(1));
+        t.register_connection_for_periodic_flush(
+            1,
+            TelemetryFlushConfig {
+                size: FLUSH_THRESHOLD,
+                interval: Duration::from_secs(3600),
+            },
+        );
+        let stop = t.periodic_flushes.lock_recover().get(&1).cloned().unwrap();
+        assert!(!stop.is_cancelled());
+
+        t.discard_connection(1);
+
+        assert!(stop.is_cancelled());
+        assert!(t.periodic_flushes.lock_recover().is_empty());
+    }
+
+    #[tokio::test]
+    async fn should_end_periodic_flush_task_once_connection_leaves_the_registry() {
+        let registry = registry_with(1);
+        let t = SessionTelemetry::new(registry.clone());
+        let handle = t
+            .start_periodic_flush(1, Duration::from_millis(10))
+            .unwrap();
+
+        registry.write().unwrap().remove(&1);
+
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("the periodic flush should end once its connection is gone")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn should_cancel_the_previous_periodic_flush_when_started_again() {
+        let t = SessionTelemetry::new(registry_with(1));
+        let hour = Duration::from_secs(3600);
+        t.start_periodic_flush(1, hour).unwrap();
+        let first = t.periodic_flushes.lock_recover().get(&1).cloned().unwrap();
+
+        t.start_periodic_flush(1, hour).unwrap();
+
+        let flushes = t.periodic_flushes.lock_recover();
+        assert!(first.is_cancelled());
+        assert_eq!(flushes.len(), 1);
+        assert!(!flushes[&1].is_cancelled());
+    }
+
+    #[test]
+    fn should_start_no_periodic_flush_outside_a_runtime() {
+        let t = SessionTelemetry::new(registry_with(1));
+
+        assert!(
+            t.start_periodic_flush(1, Duration::from_secs(3600))
+                .is_none()
+        );
+        assert!(t.periodic_flushes.lock_recover().is_empty());
     }
 
     #[test]

@@ -241,6 +241,10 @@ pub mod param_names {
         ParamKey("platform_detection_timeout_seconds");
     /// JDBC `platformDetectionTimeoutMs`. Milliseconds, not the Python seconds param.
     pub const PLATFORM_DETECTION_TIMEOUT_MS: ParamKey = ParamKey("platform_detection_timeout_ms");
+    /// .NET `SessionTelemetryModuleFacade.SetFlushSize`. Records per connection that trigger a telemetry flush.
+    pub const TELEMETRY_FLUSH_SIZE: ParamKey = ParamKey("telemetry_flush_size");
+    /// .NET `SessionTelemetryModuleFacade.SetFlushInterval`. Milliseconds between periodic telemetry flushes.
+    pub const TELEMETRY_FLUSH_INTERVAL_MS: ParamKey = ParamKey("telemetry_flush_interval_ms");
     /// JDBC `disablePlatformDetection`.
     pub const DISABLE_PLATFORM_DETECTION: ParamKey = ParamKey("disable_platform_detection");
     pub const QUERY_READ_TIMEOUT: ParamKey = ParamKey("query_read_timeout");
@@ -393,6 +397,17 @@ pub const DEFAULT_UPLOAD_STREAM_MAX_BUFFER_BYTES: u64 = 128 * 1024 * 1024;
 /// Default `login_timeout` in seconds (mirrors the `ParamDef`).
 pub const DEFAULT_LOGIN_TIMEOUT_SECS: u64 = 120;
 pub const DEFAULT_JWT_TIMEOUT_SECS: i64 = 120;
+
+/// Default `telemetry_flush_size`: buffered telemetry records that trigger a flush (mirrors the `ParamDef`).
+pub const DEFAULT_TELEMETRY_FLUSH_SIZE: i64 = 100;
+/// Largest accepted `telemetry_flush_size`.
+pub const MAX_TELEMETRY_FLUSH_SIZE: i64 = 10_000;
+/// Default `telemetry_flush_interval_ms` (mirrors the `ParamDef`).
+pub const DEFAULT_TELEMETRY_FLUSH_INTERVAL_MS: i64 = 60_000;
+/// Smallest accepted `telemetry_flush_interval_ms`.
+pub const MIN_TELEMETRY_FLUSH_INTERVAL_MS: i64 = 1_000;
+/// Largest accepted `telemetry_flush_interval_ms` (one day).
+pub const MAX_TELEMETRY_FLUSH_INTERVAL_MS: i64 = 86_400_000;
 
 pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 60;
 
@@ -2511,6 +2526,36 @@ static PARAM_DEFS: &[ParamDef] = &[
             "dotnet-only. Set to false to send no in-band telemetry for this connection, whatever \
              the server's CLIENT_TELEMETRY_ENABLED session parameter says. When unset or true, the \
              session parameter decides. Client-only, never forwarded to the server.",
+        )
+        .scopes(&[ParamScope::Connection])
+        .mutable_after_connect(false)
+        .visible_to(visible_to!(DotNet))
+        .build(),
+    ParamDef::builder()
+        .canonical_name(param_names::TELEMETRY_FLUSH_SIZE)
+        .value_type(ValueType::Int)
+        .default(DefaultValue::Int(DEFAULT_TELEMETRY_FLUSH_SIZE))
+        .sensitive(false)
+        .auth(false)
+        .description(
+            "DotNet-only. Number of buffered in-band telemetry records of this connection that \
+             triggers a flush to Snowflake. An integer from 1 to 10000. A value that is not an \
+             integer in that range is rejected. Set at connect, cannot be changed after.",
+        )
+        .scopes(&[ParamScope::Connection])
+        .mutable_after_connect(false)
+        .visible_to(visible_to!(DotNet))
+        .build(),
+    ParamDef::builder()
+        .canonical_name(param_names::TELEMETRY_FLUSH_INTERVAL_MS)
+        .value_type(ValueType::Int)
+        .default(DefaultValue::Int(DEFAULT_TELEMETRY_FLUSH_INTERVAL_MS))
+        .sensitive(false)
+        .auth(false)
+        .description(
+            "DotNet-only. Milliseconds between flushes of this connection's buffered in-band \
+             telemetry while the connection stays open. An integer from 1000 to 86400000. A value \
+             that is not an integer in that range is rejected. Set at connect, cannot be changed after.",
         )
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)

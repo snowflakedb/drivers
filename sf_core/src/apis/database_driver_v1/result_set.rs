@@ -769,12 +769,11 @@ impl DatabaseDriverV1 {
     }
 
     pub fn result_set_release(&self, result_handle: Handle) -> Result<(), ApiError> {
-        if !self.results.delete_handle(result_handle) {
-            return InvalidArgumentSnafu {
+        self.results
+            .delete_handle(result_handle)
+            .context(InvalidArgumentSnafu {
                 argument: "ResultSet handle not found".to_string(),
-            }
-            .fail();
-        }
+            })?;
         Ok(())
     }
 
