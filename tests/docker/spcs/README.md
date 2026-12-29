@@ -12,10 +12,16 @@ so the orchestrating `EXECUTE JOB SERVICE` reports `DONE` vs `FAILED`.
 
 ## What's in the image
 
-- **Builder stage** (`rust:1.88-bookworm`): compiles `spcs_probe` from the
-  workspace (`cargo build --release --package sf_core --bin spcs_probe`).
-- **Runtime stage** (`debian:bookworm-slim`): just the `spcs_probe` binary +
-  `ca-certificates`. `ENTRYPOINT` is the probe.
+- **Builder stage** (`RUST_IMAGE`, default `rust:1.88-bookworm`): compiles
+  `spcs_probe` from the workspace
+  (`cargo build --release --package sf_core --bin spcs_probe`).
+- **Runtime stage** (`RUNTIME_IMAGE`, default `debian:bookworm-slim`): just the
+  `spcs_probe` binary + `ca-certificates`. `ENTRYPOINT` is the probe.
+
+The base images, the apt installs (`INSTALL_APT_PACKAGES`) and the crates source
+(`CARGO_MIRROR_INDEX`) are Dockerfile build arguments whose defaults are the
+public sources; `build.sh` can point them at a mirror through `SNOWFLAKE_SPCS_*`
+environment variables.
 
 ## Directory layout
 
