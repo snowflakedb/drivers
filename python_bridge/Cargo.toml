@@ -28,6 +28,7 @@ tokio = { version = "1.50.0", features = ["rt-multi-thread", "sync", "time"] }
 tokio-util = "0.7"
 futures = "0.3"
 tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.19", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1.50.0", features = ["test-util"] }

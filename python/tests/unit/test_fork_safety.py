@@ -48,13 +48,16 @@ def local_listener_port() -> Iterator[int]:
         server.server_close()
 
 
-def _run_script(name: str, *args: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+def _run_script(
+    name: str, *args: str, timeout: int = 60, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-W", "ignore", str(SCRIPTS_DIR / name), *args],
         capture_output=True,
         text=True,
         check=False,
         timeout=timeout,
+        env={**os.environ, **env} if env else None,
     )
 
 
@@ -93,17 +96,30 @@ def test_sync_and_async_calls_share_one_runtime() -> None:
 
 
 @needs_fork
-def test_child_forked_after_import_builds_its_own_runtime() -> None:
-    proc = _run_script("fork_after_import.py")
+@pytest.mark.parametrize("troubleshooting", [False, True])
+def test_child_forked_after_import_builds_its_own_runtime(troubleshooting: bool, tmp_path: Path) -> None:
+    env = {"SNOWFLAKE_TROUBLESHOOTING_ENABLED": str(troubleshooting).lower()}
+    if troubleshooting:
+        env["SNOWFLAKE_TROUBLESHOOTING_REPORT_PATH"] = str(tmp_path)
+    proc = _run_script("fork_after_import.py", env=env)
 
     assert proc.returncode == 0, f"stdout={proc.stdout!r}\nstderr={proc.stderr!r}"
+    if troubleshooting:
+        log_text = (tmp_path / "sf_driver_troubleshooting.log").read_text()
+        assert "parent-pre-fork-log" in log_text, log_text
+        assert "child-import-log" in log_text, log_text
 
 
-@needs_proc
+def _write_world_readable_config(directory: Path) -> Path:
+    config_file = directory / "config.toml"
+    config_file.write_text('default_connection_name = "from_config"\n')
+    config_file.chmod(0o644)
+    return config_file
+
+
 @needs_fork
 def test_config_read_starts_no_runtime_and_child_forked_after_it_works(tmp_path: Path) -> None:
-    (tmp_path / "config.toml").write_text('default_connection_name = "from_config"\n')
-    (tmp_path / "config.toml").chmod(0o600)
+    _write_world_readable_config(tmp_path)
 
     proc = _run_script("fork_after_config_read.py", str(tmp_path))
 
@@ -130,8 +146,8 @@ def test_children_that_grow_their_heap_and_connect_do_not_crash_or_hang_the_pare
 
 
 @needs_fork
-def test_forked_child_of_a_process_that_used_the_core_raises_programming_error() -> None:
-    proc = _run_script("forked_child_after_core_use.py")
+def test_forked_child_of_a_process_that_used_the_core_raises_programming_error(tmp_path: Path) -> None:
+    proc = _run_script("forked_child_after_core_use.py", str(_write_world_readable_config(tmp_path)))
 
     assert proc.returncode == 0, f"stdout={proc.stdout!r}\nstderr={proc.stderr!r}"
     lines = proc.stdout.splitlines()

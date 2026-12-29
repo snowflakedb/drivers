@@ -15,6 +15,11 @@ use crate::Bridge;
 const BUILD_FAILED: &str = "failed to build the tokio runtime";
 
 impl Bridge {
+    pub(crate) fn is_forked(&self) -> bool {
+        let owner = self.runtime_owner_pid.load(Ordering::Acquire);
+        owner != 0 && owner != std::process::id()
+    }
+
     pub(crate) fn runtime(&self, py: Python<'_>) -> PyResult<&'static Handle> {
         claim_for(&self.runtime_owner_pid, std::process::id())
             .map_err(|forked| programming_error(py, forked.to_string()))?;

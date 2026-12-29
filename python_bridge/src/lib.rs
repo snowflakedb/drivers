@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
 use sf_core::apis::database_driver_v1::{DriverProviders, WrapperPresets};
-use sf_core::logging::{AsyncCallbackLayer, LogFlushHandle, LogManager, LoggingConfig};
+use sf_core::logging::{LogFlushHandle, LogManager, LoggingConfig};
 use sf_core::perf_timing;
 use sf_core::protobuf::apis::RustTransport;
 use sf_core::telemetry::snowflake_exporter::SessionRegistry;
@@ -28,7 +28,7 @@ pub(crate) struct Bridge {
     pub(crate) transport: RustTransport,
     pub(crate) log_flush_handle: LogFlushHandle,
     pub(crate) token_cache_calls_in_flight: Arc<AtomicUsize>,
-    pub(crate) runtime_owner_pid: AtomicU32,
+    pub(crate) runtime_owner_pid: Arc<AtomicU32>,
 }
 
 impl Bridge {
@@ -39,9 +39,11 @@ impl Bridge {
     }
 
     fn new(logger_callback: Py<PyAny>) -> Self {
-        let (layer, log_flush_handle) = AsyncCallbackLayer::new(move |event| {
-            logging::python_log_callback(&logger_callback, event)
-        });
+        let runtime_owner_pid = Arc::new(AtomicU32::new(0));
+        let (layer, log_flush_handle) = logging::PythonLogLayer::new(
+            move |event| logging::python_log_callback(&logger_callback, event),
+            Arc::clone(&runtime_owner_pid),
+        );
         let sessions = SessionRegistry::default();
         let lm = LogManager::with_app_sink(LoggingConfig::default(), layer, sessions)
             .expect("Failed to initialize logging");
@@ -57,7 +59,7 @@ impl Bridge {
             transport: RustTransport::new_with(providers),
             log_flush_handle,
             token_cache_calls_in_flight: Arc::new(AtomicUsize::new(0)),
-            runtime_owner_pid: AtomicU32::new(0),
+            runtime_owner_pid,
         }
     }
 }

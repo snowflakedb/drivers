@@ -52,7 +52,8 @@ def log_event(level: int, message: str, file: str, line: int, function: str, log
     Uses the same level encoding as the inbound wrapper log callback:
     0=ERROR, 1=WARN, 2=INFO, 3 or higher=DEBUG.
 
-    Returns `0` on success, `1` when the pipeline is uninitialised, and `2` if the body panics.
+    Returns `0` on success, `1` when the pipeline is uninitialised or the process was forked after
+    the native runtime started, and `2` if the body panics.
     """
     ...
 
@@ -62,7 +63,8 @@ def flush_logs(timeout_ms: int | None = None) -> bool:
 
     Releases the GIL while waiting so the background drain thread can acquire it
     to invoke Python logging handlers. Returns `True` when drained within the
-    timeout (or when core logging is not yet initialized).
+    timeout (or when core logging is not yet initialized), and `False`
+    immediately when called from a process forked after the native runtime started.
     """
     ...
 

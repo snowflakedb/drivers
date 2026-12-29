@@ -162,11 +162,11 @@ class CoreLogger:
             # not delivered and fall back below.
             status = None
 
-        if status == _CORE_DELIVERED:
+        if status == _CORE_DELIVERED or not self._py_logger.isEnabledFor(py_level):
             return
 
         # sf_core is not up yet (early-import events, before ``sf_core_python.init``
-        # marks the pipeline live) or the extension is gone: emit straight onto
+        # marks the pipeline live), forked, or torn down: emit straight onto
         # the stdlib logger so the record is not lost. The extension return
         # code — not a Python-side flag — is the source of truth for whether
         # it is live.

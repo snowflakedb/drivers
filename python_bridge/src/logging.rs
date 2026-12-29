@@ -1,11 +1,49 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use pyo3::prelude::*;
-use sf_core::logging::NormalizedEvent;
+use sf_core::logging::{AsyncCallbackLayer, CallbackLayer, LogFlushHandle, NormalizedEvent};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::{Layer, layer::Context};
 
 use crate::Bridge;
 
 const DEFAULT_FLUSH_LOGS_TIMEOUT_MS: u64 = 5_000;
+
+pub(crate) struct PythonLogLayer {
+    runtime_owner_pid: Arc<AtomicU32>,
+    sync_layer: CallbackLayer,
+    async_layer: AsyncCallbackLayer,
+}
+
+impl PythonLogLayer {
+    pub(crate) fn new(
+        callback: impl Fn(NormalizedEvent) + Send + Sync + 'static,
+        runtime_owner_pid: Arc<AtomicU32>,
+    ) -> (Self, LogFlushHandle) {
+        let callback = Arc::new(callback);
+        let sync_callback = Arc::clone(&callback);
+        let (async_layer, flush_handle) = AsyncCallbackLayer::new(move |event| callback(event));
+        let sync_layer = CallbackLayer::new(move |event| sync_callback(event));
+        let layer = Self {
+            runtime_owner_pid,
+            sync_layer,
+            async_layer,
+        };
+        (layer, flush_handle)
+    }
+}
+
+impl<S: Subscriber> Layer<S> for PythonLogLayer {
+    fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
+        match self.runtime_owner_pid.load(Ordering::Acquire) {
+            0 => self.sync_layer.on_event(event, context),
+            owner if owner == std::process::id() => self.async_layer.on_event(event, context),
+            _ => {}
+        }
+    }
+}
 
 /// Forwards a core tracing event to the Python logger callable from [`crate::init`].
 ///
@@ -41,7 +79,8 @@ pub(crate) fn python_log_callback(logger_callback: &Py<PyAny>, event: Normalized
 /// Uses the same level encoding as the inbound wrapper log callback:
 /// 0=ERROR, 1=WARN, 2=INFO, 3 or higher=DEBUG.
 ///
-/// Returns `0` on success, `1` when the pipeline is uninitialised, and `2` if the body panics.
+/// Returns `0` on success, `1` when the pipeline is uninitialised or the process was forked after
+/// the native runtime started, and `2` if the body panics.
 // TODO(SNOW-4778072): replace integer status code with PyO3 return/error;
 // early-import Python logging currently calls this before `init`.
 #[pyfunction]
@@ -54,7 +93,7 @@ pub fn log_event(
     logger_name: &str,
 ) -> u32 {
     std::panic::catch_unwind(|| {
-        if Bridge::get().is_err() {
+        if Bridge::get().ok().is_none_or(Bridge::is_forked) {
             return 1;
         }
         sf_core::wrapper_event!(
@@ -75,17 +114,78 @@ pub fn log_event(
 ///
 /// Releases the GIL while waiting so the background drain thread can acquire it
 /// to invoke Python logging handlers. Returns `True` when drained within the
-/// timeout (or when core logging is not yet initialized).
+/// timeout (or when core logging is not yet initialized), and `False`
+/// immediately when called from a process forked after the native runtime started.
 #[pyfunction]
 #[pyo3(signature = (timeout_ms = None))]
 pub(crate) fn flush_logs(py: Python, timeout_ms: Option<u64>) -> bool {
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_FLUSH_LOGS_TIMEOUT_MS));
     py.detach(|| {
         std::panic::catch_unwind(|| {
-            Bridge::get()
-                .map(|bridge| bridge.log_flush_handle.flush(timeout))
-                .unwrap_or(true)
+            Bridge::get().map_or(true, |bridge| {
+                !bridge.is_forked() && bridge.log_flush_handle.flush(timeout)
+            })
         })
         .unwrap_or(false)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::*;
+
+    const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn with_layer(
+        owner_pid: u32,
+        body: impl FnOnce(&AtomicU32, &LogFlushHandle, &dyn Fn() -> Vec<(String, ThreadId)>),
+    ) {
+        let owner = Arc::new(AtomicU32::new(owner_pid));
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let record = move |event: NormalizedEvent| {
+            sink.lock()
+                .unwrap()
+                .push((event.message, std::thread::current().id()));
+        };
+        let (layer, flush) = PythonLogLayer::new(record, Arc::clone(&owner));
+        let take = || std::mem::take(&mut *delivered.lock().unwrap());
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            body(&owner, &flush, &take);
+        });
+    }
+
+    #[test]
+    fn delivers_synchronously_before_runtime_starts_then_asynchronously_for_owner_pid() {
+        let caller_tid = std::thread::current().id();
+        with_layer(0, |owner, flush, take| {
+            tracing::info!("sync_before_runtime");
+            assert!(flush.flush(FLUSH_TIMEOUT));
+            assert_eq!(take(), [("sync_before_runtime".into(), caller_tid)]);
+
+            owner.store(std::process::id(), Ordering::Release);
+            tracing::info!("async_after_runtime");
+            assert!(flush.flush(FLUSH_TIMEOUT));
+            let events = take();
+            assert!(
+                matches!(events.as_slice(), [(msg, tid)] if msg == "async_after_runtime" && *tid != caller_tid),
+                "unexpected events: {events:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn ignores_events_when_runtime_owner_pid_belongs_to_another_process() {
+        let foreign_pid = std::process::id().wrapping_add(1).max(1);
+        with_layer(foreign_pid, |_, flush, take| {
+            tracing::info!("ignored_in_forked_child");
+            assert!(flush.flush(FLUSH_TIMEOUT));
+            assert!(take().is_empty());
+        });
+    }
 }

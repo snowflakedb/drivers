@@ -87,6 +87,18 @@ class TestCoreLogger:
             LoggingConfiguration._instance = prev_instance
             py_logger.setLevel(logging.NOTSET)
 
+    def test_fallback_respects_stdlib_level_when_troubleshooting_enabled(
+        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        logger_name = "snowflake.connector.test_troubleshooting_fallback_level"
+        monkeypatch.setattr(LoggingConfiguration, "_instance", LoggingConfiguration(troubleshooting_enabled=True))
+        with caplog.at_level(logging.DEBUG, logger=logger_name), patch(_SEND, return_value=1):
+            logging.getLogger(logger_name).setLevel(logging.WARNING)
+            logger = get_logger(logger_name)
+            logger.debug("suppressed debug fallback")
+            logger.warning("delivered warning fallback")
+        assert [r.message for r in caplog.records if r.name == logger_name] == ["delivered warning fallback"]
+
     def test_ffi_failure_does_not_raise(self, caplog: pytest.LogCaptureFixture) -> None:
         logger = get_logger("snowflake.connector.test_ffi_failure")
         with caplog.at_level(logging.INFO, logger="snowflake.connector.test_ffi_failure"):
@@ -258,6 +270,10 @@ def _capture_handler(on_emit: Callable[[logging.LogRecord], None], *logger_names
 
 
 class TestAsyncLogDelivery:
+    @pytest.fixture(autouse=True, scope="class")
+    def _ensure_runtime_started(self) -> None:
+        core_driver.driver_get_fips_status()
+
     def test_async_log_delivery_and_flush_logs_preserves_fifo_order(self) -> None:
         logger_name = "snowflake.connector.test_async_fifo"
         seen: list[tuple[str, int]] = []
