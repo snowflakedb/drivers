@@ -1,0 +1,90 @@
+{
+  "mappings": [
+    {
+      "name": "Query submission reports that the session is gone",
+      "request": {
+        "method": "POST",
+        "urlPath": "/queries/v1/query-request",
+        "bodyPatterns": [
+          {
+            "matchesJsonPath": {
+              "expression": "$.sqlText",
+              "equalTo": "SELECT 'session gone'"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": false,
+          "code": "390111",
+          "message": "Session no longer exists."
+        }
+      }
+    },
+    {
+      "name": "Existing query is ready for result lookup",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/monitoring/queries/+01b2c3d4-0000-0000-0000-000000000021"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": true,
+          "data": {
+            "queries": [
+              {
+                "queryId": "01b2c3d4-0000-0000-0000-000000000021",
+                "status": "SUCCESS"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "Result lookup reports that the session is gone",
+      "request": {
+        "method": "GET",
+        "urlPath": "/queries/01b2c3d4-0000-0000-0000-000000000021/result"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": false,
+          "code": "390111",
+          "message": "Session no longer exists."
+        }
+      }
+    },
+    {
+      "name": "Status lookup reports that the session is gone",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/monitoring/queries/+01b2c3d4-0000-0000-0000-000000000022"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "success": false,
+          "code": "390111",
+          "message": "Session no longer exists."
+        }
+      }
+    }
+  ]
+}
