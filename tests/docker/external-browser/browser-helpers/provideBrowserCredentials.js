@@ -5,10 +5,13 @@ const {
   snowflakeOauthPageAction,
 } = require("./oauthBrowserSteps.js");
 const {
+  CONTINUE_SUBMIT,
+  PASSWORD_AUTH_METHOD,
   SIGN_IN_SUBMIT,
   USERNAME_PASSWORD_DISCLOSURE,
   matchingSignInSubmit,
   shouldExpandUsernamePasswordDisclosure,
+  snowflakeSignInStep,
 } = require("./snowflakeSignIn.js");
 const TotpGenerator = require("./totpGenerator.js");
 
@@ -67,6 +70,15 @@ const connectToExternalBrowser = async (
   }
 };
 
+const fillInputValue = async (page, selector, value) => {
+  let provided = await page.$eval(selector, (el) => el.value);
+  if (provided !== value) {
+    await page.fill(selector, value);
+    provided = await page.$eval(selector, (el) => el.value);
+  }
+  return provided === value;
+};
+
 const fillExternalBrowserCredentialsInSnowflake = async (
   page,
   login,
@@ -78,24 +90,53 @@ const fillExternalBrowserCredentialsInSnowflake = async (
 
   while (Date.now() < timeout) {
     try {
-      let providedLogin = await page.$eval(loginElementInput, (el) => el.value);
-      let providedPassword = await page.$eval(
-        credentialElementInput,
-        (el) => el.value,
-      );
-      if (providedLogin !== login) {
-        await page.fill(loginElementInput, login);
-        providedLogin = await page.$eval(loginElementInput, (el) => el.value);
-      }
-      if (providedPassword !== password) {
-        await page.fill(credentialElementInput, password);
-        providedPassword = await page.$eval(
+      const usernameVisible = await page
+        .locator(loginElementInput)
+        .first()
+        .isVisible();
+      const passwordVisible = await page
+        .locator(credentialElementInput)
+        .first()
+        .isVisible();
+      const buttonNames = await page.getByRole("button").allInnerTexts();
+      const step = snowflakeSignInStep({
+        usernameVisible,
+        passwordVisible,
+        buttonNames,
+      });
+
+      if (step === "both") {
+        const loginOk = await fillInputValue(page, loginElementInput, login);
+        const passwordOk = await fillInputValue(
+          page,
           credentialElementInput,
-          (el) => el.value,
+          password,
         );
-      }
-      if (providedLogin === login && providedPassword === password) {
-        return true;
+        if (loginOk && passwordOk) {
+          return true;
+        }
+      } else if (step === "username-only") {
+        if (await fillInputValue(page, loginElementInput, login)) {
+          await clickExactButton(page, CONTINUE_SUBMIT);
+          await page
+            .locator(loginElementInput)
+            .first()
+            .waitFor({ state: "hidden", timeout: 3000 })
+            .catch(() => {});
+        }
+      } else if (step === "choose-password") {
+        await clickExactButton(page, PASSWORD_AUTH_METHOD);
+        await page
+          .locator(credentialElementInput)
+          .first()
+          .waitFor({ state: "visible", timeout: 3000 })
+          .catch(() => {});
+      } else if (step === "password") {
+        if (await fillInputValue(page, credentialElementInput, password)) {
+          return true;
+        }
+      } else {
+        await page.waitForTimeout(100);
       }
     } catch (err) {
       //Wait for browser to be ready

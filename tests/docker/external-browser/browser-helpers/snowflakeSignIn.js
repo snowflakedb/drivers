@@ -3,6 +3,8 @@
 // in". A substring match clicks the disclosure and collapses the form.
 
 const SIGN_IN_SUBMIT = "Sign in";
+const CONTINUE_SUBMIT = "Continue";
+const PASSWORD_AUTH_METHOD = "Password";
 
 function normalizeButtonName(name) {
   return String(name || "")
@@ -30,9 +32,36 @@ function shouldExpandUsernamePasswordDisclosure({
   return ariaExpanded !== "true";
 }
 
+// Snowflake serves either a single-page username+password form or a multi-step
+// flow: username + "Continue", optional "Password" auth-method picker (when SSO
+// is configured), then password + "Sign in".
+function snowflakeSignInStep({
+  usernameVisible,
+  passwordVisible,
+  buttonNames,
+}) {
+  if (usernameVisible && passwordVisible) {
+    return "both";
+  }
+  if (passwordVisible) {
+    return "password";
+  }
+  const normalized = (buttonNames || []).map(normalizeButtonName);
+  if (usernameVisible && normalized.includes(CONTINUE_SUBMIT)) {
+    return "username-only";
+  }
+  if (!usernameVisible && normalized.includes(PASSWORD_AUTH_METHOD)) {
+    return "choose-password";
+  }
+  return "wait";
+}
+
 module.exports = {
+  CONTINUE_SUBMIT,
+  PASSWORD_AUTH_METHOD,
   SIGN_IN_SUBMIT,
   USERNAME_PASSWORD_DISCLOSURE: "Sign in with username & password",
   matchingSignInSubmit,
   shouldExpandUsernamePasswordDisclosure,
+  snowflakeSignInStep,
 };

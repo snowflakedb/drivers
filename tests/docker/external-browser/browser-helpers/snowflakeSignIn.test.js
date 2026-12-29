@@ -3,6 +3,7 @@ const test = require("node:test");
 const {
   matchingSignInSubmit,
   shouldExpandUsernamePasswordDisclosure,
+  snowflakeSignInStep,
 } = require("./snowflakeSignIn.js");
 
 test("substring Sign in hits the disclosure, the submit name does not", () => {
@@ -44,5 +45,56 @@ test("expands the username form only while the password field is hidden", () => 
       passwordFieldVisible: true,
     }),
     false,
+  );
+});
+
+test("classifies single-page and multi-step Snowflake sign-in screens", () => {
+  assert.equal(
+    snowflakeSignInStep({
+      usernameVisible: true,
+      passwordVisible: true,
+      buttonNames: ["Sign in"],
+    }),
+    "both",
+  );
+  assert.equal(
+    snowflakeSignInStep({
+      usernameVisible: true,
+      passwordVisible: false,
+      buttonNames: ["Continue"],
+    }),
+    "username-only",
+  );
+  assert.equal(
+    snowflakeSignInStep({
+      usernameVisible: false,
+      passwordVisible: false,
+      buttonNames: ["Driver Harness SSO", "Password", "Sign in as a different user"],
+    }),
+    "choose-password",
+  );
+  assert.equal(
+    snowflakeSignInStep({
+      usernameVisible: false,
+      passwordVisible: true,
+      buttonNames: ["Sign in", "Sign in as a different user"],
+    }),
+    "password",
+  );
+  assert.equal(
+    snowflakeSignInStep({
+      usernameVisible: false,
+      passwordVisible: false,
+      buttonNames: [],
+    }),
+    "wait",
+  );
+  assert.equal(
+    snowflakeSignInStep({
+      usernameVisible: true,
+      passwordVisible: false,
+      buttonNames: ["Sign in"],
+    }),
+    "wait",
   );
 });
