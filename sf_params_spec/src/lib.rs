@@ -165,6 +165,9 @@ pub mod param_names {
     pub const LOG_QUERY_TEXT: ParamKey = ParamKey("log_query_text");
     pub const LOG_QUERY_PARAMETERS: ParamKey = ParamKey("log_query_parameters");
     pub const CLIENT_TELEMETRY_ENABLED: ParamKey = ParamKey("CLIENT_TELEMETRY_ENABLED");
+    /// Client-side telemetry opt-out. Distinct from the server session parameter
+    /// [`CLIENT_TELEMETRY_ENABLED`].
+    pub const CLIENT_TELEMETRY_OPTIN: ParamKey = ParamKey("client_telemetry_optin");
     pub const CLIENT_SESSION_KEEP_ALIVE: ParamKey = ParamKey("CLIENT_SESSION_KEEP_ALIVE");
     pub const CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY: ParamKey =
         ParamKey("CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY");
@@ -2498,6 +2501,20 @@ static PARAM_DEFS: &[ParamDef] = &[
         .scopes(&[ParamScope::Connection])
         .mutable_after_connect(false)
         .visible_to(visible_to!(Jdbc))
+        .build(),
+    ParamDef::builder()
+        .canonical_name(param_names::CLIENT_TELEMETRY_OPTIN)
+        .value_type(ValueType::Bool)
+        .sensitive(false)
+        .auth(false)
+        .description(
+            "dotnet-only. Set to false to send no in-band telemetry for this connection, whatever \
+             the server's CLIENT_TELEMETRY_ENABLED session parameter says. When unset or true, the \
+             session parameter decides. Client-only, never forwarded to the server.",
+        )
+        .scopes(&[ParamScope::Connection])
+        .mutable_after_connect(false)
+        .visible_to(visible_to!(DotNet))
         .build(),
     ParamDef::builder()
         .canonical_name(param_names::DISABLE_PLATFORM_DETECTION)

@@ -1,5 +1,6 @@
 mod adopted_session;
 mod common;
+mod connection_lifecycle;
 mod exporter_pipeline;
 mod log_batch;
 pub mod platform_detection;

@@ -768,6 +768,9 @@ impl DatabaseDriverV1 {
                 {
                     let logout_config = LogoutConfig::from_settings(&resolved_snapshot)
                         .context(ConfigurationSnafu)?;
+                    let telemetry_disabled = resolved_snapshot
+                        .get_bool(param_names::CLIENT_TELEMETRY_OPTIN)
+                        .is_some_and(|p| !p);
                     let mut conn = conn_ptr.lock().await;
 
                     conn.initialize(
@@ -805,6 +808,7 @@ impl DatabaseDriverV1 {
                     // then register the connection so spans tagged with its
                     // telemetry id are routed to /telemetry/send.
                     let telemetry_enabled = self.telemetry_sessions().is_some()
+                        && !telemetry_disabled
                         && conn
                             .session_parameters
                             .read()
@@ -821,6 +825,7 @@ impl DatabaseDriverV1 {
                                 "Skipping telemetry: http_client not set after connection init"
                             );
                             connection_crl.discard_stats();
+                            rest_crl.discard_stats();
                             drop(conn);
                             return Ok(());
                         };
@@ -877,6 +882,7 @@ impl DatabaseDriverV1 {
                         crate::telemetry::record_session_init(&env_info);
                     } else {
                         connection_crl.discard_stats();
+                        rest_crl.discard_stats();
                     }
 
                     if keep_alive {

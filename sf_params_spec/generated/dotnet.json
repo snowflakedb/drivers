@@ -117,6 +117,12 @@
     },
     {
       "alternative_names": [],
+      "canonical_name": "client_telemetry_optin",
+      "dotnet_name": "CLIENT_TELEMETRY_OPTIN",
+      "value_type": "bool"
+    },
+    {
+      "alternative_names": [],
       "canonical_name": "client_timestamp_type_mapping",
       "dotnet_name": "CLIENT_TIMESTAMP_TYPE_MAPPING",
       "value_type": "string"

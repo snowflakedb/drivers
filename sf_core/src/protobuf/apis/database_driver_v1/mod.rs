@@ -1706,6 +1706,10 @@ pub trait DatabaseDriverClientBlockingExt {
         &self,
         input: TelemetrySendLogRequest,
     ) -> BlockingProtoResult<TelemetrySendResponse>;
+    fn connection_get_parameter_blocking(
+        &self,
+        input: ConnectionGetParameterRequest,
+    ) -> BlockingProtoResult<ConnectionGetParameterResponse>;
     fn connection_get_query_result_blocking(
         &self,
         input: ConnectionGetQueryResultRequest,
@@ -1960,6 +1964,13 @@ impl DatabaseDriverClientBlockingExt for DatabaseDriverClient {
         input: TelemetrySendLogRequest,
     ) -> BlockingProtoResult<TelemetrySendResponse> {
         block_on_client_call(self.telemetry_send_log(input))
+    }
+
+    fn connection_get_parameter_blocking(
+        &self,
+        input: ConnectionGetParameterRequest,
+    ) -> BlockingProtoResult<ConnectionGetParameterResponse> {
+        block_on_client_call(self.connection_get_parameter(input))
     }
 
     fn connection_get_query_result_blocking(

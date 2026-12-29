@@ -937,6 +937,29 @@ impl SnowflakeTestClient {
         }
     }
 
+    /// The typed value `connection_get_parameter` returns for `key`.
+    pub fn connection_parameter(&self, key: &str) -> Option<config_setting::Value> {
+        self.client
+            .connection_get_parameter_blocking(ConnectionGetParameterRequest {
+                conn_handle: Some(self.conn_handle),
+                key: key.to_string(),
+            })
+            .unwrap()
+            .typed_value
+            .and_then(|setting| setting.value)
+    }
+
+    /// Buffers one caller-produced telemetry entry for the connection.
+    pub fn telemetry_send_log(&self, message_json: &str, timestamp_ms: i64) {
+        self.client
+            .telemetry_send_log_blocking(TelemetrySendLogRequest {
+                conn_handle: Some(self.conn_handle),
+                message_json: message_json.to_string(),
+                timestamp_ms,
+            })
+            .unwrap();
+    }
+
     pub fn open_another_connection(&mut self) {
         let conn_response = self
             .client
