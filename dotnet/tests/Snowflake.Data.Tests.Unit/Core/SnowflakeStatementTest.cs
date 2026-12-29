@@ -425,7 +425,7 @@ public sealed class SnowflakeStatementTest
             Arg.Any<IRecordBatchSource>(),
             Arg.Is<ResultSetDescriptor>(descriptor => descriptor.QueryId == FirstChild),
             2,
-            Arg.Is<ConversionOptions>(options => options.SessionTimeZone == TimeZoneInfo.Local && !options.NumberOverflowAsString));
+            Arg.Is<ConversionOptions>(options => options.SessionTimeZone.Equals(TimeZoneInfo.Local) && !options.NumberOverflowAsString));
         _ = _driver.Received(1).ConnectionGetResultSetAsync(Arg.Any<ConnectionGetResultSetRequest>(), Arg.Any<CancellationToken>());
         _driver.Received(1).ResultSetRelease(Arg.Is<ResultSetReleaseRequest>(request => request.ResultSetHandle.Id == 11));
         _driver.ReceivedWithAnyArgs(1).StatementRelease(default!);
@@ -595,7 +595,7 @@ public sealed class SnowflakeStatementTest
             Arg.Any<IRecordBatchSource>(),
             Arg.Is<ResultSetDescriptor>(descriptor => descriptor.QueryId == SecondChild),
             4,
-            Arg.Is<ConversionOptions>(options => options.SessionTimeZone == TimeZoneInfo.Local && !options.NumberOverflowAsString));
+            Arg.Is<ConversionOptions>(options => options.SessionTimeZone.Equals(TimeZoneInfo.Local) && !options.NumberOverflowAsString));
         Assert.Equal(ExecutedQueryId, _statement.LastQueryId);
     }
 
@@ -785,7 +785,7 @@ public sealed class SnowflakeStatementTest
             Arg.Any<IRecordBatchSource>(),
             Arg.Is<ResultSetDescriptor>(descriptor => descriptor.QueryId == ExecutedQueryId),
             3,
-            Arg.Is<ConversionOptions>(options => options.SessionTimeZone == TimeZoneInfo.Local && !options.NumberOverflowAsString));
+            Arg.Is<ConversionOptions>(options => options.SessionTimeZone.Equals(TimeZoneInfo.Local) && !options.NumberOverflowAsString));
         _readerFactory.DidNotReceiveWithAnyArgs().CreateForSchemaOnly(default!);
         Received.InOrder(() =>
         {
@@ -1262,7 +1262,7 @@ public sealed class SnowflakeStatementTest
                 Arg.Any<IRecordBatchSource>(),
                 Arg.Is<ResultSetDescriptor>(descriptor => descriptor.QueryId == AsyncQueryId.Value),
                 7,
-                Arg.Is<ConversionOptions>(options => options.SessionTimeZone == TimeZoneInfo.Local && !options.NumberOverflowAsString));
+                Arg.Is<ConversionOptions>(options => options.SessionTimeZone.Equals(TimeZoneInfo.Local) && !options.NumberOverflowAsString));
         });
     }
 
