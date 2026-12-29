@@ -1,6 +1,8 @@
 # Snowflake JDBC Driver
 
-This is a stub implementation of a JDBC driver for Snowflake that provides the basic JDBC interface and delegates to a native Rust implementation via JNI.
+This is a JDBC driver for Snowflake. It provides the JDBC interface in Java and delegates to the shared native Rust core (`sf_core`) via JNI (`jdbc_bridge`).
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes and [behavior_differences/](behavior_differences/) for documented differences from the previous `snowflake-jdbc` driver.
 
 ## Consuming the driver
 
@@ -35,7 +37,7 @@ Add the `os-maven-plugin` extension so `${os.detected.classifier}` fills in auto
 <dependencies>
   <dependency>
     <groupId>net.snowflake</groupId><artifactId>snowflake-jdbc-native</artifactId>
-    <version>0.0.1</version><classifier>${os.detected.classifier}</classifier>
+    <version>5.0.0</version><classifier>${os.detected.classifier}</classifier>
   </dependency>
 </dependencies>
 ```
@@ -50,16 +52,16 @@ Apply the `osdetector` plugin so `osdetector.classifier` fills in the running pl
 plugins { id 'com.google.osdetector' version '1.7.3' }
 
 dependencies {
-    implementation "net.snowflake:snowflake-jdbc-native:0.0.1:${osdetector.classifier}"
+    implementation "net.snowflake:snowflake-jdbc-native:5.0.0:${osdetector.classifier}"
 }
 ```
 
-(Or hard-code the classifier, e.g. `...:0.0.1:osx-aarch_64`, when you build for a fixed target.)
+(Or hard-code the classifier, e.g. `...:5.0.0:osx-aarch_64`, when you build for a fixed target.)
 
 ### Self-contained fat jar (portable, all platforms in one)
 
 ```groovy
-implementation 'net.snowflake:snowflake-jdbc-native-all:0.0.1'
+implementation 'net.snowflake:snowflake-jdbc-native-all:5.0.0'
 ```
 
 Protobuf and Jackson are relocated under `net.snowflake.client.jdbc.internal`. The fat jar does not bundle SLF4J; the default logger is JUL. Selecting `net.snowflake.client.log.SLF4JLogger` requires the application to provide `slf4j-api`.
@@ -71,14 +73,14 @@ The FIPS coordinates use the same classifiers as the standard jars except `windo
 ```xml
 <dependency>
   <groupId>net.snowflake</groupId><artifactId>snowflake-jdbc-native-fips</artifactId>
-  <version>0.0.1</version><classifier>${os.detected.classifier}</classifier>
+  <version>5.0.0</version><classifier>${os.detected.classifier}</classifier>
 </dependency>
 ```
 
 ```groovy
-implementation "net.snowflake:snowflake-jdbc-native-fips:0.0.1:${osdetector.classifier}"
+implementation "net.snowflake:snowflake-jdbc-native-fips:5.0.0:${osdetector.classifier}"
 // or the portable fat jar:
-implementation 'net.snowflake:snowflake-jdbc-native-all-fips:0.0.1'
+implementation 'net.snowflake:snowflake-jdbc-native-all-fips:5.0.0'
 ```
 
 Call `getFipsStatus()` once at process start, before opening a connection. A true value means this process loaded the FIPS build and its TLS provider is in FIPS mode. It does not certify the rest of the deployment.
@@ -95,7 +97,7 @@ The old `snowflake-jdbc-fips` jar installed BouncyCastle FIPS as a JVM provider.
 
 - Set up credentials (see main [README.md](../README.md) for setup instructions)
 - Java 8+
-- Gradle 6.0+
+- Gradle (use the bundled `./gradlew` wrapper)
 
 ### Running Tests
 
@@ -112,9 +114,6 @@ cd jdbc/
 
 # Run specific test class
 ./gradlew test --tests SnowflakeDriverTest
-
-# Run specific test method
-./gradlew test --tests SnowflakeQueryTest.testSimpleQuery
 
 # Generate old-driver reference coverage (JaCoCo XML + HTML)
 ./gradlew referenceTest
@@ -140,7 +139,7 @@ python3 ci/reference_tests/extract_coverage.py \
 ### Requirements
 
 - Java 8+
-- Gradle 6.0+
+- Gradle (use the bundled `./gradlew` wrapper)
 - Built Rust components: `sf_core` and `jdbc_bridge`
 - Parameters: `parameters.json` (see main [README.md](../README.md) for setup instructions)
 
