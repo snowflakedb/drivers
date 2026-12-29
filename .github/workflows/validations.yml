@@ -54,7 +54,7 @@ on:
       # Set by the Buildkite route only, when a native lane has replaced the job:
       # a comma list of job names. Ignored unless buildkite_job_id is set and
       # expected_sha is this commit, so a manual run or a moved branch keeps
-      # every job. Only test_coverage_report and test_matrix are skippable.
+      # every job. Only test_coverage_report, test_matrix and changelog are skippable.
       skip_jobs:
         required: false
         type: string
@@ -132,7 +132,12 @@ jobs:
 
   changelog:
     needs: [ route ]
-    if: "!cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'test-data')"
+    # A Buildkite dispatch skips it when the route admitted the native changelog lane, which reads the same
+    # merge base and the labels the route froze.
+    if: >-
+      !cancelled() && (needs.route.result == 'skipped' || (needs.route.result == 'success' && needs.route.outputs.run == 'true')) && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'test-data') &&
+      !(github.event.inputs.buildkite_job_id != '' && github.event.inputs.expected_sha == github.sha &&
+        contains(format(',{0},', github.event.inputs.skip_jobs), ',changelog,'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
