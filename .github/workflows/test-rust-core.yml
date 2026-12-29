@@ -26,7 +26,7 @@ on:
         required: false
         default: ''
       skip_suites:
-        description: "Comma-separated Rust workloads to skip. Driver CI forwards test_sf_params_spec, test_rustls_webpki and scheduled date_output_format_parity."
+        description: "Comma-separated Rust workloads to skip. Driver CI forwards test_sf_params_spec, test_rustls_webpki, format and scheduled date_output_format_parity."
         type: string
         required: false
         default: ''
@@ -186,7 +186,7 @@ jobs:
   # compile the crate, it only parses source files. A cache would add restore overhead
   # for no benefit. Keep this job lightweight; it finishes in under 30 seconds.
   format:
-    if: inputs.run_rust_core
+    if: inputs.run_rust_core && !contains(format(',{0},', inputs.skip_suites), ',format,')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
