@@ -10,6 +10,7 @@
 #include "ODBCConfig.hpp"
 #include "ODBCFixtures.hpp"
 #include "compatibility.hpp"
+#include "conversion_checks.hpp"
 #include "get_descriptor.hpp"
 #include "odbc_cast.hpp"
 #include "test_macros.hpp"
@@ -90,6 +91,51 @@ TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLSetDescRec: Set APD record for param
   ret = SQLFetch(stmt_handle());
   REQUIRE(ret == SQL_SUCCESS);
   REQUIRE(result == 55);
+}
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLSetDescRec: APD scale applies to SQL_C_NUMERIC parameter",
+                 "[odbc-api][setdescrec][descriptor]") {
+  const SQLHDESC apd = get_descriptor(stmt_handle(), SQL_ATTR_APP_PARAM_DESC);
+  SQL_NUMERIC_STRUCT value = unscaled_numeric(1234);
+  SQLLEN indicator = sizeof(value);
+  SQLRETURN ret = SQLBindParameter(stmt_handle(), 1, SQL_PARAM_INPUT, SQL_C_NUMERIC, SQL_NUMERIC, 8, 4, &value,
+                                   sizeof(value), &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+
+  ret = SQLSetDescRec(apd, 1, SQL_C_NUMERIC, 0, sizeof(value), 8, 4, &value, &indicator, &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+
+  ret = SQLExecDirect(stmt_handle(), sqlchar("SELECT ?::NUMBER(8, 4)"), SQL_NTS);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(fetch_text(stmt_handle()) == "0.1234");
+}
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLSetDescRec: Writing back a record from SQLGetDescRec keeps parameter scale",
+                 "[odbc-api][setdescrec][descriptor]") {
+  const HandleWrapper explicit_apd(dbc_handle(), SQL_HANDLE_DESC);
+  const SQLHDESC apd = explicit_apd.getHandle();
+  SQLRETURN ret = SQLSetStmtAttr(stmt_handle(), SQL_ATTR_APP_PARAM_DESC, apd, 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  SQL_NUMERIC_STRUCT value = unscaled_numeric(1234);
+  SQLLEN indicator = sizeof(value);
+  ret = SQLBindParameter(stmt_handle(), 1, SQL_PARAM_INPUT, SQL_C_NUMERIC, SQL_NUMERIC, 8, 4, &value, sizeof(value),
+                         &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescRec(apd, 1, SQL_C_NUMERIC, 0, sizeof(value), 8, 4, &value, &indicator, &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+
+  SQLSMALLINT type = 0, sub_type = 0, precision = -1, scale = -1, nullable = 0;
+  SQLLEN length = 0;
+  ret = SQLGetDescRec(apd, 1, nullptr, 0, nullptr, &type, &sub_type, &length, &precision, &scale, &nullable);
+  REQUIRE(SQL_SUCCEEDED(ret));
+  CHECK(precision == 8);
+  CHECK(scale == 4);
+  ret = SQLSetDescRec(apd, 1, type, sub_type, length, precision, scale, &value, &indicator, &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+
+  ret = SQLExecDirect(stmt_handle(), sqlchar("SELECT ?::NUMBER(8, 4)"), SQL_NTS);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(fetch_text(stmt_handle()) == "0.1234");
 }
 
 TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLSetDescRec: Explicit APD without an IPD record fails on SQLExecDirect",

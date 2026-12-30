@@ -731,6 +731,7 @@ mod tests {
             indicator_ptr: str_len as *mut sql::Len,
             octet_length_ptr: str_len as *mut sql::Len,
             sf_subtype: Some(crate::api::TimestampSubtype::Tz),
+            apd_scale: None,
         }
     }
 

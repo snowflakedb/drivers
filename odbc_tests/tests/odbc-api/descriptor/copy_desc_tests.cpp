@@ -8,6 +8,7 @@
 #include "ODBCConfig.hpp"
 #include "ODBCFixtures.hpp"
 #include "compatibility.hpp"
+#include "conversion_checks.hpp"
 #include "get_descriptor.hpp"
 #include "get_diag_rec.hpp"
 #include "odbc_cast.hpp"
@@ -496,6 +497,37 @@ TEST_CASE_METHOD(TwoStmtDefaultDSNFixture, "SQLCopyDesc: Copy multi-column ARD t
   REQUIRE(ret == SQL_SUCCESS);
   REQUIRE(col1 == 100);
   REQUIRE(col2 == 200);
+}
+
+TEST_CASE_METHOD(TwoStmtDefaultDSNFixture, "SQLCopyDesc: ARD copied to APD sends the fetched SQL_C_NUMERIC value",
+                 "[odbc-api][copydesc][descriptor]") {
+  SQL_NUMERIC_STRUCT value = {};
+  SQLLEN indicator = 0;
+  SQLRETURN ret = SQLBindCol(stmt_handle(), 1, SQL_C_NUMERIC, &value, sizeof(value), &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+  const SQLHDESC ard = get_descriptor(stmt_handle(), SQL_ATTR_APP_ROW_DESC);
+  ret = SQLSetDescField(ard, 1, SQL_DESC_PRECISION, reinterpret_cast<SQLPOINTER>(10), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescField(ard, 1, SQL_DESC_SCALE, reinterpret_cast<SQLPOINTER>(2), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescField(ard, 1, SQL_DESC_DATA_PTR, &value, 0);
+  REQUIRE(ret == SQL_SUCCESS);
+
+  ret = SQLBindParameter(stmt2_handle(), 1, SQL_PARAM_INPUT, SQL_C_NUMERIC, SQL_NUMERIC, 10, 2, &value, sizeof(value),
+                         &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLCopyDesc(ard, get_descriptor(stmt2_handle(), SQL_ATTR_APP_PARAM_DESC));
+  REQUIRE(ret == SQL_SUCCESS);
+
+  ret = SQLExecDirect(stmt_handle(), sqlchar("SELECT '1234'"), SQL_NTS);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLFetch(stmt_handle());
+  REQUIRE(ret == SQL_SUCCESS);
+  // Only the copied descriptor may supply the scale.
+  value.scale = 0;
+  ret = SQLExecDirect(stmt2_handle(), sqlchar("SELECT ?::NUMBER(10, 2)"), SQL_NTS);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(fetch_text(stmt2_handle()) == "1234.00");
 }
 
 // ============================================================================

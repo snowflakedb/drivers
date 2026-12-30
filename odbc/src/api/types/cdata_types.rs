@@ -130,6 +130,10 @@ impl CDataType {
         }
     }
 
+    pub fn default_desc_precision(&self) -> i16 {
+        if *self == CDataType::Numeric { 38 } else { 0 }
+    }
+
     pub fn is_interval(&self) -> bool {
         matches!(
             self,

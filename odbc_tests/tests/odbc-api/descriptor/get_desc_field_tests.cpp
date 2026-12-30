@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "HandleWrapper.hpp"
 #include "ODBCConfig.hpp"
 #include "ODBCFixtures.hpp"
 #include "compatibility.hpp"
@@ -103,6 +104,35 @@ TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLGetDescField: ARD record fields afte
   ret = SQLGetDescField(ard, 1, SQL_DESC_DATA_PTR, &data_ptr, 0, nullptr);
   REQUIRE(ret == SQL_SUCCESS);
   REQUIRE(data_ptr == &col_val);
+}
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLGetDescField: Unset SQL_C_NUMERIC precision is 38 on ARD and explicit APD",
+                 "[odbc-api][getdescfield][descriptor]") {
+  SQL_NUMERIC_STRUCT value = {};
+  SQLLEN indicator = 0;
+  SQLRETURN ret = SQLBindCol(stmt_handle(), 1, SQL_C_NUMERIC, &value, sizeof(value), &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+
+  const HandleWrapper explicit_apd(dbc_handle(), SQL_HANDLE_DESC);
+  ret = SQLSetStmtAttr(stmt_handle(), SQL_ATTR_APP_PARAM_DESC, explicit_apd.getHandle(), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLBindParameter(stmt_handle(), 1, SQL_PARAM_INPUT, SQL_C_NUMERIC, SQL_NUMERIC, 10, 2, &value, sizeof(value),
+                         &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+
+  for (const SQLINTEGER attribute : {SQL_ATTR_APP_ROW_DESC, SQL_ATTR_APP_PARAM_DESC}) {
+    CAPTURE(attribute);
+    const SQLHDESC desc = get_descriptor(stmt_handle(), attribute);
+    SQLSMALLINT precision = -1;
+    ret = SQLGetDescField(desc, 1, SQL_DESC_PRECISION, &precision, 0, nullptr);
+    REQUIRE(ret == SQL_SUCCESS);
+    CHECK(precision == 38);
+
+    precision = -1;
+    ret = SQLGetDescRec(desc, 1, nullptr, 0, nullptr, nullptr, nullptr, nullptr, &precision, nullptr, nullptr);
+    REQUIRE(SQL_SUCCEEDED(ret));
+    CHECK(precision == 38);
+  }
 }
 
 // ============================================================================

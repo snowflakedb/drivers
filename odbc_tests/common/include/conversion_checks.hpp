@@ -320,4 +320,26 @@ inline void set_numeric_magnitude_128(SQL_NUMERIC_STRUCT& ns, uint64_t low, uint
   std::memcpy(ns.val + sizeof(low), &high, sizeof(high));
 }
 
+// The scale inside the struct stays 0, so only SQL_DESC_SCALE can place the decimal point.
+inline SQL_NUMERIC_STRUCT unscaled_numeric(const uint64_t magnitude) {
+  SQL_NUMERIC_STRUCT value = {};
+  value.precision = 8;
+  value.sign = 1;
+  set_numeric_magnitude(value, magnitude);
+  return value;
+}
+
+inline std::string fetch_text(const SQLHSTMT stmt) {
+  SQLRETURN ret = SQLFetch(stmt);
+  REQUIRE(ret == SQL_SUCCESS);
+  char text[64];
+  std::memset(text, 0x7F, sizeof(text));
+  SQLLEN indicator = SQL_NULL_DATA;
+  ret = SQLGetData(stmt, 1, SQL_C_CHAR, text, sizeof(text), &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+  REQUIRE(indicator > 0);
+  REQUIRE(indicator < static_cast<SQLLEN>(sizeof(text)));
+  return std::string(text, indicator);
+}
+
 #endif  // CONVERSION_CHECKS_HPP

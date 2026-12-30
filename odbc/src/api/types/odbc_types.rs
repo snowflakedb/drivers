@@ -1857,9 +1857,10 @@ unsafe impl Send for Connection {}
 /// Application Parameter Descriptor (APD) record.
 ///
 /// Stores the application-side view of a bound parameter: the C data type,
-/// the pointer to the application's data buffer, its length, and the deferred
-/// indicator and octet-length pointers. Populated by `SQLBindParameter` (both
-/// pointers receive `StrLen_or_IndPtr`) or `SQLSetDescField` on the APD handle.
+/// the pointer to the application's data buffer, its length, the deferred
+/// indicator and octet-length pointers, and the precision and scale. Populated by
+/// `SQLBindParameter` (both pointers receive `StrLen_or_IndPtr`, precision and
+/// scale become `None`) or `SQLSetDescField` on the APD handle.
 #[derive(Debug, Clone, Copy)]
 pub struct ApdRecord {
     pub value_type: CDataType,
@@ -1867,6 +1868,15 @@ pub struct ApdRecord {
     pub buffer_length: sql::Len,
     pub indicator_ptr: *mut sql::Len,
     pub octet_length_ptr: *mut sql::Len,
+    pub precision: Option<i16>,
+    pub scale: Option<i16>,
+}
+
+impl ApdRecord {
+    pub fn precision_or_default(&self) -> i16 {
+        self.precision
+            .unwrap_or_else(|| self.value_type.default_desc_precision())
+    }
 }
 
 impl Default for ApdRecord {
@@ -1877,6 +1887,8 @@ impl Default for ApdRecord {
             buffer_length: 0,
             indicator_ptr: std::ptr::null_mut(),
             octet_length_ptr: std::ptr::null_mut(),
+            precision: None,
+            scale: None,
         }
     }
 }
@@ -1884,8 +1896,8 @@ impl Default for ApdRecord {
 /// Project an explicit descriptor's `Binding` onto the APD view used by the
 /// parameter-execution path. An explicit descriptor is physically an
 /// `ArdDescriptor` (so it stores `Binding`s); when it serves as the active APD
-/// the parameter path needs the C type, data pointer, buffer length, and the
-/// separate indicator / octet-length pointers.
+/// the parameter path needs the C type, data pointer, buffer length, the
+/// separate indicator / octet-length pointers, and the precision and scale.
 pub(crate) fn apd_record_from_binding(binding: &Binding) -> ApdRecord {
     ApdRecord {
         value_type: binding.target_type,
@@ -1893,6 +1905,8 @@ pub(crate) fn apd_record_from_binding(binding: &Binding) -> ApdRecord {
         buffer_length: binding.buffer_length,
         indicator_ptr: binding.indicator_ptr,
         octet_length_ptr: binding.octet_length_ptr,
+        precision: binding.precision,
+        scale: binding.scale,
     }
 }
 
@@ -1906,6 +1920,8 @@ pub(crate) fn binding_from_apd_record(record: &ApdRecord) -> Binding {
         buffer_length: record.buffer_length,
         octet_length_ptr: record.octet_length_ptr,
         indicator_ptr: record.indicator_ptr,
+        precision: record.precision,
+        scale: record.scale,
         ..Binding::default()
     }
 }
@@ -1974,6 +1990,7 @@ pub struct ParameterBinding {
     /// timestamp bind to the right Snowflake logical type (NTZ / LTZ / TZ)
     /// when the application opted in via a vendor code.
     pub sf_subtype: Option<TimestampSubtype>,
+    pub apd_scale: Option<i16>,
 }
 
 impl ParameterBinding {
@@ -1991,6 +2008,7 @@ impl ParameterBinding {
             indicator_ptr: apd.indicator_ptr,
             octet_length_ptr: apd.octet_length_ptr,
             sf_subtype: ipd.sf_subtype,
+            apd_scale: apd.scale,
         }
     }
 }

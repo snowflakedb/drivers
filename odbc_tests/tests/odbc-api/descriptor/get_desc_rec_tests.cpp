@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "HandleWrapper.hpp"
 #include "ODBCConfig.hpp"
 #include "ODBCFixtures.hpp"
 #include "compatibility.hpp"
@@ -472,6 +473,26 @@ TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLGetDescRec: Explicit descriptor reco
   REQUIRE(type == SQL_C_SLONG);
 
   SQLFreeHandle(SQL_HANDLE_DESC, explicit_desc);
+}
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLGetDescRec: Explicit descriptor record returns precision and scale",
+                 "[odbc-api][getdescrec][descriptor]") {
+  const HandleWrapper explicit_desc(dbc_handle(), SQL_HANDLE_DESC);
+  const SQLHDESC desc = explicit_desc.getHandle();
+  SQLRETURN ret = SQLSetDescField(desc, 1, SQL_DESC_TYPE, reinterpret_cast<SQLPOINTER>(SQL_C_NUMERIC), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescField(desc, 1, SQL_DESC_PRECISION, reinterpret_cast<SQLPOINTER>(19), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescField(desc, 1, SQL_DESC_SCALE, reinterpret_cast<SQLPOINTER>(4), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+
+  SQLSMALLINT type = 0, sub_type = 0, precision = 0, scale = 0, nullable = 0;
+  SQLLEN length = 0;
+  ret = SQLGetDescRec(desc, 1, nullptr, 0, nullptr, &type, &sub_type, &length, &precision, &scale, &nullable);
+  REQUIRE(SQL_SUCCEEDED(ret));
+  CHECK(type == SQL_C_NUMERIC);
+  CHECK(precision == 19);
+  CHECK(scale == 4);
 }
 
 TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLGetDescRec: SQL_NO_DATA on empty explicit descriptor",

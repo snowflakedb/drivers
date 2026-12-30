@@ -42,6 +42,7 @@ fn make_binding(
         buffer_length,
         indicator_ptr: ind_ptr,
         octet_length_ptr: ind_ptr,
+        ..ApdRecord::default()
     };
     let ipd = IpdRecord {
         sql_data_type: parameter_type,

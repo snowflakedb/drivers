@@ -614,6 +614,7 @@ mod tests {
             indicator_ptr: std::ptr::null_mut(),
             octet_length_ptr: std::ptr::null_mut(),
             sf_subtype: None,
+            apd_scale: None,
         }
     }
 
@@ -631,6 +632,7 @@ mod tests {
             indicator_ptr: ind as *mut sql::Len,
             octet_length_ptr: ind as *mut sql::Len,
             sf_subtype: None,
+            apd_scale: None,
         }
     }
 

@@ -2,12 +2,17 @@
 #include <sqlext.h>
 #include <sqltypes.h>
 
+#include <cstdint>
+#include <cstring>
+#include <string>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include "HandleWrapper.hpp"
 #include "ODBCConfig.hpp"
 #include "ODBCFixtures.hpp"
 #include "compatibility.hpp"
+#include "conversion_checks.hpp"
 #include "get_descriptor.hpp"
 #include "odbc_cast.hpp"
 #include "test_macros.hpp"
@@ -370,6 +375,164 @@ TEST_CASE_METHOD(StmtDefaultDSNFixture,
     REQUIRE(result == 1);
     REQUIRE(result_ind == sizeof(result));
   }
+}
+
+namespace {
+
+void bind_numeric_parameter(const SQLHSTMT stmt, SQL_NUMERIC_STRUCT& value, SQLLEN& indicator) {
+  const SQLRETURN ret =
+      SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_NUMERIC, SQL_NUMERIC, 8, 4, &value, sizeof(value), &indicator);
+  REQUIRE(ret == SQL_SUCCESS);
+}
+
+void set_numeric_apd_fields(const SQLHDESC apd, SQL_NUMERIC_STRUCT& value, const intptr_t scale = 4) {
+  SQLRETURN ret = SQLSetDescField(apd, 1, SQL_DESC_TYPE, reinterpret_cast<SQLPOINTER>(SQL_C_NUMERIC), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescField(apd, 1, SQL_DESC_PRECISION, reinterpret_cast<SQLPOINTER>(8), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescField(apd, 1, SQL_DESC_SCALE, reinterpret_cast<SQLPOINTER>(scale), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescField(apd, 1, SQL_DESC_DATA_PTR, &value, 0);
+  REQUIRE(ret == SQL_SUCCESS);
+}
+
+}  // namespace
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLSetDescField: APD precision and scale apply to SQL_C_NUMERIC parameter",
+                 "[odbc-api][setdescfield][descriptor]") {
+  const SQLHDESC apd = get_descriptor(stmt_handle(), SQL_ATTR_APP_PARAM_DESC);
+  SQL_NUMERIC_STRUCT value = unscaled_numeric(1234);
+  SQLLEN indicator = sizeof(value);
+  bind_numeric_parameter(stmt_handle(), value, indicator);
+  set_numeric_apd_fields(apd, value);
+
+  SQLSMALLINT precision = -1;
+  SQLRETURN ret = SQLGetDescField(apd, 1, SQL_DESC_PRECISION, &precision, 0, nullptr);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(precision == 8);
+  SQLSMALLINT scale = -1;
+  ret = SQLGetDescField(apd, 1, SQL_DESC_SCALE, &scale, 0, nullptr);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(scale == 4);
+
+  ret = SQLExecDirect(stmt_handle(), sqlchar("SELECT ?::NUMBER(8, 4)"), SQL_NTS);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(fetch_text(stmt_handle()) == "0.1234");
+}
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLSetDescField: Explicit APD scale applies to SQL_C_NUMERIC parameter",
+                 "[odbc-api][setdescfield][descriptor]") {
+  HandleWrapper explicit_apd(dbc_handle(), SQL_HANDLE_DESC);
+  SQLRETURN ret = SQLSetStmtAttr(stmt_handle(), SQL_ATTR_APP_PARAM_DESC, explicit_apd.getHandle(), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  SQL_NUMERIC_STRUCT value = unscaled_numeric(1234);
+  SQLLEN indicator = sizeof(value);
+  bind_numeric_parameter(stmt_handle(), value, indicator);
+  set_numeric_apd_fields(explicit_apd.getHandle(), value);
+
+  ret = SQLExecDirect(stmt_handle(), sqlchar("SELECT ?::NUMBER(8, 4)"), SQL_NTS);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(fetch_text(stmt_handle()) == "0.1234");
+}
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLSetDescField: SQLBindParameter discards an earlier APD scale",
+                 "[odbc-api][setdescfield][descriptor]") {
+  const SQLHDESC apd = get_descriptor(stmt_handle(), SQL_ATTR_APP_PARAM_DESC);
+  SQL_NUMERIC_STRUCT value = unscaled_numeric(1234);
+  SQLLEN indicator = sizeof(value);
+  bind_numeric_parameter(stmt_handle(), value, indicator);
+  set_numeric_apd_fields(apd, value);
+
+  bind_numeric_parameter(stmt_handle(), value, indicator);
+
+  SQLSMALLINT precision = -1;
+  SQLRETURN ret = SQLGetDescField(apd, 1, SQL_DESC_PRECISION, &precision, 0, nullptr);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(precision == 38);
+  SQLSMALLINT scale = -1;
+  ret = SQLGetDescField(apd, 1, SQL_DESC_SCALE, &scale, 0, nullptr);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(scale == 0);
+
+  ret = SQLExecDirect(stmt_handle(), sqlchar("SELECT ?::NUMBER(8, 0)"), SQL_NTS);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(fetch_text(stmt_handle()) == "1234");
+}
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture,
+                 "SQLSetDescField: APD scale applies to data-at-execution SQL_C_NUMERIC parameter",
+                 "[odbc-api][setdescfield][descriptor]") {
+  const SQLHDESC apd = get_descriptor(stmt_handle(), SQL_ATTR_APP_PARAM_DESC);
+  SQL_NUMERIC_STRUCT value = unscaled_numeric(1234);
+  SQLLEN indicator = SQL_DATA_AT_EXEC;
+  bind_numeric_parameter(stmt_handle(), value, indicator);
+  set_numeric_apd_fields(apd, value);
+
+  SQLRETURN ret = SQLExecDirect(stmt_handle(), sqlchar("SELECT ?::NUMBER(8, 4)"), SQL_NTS);
+  REQUIRE(ret == SQL_NEED_DATA);
+  SQLPOINTER token = nullptr;
+  ret = SQLParamData(stmt_handle(), &token);
+  REQUIRE(ret == SQL_NEED_DATA);
+  REQUIRE(token == &value);
+  ret = SQLPutData(stmt_handle(), &value, sizeof(value));
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLParamData(stmt_handle(), &token);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(fetch_text(stmt_handle()) == "0.1234");
+}
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLSetDescField: APD scale replaces the scale in SQL_NUMERIC_STRUCT",
+                 "[odbc-api][setdescfield][descriptor]") {
+  struct ScaleCase {
+    SQLSCHAR struct_scale;
+    intptr_t apd_scale;
+    std::string expected;
+  };
+  // Applications that set the scale on the descriptor may leave the one in the struct uninitialized.
+  const ScaleCase cases[] = {{4, 0, "1234.0000"}, {4, 2, "12.3400"}, {static_cast<SQLSCHAR>(0xCC), 2, "12.3400"}};
+  const SQLHDESC apd = get_descriptor(stmt_handle(), SQL_ATTR_APP_PARAM_DESC);
+  for (const auto& [struct_scale, apd_scale, expected] : cases) {
+    CAPTURE(static_cast<int>(struct_scale), apd_scale);
+    SQL_NUMERIC_STRUCT value = unscaled_numeric(1234);
+    value.scale = struct_scale;
+    SQLLEN indicator = sizeof(value);
+    bind_numeric_parameter(stmt_handle(), value, indicator);
+    set_numeric_apd_fields(apd, value, apd_scale);
+
+    SQLRETURN ret = SQLExecDirect(stmt_handle(), sqlchar("SELECT ?::NUMBER(8, 4)"), SQL_NTS);
+    REQUIRE(ret == SQL_SUCCESS);
+    CHECK(fetch_text(stmt_handle()) == expected);
+    ret = SQLFreeStmt(stmt_handle(), SQL_CLOSE);
+    REQUIRE(ret == SQL_SUCCESS);
+  }
+}
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLSetDescField: 22003 - APD scale out of range for SQL_C_NUMERIC parameter",
+                 "[odbc-api][setdescfield][descriptor][error]") {
+  const SQLHDESC apd = get_descriptor(stmt_handle(), SQL_ATTR_APP_PARAM_DESC);
+  SQL_NUMERIC_STRUCT value = unscaled_numeric(1234);
+  SQLLEN indicator = sizeof(value);
+  bind_numeric_parameter(stmt_handle(), value, indicator);
+  SQLRETURN ret = SQLSetDescField(apd, 1, SQL_DESC_SCALE, reinterpret_cast<SQLPOINTER>(260), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescField(apd, 1, SQL_DESC_DATA_PTR, &value, 0);
+  REQUIRE(ret == SQL_SUCCESS);
+
+  ret = SQLExecDirect(stmt_handle(), sqlchar("SELECT ?::NUMBER(8, 4)"), SQL_NTS);
+  REQUIRE_EXPECTED_ERROR(ret, "22003", stmt_handle(), SQL_HANDLE_STMT);
+}
+
+TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLSetDescField: HY091 - Rejected field does not create an APD record",
+                 "[odbc-api][setdescfield][descriptor][error]") {
+  const SQLHDESC apd = get_descriptor(stmt_handle(), SQL_ATTR_APP_PARAM_DESC);
+  // Only the IPD has SQL_DESC_PARAMETER_TYPE.
+  SQLRETURN ret = SQLSetDescField(apd, 1, SQL_DESC_PARAMETER_TYPE, reinterpret_cast<SQLPOINTER>(SQL_PARAM_INPUT), 0);
+  REQUIRE_EXPECTED_ERROR(ret, "HY091", apd, SQL_HANDLE_DESC);
+
+  SQLSMALLINT count = -1;
+  ret = SQLGetDescField(apd, 0, SQL_DESC_COUNT, &count, 0, nullptr);
+  REQUIRE(ret == SQL_SUCCESS);
+  CHECK(count == 0);
 }
 
 TEST_CASE_METHOD(StmtDefaultDSNFixture, "SQLExecDirect keeps a length pointer set before the APD type and data pointer",

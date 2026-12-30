@@ -218,7 +218,9 @@ fn get_ard_field(
                 unsafe {
                     std::ptr::write_unaligned(
                         value_ptr as *mut sql::SmallInt,
-                        binding.precision.unwrap_or(0),
+                        binding
+                            .precision
+                            .unwrap_or_else(|| binding.target_type.default_desc_precision()),
                     );
                 }
                 Ok(())
@@ -620,8 +622,10 @@ fn get_ard_rec<E: OdbcEncoding>(
         type_value: concise_type,
         concise_type,
         octet_length: binding.buffer_length,
-        precision: 0,
-        scale: 0,
+        precision: binding
+            .precision
+            .unwrap_or_else(|| binding.target_type.default_desc_precision()),
+        scale: binding.scale.unwrap_or(0),
         nullable: 0,
     };
     write_desc_rec::<E>(
@@ -667,8 +671,8 @@ fn get_apd_rec<E: OdbcEncoding>(
         type_value: concise_type,
         concise_type,
         octet_length: record.buffer_length,
-        precision: 0,
-        scale: 0,
+        precision: record.precision_or_default(),
+        scale: record.scale.unwrap_or(0),
         nullable: 0,
     };
     write_desc_rec::<E>(
@@ -834,9 +838,25 @@ pub fn set_desc_field<E: OdbcEncoding>(
         }
         DescriptorAccess::Explicit { desc } => {
             let mut desc = desc.lock();
-            set_ard_field(&mut desc, rec_number, field, value_ptr)
+            set_explicit_field(&mut desc, rec_number, field, value_ptr)
         }
     }
+}
+
+fn set_explicit_field(
+    desc: &mut crate::api::ArdDescriptor,
+    rec_number: sql::SmallInt,
+    field: DescField,
+    value_ptr: sql::Pointer,
+) -> OdbcResult<()> {
+    set_ard_field(desc, rec_number, field, value_ptr)?;
+    if matches!(field, DescField::Type | DescField::ConciseType)
+        && let Some(binding) = desc.bindings.get_mut(&(rec_number as u16))
+    {
+        binding.precision = None;
+        binding.scale = None;
+    }
+    Ok(())
 }
 
 fn set_ard_field(
@@ -1175,6 +1195,24 @@ fn get_apd_field(
             }
             Ok(())
         }
+        DescField::Precision => {
+            unsafe {
+                std::ptr::write_unaligned(
+                    value_ptr as *mut sql::SmallInt,
+                    record.precision_or_default(),
+                );
+            }
+            Ok(())
+        }
+        DescField::Scale => {
+            unsafe {
+                std::ptr::write_unaligned(
+                    value_ptr as *mut sql::SmallInt,
+                    record.scale.unwrap_or(0),
+                );
+            }
+            Ok(())
+        }
         _ => {
             tracing::warn!("get_desc_field: unsupported APD record field {:?}", field);
             crate::api::error::InvalidDescriptorFieldIdSnafu {
@@ -1236,7 +1274,10 @@ fn set_apd_field(
         }
     } else {
         let param_number = rec_number as u16;
-        let record = desc.records.entry(param_number).or_default();
+        let is_interval = desc
+            .records
+            .get(&param_number)
+            .is_some_and(|record| record.value_type.is_interval());
 
         match field {
             DescField::Type | DescField::ConciseType => {
@@ -1247,22 +1288,41 @@ fn set_apd_field(
                         location: snafu::location!(),
                     }
                 })?;
+                let record = desc.records.entry(param_number).or_default();
                 record.value_type = c_type;
+                record.precision = None;
+                record.scale = None;
+                Ok(())
+            }
+            // Interval fractions are always read as microseconds. Accepting
+            // another precision would change the value without an error.
+            DescField::Precision if !is_interval => {
+                let record = desc.records.entry(param_number).or_default();
+                record.precision = Some(value_ptr as i16);
+                Ok(())
+            }
+            DescField::Scale => {
+                let record = desc.records.entry(param_number).or_default();
+                record.scale = Some(value_ptr as i16);
                 Ok(())
             }
             DescField::DataPtr => {
+                let record = desc.records.entry(param_number).or_default();
                 record.data_ptr = value_ptr;
                 Ok(())
             }
             DescField::OctetLength => {
+                let record = desc.records.entry(param_number).or_default();
                 record.buffer_length = value_ptr as sql::Len;
                 Ok(())
             }
             DescField::IndicatorPtr => {
+                let record = desc.records.entry(param_number).or_default();
                 record.indicator_ptr = value_ptr as *mut sql::Len;
                 Ok(())
             }
             DescField::OctetLengthPtr => {
+                let record = desc.records.entry(param_number).or_default();
                 record.octet_length_ptr = value_ptr as *mut sql::Len;
                 Ok(())
             }
@@ -1592,6 +1652,8 @@ pub fn set_desc_rec(
                     rec_number,
                     type_,
                     length,
+                    precision,
+                    scale,
                     data_ptr,
                     octet_length_ptr,
                     indicator_ptr,
@@ -1663,6 +1725,8 @@ fn set_apd_rec(
     rec_number: sql::SmallInt,
     type_: sql::SmallInt,
     length: sql::Len,
+    precision: sql::SmallInt,
+    scale: sql::SmallInt,
     data_ptr: sql::Pointer,
     octet_length_ptr: *mut sql::Len,
     indicator_ptr: *mut sql::Len,
@@ -1685,6 +1749,8 @@ fn set_apd_rec(
     record.data_ptr = data_ptr;
     record.octet_length_ptr = octet_length_ptr;
     record.indicator_ptr = indicator_ptr;
+    record.precision = Some(precision);
+    record.scale = Some(scale);
 
     Ok(())
 }
@@ -1839,16 +1905,9 @@ impl ArdCopyData {
     fn apply_to_apd(self, target: &mut crate::api::ApdDescriptor) {
         target.records.clear();
         for (col, binding) in &self.bindings {
-            target.records.insert(
-                *col,
-                crate::api::types::ApdRecord {
-                    value_type: binding.target_type,
-                    data_ptr: binding.target_value_ptr,
-                    buffer_length: binding.buffer_length,
-                    indicator_ptr: binding.indicator_ptr,
-                    octet_length_ptr: binding.octet_length_ptr,
-                },
-            );
+            target
+                .records
+                .insert(*col, crate::api::types::apd_record_from_binding(binding));
         }
         target.array_size = self.array_size;
         target.bind_type = self.bind_type;
@@ -1887,17 +1946,9 @@ impl ApdCopyData {
     fn apply_to_ard(self, target: &mut crate::api::ArdDescriptor) {
         target.bindings.clear();
         for (col, record) in &self.records {
-            target.bindings.insert(
-                *col,
-                crate::conversion::Binding {
-                    target_type: record.value_type,
-                    target_value_ptr: record.data_ptr,
-                    buffer_length: record.buffer_length,
-                    indicator_ptr: record.indicator_ptr,
-                    octet_length_ptr: record.octet_length_ptr,
-                    ..Default::default()
-                },
-            );
+            target
+                .bindings
+                .insert(*col, crate::api::types::binding_from_apd_record(record));
         }
         target.array_size = self.array_size;
         target.bind_type = self.bind_type;
@@ -1919,8 +1970,521 @@ impl crate::api::ApdDescriptor {
 
 #[cfg(test)]
 mod tests {
-    use super::set_ipd_rec;
-    use crate::api::{IpdDescriptor, OdbcError, SqlState};
+    use super::*;
+    use crate::api::encoding::Narrow;
+    use crate::api::handle_allocation::tests::{
+        alloc_tracked_dbc, mark_dbc_connected, mark_dbc_disconnected, with_env,
+    };
+    use crate::api::handle_allocation::{
+        alloc_descriptor, alloc_statement, free_connection, free_descriptor, free_statement,
+    };
+    use crate::api::statement::{bind_parameter, set_stmt_attr};
+    use crate::api::{
+        ApdDescriptor, ApdRecord, ArdDescriptor, IpdDescriptor, IpdRecord, OdbcError, SqlState,
+        StmtAttr, stmt_from_handle,
+    };
+    use crate::conversion::param_binding::{odbc_bindings_to_csv, odbc_bindings_to_json};
+
+    fn desc_value(value: i16) -> sql::Pointer {
+        std::ptr::without_provenance_mut(value as usize)
+    }
+
+    fn numeric_with_scale(scale: i8) -> sql::Numeric {
+        sql::Numeric {
+            precision: 8,
+            scale,
+            sign: 1,
+            val: 1234u128.to_le_bytes(),
+        }
+    }
+
+    fn numeric_ptr(value: &sql::Numeric) -> sql::Pointer {
+        value as *const sql::Numeric as sql::Pointer
+    }
+
+    const NUMERIC_SCALE_4: [(DescField, i16); 3] = [
+        (DescField::Type, CDataType::Numeric as i16),
+        (DescField::Precision, 8),
+        (DescField::Scale, 4),
+    ];
+
+    fn apd_from_fields(fields: &[(DescField, i16)], value: &sql::Numeric) -> ApdDescriptor {
+        let mut apd = ApdDescriptor::new();
+        for &(field, field_value) in fields {
+            set_apd_field(&mut apd, 1, field, desc_value(field_value)).expect("accepted field");
+        }
+        set_apd_field(&mut apd, 1, DescField::DataPtr, numeric_ptr(value)).expect("data pointer");
+        apd
+    }
+
+    fn explicit_from_fields(fields: &[(DescField, i16)], value: &sql::Numeric) -> ArdDescriptor {
+        let mut desc = ArdDescriptor::new();
+        for &(field, field_value) in fields {
+            set_explicit_field(&mut desc, 1, field, desc_value(field_value))
+                .expect("accepted field");
+        }
+        set_explicit_field(&mut desc, 1, DescField::DataPtr, numeric_ptr(value))
+            .expect("data pointer");
+        desc
+    }
+
+    fn as_apd(explicit: &ArdDescriptor) -> ApdDescriptor {
+        let mut apd = ApdDescriptor::new();
+        explicit.clone_for_copy().apply_to_apd(&mut apd);
+        apd
+    }
+
+    fn sent_values(apd: &ApdDescriptor) -> (String, String) {
+        let mut ipd = IpdDescriptor::new();
+        ipd.records.insert(
+            1,
+            IpdRecord {
+                sql_data_type: sql::SqlDataType::NUMERIC,
+                ..IpdRecord::default()
+            },
+        );
+        let json = odbc_bindings_to_json(apd, &ipd, 1).expect("json bindings");
+        let json: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        let csv = odbc_bindings_to_csv(apd, &ipd, 1).expect("csv bindings");
+        (
+            json["1"]["value"]
+                .as_str()
+                .expect("string value")
+                .to_string(),
+            csv.trim_end().trim_matches('"').to_string(),
+        )
+    }
+
+    fn read_apd_field(apd: &ApdDescriptor, field: DescField) -> i16 {
+        let mut value = i16::MIN;
+        get_apd_field(apd, 1, field, &mut value as *mut i16 as sql::Pointer).expect("readable");
+        value
+    }
+
+    fn read_apd_rec(apd: &ApdDescriptor) -> (i16, sql::Len, i16, i16) {
+        let (mut type_, mut length, mut precision, mut scale) = (0, 0, -1, -1);
+        get_apd_rec::<Narrow>(
+            apd,
+            1,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut type_,
+            std::ptr::null_mut(),
+            &mut length,
+            &mut precision,
+            &mut scale,
+            std::ptr::null_mut(),
+            &mut Warnings::new(),
+        )
+        .expect("readable record");
+        (type_, length, precision, scale)
+    }
+
+    /// Runs `test` with a statement, its implicit APD and an
+    /// application-allocated descriptor.
+    fn with_descriptors(test: impl FnOnce(sql::Handle, sql::Handle, sql::Handle)) {
+        with_env(|_env, env_id| {
+            let dbc = alloc_tracked_dbc(env_id);
+            mark_dbc_connected(dbc);
+            let stmt = alloc_statement(dbc).expect("statement");
+            let explicit = alloc_descriptor(dbc).expect("descriptor");
+            let guard = stmt_from_handle(stmt).expect("statement");
+            let apd = guard.inner.lock().apd_handle.into();
+            drop(guard);
+
+            test(stmt, apd, explicit);
+
+            free_descriptor(explicit).expect("free_descriptor");
+            free_statement(stmt).expect("free_statement");
+            mark_dbc_disconnected(dbc);
+            free_connection(dbc).expect("free_connection");
+        });
+    }
+
+    fn bind_numeric(stmt: sql::Handle, value: &sql::Numeric) {
+        bind_parameter(
+            stmt,
+            1,
+            sql::ParamType::Input as i16,
+            CDataType::Numeric as i16,
+            sql::SqlDataType::NUMERIC.0,
+            18,
+            4,
+            numeric_ptr(value),
+            0,
+            std::ptr::null_mut(),
+        )
+        .expect("bound parameter");
+    }
+
+    fn set_field(desc: sql::Handle, field: DescField, value: sql::Pointer) {
+        set_desc_field::<Narrow>(desc, 1, field as i16, value, 0).expect("accepted field");
+    }
+
+    fn set_numeric_scale_4(desc: sql::Handle, value: &sql::Numeric) {
+        for (field, field_value) in NUMERIC_SCALE_4 {
+            set_field(desc, field, desc_value(field_value));
+        }
+        set_field(desc, DescField::DataPtr, numeric_ptr(value));
+    }
+
+    fn precision_and_scale(desc: sql::Handle) -> (i16, i16) {
+        let read = |field: DescField| {
+            let mut value = i16::MIN;
+            get_desc_field::<Narrow>(
+                desc,
+                1,
+                field as i16,
+                &mut value as *mut i16 as sql::Pointer,
+                0,
+                std::ptr::null_mut(),
+                &mut Warnings::new(),
+            )
+            .expect("readable field");
+            value
+        };
+        let fields = (read(DescField::Precision), read(DescField::Scale));
+
+        let mut record = (i16::MIN, i16::MIN);
+        get_desc_rec::<Narrow>(
+            desc,
+            1,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut record.0,
+            &mut record.1,
+            std::ptr::null_mut(),
+            &mut Warnings::new(),
+        )
+        .expect("readable record");
+        assert_eq!(record, fields);
+        fields
+    }
+
+    fn sent_by(stmt: sql::Handle) -> String {
+        let guard = stmt_from_handle(stmt).expect("statement");
+        let inner = guard.inner.lock();
+        inner.with_effective_apd(|apd| sent_values(apd).0)
+    }
+
+    #[test]
+    fn implicit_apd_scale_applies_until_the_parameter_is_bound_again() {
+        with_descriptors(|stmt, apd, _explicit| {
+            let value = numeric_with_scale(0);
+            bind_numeric(stmt, &value);
+            set_numeric_scale_4(apd, &value);
+            assert_eq!(sent_by(stmt), "0.1234");
+            assert_eq!(precision_and_scale(apd), (8, 4));
+
+            bind_numeric(stmt, &value);
+            assert_eq!(sent_by(stmt), "1234");
+            assert_eq!(precision_and_scale(apd), (38, 0));
+
+            set_desc_rec(
+                apd,
+                1,
+                CDataType::Numeric as i16,
+                0,
+                0,
+                150,
+                4,
+                numeric_ptr(&value),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+            .expect("accepted record");
+            assert_eq!(sent_by(stmt), "0.1234");
+            assert_eq!(precision_and_scale(apd), (150, 4));
+
+            set_field(apd, DescField::Precision, desc_value(151));
+            assert_eq!(precision_and_scale(apd), (151, 4));
+        });
+    }
+
+    #[test]
+    fn application_descriptor_scale_applies_when_copied_or_active() {
+        with_descriptors(|stmt, apd, explicit| {
+            let value = numeric_with_scale(0);
+            set_numeric_scale_4(explicit, &value);
+            bind_numeric(stmt, &value);
+            copy_desc(explicit, apd).expect("copied descriptor");
+            assert_eq!(sent_by(stmt), "0.1234");
+            assert_eq!(precision_and_scale(apd), (8, 4));
+
+            bind_numeric(stmt, &value);
+            set_stmt_attr(
+                stmt,
+                StmtAttr::AppParamDesc as i32,
+                explicit.cast(),
+                0,
+                &mut Warnings::new(),
+            )
+            .expect("active descriptor");
+            assert_eq!(sent_by(stmt), "0.1234");
+
+            set_field(
+                explicit,
+                DescField::Type,
+                desc_value(CDataType::Numeric as i16),
+            );
+            set_field(explicit, DescField::DataPtr, numeric_ptr(&value));
+            assert_eq!(sent_by(stmt), "1234");
+        });
+    }
+
+    #[test]
+    fn apd_scale_applies_to_numeric_parameter_on_every_route() {
+        let value = numeric_with_scale(0);
+        let from_fields = apd_from_fields(&NUMERIC_SCALE_4, &value);
+
+        let mut from_record = ApdDescriptor::new();
+        set_apd_rec(
+            &mut from_record,
+            1,
+            CDataType::Numeric as i16,
+            0,
+            8,
+            4,
+            numeric_ptr(&value),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+        .expect("record accepted");
+
+        let from_explicit = as_apd(&explicit_from_fields(&NUMERIC_SCALE_4, &value));
+
+        let mut copied = ArdDescriptor::new();
+        from_fields.clone_for_copy().apply_to_ard(&mut copied);
+        let from_copy = as_apd(&copied);
+
+        for (route, apd) in [
+            ("SQLSetDescField", &from_fields),
+            ("SQLSetDescRec", &from_record),
+            ("explicit descriptor", &from_explicit),
+            ("SQLCopyDesc", &from_copy),
+        ] {
+            let expected = ("0.1234".to_string(), "0.1234".to_string());
+            assert_eq!(sent_values(apd), expected, "{route}");
+            assert_eq!(read_apd_field(apd, DescField::Precision), 8, "{route}");
+            assert_eq!(read_apd_field(apd, DescField::Scale), 4, "{route}");
+        }
+    }
+
+    #[test]
+    fn numeric_parameter_uses_struct_scale_until_apd_scale_is_set() {
+        let value = numeric_with_scale(2);
+        let apd = apd_from_fields(&NUMERIC_SCALE_4[..2], &value);
+
+        assert_eq!(sent_values(&apd).0, "12.34");
+        assert_eq!(read_apd_field(&apd, DescField::Scale), 0);
+    }
+
+    #[test]
+    fn writing_back_a_read_record_keeps_precision_and_scale() {
+        let value = numeric_with_scale(0);
+        let mut apd = apd_from_fields(&NUMERIC_SCALE_4, &value);
+        let mut explicit = explicit_from_fields(&NUMERIC_SCALE_4, &value);
+        let (mut type_, mut length, mut precision, mut scale) = read_apd_rec(&apd);
+        assert_eq!((precision, scale), (8, 4));
+        set_apd_rec(
+            &mut apd,
+            1,
+            type_,
+            length,
+            precision,
+            scale,
+            numeric_ptr(&value),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+        .expect("writable record");
+        assert_eq!(sent_values(&apd).0, "0.1234");
+
+        (precision, scale) = (-1, -1);
+        get_ard_rec::<Narrow>(
+            &explicit,
+            1,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut type_,
+            std::ptr::null_mut(),
+            &mut length,
+            &mut precision,
+            &mut scale,
+            std::ptr::null_mut(),
+            &mut Warnings::new(),
+        )
+        .expect("readable record");
+        assert_eq!((precision, scale), (8, 4));
+        set_ard_rec(
+            &mut explicit,
+            1,
+            type_,
+            length,
+            precision,
+            scale,
+            numeric_ptr(&value),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+        .expect("writable record");
+        assert_eq!(sent_values(&as_apd(&explicit)).0, "0.1234");
+    }
+
+    #[test]
+    fn setting_type_resets_precision_and_scale_of_parameter_records() {
+        let value = numeric_with_scale(2);
+        for type_field in [DescField::Type, DescField::ConciseType] {
+            let mut fields = NUMERIC_SCALE_4.to_vec();
+            fields.push((type_field, CDataType::Numeric as i16));
+
+            for apd in [
+                apd_from_fields(&fields, &value),
+                as_apd(&explicit_from_fields(&fields, &value)),
+            ] {
+                assert_eq!(sent_values(&apd).0, "12.34", "{type_field:?}");
+                assert_eq!(read_apd_field(&apd, DescField::Precision), 38);
+                assert_eq!(read_apd_field(&apd, DescField::Scale), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn active_application_descriptor_follows_records_rebinding_and_copies() {
+        with_descriptors(|stmt, apd, explicit| {
+            let value = numeric_with_scale(0);
+            bind_numeric(stmt, &value);
+            set_numeric_scale_4(apd, &value);
+            set_stmt_attr(
+                stmt,
+                StmtAttr::AppParamDesc as i32,
+                explicit.cast(),
+                0,
+                &mut Warnings::new(),
+            )
+            .expect("active application descriptor");
+            set_desc_rec(
+                explicit,
+                1,
+                CDataType::Numeric as i16,
+                0,
+                0,
+                8,
+                2,
+                numeric_ptr(&value),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+            .expect("accepted record");
+            assert_eq!(sent_by(stmt), "12.34");
+            assert_eq!(precision_and_scale(explicit), (8, 2));
+
+            bind_numeric(stmt, &value);
+            assert_eq!(sent_by(stmt), "1234");
+
+            copy_desc(apd, explicit).expect("copied descriptor");
+            assert_eq!(sent_by(stmt), "0.1234");
+            assert_eq!(precision_and_scale(explicit), (8, 4));
+        });
+    }
+
+    #[test]
+    fn unset_precision_reads_as_38_for_numeric_records_only() {
+        with_descriptors(|stmt, apd, explicit| {
+            let guard = stmt_from_handle(stmt).expect("statement");
+            let ard = guard.inner.lock().ard_handle.into();
+            drop(guard);
+
+            for (name, desc) in [("APD", apd), ("ARD", ard), ("explicit", explicit)] {
+                for (c_type, precision) in [(CDataType::Numeric, 38), (CDataType::Char, 0)] {
+                    set_field(desc, DescField::Type, desc_value(c_type as i16));
+                    assert_eq!(
+                        precision_and_scale(desc),
+                        (precision, 0),
+                        "{name} {c_type:?}"
+                    );
+                }
+
+                set_desc_rec(
+                    desc,
+                    1,
+                    CDataType::Numeric as i16,
+                    0,
+                    0,
+                    0,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+                .expect("accepted record");
+                assert_eq!(precision_and_scale(desc), (0, 0), "{name}");
+            }
+        });
+    }
+
+    #[test]
+    fn rejected_apd_field_does_not_create_a_record() {
+        let mut apd = ApdDescriptor::new();
+        for (field, value) in [
+            (DescField::Type, i16::MAX),
+            (DescField::ConciseType, i16::MAX),
+            (DescField::ParameterType, sql::ParamType::Input as i16),
+        ] {
+            set_apd_field(&mut apd, 1, field, desc_value(value)).expect_err("rejected field");
+            assert!(apd.records.is_empty(), "{field:?}");
+        }
+    }
+
+    #[test]
+    fn setting_type_keeps_precision_and_scale_of_implicit_ard() {
+        let mut ard = ArdDescriptor::new();
+        for (field, value) in [
+            (DescField::Precision, 8),
+            (DescField::Scale, 4),
+            (DescField::Type, CDataType::Numeric as i16),
+        ] {
+            set_ard_field(&mut ard, 1, field, desc_value(value)).expect("accepted field");
+        }
+
+        assert_eq!(ard.bindings[&1].precision, Some(8));
+        assert_eq!(ard.bindings[&1].scale, Some(4));
+    }
+
+    #[test]
+    fn apd_rejects_precision_of_interval_types_instead_of_ignoring_it() {
+        for type_ in [CDataType::IntervalSecond, CDataType::IntervalDayToSecond] {
+            let mut apd = ApdDescriptor::new();
+            set_apd_field(&mut apd, 1, DescField::Type, desc_value(type_ as i16))
+                .expect("accepted type");
+            let error = set_apd_field(&mut apd, 1, DescField::Precision, desc_value(3))
+                .expect_err("precision has no effect");
+            assert_eq!(
+                error.to_sql_state(),
+                SqlState::InvalidDescriptorFieldIdentifier
+            );
+            assert_eq!(read_apd_field(&apd, DescField::Precision), 0);
+        }
+    }
+
+    #[test]
+    fn apd_accepts_any_precision_and_scale_on_non_numeric_record() {
+        let mut apd = ApdDescriptor::new();
+        for value in [i16::MIN, -1, 0, 53, 150, i16::MAX] {
+            for field in [DescField::Precision, DescField::Scale] {
+                set_apd_field(&mut apd, 1, field, desc_value(value)).expect("accepted field");
+                assert_eq!(read_apd_field(&apd, field), value);
+            }
+        }
+        assert_eq!(apd.records.len(), 1);
+        assert_eq!(apd.records[&1].value_type, ApdRecord::default().value_type);
+    }
 
     #[test]
     fn ipd_set_desc_rec_returns_hyc00_for_published_unbindable_types() {

@@ -20,7 +20,7 @@ use crate::conversion::{
     make_fetch_converter,
 };
 use arrow::array::RecordBatchReader;
-use arrow::datatypes::{Field, SchemaRef};
+use arrow::datatypes::{DataType, Field, SchemaRef};
 use odbc_sys as sql;
 use snafu::ResultExt;
 use tracing;
@@ -768,7 +768,8 @@ pub fn get_data(
     }
 
     // SQL_ARD_TYPE: resolve from the ARD descriptor's concise type for the column
-    let target_type = if target_type == CDataType::Ard {
+    let by_ard_type = target_type == CDataType::Ard;
+    let target_type = if by_ard_type {
         let resolved =
             inner.with_active_ard(|ard| ard.bindings.get(&col_or_param_num).map(|b| b.target_type));
         match resolved {
@@ -825,6 +826,10 @@ pub fn get_data(
             let ard_binding = inner.with_active_ard(|ard| {
                 ard.bindings.get(&col_or_param_num).copied()
             });
+            // Text uses the descriptor's precision and scale only with SQL_ARD_TYPE,
+            // as in 3.22.0. Other types use them in both cases.
+            let numeric_binding = ard_binding
+                .filter(|_| by_ard_type || field.data_type() != &DataType::Utf8);
             let settings = guard.conn()?.connection.lock().numeric_settings;
             let (converter, binding) = fetch_converter(
                 &Binding {
@@ -833,8 +838,8 @@ pub fn get_data(
                     buffer_length,
                     octet_length_ptr: str_len_or_ind_ptr,
                     indicator_ptr: str_len_or_ind_ptr,
-                    precision: ard_binding.and_then(|b| b.precision),
-                    scale: ard_binding.and_then(|b| b.scale),
+                    precision: numeric_binding.and_then(|b| b.precision),
+                    scale: numeric_binding.and_then(|b| b.scale),
                     datetime_interval_precision: ard_binding
                         .and_then(|b| b.datetime_interval_precision),
                     length: 0,

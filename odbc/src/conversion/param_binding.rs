@@ -440,6 +440,7 @@ pub(crate) fn validate_c_to_sql_at_bind(
         indicator_ptr: std::ptr::null_mut(),
         octet_length_ptr: std::ptr::null_mut(),
         sf_subtype,
+        apd_scale: None,
     };
     let converter = match make_converter(&binding) {
         Ok(converter) => converter,
@@ -779,6 +780,7 @@ fn binding_for_row(
             bind_offset,
         ),
         sf_subtype: ipd_rec.sf_subtype,
+        apd_scale: apd_rec.scale,
     }
 }
 
@@ -837,7 +839,10 @@ pub(crate) fn read_unaligned<T: Copy>(binding: &ParameterBinding) -> T {
 /// after the point. The caller divides by `10^scale` to recover the true
 /// numeric value.
 ///
-/// Returns an error if the magnitude exceeds the representable `i128` range.
+/// See [`numeric_struct_scale`] for how the scale is chosen.
+///
+/// Returns an error if the magnitude exceeds the representable `i128` range or
+/// the scale does not fit into `i8`.
 pub(crate) fn read_numeric_struct(binding: &ParameterBinding) -> Result<(i128, i8), BindingError> {
     let ns = read_unaligned::<sql::Numeric>(binding);
     let magnitude = u128::from_le_bytes(ns.val);
@@ -875,7 +880,25 @@ pub(crate) fn read_numeric_struct(binding: &ParameterBinding) -> Result<(i128, i
         }
         .fail();
     };
-    Ok((signed, ns.scale))
+    Ok((signed, numeric_struct_scale(binding, &ns)?))
+}
+
+/// `SQL_DESC_SCALE` on the APD record wins once it is set, 0 included.
+/// Applications that set it may leave the struct's scale uninitialized, as
+/// Microsoft's sample for numeric parameters does. Without it the struct's
+/// scale applies. ODBC defines `SQL_DESC_SCALE` for `SQL_C_NUMERIC` only.
+fn numeric_struct_scale(binding: &ParameterBinding, ns: &sql::Numeric) -> Result<i8, BindingError> {
+    match binding.apd_scale {
+        Some(scale) if binding.value_type == CDataType::Numeric => {
+            i8::try_from(scale).map_err(|_| {
+                BindingNumericOutOfRangeSnafu {
+                    reason: format!("SQL_DESC_SCALE {scale} is out of range for SQL_C_NUMERIC"),
+                }
+                .build()
+            })
+        }
+        _ => Ok(ns.scale),
+    }
 }
 
 /// Format a scaled integer value into its decimal string representation.
@@ -1226,6 +1249,7 @@ mod tests {
             indicator_ptr: ind_ptr,
             octet_length_ptr: ind_ptr,
             sf_subtype,
+            apd_scale: None,
         }
     }
 
@@ -1250,6 +1274,7 @@ mod tests {
                     buffer_length: buf_len,
                     indicator_ptr: ind_ptr,
                     octet_length_ptr: ind_ptr,
+                    ..ApdRecord::default()
                 },
             );
             ipd.records.insert(
@@ -1282,6 +1307,7 @@ mod tests {
             buffer_length,
             indicator_ptr: std::ptr::null_mut(),
             octet_length_ptr: std::ptr::null_mut(),
+            ..ApdRecord::default()
         };
         let ipd_rec = IpdRecord {
             sql_data_type: parameter_type,
@@ -3090,6 +3116,7 @@ mod tests {
                 buffer_length: 0,
                 indicator_ptr: std::ptr::null_mut(),
                 octet_length_ptr: std::ptr::null_mut(),
+                ..ApdRecord::default()
             },
         );
         ipd.records.insert(
@@ -5390,6 +5417,74 @@ mod tests {
         let (value, scale) = read_numeric_struct(&binding).unwrap();
         assert_eq!(value, 12345);
         assert_eq!(scale, 3);
+    }
+
+    fn read_scale(
+        value: u128,
+        struct_scale: i8,
+        apd_scale: Option<i16>,
+        value_type: CDataType,
+    ) -> Result<(i128, i8), BindingError> {
+        let ns = sql::Numeric {
+            precision: 10,
+            scale: struct_scale,
+            val: value.to_le_bytes(),
+            sign: 0,
+        };
+        read_numeric_struct(&ParameterBinding {
+            apd_scale,
+            ..make_binding(
+                value_type,
+                sql::SqlDataType::DECIMAL,
+                &ns as *const sql::Numeric as sql::Pointer,
+                0,
+                std::ptr::null_mut(),
+            )
+        })
+    }
+
+    #[test]
+    fn numeric_scale_set_on_the_descriptor_wins_over_the_struct() {
+        const UNINITIALIZED: i8 = 0xCC_u8 as i8;
+        for (struct_scale, apd_scale, expected) in [
+            (3, None, 3),
+            (-2, None, -2),
+            (3, Some(0), 0),
+            (0, Some(4), 4),
+            (4, Some(4), 4),
+            (4, Some(2), 2),
+            (UNINITIALIZED, Some(2), 2),
+            (UNINITIALIZED, Some(0), 0),
+            (0, Some(-2), -2),
+            (0, Some(127), 127),
+            (0, Some(-128), -128),
+        ] {
+            let result = read_scale(12345, struct_scale, apd_scale, CDataType::Numeric);
+            assert_eq!(
+                result.unwrap(),
+                (-12345, expected),
+                "struct {struct_scale}, descriptor {apd_scale:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_scale_outside_i8_is_rejected() {
+        for apd_scale in [128, 260, i16::MAX, -129, i16::MIN] {
+            let result = read_scale(12345, 4, Some(apd_scale), CDataType::Numeric);
+            assert!(
+                matches!(result, Err(BindingError::BindingNumericOutOfRange { .. })),
+                "descriptor {apd_scale}, result = {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn descriptor_scale_does_not_apply_to_numeric_struct_sent_as_binary() {
+        for apd_scale in [None, Some(0), Some(4), Some(260)] {
+            let result = read_scale(12345, 2, apd_scale, CDataType::Binary);
+            assert_eq!(result.unwrap(), (-12345, 2), "descriptor {apd_scale:?}");
+        }
     }
 
     #[test]

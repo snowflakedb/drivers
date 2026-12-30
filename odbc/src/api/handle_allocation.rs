@@ -522,7 +522,7 @@ pub fn sql_free_handle(handle_type: sql::HandleType, handle: sql::Handle) -> Odb
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::api::types::{DaeContext, ExecutionOrigin, StatementState};
     use crate::conversion::warning::Warning;
@@ -531,7 +531,7 @@ mod tests {
     };
     use std::collections::HashMap;
 
-    fn with_env<F, R>(f: F) -> R
+    pub(crate) fn with_env<F, R>(f: F) -> R
     where
         F: FnOnce(sql::Handle, HandleId) -> R,
     {
@@ -551,11 +551,11 @@ mod tests {
         result
     }
 
-    fn alloc_tracked_dbc(env_id: HandleId) -> sql::Handle {
+    pub(crate) fn alloc_tracked_dbc(env_id: HandleId) -> sql::Handle {
         alloc_connection(env_id).expect("alloc_connection")
     }
 
-    fn mark_dbc_connected(dbc_handle: sql::Handle) {
+    pub(crate) fn mark_dbc_connected(dbc_handle: sql::Handle) {
         let g = global().expect("globals");
         let (db_handle, conn_handle) = g.block_on(async |c| {
             let db_handle = c
@@ -579,7 +579,7 @@ mod tests {
         dbc.mark_connected(&mut dbc.connection.lock(), db_handle, conn_handle);
     }
 
-    fn mark_dbc_disconnected(dbc_handle: sql::Handle) {
+    pub(crate) fn mark_dbc_disconnected(dbc_handle: sql::Handle) {
         let g = global().expect("globals");
         let dbc = g
             .dbc_registry

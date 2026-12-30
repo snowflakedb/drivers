@@ -103,6 +103,27 @@ impl NumericLiteral {
     pub fn has_fractional_part(&self) -> bool {
         !self.fractional_part.is_empty() && self.fractional_part != "0"
     }
+
+    /// Magnitude of a normalized literal multiplied by `10^scale`, and whether
+    /// non-zero digits were cut off. `None` if it does not fit into `u128`.
+    pub fn unscaled_magnitude(&self, scale: i8) -> Option<(u128, bool)> {
+        let digits = self.whole_part.bytes().chain(self.fractional_part.bytes());
+        let mut missing = self.whole_part.len() as i64 + i64::from(scale);
+        let mut magnitude = 0u128;
+        let mut truncated = false;
+        for digit in digits.map(|digit| digit - b'0') {
+            if missing > 0 {
+                magnitude = magnitude.checked_mul(10)?.checked_add(digit.into())?;
+                missing -= 1;
+            } else {
+                truncated |= digit != 0;
+            }
+        }
+        for _ in 0..missing {
+            magnitude = magnitude.checked_mul(10)?;
+        }
+        Some((magnitude, truncated))
+    }
 }
 
 #[derive(Clone)]
@@ -268,6 +289,53 @@ mod tests {
 
     fn is_negative(sign: &Sign) -> bool {
         matches!(sign, Sign::Negative)
+    }
+
+    #[test]
+    fn unscaled_magnitude_moves_decimal_point_and_reports_lost_digits() {
+        for (literal, scale, expected, truncated) in [
+            ("12.34", 0, 12, true),
+            ("12.00", 0, 12, false),
+            ("12.34", 1, 123, true),
+            ("12.34", 2, 1234, false),
+            ("12.34", 4, 123400, false),
+            ("-1234", 2, 123400, false),
+            ("1.5e3", 2, 150000, false),
+            ("0.0001", 2, 0, true),
+            ("1250", -2, 12, true),
+            ("1200", -2, 12, false),
+            ("12", -3, 0, true),
+            ("0", -5, 0, false),
+        ] {
+            let normalized = parse_numeric_literal(literal).unwrap().normalize().unwrap();
+            assert_eq!(
+                normalized.unscaled_magnitude(scale),
+                Some((expected, truncated)),
+                "{literal} at scale {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn unscaled_magnitude_is_limited_to_u128() {
+        let max = u128::MAX.to_string();
+        let too_large = "340282366920938463463374607431768211456";
+        for (literal, scale, expected) in [
+            (max.as_str(), 0, Some((u128::MAX, false))),
+            (too_large, 0, None),
+            (too_large, -1, Some((u128::MAX / 10, true))),
+            ("1", 38, Some((10u128.pow(38), false))),
+            ("4", 38, None),
+            ("0", i8::MAX, Some((0, false))),
+            ("1e210", i8::MIN, None),
+        ] {
+            let normalized = parse_numeric_literal(literal).unwrap().normalize().unwrap();
+            assert_eq!(
+                normalized.unscaled_magnitude(scale),
+                expected,
+                "{literal} at scale {scale}"
+            );
+        }
     }
 
     // ==================== Unsigned Integer Tests ====================

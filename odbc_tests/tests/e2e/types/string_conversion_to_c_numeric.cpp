@@ -14,6 +14,8 @@
 #include "SchemaFixtures.hpp"
 #include "conversion_checks.hpp"
 #include "get_data.hpp"
+#include "get_descriptor.hpp"
+#include "odbc_cast.hpp"
 
 static long long numeric_val_to_int(const SQL_NUMERIC_STRUCT& num) {
   long long result = 0;
@@ -26,6 +28,13 @@ static long long numeric_val_to_int(const SQL_NUMERIC_STRUCT& num) {
 }
 
 static unsigned int to_unsigned_int(char c) { return static_cast<unsigned int>((unsigned char)c); }
+
+// Filled with 0xFF, so that a field the driver does not write fails its check.
+static SQL_NUMERIC_STRUCT unwritten_numeric() {
+  SQL_NUMERIC_STRUCT num;
+  std::memset(&num, 0xFF, sizeof(num));
+  return num;
+}
 
 TEST_CASE_METHOD(ConnSchemaFixture, "should convert string literals to SQL_C_NUMERIC",
                  "[e2e][types][datatype][string][conversion][numeric]") {
@@ -141,4 +150,98 @@ TEST_CASE_METHOD(ConnSchemaFixture, "should convert string literals to SQL_C_NUM
     REQUIRE_ODBC(ret, stmt);
     CHECK(indicator == SQL_NULL_DATA);
   }
+}
+
+TEST_CASE_METHOD(ConnSchemaFixture, "should apply SQL_DESC_SCALE when converting string to SQL_C_NUMERIC",
+                 "[e2e][types][datatype][string][conversion][numeric]") {
+  // Given SQL_DESC_PRECISION and SQL_DESC_SCALE are set for a bound SQL_C_NUMERIC column
+  auto stmt = conn.createStatement();
+  SQL_NUMERIC_STRUCT num = unwritten_numeric();
+  SQLLEN indicator = SQL_NULL_DATA;
+  SQLRETURN ret = SQLBindCol(stmt.getHandle(), 1, SQL_C_NUMERIC, &num, sizeof(num), &indicator);
+  REQUIRE_ODBC(ret, stmt);
+  const SQLHDESC ard = get_descriptor(stmt.getHandle(), SQL_ATTR_APP_ROW_DESC);
+  ret = SQLSetDescField(ard, 1, SQL_DESC_PRECISION, reinterpret_cast<SQLPOINTER>(10), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescField(ard, 1, SQL_DESC_SCALE, reinterpret_cast<SQLPOINTER>(2), 0);
+  REQUIRE(ret == SQL_SUCCESS);
+  ret = SQLSetDescField(ard, 1, SQL_DESC_DATA_PTR, &num, 0);
+  REQUIRE(ret == SQL_SUCCESS);
+
+  // When Query selecting strings with two, zero and three decimal places is executed
+  ret = SQLExecDirect(stmt.getHandle(),
+                      sqlchar("SELECT column2 FROM VALUES (1, '12.34'), (2, '-5'), (3, '1.239') ORDER BY column1"),
+                      SQL_NTS);
+  REQUIRE_ODBC(ret, stmt);
+
+  // Then '12.34' should be returned as 1234 with scale 2
+  ret = SQLFetch(stmt.getHandle());
+  REQUIRE_ODBC(ret, stmt);
+  CHECK(indicator == sizeof(SQL_NUMERIC_STRUCT));
+  CHECK(num.precision == 10);
+  CHECK(num.scale == 2);
+  CHECK(num.sign == 1);
+  CHECK(numeric_val_to_int(num) == 1234);
+
+  // And '-5' should be returned as -500 with scale 2
+  num = unwritten_numeric();
+  indicator = SQL_NULL_DATA;
+  ret = SQLFetch(stmt.getHandle());
+  REQUIRE_ODBC(ret, stmt);
+  CHECK(indicator == sizeof(SQL_NUMERIC_STRUCT));
+  CHECK(num.precision == 10);
+  CHECK(num.scale == 2);
+  CHECK(num.sign == 0);
+  CHECK(numeric_val_to_int(num) == 500);
+
+  // And '1.239' should lose its last digit with a warning
+  num = unwritten_numeric();
+  indicator = SQL_NULL_DATA;
+  ret = SQLFetch(stmt.getHandle());
+  REQUIRE_EXPECTED_WARNING(ret, "01S07", stmt.getHandle(), SQL_HANDLE_STMT);
+  CHECK(indicator == sizeof(SQL_NUMERIC_STRUCT));
+  CHECK(num.precision == 10);
+  CHECK(num.scale == 2);
+  CHECK(num.sign == 1);
+  CHECK(numeric_val_to_int(num) == 123);
+}
+
+TEST_CASE_METHOD(ConnSchemaFixture, "should apply SQL_DESC_SCALE to string in SQLGetData only with SQL_ARD_TYPE",
+                 "[e2e][types][datatype][string][conversion][numeric]") {
+  // Given SQL_DESC_PRECISION and SQL_DESC_SCALE are set for two string columns that are not bound
+  auto stmt = conn.execute_fetch("SELECT '12.34', '12.34'");
+  const SQLHDESC ard = get_descriptor(stmt.getHandle(), SQL_ATTR_APP_ROW_DESC);
+  SQLRETURN ret = SQL_SUCCESS;
+  for (const SQLSMALLINT column : {1, 2}) {
+    ret = SQLSetDescField(ard, column, SQL_DESC_TYPE, reinterpret_cast<SQLPOINTER>(SQL_C_NUMERIC), 0);
+    REQUIRE(ret == SQL_SUCCESS);
+    ret = SQLSetDescField(ard, column, SQL_DESC_PRECISION, reinterpret_cast<SQLPOINTER>(10), 0);
+    REQUIRE(ret == SQL_SUCCESS);
+    ret = SQLSetDescField(ard, column, SQL_DESC_SCALE, reinterpret_cast<SQLPOINTER>(2), 0);
+    REQUIRE(ret == SQL_SUCCESS);
+  }
+
+  // When The first string is read as SQL_C_NUMERIC and the second one as SQL_ARD_TYPE
+  SQL_NUMERIC_STRUCT as_numeric = unwritten_numeric();
+  SQLLEN numeric_indicator = SQL_NULL_DATA;
+  ret = SQLGetData(stmt.getHandle(), 1, SQL_C_NUMERIC, &as_numeric, sizeof(as_numeric), &numeric_indicator);
+  REQUIRE_EXPECTED_WARNING(ret, "01S07", stmt.getHandle(), SQL_HANDLE_STMT);
+  SQL_NUMERIC_STRUCT as_ard_type = unwritten_numeric();
+  SQLLEN ard_type_indicator = SQL_NULL_DATA;
+  ret = SQLGetData(stmt.getHandle(), 2, SQL_ARD_TYPE, &as_ard_type, sizeof(as_ard_type), &ard_type_indicator);
+  REQUIRE_ODBC_SUCCESS(ret, stmt);
+
+  // Then SQL_C_NUMERIC should use the default precision and scale
+  CHECK(numeric_indicator == sizeof(SQL_NUMERIC_STRUCT));
+  CHECK(as_numeric.precision == 38);
+  CHECK(as_numeric.scale == 0);
+  CHECK(as_numeric.sign == 1);
+  CHECK(numeric_val_to_int(as_numeric) == 12);
+
+  // And SQL_ARD_TYPE should use the ones from the descriptor
+  CHECK(ard_type_indicator == sizeof(SQL_NUMERIC_STRUCT));
+  CHECK(as_ard_type.precision == 10);
+  CHECK(as_ard_type.scale == 2);
+  CHECK(as_ard_type.sign == 1);
+  CHECK(numeric_val_to_int(as_ard_type) == 1234);
 }

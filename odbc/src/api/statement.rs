@@ -1315,6 +1315,8 @@ pub fn bind_parameter(
             buffer_length,
             indicator_ptr: str_len_or_ind_ptr,
             octet_length_ptr: str_len_or_ind_ptr,
+            precision: None,
+            scale: None,
         },
     );
 
@@ -3114,16 +3116,7 @@ fn execute_dae(
         temp_apd.bind_type = apd.bind_type;
         temp_apd.bind_offset_ptr = apd.bind_offset_ptr;
         for (&param_num, rec) in &apd.records {
-            temp_apd.records.insert(
-                param_num,
-                ApdRecord {
-                    value_type: rec.value_type,
-                    data_ptr: rec.data_ptr,
-                    buffer_length: rec.buffer_length,
-                    indicator_ptr: rec.indicator_ptr,
-                    octet_length_ptr: rec.octet_length_ptr,
-                },
-            );
+            temp_apd.records.insert(param_num, *rec);
         }
     });
 
@@ -3439,6 +3432,7 @@ mod tests {
                 buffer_length: std::mem::size_of::<i64>() as sql::Len,
                 indicator_ptr: length_ptr,
                 octet_length_ptr: length_ptr,
+                ..ApdRecord::default()
             },
         );
 
@@ -3493,6 +3487,7 @@ mod tests {
                 buffer_length: std::mem::size_of::<i32>() as sql::Len,
                 indicator_ptr: &mut indicator,
                 octet_length_ptr: std::ptr::null_mut(),
+                ..ApdRecord::default()
             },
         );
         apd.records.insert(
@@ -3560,6 +3555,7 @@ mod tests {
                 buffer_length: std::mem::size_of::<i32>() as sql::Len,
                 indicator_ptr: &mut indicator,
                 octet_length_ptr: &mut octet_length,
+                ..ApdRecord::default()
             },
         );
         let mut ipd = IpdDescriptor::new();
@@ -3665,6 +3661,7 @@ mod tests {
                 buffer_length: std::mem::size_of::<i32>() as sql::Len,
                 indicator_ptr: &mut indicator,
                 octet_length_ptr: std::ptr::null_mut(),
+                ..ApdRecord::default()
             },
         );
         let ipd = IpdDescriptor::new();

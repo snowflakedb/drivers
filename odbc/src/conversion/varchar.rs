@@ -361,17 +361,24 @@ impl WriteODBCType for SnowflakeVarchar {
                 let value = parse_numeric_literal(snowflake_value)
                     .context(NumericLiteralParsingSnafu {})?;
                 let normalized_value = value.normalize().context(NumericLiteralParsingSnafu {})?;
-                let whole_part = normalized_value.whole_part.clone();
-                let value = whole_part.parse::<u128>().map_err(|_| {
-                    RustParsingSnafu {
+                let target_precision = binding.precision.filter(|&p| p != 0).unwrap_or(38);
+                let precision = u8::try_from(target_precision).ok().with_context(|| {
+                    NumericValueOutOfRangeSnafu {
                         reason: format!(
-                            "Failed to parse whole part of numeric literal: {}",
-                            whole_part
+                            "SQL_DESC_PRECISION {target_precision} is out of range for SQL_C_NUMERIC"
                         ),
                     }
-                    .build()
                 })?;
-                let warnings: Warnings = if normalized_value.has_fractional_part() {
+                let target_scale = binding.scale.unwrap_or(0);
+                let scale = i8::try_from(target_scale).ok();
+                let (scale, (value, truncated)) = scale
+                    .and_then(|scale| Some((scale, normalized_value.unscaled_magnitude(scale)?)))
+                    .with_context(|| NumericValueOutOfRangeSnafu {
+                        reason: format!(
+                            "Value out of range for SQL_C_NUMERIC with scale {target_scale}"
+                        ),
+                    })?;
+                let warnings: Warnings = if truncated {
                     vec![Warning::NumericValueTruncated]
                 } else {
                     vec![]
@@ -382,8 +389,8 @@ impl WriteODBCType for SnowflakeVarchar {
                     0
                 };
                 let numeric = sql::Numeric {
-                    precision: 38,
-                    scale: 0,
+                    precision,
+                    scale,
                     sign,
                     val: value.to_le_bytes(),
                 };
@@ -598,5 +605,97 @@ impl WriteWire for SnowflakeVarchar {
 
     fn sf_type(&self) -> SnowflakeLogicalType {
         SnowflakeLogicalType::Text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversion::test_utils::helpers::binding_for_value;
+
+    fn fetch_numeric(
+        text: &str,
+        precision: Option<i16>,
+        scale: Option<i16>,
+    ) -> Result<(i128, i8, u8, usize), WriteOdbcError> {
+        let varchar = SnowflakeVarchar {
+            len: 100,
+            semi_structured_type_name: None,
+            map_to_long_varchar: None,
+            wide: false,
+        };
+        let mut value = sql::Numeric {
+            precision: 0,
+            scale: 0,
+            sign: 0,
+            val: [0; 16],
+        };
+        let mut str_len: sql::Len = 0;
+        let mut binding = binding_for_value(CDataType::Numeric, &mut value, &mut str_len);
+        binding.precision = precision;
+        binding.scale = scale;
+        let warnings = varchar.write_odbc_type(text.into(), &binding, &mut None)?;
+        let magnitude = i128::from_le_bytes(value.val);
+        let signed = if value.sign == 1 {
+            magnitude
+        } else {
+            -magnitude
+        };
+        Ok((signed, value.scale, value.precision, warnings.len()))
+    }
+
+    #[test]
+    fn text_to_numeric_uses_descriptor_precision_and_scale() {
+        assert_eq!(fetch_numeric("12.34", None, None).unwrap(), (12, 0, 38, 1));
+        assert_eq!(
+            fetch_numeric("12.34", Some(0), Some(0)).unwrap(),
+            (12, 0, 38, 1)
+        );
+        assert_eq!(
+            fetch_numeric("12.34", Some(10), Some(2)).unwrap(),
+            (1234, 2, 10, 0)
+        );
+        assert_eq!(
+            fetch_numeric("-1234", Some(10), Some(2)).unwrap(),
+            (-123400, 2, 10, 0)
+        );
+        assert_eq!(
+            fetch_numeric("1.239", Some(10), Some(2)).unwrap(),
+            (123, 2, 10, 1)
+        );
+        assert_eq!(
+            fetch_numeric("1200", Some(10), Some(-2)).unwrap(),
+            (12, -2, 10, 0)
+        );
+    }
+
+    #[test]
+    fn text_to_numeric_rejects_precision_that_does_not_fit() {
+        for precision in [256, 300, i16::MAX, -1] {
+            assert!(
+                matches!(
+                    fetch_numeric("12.34", Some(precision), Some(2)),
+                    Err(WriteOdbcError::NumericValueOutOfRange { .. })
+                ),
+                "precision {precision}"
+            );
+        }
+        assert_eq!(
+            fetch_numeric("12.34", Some(255), Some(2)).unwrap(),
+            (1234, 2, 255, 0)
+        );
+    }
+
+    #[test]
+    fn text_to_numeric_rejects_scale_that_does_not_fit() {
+        for (text, scale) in [("1e210", -200), ("0", 128), ("5", 38), ("5", i16::MAX)] {
+            assert!(
+                matches!(
+                    fetch_numeric(text, None, Some(scale)),
+                    Err(WriteOdbcError::NumericValueOutOfRange { .. })
+                ),
+                "{text} with scale {scale}"
+            );
+        }
     }
 }
