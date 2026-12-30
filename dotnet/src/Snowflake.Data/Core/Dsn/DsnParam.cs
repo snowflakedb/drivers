@@ -16,9 +16,6 @@ internal abstract record DsnParam(
     IReadOnlyList<IDsnParamWriteHandler> WriteHandlers,
     IReadOnlyList<string> Aliases)
 {
-    /// <summary>Whether reading the parameter runs read handlers, which can supply a value when the caller set none.</summary>
-    internal abstract bool HasReadHandlers { get; }
-
     /// <summary>The sf_core parameter a <see cref="DsnParamForwarding.Forwarded"/> parameter is sent as.</summary>
     internal CoreParam? Core { get; init; }
 
@@ -64,8 +61,6 @@ internal sealed record DsnParam<T>(
 {
     /// <inheritdoc />
     internal override Type ReadType => typeof(T);
-
-    internal override bool HasReadHandlers => ReadHandlers.Count > 0;
 
     /// <inheritdoc />
     internal override void Accept(IDsnParamVisitor visitor) => visitor.Visit(this);

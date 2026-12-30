@@ -86,7 +86,7 @@ internal sealed class DsnHandler : IDsnHandler
 
     private void ApplyHandlers(string key, string? rawValue, IDsnParamStore store)
     {
-        if (!store.Registry.TryGet(key, out var param) || !string.Equals(key, param.Name, StringComparison.OrdinalIgnoreCase) || param.WriteHandlers.Count == 0)
+        if (!store.Registry.TryGet(key, out var param) || !string.Equals(key, param.Name, StringComparison.OrdinalIgnoreCase) || !param.WriteHandlers.Any())
             return;
 
         var context = new DsnParamContext(param.Name, rawValue, _logger);

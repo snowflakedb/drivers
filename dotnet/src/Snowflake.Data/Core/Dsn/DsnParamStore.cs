@@ -135,12 +135,12 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
     public DsnParamStore Copy()
     {
         var copy = new DsnParamStore(this);
-        if (!copy.HasConnectionDetails())
-            return copy;
+        var hasConnectionDetails = copy.HasConnectionDetails();
+        if (hasConnectionDetails)
+            Registry.Accept(new DefaultWriter(copy));
 
-        Registry.Accept(new DefaultWriter(copy));
         var reader = new DsnParamStore(copy) { _isReadOnly = true };
-        Registry.Accept(new ReadKeeper(reader, copy));
+        Registry.Accept(new ReadKeeper(reader, copy, withDefaults: hasConnectionDetails));
 
         foreach (var memo in reader._memos)
             copy._memos.TryAdd(memo.Key, memo.Value);
@@ -176,7 +176,7 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
             if (raw is not null && param.Default is not null)
                 Logger.EmptyParameterUsesDefault(param.Name);
 
-            if (param.Default is null && !param.HasReadHandlers)
+            if (param.Default is null && !param.ReadHandlers.Any())
                 return false;
 
             read = param.Default;
@@ -214,7 +214,8 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
 
         public void Visit<T>(DsnParam<T> param)
         {
-            if (param is not { Forwarding: DsnParamForwarding.Forwarded, ReadHandlers.Count: 0, Default: { } fallback }
+            if (param is not { Forwarding: DsnParamForwarding.Forwarded, Default: { } fallback }
+                || param.ReadHandlers.Any()
                 || (_store.TryGetValue(param.Name, out var current) && current.Length != 0))
                 return;
 
@@ -229,20 +230,27 @@ internal sealed class DsnParamStore : IDsnParamStore, IReadOnlyDsnParamStore
         }
     }
 
+    /// <summary>Writes into the copy what each forwarded parameter with read handlers reads.</summary>
+    /// <remarks>
+    /// Without <c>withDefaults</c>, a parameter that has a default is skipped, so only values the caller supplies through
+    /// the connection string, the environment or a facade are written.
+    /// </remarks>
     private sealed class ReadKeeper : IDsnParamVisitor
     {
         private readonly DsnParamStore _reader;
         private readonly DsnParamStore _copy;
+        private readonly bool _withDefaults;
 
-        internal ReadKeeper(DsnParamStore reader, DsnParamStore copy)
+        internal ReadKeeper(DsnParamStore reader, DsnParamStore copy, bool withDefaults)
         {
             _reader = reader;
             _copy = copy;
+            _withDefaults = withDefaults;
         }
 
         public void Visit<T>(DsnParam<T> param)
         {
-            if (param.Forwarding != DsnParamForwarding.Forwarded || param.ReadHandlers.Count == 0)
+            if (param.Forwarding != DsnParamForwarding.Forwarded || !param.ReadHandlers.Any() || (!_withDefaults && param.Default is not null))
                 return;
 
             var failures = new List<SnowflakeDriverException>();

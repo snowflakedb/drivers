@@ -40,8 +40,6 @@ internal sealed class Range<T> : IDsnParamValidator<T>, IDsnParamValidator<T?>
         return true;
     }
 
-    public bool TryValidateEmpty(DsnParamContext context, IReadOnlyDsnParamStore store, ref SnowflakeDriverException? error) => true;
-
     /// <summary>Accepts a value of <paramref name="minimum"/> or above.</summary>
     internal static Range<T> AtLeast(T minimum) => new(minimum, null);
 

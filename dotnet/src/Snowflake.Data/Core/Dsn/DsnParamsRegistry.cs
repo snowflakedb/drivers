@@ -7,6 +7,7 @@ using Snowflake.Data.Core.Dsn.Validators;
 using Snowflake.Data.Core.Errors;
 using Snowflake.Data.Core.Session;
 using Snowflake.Data.Interfaces;
+using Snowflake.Data.Telemetry;
 
 namespace Snowflake.Data.Core.Dsn;
 
@@ -63,6 +64,9 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
 
     /// <summary>The name of the <see cref="ExpirationTimeout"/> parameter.</summary>
     internal const string ExpirationTimeoutName = "EXPIRATIONTIMEOUT";
+
+    /// <summary>The name of the <see cref="ClientTelemetryEnabled"/> parameter.</summary>
+    internal const string ClientTelemetryEnabledName = "CLIENT_TELEMETRY_ENABLED";
 
     /// <summary>The account identifier.</summary>
     /// <remarks>
@@ -192,6 +196,48 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
     /// <summary>The time zone of the session.</summary>
     /// <remarks>sf_core sends it to the server as a session parameter at login.</remarks>
     internal static readonly DsnParam<string> Timezone = DsnParam.Forward<string>(CoreParams.Timezone);
+
+    /// <summary>Set to <c>false</c> to send no telemetry for the connection, whatever the server's session parameter says.</summary>
+    /// <remarks>
+    /// A value other than a boolean is dropped with a warning. When set, it is sent as the value of
+    /// <see cref="ClientTelemetryOptin"/>, replacing any <c>client_telemetry_optin</c> the connection string sets.
+    /// sf_core's CLIENT_TELEMETRY_ENABLED is the server's session parameter, not this setting.
+    /// </remarks>
+    internal static readonly DsnParam<bool?> ClientTelemetryEnabled = new(
+        Name: ClientTelemetryEnabledName,
+        Forwarding: DsnParamForwarding.Transposed,
+        WriteHandlers: [TrimValue.Instance, DropInvalidBoolean.Instance],
+        ReadHandlers: [],
+        Validators: [],
+        Default: null,
+        Aliases: []);
+
+    /// <summary>Whether the connection sends telemetry, under the name sf_core reads it as.</summary>
+    /// <remarks>
+    /// sf_core decides at login: not when this is <c>false</c>; otherwise as the server's CLIENT_TELEMETRY_ENABLED
+    /// session parameter says, and yes when the server does not return it.
+    /// </remarks>
+    internal static readonly DsnParam<bool?> ClientTelemetryOptin = DsnParam.Forward<bool?>(CoreParams.ClientTelemetryOptin) with
+    {
+        WriteHandlers = [TrimValue.Instance, DropInvalidBoolean.Instance],
+        ReadHandlers = [OptinFromClientTelemetryEnabled.Instance],
+    };
+
+    /// <summary>The number of buffered telemetry records of a connection that triggers a flush, from 1 to 10000.</summary>
+    /// <remarks>When the connection string does not set it, the default set with <see cref="SessionTelemetryModuleFacade.SetFlushSize"/> is sent.</remarks>
+    internal static readonly DsnParam<int?> TelemetryFlushSize = DsnParam.Forward<int?>(CoreParams.TelemetryFlushSize) with
+    {
+        ReadHandlers = [TelemetryDefaultValue.FlushSize(TelemetryFlushDefaults.Shared)],
+        Validators = [Range<int>.Between(1, TelemetryFlushDefaults.MaxFlushSize)],
+    };
+
+    /// <summary>How often, in milliseconds, an open connection flushes its buffered telemetry, from 1000 to 86400000.</summary>
+    /// <remarks>When the connection string does not set it, the default set with <see cref="SessionTelemetryModuleFacade.SetFlushInterval"/> is sent.</remarks>
+    internal static readonly DsnParam<int?> TelemetryFlushIntervalMs = DsnParam.Forward<int?>(CoreParams.TelemetryFlushIntervalMs) with
+    {
+        ReadHandlers = [TelemetryDefaultValue.FlushIntervalMs(TelemetryFlushDefaults.Shared)],
+        Validators = [Range<int>.Between(TelemetryFlushDefaults.MinFlushIntervalMs, TelemetryFlushDefaults.MaxFlushIntervalMs)],
+    };
 
     /// <summary>Whether the session is kept alive while the connection is idle.</summary>
     internal static readonly DsnParam<string> ClientSessionKeepAlive = DsnParam.Forward<string>(CoreParams.ClientSessionKeepAlive);
@@ -817,6 +863,10 @@ internal sealed partial class DsnParamsRegistry : IEnumerable<DsnParam>
         GcsUseDownscopedCredential,
         QueryTag,
         Timezone,
+        ClientTelemetryEnabled,
+        ClientTelemetryOptin,
+        TelemetryFlushIntervalMs,
+        TelemetryFlushSize,
         ClientSessionKeepAlive,
         ClientSessionKeepAliveHeartbeatFrequency,
         ClientPrefetchThreads,

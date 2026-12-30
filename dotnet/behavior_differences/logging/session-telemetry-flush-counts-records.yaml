@@ -1,0 +1,25 @@
+name: "Telemetry flush size counts records and both flush settings apply per connection"
+status: unknown
+type: api_incompatibility
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  SessionTelemetryModuleFacade.SetFlushSize and SetFlushInterval set the buffer size and the periodic
+  flush interval of the sessions created afterwards. The defaults are 100 entries and 60000 ms. Any
+  positive value is accepted. The size counts messages: one for an activity and one for each of its events.
+new_driver_behavior: |
+  SessionTelemetryModuleFacade.SetFlushSize and SetFlushInterval set the defaults for connections opened
+  afterwards, as before. The size counts records: one for each activity, however many events it has. The
+  size must be from 1 to 10000 and the interval from 1000 to 86400000 ms; any other value throws
+  ArgumentException. The connection string options telemetry_flush_size and telemetry_flush_interval_ms
+  set the same values for one connection and take precedence over the facade. The defaults cannot be
+  read from environment variables.
+description: |
+  A flush size tuned for the old driver's message count sends less often than before when activities
+  carry events. A size above 10000 or an interval below one second, which the old driver accepted, is
+  rejected.
+rationale: |
+  The shared core owns telemetry buffering and counts the records it holds, which are spans and raw log
+  entries; it expands a span into entries only when it sends. The bounds keep the buffer and the rate of
+  requests to /telemetry/send finite.

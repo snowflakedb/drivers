@@ -230,6 +230,12 @@ public sealed class PublicApiTest
         $"M:{nameof(SnowflakeActivityStarter.AddTelemetryEvent)}({nameof(Activity)}, {nameof(String)}, {nameof(ActivityTagsCollection)})",
     ];
 
+    private static readonly HashSet<string> SessionTelemetryModuleFacadePublicApi =
+    [
+        $"M:{nameof(SessionTelemetryModuleFacade.SetFlushSize)}({nameof(Int32)})",
+        $"M:{nameof(SessionTelemetryModuleFacade.SetFlushInterval)}({nameof(Int32)})",
+    ];
+
     private static readonly HashSet<string> ChangedSessionBehaviorPublicApi = [];
 
     private static readonly HashSet<string> SnowflakeCredentialManagerPublicApi =
@@ -386,6 +392,7 @@ public sealed class PublicApiTest
         [typeof(SnowflakeDbSessionPool)] = SnowflakeDbSessionPoolPublicApi,
         [typeof(SnowflakeDbTransaction)] = SnowflakeDbTransactionPublicApi,
         [typeof(SnowflakeActivityStarter)] = SnowflakeActivityStarterPublicApi,
+        [typeof(SessionTelemetryModuleFacade)] = SessionTelemetryModuleFacadePublicApi,
         [typeof(ChangedSessionBehavior)] = ChangedSessionBehaviorPublicApi,
         [typeof(ISnowflakeCredentialManager)] = SnowflakeCredentialManagerPublicApi,
         [typeof(SnowflakeCredentialManagerFactory)] = SnowflakeCredentialManagerFactoryPublicApi,
@@ -422,6 +429,7 @@ public sealed class PublicApiTest
             typeof(SnowflakeDbSessionPool).FullName!,
             typeof(SnowflakeDbTransaction).FullName!,
             typeof(SnowflakeActivityStarter).FullName!,
+            typeof(SessionTelemetryModuleFacade).FullName!,
             typeof(ChangedSessionBehavior).FullName!,
             typeof(ISnowflakeCredentialManager).FullName!,
             typeof(SnowflakeCredentialManagerFactory).FullName!,

@@ -1,0 +1,24 @@
+name: "CLIENT_TELEMETRY_ENABLED=false in the connection string overrides the server setting"
+status: unknown
+type: bugfix
+reviewed: false
+is_breaking_change: false
+impact: low
+old_driver_behavior: |
+  The CLIENT_TELEMETRY_ENABLED session parameter returned by the server took
+  precedence over the connection string. A connection string with
+  CLIENT_TELEMETRY_ENABLED=false still sent in-band telemetry when the server
+  reported the parameter as true.
+new_driver_behavior: |
+  CLIENT_TELEMETRY_ENABLED=false in the connection string always disables
+  in-band telemetry for that connection. When the connection string does not set
+  it to false, the server session parameter decides, and telemetry is enabled
+  when the server does not report one. sf_core makes the decision when the
+  session opens and reports it to the driver.
+description: |
+  An explicit opt-out in the connection string cannot be re-enabled by the
+  server-side session parameter.
+rationale: |
+  A client that opts out of telemetry in its connection string expects no
+  telemetry to leave the process for that connection, regardless of account
+  settings.

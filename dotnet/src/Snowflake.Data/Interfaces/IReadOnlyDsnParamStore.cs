@@ -75,9 +75,11 @@ internal interface IReadOnlyDsnParamStore
     /// along the way, so no read handler runs again when the copy is read.
     /// </para>
     /// <para>
-    /// Nothing is written when the store sets no key that is sent to sf_core: sf_core then reads the connection from
-    /// <c>connections.toml</c>, and a value sent with the options would override the file. The store itself does not
-    /// change.
+    /// When the store sets no key that is sent to sf_core, sf_core reads the connection from <c>connections.toml</c>, and
+    /// a value sent with the options overrides the file. No default is written then, and a parameter with read handlers
+    /// gets what they read only when it has no default, so the copy holds only what the caller supplies, such as
+    /// <c>client_telemetry_optin</c> read from CLIENT_TELEMETRY_ENABLED, or a flush setting from
+    /// <see cref="Snowflake.Data.Telemetry.SessionTelemetryModuleFacade"/>. The store itself does not change.
     /// </para>
     /// </remarks>
     /// <returns>A writable copy that uses the same <see cref="Logger"/> and <see cref="Registry"/>.</returns>
