@@ -12,9 +12,11 @@ internal unsafe class SfCoreNativeMethods : ISfCoreInterop
     /// Rooted static delegates — must not be GC'd while native code holds the function pointers. Static fields live for the process lifetime, which is exactly the required scope.
     /// </summary>
     private static readonly LogCallbackDelegate LogCallbackDelegateInstance = LogCallbackProvider.LogCallback;
-    private static readonly IntPtr LogCallbackPtr = Marshal.GetFunctionPointerForDelegate(LogCallbackDelegateInstance);
+    private static readonly nint LogCallbackPtr = Marshal.GetFunctionPointerForDelegate(LogCallbackDelegateInstance);
     private static readonly ResponseCallbackDelegate ResponseCallbackDelegateInstance = ProtoAsyncCallbackProvider.ResponseCallback;
-    private static readonly IntPtr ResponseCallbackPtr = Marshal.GetFunctionPointerForDelegate(ResponseCallbackDelegateInstance);
+    private static readonly nint ResponseCallbackPtr = Marshal.GetFunctionPointerForDelegate(ResponseCallbackDelegateInstance);
+    private static readonly SpanCallbackDelegate SpanCallbackDelegateInstance = SpanCallbackProvider.SpanCallback;
+    private static readonly nint SpanCallbackPtr = Marshal.GetFunctionPointerForDelegate(SpanCallbackDelegateInstance);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void ResponseCallbackDelegate(void* userDataPointer, nuint status, nuint ptr, nuint len);
@@ -22,11 +24,14 @@ internal unsafe class SfCoreNativeMethods : ISfCoreInterop
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate uint LogCallbackDelegate(uint level, byte* message, byte* filename, uint line, byte* function, byte* loggerName);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void SpanCallbackDelegate(byte* payload, nuint len);
+
     public static ISfCoreInterop Instance { get; } = new SfCoreNativeMethods();
 
     [DllImport(LibName, EntryPoint = "sf_core_init_dotnet", CallingConvention = CallingConvention.Cdecl)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories | DllImportSearchPath.AssemblyDirectory)]
-    public static extern SfCoreInitResult sf_core_init_dotnet(IntPtr callback);
+    public static extern SfCoreInitResult sf_core_init_dotnet(nint callback, nint spanCallback);
 
     [DllImport(LibName, EntryPoint = "sf_core_api_call_proto", CallingConvention = CallingConvention.Cdecl)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories | DllImportSearchPath.AssemblyDirectory)]
@@ -45,7 +50,7 @@ internal unsafe class SfCoreNativeMethods : ISfCoreInterop
         [MarshalAs(UnmanagedType.LPUTF8Str)] string method,
         byte* request,
         nuint requestLen,
-        IntPtr callback,
+        nint callback,
         void* userData);
 
     [DllImport(LibName, EntryPoint = "sf_core_free_buffer", CallingConvention = CallingConvention.Cdecl)]
@@ -69,7 +74,7 @@ internal unsafe class SfCoreNativeMethods : ISfCoreInterop
     public bool Initialize()
     {
         SfCoreLibraryLoader.Instance.Register();
-        var result = sf_core_init_dotnet(LogCallbackPtr);
+        var result = sf_core_init_dotnet(LogCallbackPtr, SpanCallbackPtr);
 
         if (result.Status != 0)
             throw new InvalidOperationException($"sf_core_init_dotnet failed with code {result.Status}. Check stderr for details.");

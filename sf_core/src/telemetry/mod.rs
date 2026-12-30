@@ -1,5 +1,6 @@
 pub mod environment;
 pub mod flush_config;
+pub mod foreign_span_processor;
 pub mod types;
 
 // These modules are public for integration tests but are not part of the stable API.
@@ -33,6 +34,28 @@ pub const SESSION_ID_FIELD: &str = "snowflake.session.id";
 /// names at macro-expansion time, not runtime values), so any rename here must
 /// be mirrored in the macro.
 pub const TELEMETRY_ID_FIELD: &str = "snowflake.telemetry.id";
+
+/// Attribute keys and event names the `record_*` helpers emit. The allowlist of
+/// [`foreign_span_processor`] reads the same constants.
+pub(crate) mod names {
+    pub const SERVICE_NAME: &str = "service.name";
+    pub const SERVICE_VERSION: &str = "service.version";
+    pub const PROCESS_RUNTIME_NAME: &str = "process.runtime.name";
+    pub const PROCESS_RUNTIME_VERSION: &str = "process.runtime.version";
+    pub const PROCESS_RUNTIME_COMPILER: &str = "process.runtime.compiler";
+    pub const OS_TYPE: &str = "os.type";
+    pub const OS_VERSION: &str = "os.version";
+    pub const HOST_ARCH: &str = "host.arch";
+    pub const API_METHOD: &str = "api_method";
+    pub const API_ARGUMENTS: &str = "api_arguments";
+    pub const EXCEPTION_TYPE: &str = "exception.type";
+    pub const EXCEPTION_SOURCE: &str = "exception.source";
+
+    pub const EVENT_SESSION_INIT: &str = "session_init";
+    pub const EVENT_API_CALL: &str = "api_call";
+    pub const EVENT_EXCEPTION: &str = "exception";
+    pub const EVENT_STAGE_BINDING_DISABLED: &str = "stage_binding_disabled";
+}
 
 /// Build a bounded span for a single FFI / driver operation tagged with the
 /// owning connection's telemetry id. Each entry-point method opens one of these
@@ -75,21 +98,21 @@ macro_rules! snowflake_op_span {
 pub fn record_session_init(env: &environment::EnvironmentInfo) {
     let span = tracing::Span::current();
     let mut attrs = vec![
-        opentelemetry::KeyValue::new("service.name", env.driver_name.clone()),
-        opentelemetry::KeyValue::new("service.version", env.driver_version.clone()),
-        opentelemetry::KeyValue::new("process.runtime.name", env.language_runtime.clone()),
-        opentelemetry::KeyValue::new("process.runtime.version", env.language_version.clone()),
-        opentelemetry::KeyValue::new("os.type", env.os_name.clone()),
-        opentelemetry::KeyValue::new("os.version", env.os_version.clone()),
-        opentelemetry::KeyValue::new("host.arch", env.os_architecture.clone()),
+        opentelemetry::KeyValue::new(names::SERVICE_NAME, env.driver_name.clone()),
+        opentelemetry::KeyValue::new(names::SERVICE_VERSION, env.driver_version.clone()),
+        opentelemetry::KeyValue::new(names::PROCESS_RUNTIME_NAME, env.language_runtime.clone()),
+        opentelemetry::KeyValue::new(names::PROCESS_RUNTIME_VERSION, env.language_version.clone()),
+        opentelemetry::KeyValue::new(names::OS_TYPE, env.os_name.clone()),
+        opentelemetry::KeyValue::new(names::OS_VERSION, env.os_version.clone()),
+        opentelemetry::KeyValue::new(names::HOST_ARCH, env.os_architecture.clone()),
     ];
     if let Some(ref compiler) = env.language_compiler {
         attrs.push(opentelemetry::KeyValue::new(
-            "process.runtime.compiler",
+            names::PROCESS_RUNTIME_COMPILER,
             compiler.clone(),
         ));
     }
-    span.add_event("session_init", attrs);
+    span.add_event(names::EVENT_SESSION_INIT, attrs);
 }
 
 /// Wrapper identity as the span attributes that describe the wrapper's runtime.
@@ -97,14 +120,20 @@ pub fn wrapper_identity_attributes(
     identity: &crate::apis::database_driver_v1::connection::WrapperIdentity,
 ) -> Vec<opentelemetry::KeyValue> {
     let mut attributes = vec![
-        opentelemetry::KeyValue::new("service.name", identity.driver_name.clone()),
-        opentelemetry::KeyValue::new("service.version", identity.driver_version.clone()),
-        opentelemetry::KeyValue::new("process.runtime.name", identity.language_runtime.clone()),
-        opentelemetry::KeyValue::new("process.runtime.version", identity.language_version.clone()),
+        opentelemetry::KeyValue::new(names::SERVICE_NAME, identity.driver_name.clone()),
+        opentelemetry::KeyValue::new(names::SERVICE_VERSION, identity.driver_version.clone()),
+        opentelemetry::KeyValue::new(
+            names::PROCESS_RUNTIME_NAME,
+            identity.language_runtime.clone(),
+        ),
+        opentelemetry::KeyValue::new(
+            names::PROCESS_RUNTIME_VERSION,
+            identity.language_version.clone(),
+        ),
     ];
     if let Some(ref compiler) = identity.language_compiler {
         attributes.push(opentelemetry::KeyValue::new(
-            "process.runtime.compiler",
+            names::PROCESS_RUNTIME_COMPILER,
             compiler.clone(),
         ));
     }
@@ -133,25 +162,25 @@ pub fn record_wrapper_identity_on_span(
 /// attribute so the serialized payload stays a flat string.
 pub fn record_api_call(api_method: &str, passed_arguments: &[String]) {
     let mut attrs = vec![opentelemetry::KeyValue::new(
-        "api_method",
+        names::API_METHOD,
         api_method.to_string(),
     )];
     if !passed_arguments.is_empty() {
         attrs.push(opentelemetry::KeyValue::new(
-            "api_arguments",
+            names::API_ARGUMENTS,
             passed_arguments.join(","),
         ));
     }
-    tracing::Span::current().add_event("api_call", attrs);
+    tracing::Span::current().add_event(names::EVENT_API_CALL, attrs);
 }
 
 /// Record an exception event on the **current** tracing span.
 pub fn record_exception(exception_type: &str, error_source: &str) {
     tracing::Span::current().add_event(
-        "exception",
+        names::EVENT_EXCEPTION,
         vec![
-            opentelemetry::KeyValue::new("exception.type", exception_type.to_string()),
-            opentelemetry::KeyValue::new("exception.source", error_source.to_string()),
+            opentelemetry::KeyValue::new(names::EXCEPTION_TYPE, exception_type.to_string()),
+            opentelemetry::KeyValue::new(names::EXCEPTION_SOURCE, error_source.to_string()),
         ],
     );
 }
@@ -163,7 +192,7 @@ pub fn record_exception(exception_type: &str, error_source: &str) {
 /// session-scoped bind stage — not once per statement that subsequently falls
 /// back to inline JSON bindings.
 pub fn record_stage_binding_disabled() {
-    tracing::Span::current().add_event("stage_binding_disabled", Vec::new());
+    tracing::Span::current().add_event(names::EVENT_STAGE_BINDING_DISABLED, Vec::new());
 }
 
 #[cfg(test)]

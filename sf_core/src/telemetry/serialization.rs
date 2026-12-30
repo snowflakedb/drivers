@@ -152,7 +152,7 @@ pub fn metrics_to_snowflake_payload(metrics: &ResourceMetrics) -> Value {
     logs_payload(logs)
 }
 
-fn otel_value_to_json(value: &opentelemetry::Value) -> Value {
+pub(crate) fn otel_value_to_json(value: &opentelemetry::Value) -> Value {
     use opentelemetry::Value as OtelValue;
     match value {
         OtelValue::Bool(b) => Value::Bool(*b),

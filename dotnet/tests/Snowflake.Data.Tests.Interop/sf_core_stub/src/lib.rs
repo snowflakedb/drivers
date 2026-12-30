@@ -66,6 +66,8 @@ type CLogCallback = unsafe extern "C" fn(
     *const c_char,
 ) -> u32;
 
+type CSpanCallback = unsafe extern "C" fn(*const u8, usize);
+
 static LOG_CALLBACK: OnceLock<CLogCallback> = OnceLock::new();
 
 static LAST_GENERATED_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
@@ -151,7 +153,10 @@ fn alloc_response(data: &[u8]) -> (*const u8, usize) {
 /// sf_core: `{ status: u32, troubleshooting_enabled: u32 }` packed as `u64`.
 /// The .NET side reads only the low 32 bits (status = 0 = success).
 #[unsafe(no_mangle)]
-pub extern "C" fn sf_core_init_dotnet(callback: CLogCallback) -> u64 {
+pub extern "C" fn sf_core_init_dotnet(
+    callback: CLogCallback,
+    _span_callback: Option<CSpanCallback>,
+) -> u64 {
     let _ = LOG_CALLBACK.set(callback);
     0u64
 }

@@ -43,6 +43,7 @@ public sealed class UnsafeCodeTest
                 $"Core/{nameof(UnitStreamRpcs)}.cs",
                 $"Core/{nameof(SfCoreAsyncCallDataTest)}.cs",
                 $"Core/{nameof(ProtoAsyncCallbackProviderTest)}.cs",
+                $"Core/{nameof(SpanCallbackProviderTest)}.cs",
             ],
         };
         exceptionsMap.TryGetValue(assemblyMetadata, out var exception);
@@ -65,6 +66,7 @@ public sealed class UnsafeCodeTest
                 $"Interop/{nameof(IInteropStringHelper)}.cs",
                 $"Interop/Callback/{nameof(ProtoAsyncCallbackProvider)}.cs",
                 $"Interop/Callback/{nameof(LogCallbackProvider)}.cs",
+                $"Interop/Callback/{nameof(SpanCallbackProvider)}.cs",
                 $"Interop/Callback/{nameof(SfCoreAsyncCallData)}.cs",
                 $"Interop/Callback/{nameof(TokenCacheCallbackProvider)}.cs",
                 $"Interop/{nameof(SfCoreTokenCacheCallbacks)}.cs",

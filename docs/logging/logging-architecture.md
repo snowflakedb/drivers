@@ -46,8 +46,12 @@ so core and wrapper logs share one pipeline that the host application controls.
   `net.snowflake.client.CoreLogger`; wrapper round-trip events carry their
   originating logger name and are delivered onto it (see below).
 - **ODBC** - no wrapper sink. The core writes to a file when a log path is configured.
-- **.NET** - at `sf_core_init_dotnet`, the wrapper registers `LogCallbackProvider`.
-  Core events land on the `ILogger` held by `CustomLoggerHolder`.
+- **.NET** - at `sf_core_init_dotnet`, the wrapper registers `LogCallbackProvider`
+  and a span callback (`SpanCallbackProvider`). Core events land on the `ILogger`
+  held by `CustomLoggerHolder`; ended operation spans are replayed as
+  `Activity` instances on the `Snowflake.Data.SfCore` source. The span callback
+  receives each operation span as the root of its trace, with its trace id and
+  no parent span id, so a replayed activity has no parent.
 
 ---
 

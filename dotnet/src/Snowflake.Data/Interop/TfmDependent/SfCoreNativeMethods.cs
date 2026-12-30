@@ -1,5 +1,4 @@
 #if !NETFRAMEWORK
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Snowflake.Data.Interop.Callback;
@@ -29,7 +28,9 @@ internal unsafe partial class SfCoreNativeMethods : ISfCoreInterop
         (TokenCacheStatus)sf_core_token_cache_configure((uint)kind, callbacks);
 
     [LibraryImport(LibName, EntryPoint = "sf_core_init_dotnet")]
-    private static partial SfCoreInitResult sf_core_init_dotnet(delegate* unmanaged[Cdecl]<uint, byte*, byte*, uint, byte*, byte*, uint> callback);
+    private static partial SfCoreInitResult sf_core_init_dotnet(
+        delegate* unmanaged[Cdecl]<uint, byte*, byte*, uint, byte*, byte*, uint> logCallback,
+        delegate* unmanaged[Cdecl]<byte*, nuint, void> spanCallback);
 
     [LibraryImport(LibName, EntryPoint = "sf_core_api_call_proto", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nuint sf_core_api_call_proto(string api, string method, byte* request, nuint requestLen, byte** response, nuint* responseLen);
@@ -53,7 +54,7 @@ internal unsafe partial class SfCoreNativeMethods : ISfCoreInterop
     private static bool Initialize(ISfCoreLibraryLoader loader)
     {
         loader.Register();
-        var result = sf_core_init_dotnet(&LogCallback);
+        var result = sf_core_init_dotnet(&LogCallback, &SpanCallback);
 
         if (result.Status != 0)
             throw new InvalidOperationException($"sf_core_init_dotnet failed with code {result.Status}. Check stderr for details.");
@@ -68,5 +69,9 @@ internal unsafe partial class SfCoreNativeMethods : ISfCoreInterop
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static uint LogCallback(uint level, byte* message, byte* filename, uint line, byte* function, byte* loggerName) =>
         LogCallbackProvider.LogCallback(level, message, filename, line, function, loggerName);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void SpanCallback(byte* payload, nuint len) =>
+        SpanCallbackProvider.SpanCallback(payload, len);
 }
 #endif

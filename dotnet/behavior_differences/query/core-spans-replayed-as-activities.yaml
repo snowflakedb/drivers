@@ -1,0 +1,31 @@
+name: "Driver operation spans are published as Activities on the Snowflake.Data.SfCore source"
+status: unknown
+type: enhancement
+reviewed: false
+is_breaking_change: false
+impact: low
+rationale: |
+  The new driver runs its operations in the shared sf_core, which already records a span for each
+  driver operation of a connection. The wrapper hands those spans to the host as
+  `System.Diagnostics.Activity` instances so an application observes them with an
+  `ActivityListener` or OpenTelemetry, without a driver-specific API.
+old_driver_behavior: |
+  `SnowflakeDbCommand` runs `ExecuteNonQuery`, `ExecuteScalar`, `ExecuteDbDataReader` and their
+  async forms, `ExecuteInAsyncMode`, `GetQueryStatus` and `GetResultsFromQueryId` inside an
+  `Activity` it starts on the `Snowflake_dotnet_activity` source
+  (`SnowflakeActivityStarter.ActivitySourceName`). The activity has `ActivityKind.Client`, its
+  parent is the application's current `Activity`, and it carries the `db.system`, warehouse,
+  role, `db.namespace` and `snowflake.session.id` tags. A failed operation sets the Error status
+  and adds an `exception` event; a successful one sets the Ok status.
+new_driver_behavior: |
+  The driver starts no `Activity` on the `Snowflake_dotnet_activity` source for these operations.
+  While an `ActivityListener` listens to the `Snowflake.Data.SfCore` source
+  (`SnowflakeActivityStarter.CoreActivitySourceName`), the driver publishes one stopped
+  `ActivityKind.Internal` `Activity` per operation span of a connection, for example
+  `statement_execute_query`. The activity carries the span's start and end time, its status
+  without a description, the `db.system`, `snowflake.telemetry.id` and `event_kind` tags, and the
+  span's events. It joins the trace of the core span as a root: it shares the span's trace id and
+  has no parent, neither the application's current `Activity` nor the activity of an operation it
+  is nested in. Activities of nested operations, such as the query a stage transfer runs, are related
+  only by their shared trace id.
+  A process without a listener pays no replay cost.

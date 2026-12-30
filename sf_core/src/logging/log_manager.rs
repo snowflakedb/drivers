@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, RwLock};
 
+use opentelemetry::Context;
 use opentelemetry::trace::TracerProvider;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{Span, SpanData, SpanProcessor};
 use tracing::Level;
 use tracing::level_filters::LevelFilter;
 use tracing_appender::rolling::RollingFileAppender;
@@ -22,6 +25,27 @@ use snafu::ResultExt;
 
 use super::error::{InitSnafu, LogError, ReloadSnafu};
 use super::{EmptyLayer, LoggingConfig};
+
+#[derive(Debug)]
+struct BoxedSpanProcessor(Box<dyn SpanProcessor>);
+
+impl SpanProcessor for BoxedSpanProcessor {
+    fn on_start(&self, span: &mut Span, cx: &Context) {
+        self.0.on_start(span, cx)
+    }
+
+    fn on_end(&self, span: SpanData) {
+        self.0.on_end(span)
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.0.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: std::time::Duration) -> OTelSdkResult {
+        self.0.shutdown_with_timeout(timeout)
+    }
+}
 
 type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync + 'static>;
 
@@ -411,6 +435,7 @@ impl LogManager {
             config,
             None::<EmptyLayer>,
             Some(telemetry.clone()),
+            None,
             troubleshooting,
             &troubleshooting_log_dir,
         )?;
@@ -440,6 +465,21 @@ impl LogManager {
     where
         L: Layer<Registry> + Send + Sync + 'static,
     {
+        Self::with_app_and_span_sinks(config, app_sink, None, registry)
+    }
+
+    /// Like [`Self::with_app_sink`], additionally handing every ended driver
+    /// span to `span_sink`, which shares the tracer provider of the Snowflake
+    /// telemetry lane and therefore sees the same `sf_core` spans.
+    pub fn with_app_and_span_sinks<L>(
+        config: LoggingConfig,
+        app_sink: L,
+        span_sink: Option<Box<dyn SpanProcessor>>,
+        registry: SessionRegistry,
+    ) -> Result<Self, LogError>
+    where
+        L: Layer<Registry> + Send + Sync + 'static,
+    {
         let log_query_text = config.log_query_text;
         let log_query_parameters = config.log_query_parameters;
         let error_trace_enabled = config.error_trace_enabled;
@@ -452,6 +492,7 @@ impl LogManager {
             config,
             Some(app_sink),
             Some(telemetry.clone()),
+            span_sink,
             troubleshooting,
             &troubleshooting_log_dir,
         )?;
@@ -546,6 +587,7 @@ impl LogManager {
         config: LoggingConfig,
         app_sink: Option<L>,
         telemetry: Option<SessionTelemetry>,
+        extra_span_processor: Option<Box<dyn SpanProcessor>>,
         troubleshooting: bool,
         troubleshooting_log_dir: &std::path::Path,
     ) -> Result<(tracing::dispatcher::Dispatch, LogReloadHandle), LogError>
@@ -566,11 +608,14 @@ impl LogManager {
         }
 
         let (snowflake_layer, provider) = if let Some(telemetry) = telemetry {
-            let processor =
+            let sf_span_processor =
                 crate::telemetry::snowflake_processor::SnowflakeSpanProcessor::new(telemetry);
-            let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
-                .with_span_processor(processor)
-                .build();
+            let mut builder = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+                .with_span_processor(sf_span_processor);
+            if let Some(span_sink) = extra_span_processor {
+                builder = builder.with_span_processor(BoxedSpanProcessor(span_sink));
+            }
+            let provider = builder.build();
             let tracer = provider.tracer("snowflake.telemetry");
             // Restrict the OpenTelemetryLayer to spans emitted by sf_core itself.
             // Without this filter every span from tokio, hyper, tower, tonic, …
@@ -803,6 +848,7 @@ impl LogManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::foreign_span_processor::ForeignSpanProcessor;
 
     #[test]
     #[cfg(unix)]
@@ -980,5 +1026,69 @@ mod tests {
         let lm = LogManager::with_none_subscriber(Arc::new(crate::fs_adapter::RealFs));
         // No span processor is installed and nothing is buffered — must not panic.
         lm.flush_connection(42).await;
+    }
+
+    crate::telemetry::foreign_span_processor::capturing_span_callback!(
+        capture_span_sink,
+        SPAN_SINK_PAYLOADS
+    );
+
+    #[test]
+    fn span_sink_receives_the_op_span_ended_under_the_manager_dispatch() {
+        let lm = LogManager::with_app_and_span_sinks(
+            LoggingConfig::default(),
+            EmptyLayer,
+            Some(Box::new(ForeignSpanProcessor::new(capture_span_sink))),
+            SessionRegistry::default(),
+        )
+        .unwrap();
+
+        tracing::dispatcher::with_default(lm.dispatch(), || {
+            drop(crate::snowflake_op_span!("connection_init", Some(42_u64)).entered());
+        });
+
+        let received = SPAN_SINK_PAYLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(received.len(), 1, "{received:?}");
+        let span: serde_json::Value = serde_json::from_str(&received[0]).unwrap();
+        assert_eq!(span["name"], "connection_init");
+        assert_eq!(span.get("parent_span_id"), None);
+        assert_eq!(span["status"], "unset");
+        assert_eq!(
+            span["attributes"],
+            serde_json::json!({
+                "db.system": "snowflake",
+                crate::telemetry::TELEMETRY_ID_FIELD: "42",
+                "event_kind": "span",
+            })
+        );
+        assert_eq!(span["events"], serde_json::json!([]));
+    }
+
+    crate::telemetry::foreign_span_processor::capturing_span_callback!(
+        capture_coexisting_sink,
+        COEXISTING_SINK_PAYLOADS
+    );
+
+    #[test]
+    fn span_sink_and_snowflake_telemetry_buffer_both_receive_the_op_span() {
+        let lm = LogManager::with_app_and_span_sinks(
+            LoggingConfig::default(),
+            EmptyLayer,
+            Some(Box::new(ForeignSpanProcessor::new(capture_coexisting_sink))),
+            crate::telemetry::session_telemetry::tests::registry_with_all(&[42]),
+        )
+        .unwrap();
+
+        tracing::dispatcher::with_default(lm.dispatch(), || {
+            drop(crate::snowflake_op_span!("connection_init", Some(42_u64)).entered());
+        });
+
+        let received = COEXISTING_SINK_PAYLOADS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert_eq!(received.len(), 1, "{received:?}");
+        let buffered = lm.telemetry().buffered_spans(42);
+        assert_eq!(buffered.len(), 1);
+        assert_eq!(buffered[0].name, "connection_init");
     }
 }

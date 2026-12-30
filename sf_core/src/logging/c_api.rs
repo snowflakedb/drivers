@@ -1,7 +1,9 @@
 use crate::apis::database_driver_v1::WrapperPresets;
 use crate::logging::{LogManager, LoggingConfig};
+use crate::telemetry::foreign_span_processor::{CSpanCallback, ForeignSpanProcessor};
 use crate::telemetry::snowflake_exporter::SessionRegistry;
 use crate::{logging, wrapper_event};
+use opentelemetry_sdk::trace::SpanProcessor;
 use std::ffi::{CStr, c_char};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,27 +39,30 @@ fn cstr_or_empty<'a>(ptr: *const c_char) -> &'a str {
 /// Returns an [`SfCoreInitResult`] with the status and initial configuration.
 #[unsafe(no_mangle)]
 pub extern "C" fn sf_core_init_python(callback: logging::CLogCallback) -> SfCoreInitResult {
-    init_with_presets(callback, WrapperPresets::python())
+    init_with_presets(callback, None, WrapperPresets::python())
 }
 
 /// Initialise core the same way as [`sf_core_init_python`], using [`WrapperPresets::dotnet`].
 ///
 /// This is the .NET wrapper's entry point. Wrapper identity stays in core;
-/// the caller does not pass a discriminant.
+/// the caller does not pass a discriminant. A non-null `span_callback`
+/// receives each ended operation span of a Snowflake connection, reduced to the
+/// attributes and events [`ForeignSpanProcessor`] allows (see [`CSpanCallback`]).
 #[unsafe(no_mangle)]
-pub extern "C" fn sf_core_init_dotnet(callback: logging::CLogCallback) -> SfCoreInitResult {
-    init_with_presets(callback, WrapperPresets::dotnet())
+pub extern "C" fn sf_core_init_dotnet(
+    callback: logging::CLogCallback,
+    span_callback: Option<CSpanCallback>,
+) -> SfCoreInitResult {
+    init_with_presets(callback, span_callback, WrapperPresets::dotnet())
 }
 
 fn init_with_presets(
     callback: logging::CLogCallback,
+    span_callback: Option<CSpanCallback>,
     wrapper_presets: WrapperPresets,
 ) -> SfCoreInitResult {
     *INIT_RESULT.get_or_init(|| {
-        let layer = logging::CallbackLayer::from_c(callback);
-        let sessions = SessionRegistry::default();
-
-        match LogManager::with_app_sink(LoggingConfig::default(), layer, sessions) {
+        match build_log_manager(callback, span_callback) {
             Ok(lm) => {
                 let troubleshooting_enabled = u32::from(lm.is_troubleshooting());
                 match tracing::dispatcher::set_global_default(lm.dispatch().clone()) {
@@ -86,6 +91,17 @@ fn init_with_presets(
             }
         }
     })
+}
+
+fn build_log_manager(
+    callback: logging::CLogCallback,
+    span_callback: Option<CSpanCallback>,
+) -> Result<LogManager, logging::LogError> {
+    let layer = logging::CallbackLayer::from_c(callback);
+    let sessions = SessionRegistry::default();
+    let span_sink = span_callback
+        .map(|callback| Box::new(ForeignSpanProcessor::new(callback)) as Box<dyn SpanProcessor>);
+    LogManager::with_app_and_span_sinks(LoggingConfig::default(), layer, span_sink, sessions)
 }
 
 /// Emit a wrapper-originated log event through the tracing pipeline.
@@ -129,4 +145,41 @@ pub unsafe extern "C" fn sf_core_log_event(
         0
     })
     .unwrap_or(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry::foreign_span_processor::capturing_span_callback;
+
+    unsafe extern "C" fn ignore_log(
+        _level: u32,
+        _message: *const c_char,
+        _filename: *const c_char,
+        _line: u32,
+        _function: *const c_char,
+        _logger_name: *const c_char,
+    ) -> u32 {
+        0
+    }
+
+    capturing_span_callback!(capture_span, SPANS);
+
+    #[test]
+    fn span_callback_receives_op_spans_through_the_built_manager() {
+        let lm = build_log_manager(ignore_log, Some(capture_span)).unwrap();
+
+        tracing::dispatcher::with_default(lm.dispatch(), || {
+            drop(crate::snowflake_op_span!("connection_init", Some(7_u64)).entered());
+        });
+
+        let received = SPANS.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(received.len(), 1, "{received:?}");
+        let span: serde_json::Value = serde_json::from_str(&received[0]).unwrap();
+        assert_eq!(span["name"], "connection_init");
+        assert_eq!(
+            span["attributes"][crate::telemetry::TELEMETRY_ID_FIELD],
+            "7"
+        );
+    }
 }
