@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from snowflake.connector.errors import OperationalError
 from tests.compatibility import NEW_DRIVER_ONLY, OLD_DRIVER_ONLY
 
 
@@ -161,6 +162,21 @@ class TestSnowflakeRestfulSfsqlQueryRequest:
     def _query_request_url() -> str:
         return f"/queries/v1/query-request?requestId={uuid.uuid4()}"
 
+    @classmethod
+    def _query_request(cls, connection, sql_text: str) -> dict:
+        """Retries a bare HTTP 503, which the server can answer for a moment; request() sends once.
+
+        Only for read-only SQL: a retried write could run twice.
+        """
+        for delay in (2, 4):
+            try:
+                return connection.rest.request(cls._query_request_url(), {"sqlText": sql_text})
+            except OperationalError as e:
+                if getattr(e, "http_status", None) != 503:
+                    raise
+            time.sleep(delay)
+        return connection.rest.request(cls._query_request_url(), {"sqlText": sql_text})
+
     def test_query_request_runs_sql(self, connection, cursor):
         table = f"test_rest_query_request_{uuid.uuid4().hex[:8]}".upper()
         cursor.execute(f"CREATE OR REPLACE TEMPORARY TABLE {table} (x NUMBER)")
@@ -174,9 +190,7 @@ class TestSnowflakeRestfulSfsqlQueryRequest:
         assert cursor.execute(f"SELECT x FROM {table}").fetchall() == [(123,)]
 
     def test_query_request_returns_failure_body_for_rejected_sql(self, connection):
-        ret = connection.rest.request(
-            self._query_request_url(), {"sqlText": "SELECT * FROM test_rest_query_request_does_not_exist"}
-        )
+        ret = self._query_request(connection, "SELECT * FROM test_rest_query_request_does_not_exist")
 
         assert ret["success"] is False
         assert ret["code"] == "002003"
