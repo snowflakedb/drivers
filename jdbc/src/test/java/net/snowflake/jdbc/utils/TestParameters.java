@@ -8,7 +8,9 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
@@ -22,6 +24,7 @@ import lombok.SneakyThrows;
 public class TestParameters {
 
   private static volatile ObjectNode params;
+  private static volatile JsonNode root;
 
   @SneakyThrows
   private static ObjectNode get() {
@@ -42,6 +45,7 @@ public class TestParameters {
         if (parametersJson.has("testconnection-jdbc")) {
           resolvedParams.setAll((ObjectNode) parametersJson.get("testconnection-jdbc"));
         }
+        root = parametersJson;
         params = resolvedParams;
       }
     }
@@ -54,6 +58,26 @@ public class TestParameters {
 
   public static String get(String key) {
     return TestParameters.get().get(key).asText();
+  }
+
+  public static String findDifferentAcrossSections(String key, String excludedValue) {
+    get();
+    Iterator<Map.Entry<String, JsonNode>> fields = root.fields();
+    while (fields.hasNext()) {
+      Map.Entry<String, JsonNode> entry = fields.next();
+      if (!entry.getKey().startsWith("testconnection") || !entry.getValue().isObject()) {
+        continue;
+      }
+      JsonNode candidate = entry.getValue().get(key);
+      if (candidate != null
+          && candidate.isTextual()
+          && !candidate.asText().isEmpty()
+          && !candidate.asText().equalsIgnoreCase(excludedValue)) {
+        return candidate.asText();
+      }
+    }
+    throw new IllegalStateException(
+        "No " + key + " differing from '" + excludedValue + "' found in parameters file");
   }
 
   public static int getInt(String key) {

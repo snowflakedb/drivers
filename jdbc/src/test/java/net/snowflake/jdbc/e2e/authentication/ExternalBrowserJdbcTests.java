@@ -62,11 +62,14 @@ class ExternalBrowserJdbcTests implements WithQueryUtils, WithConnect, WithBrows
     // the Okta user
     String oktaLogin = TestParameters.get("SNOWFLAKE_TEST_OKTA_USER");
     String oktaPassword = TestParameters.get("SNOWFLAKE_TEST_OKTA_PASSWORD");
-    String connectionUser = TestParameters.get("SNOWFLAKE_TEST_USER");
+    String connectionUser =
+        TestParameters.has("SNOWFLAKE_TEST_USER")
+            ? TestParameters.get("SNOWFLAKE_TEST_USER")
+            : TestParameters.findDifferentAcrossSections("SNOWFLAKE_TEST_OKTA_USER", oktaLogin);
     assertNotEquals(
         oktaLogin.toLowerCase(Locale.ROOT),
         connectionUser.toLowerCase(Locale.ROOT),
-        "SNOWFLAKE_TEST_USER must differ from SNOWFLAKE_TEST_OKTA_USER for the mismatch to occur");
+        "Connection user must differ from SNOWFLAKE_TEST_OKTA_USER for the mismatch to occur");
 
     Properties props = externalBrowserProperties(connectionUser);
 
