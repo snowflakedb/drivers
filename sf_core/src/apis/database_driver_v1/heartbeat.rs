@@ -271,7 +271,7 @@ mod tests {
     #[tokio::test]
     async fn task_exits_when_tokens_none() {
         let session = http_session("http://localhost:1");
-        *session.tokens().write().await = None;
+        *session.tokens().write() = None;
 
         let cancel_token = CancellationToken::new();
         let task_token = cancel_token.clone();
@@ -352,7 +352,7 @@ mod tests {
 
         // Wait for at least one heartbeat, then clear tokens.
         tokio::time::sleep(Duration::from_millis(100)).await;
-        *session.tokens().write().await = None;
+        *session.tokens().write() = None;
 
         tokio::time::timeout(Duration::from_secs(2), task)
             .await

@@ -98,7 +98,7 @@ async fn heartbeat_refreshes_on_401_then_retries() {
     handle.cancel_and_wait().await;
 
     // Then the session token should have been refreshed via /session/token-request
-    let guard = tokens.read().await;
+    let guard = tokens.read();
     let current = guard.as_ref().expect("tokens should still exist");
     assert_eq!(
         current.session_token.reveal(),
@@ -192,7 +192,7 @@ async fn heartbeat_exits_when_tokens_cleared() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     // When the session tokens are cleared (simulating session close)
-    *tokens.write().await = None;
+    *tokens.write() = None;
 
     // Then the heartbeat task should exit on its own within a reasonable timeout
     tokio::time::timeout(Duration::from_secs(2), handle.cancel_and_wait())

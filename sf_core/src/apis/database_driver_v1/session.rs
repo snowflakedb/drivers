@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use parking_lot::RwLock as SyncRwLock;
 use tokio::sync::RwLock as AsyncRwLock;
 
 use super::Setting;
@@ -38,7 +39,7 @@ use crate::sensitive::SensitiveString;
 #[async_trait]
 pub trait Session: Send + Sync {
     /// The session and master tokens. `None` once the connection is closed.
-    fn tokens(&self) -> &Arc<AsyncRwLock<Option<SessionTokens>>>;
+    fn tokens(&self) -> &Arc<SyncRwLock<Option<SessionTokens>>>;
 
     /// The key the server bound the session to, when it is DPoP-bound. Every request
     /// the session makes carries a proof from it. Dropped together with the session.
@@ -85,7 +86,7 @@ pub struct HttpSession {
     /// Set for `PAT_WITH_EXTERNAL_SESSION`: the heartbeat then sends this id.
     external_session_id: Option<SensitiveString>,
     retry_policy: RetryPolicy,
-    tokens: Arc<AsyncRwLock<Option<SessionTokens>>>,
+    tokens: Arc<SyncRwLock<Option<SessionTokens>>>,
     /// The connection's session parameters, read on every request for the
     /// `SERVICE_NAME` the server last returned.
     session_parameters: Arc<AsyncRwLock<HashMap<String, Setting>>>,
@@ -110,7 +111,7 @@ impl HttpSession {
             dpop_key,
             external_session_id,
             retry_policy,
-            tokens: Arc::new(AsyncRwLock::new(Some(tokens))),
+            tokens: Arc::new(SyncRwLock::new(Some(tokens))),
             session_parameters,
         }
     }
@@ -126,7 +127,7 @@ impl HttpSession {
 
 #[async_trait]
 impl Session for HttpSession {
-    fn tokens(&self) -> &Arc<AsyncRwLock<Option<SessionTokens>>> {
+    fn tokens(&self) -> &Arc<SyncRwLock<Option<SessionTokens>>> {
         &self.tokens
     }
 
@@ -224,20 +225,20 @@ impl Session for HttpSession {
 /// A session a host owns. The host keeps it alive and ends it, so nothing here
 /// touches the network: every operation succeeds with what the caller already has.
 pub struct HostSession {
-    tokens: Arc<AsyncRwLock<Option<SessionTokens>>>,
+    tokens: Arc<SyncRwLock<Option<SessionTokens>>>,
 }
 
 impl HostSession {
     pub fn new(tokens: SessionTokens) -> Self {
         Self {
-            tokens: Arc::new(AsyncRwLock::new(Some(tokens))),
+            tokens: Arc::new(SyncRwLock::new(Some(tokens))),
         }
     }
 }
 
 #[async_trait]
 impl Session for HostSession {
-    fn tokens(&self) -> &Arc<AsyncRwLock<Option<SessionTokens>>> {
+    fn tokens(&self) -> &Arc<SyncRwLock<Option<SessionTokens>>> {
         &self.tokens
     }
 

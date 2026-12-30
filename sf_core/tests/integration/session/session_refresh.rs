@@ -158,7 +158,6 @@ async fn should_only_refresh_once_with_concurrent_401_errors() {
         .lock()
         .await
         .session_tokens()
-        .await
         .unwrap()
         .session_token
         .reveal()

@@ -1549,8 +1549,8 @@ impl Connection {
     }
 
     /// A copy of the session's current tokens. `None` before login and after close.
-    pub async fn session_tokens(&self) -> Option<SessionTokens> {
-        self.session.as_ref()?.tokens().read().await.clone()
+    pub fn session_tokens(&self) -> Option<SessionTokens> {
+        self.session.as_ref()?.tokens().read().clone()
     }
 
     pub(crate) fn xp_backend_arc(&self) -> Result<Option<Arc<dyn XpHost>>, RestError> {
@@ -1979,7 +1979,6 @@ impl Connection {
             session
                 .tokens()
                 .read()
-                .await
                 .as_ref()
                 .and_then(|t| t.master_validity),
             frequency_secs,
@@ -2186,7 +2185,7 @@ impl DatabaseDriverV1 {
                     session_token_expires_at_ms,
                     master_token_expires_at_ms,
                 ) = {
-                    match conn.session_tokens().await {
+                    match conn.session_tokens() {
                         Some(tokens) => (
                             Some(tokens.session_token.clone()),
                             tokens.session_id,
@@ -2542,7 +2541,6 @@ impl DatabaseDriverV1 {
 
                 let token = conn
                     .session_tokens()
-                    .await
                     .context(ConnectionNotInitializedSnafu)?
                     .session_token
                     .reveal()
@@ -2819,7 +2817,6 @@ impl DatabaseDriverV1 {
                 let tokens = session
                     .tokens()
                     .read()
-                    .await
                     .clone()
                     .context(ConnectionNotInitializedSnafu)?;
 
@@ -3259,7 +3256,7 @@ async fn cleanup_connection(conn_ptr: &Arc<Mutex<Connection>>) -> Result<(), Api
         hb.cancel_and_wait().await;
     }
     if let Some(session) = conn.session.take() {
-        *session.tokens().write().await = None;
+        *session.tokens().write() = None;
     }
     conn.http_client = None;
     conn.storage_http_client_cache = None;
@@ -5245,7 +5242,7 @@ mod tests {
             let conn = ds.connections.get_obj(handle).unwrap();
             let mut conn = conn.lock().await;
             conn.server_url = Some(server.uri());
-            let tokens = conn.session_tokens().await.expect("logged in");
+            let tokens = conn.session_tokens().expect("logged in");
             store_dpop_bound_session(&mut conn, tokens, Some(dpop::test_fixtures::session_key()));
         }
         let headers = HashMap::from([("DPoP".to_owned(), "caller-proof".to_owned())]);
@@ -5285,7 +5282,7 @@ mod tests {
 
         let key = dpop::test_fixtures::session_key();
         let jkt = jwk_thumbprint(key.key()).unwrap();
-        let tokens = conn.session_tokens().await.expect("logged in");
+        let tokens = conn.session_tokens().expect("logged in");
         store_dpop_bound_session(&mut conn, tokens, Some(key));
 
         let params = conn.query_transport_parameters().await.unwrap();
@@ -5301,7 +5298,7 @@ mod tests {
         let handle = setup_connection_for_http_tests(&ds).await;
         let conn = ds.connections.get_obj(handle).unwrap();
         let mut conn = conn.lock().await;
-        let tokens = conn.session_tokens().await.expect("logged in");
+        let tokens = conn.session_tokens().expect("logged in");
         store_host_session(&mut conn, tokens);
 
         assert!(conn.dpop_key().is_none());
@@ -5314,7 +5311,7 @@ mod tests {
         let conn = ds.connections.get_obj(handle).unwrap();
         {
             let mut conn = conn.lock().await;
-            let tokens = conn.session_tokens().await.expect("logged in");
+            let tokens = conn.session_tokens().expect("logged in");
             store_dpop_bound_session(&mut conn, tokens, Some(dpop::test_fixtures::session_key()));
             assert!(conn.dpop_key().is_some());
         }
@@ -5580,7 +5577,7 @@ mod tests {
         let conn_ptr = ds.connections.get_obj(handle).unwrap();
         let conn = conn_ptr.lock().await;
         let session = conn.session().unwrap();
-        let tokens_guard = session.tokens().read().await;
+        let tokens_guard = session.tokens().read();
         let stored = tokens_guard.as_ref().expect("tokens stay set after RENEW");
         assert_eq!(stored.session_token.reveal(), "renewed-session-token");
         assert_eq!(stored.master_token.reveal(), "renewed-master-token");
@@ -5623,7 +5620,7 @@ mod tests {
         let conn_ptr = ds.connections.get_obj(handle).unwrap();
         let conn = conn_ptr.lock().await;
         let session = conn.session().unwrap();
-        let tokens_guard = session.tokens().read().await;
+        let tokens_guard = session.tokens().read();
         let stored = tokens_guard.as_ref().expect("tokens stay set after ISSUE");
         assert_eq!(stored.session_token.reveal(), "test-session-token");
         assert_eq!(stored.master_token.reveal(), "test-master-token");
@@ -5700,7 +5697,7 @@ mod tests {
             let conn_ptr = ds.connections.get_obj(handle).unwrap();
             let conn = conn_ptr.lock().await;
             let session = conn.session().unwrap();
-            let mut tokens_guard = session.tokens().write().await;
+            let mut tokens_guard = session.tokens().write();
             let tokens = tokens_guard.as_mut().expect("tokens are set");
             tokens.master_expires_at = Some(TokenExpiry {
                 monotonic: std::time::Instant::now() - std::time::Duration::from_secs(1),
@@ -5789,7 +5786,7 @@ mod tests {
         );
         let conn = conn_ptr.lock().await;
         let session = conn.session().unwrap();
-        let tokens_guard = session.tokens().read().await;
+        let tokens_guard = session.tokens().read();
         let stored = tokens_guard.as_ref().expect("tokens stay set");
         assert_eq!(stored.session_token.reveal(), "test-session-token");
         drop(tokens_guard);
@@ -5992,7 +5989,7 @@ mod tests {
         {
             let mut conn = conn_ptr.lock().await;
             let session = conn.session().unwrap();
-            if let Some(tokens) = session.tokens().write().await.as_mut() {
+            if let Some(tokens) = session.tokens().write().as_mut() {
                 tokens.master_validity = Some(Duration::from_millis(800));
             }
             conn.start_heartbeat(None).await.unwrap();
@@ -6262,7 +6259,7 @@ mod tests {
                 true,
                 Some(Arc::new(crate::xp_backend::TestBackend)),
             ));
-            let tokens = conn.session_tokens().await.expect("tokens are set");
+            let tokens = conn.session_tokens().expect("tokens are set");
             store_host_session(&mut conn, tokens);
         }
     }

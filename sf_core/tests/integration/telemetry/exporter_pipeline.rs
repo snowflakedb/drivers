@@ -214,7 +214,7 @@ async fn telemetry_handles_token_revoked_between_flushes() {
     telemetry.flush_connection(TELEMETRY_ID).await;
 
     // Clear the token — simulating session expiry.
-    *token_store.write().await = None;
+    *token_store.write() = None;
 
     // Second flush drops silently (no POST, no panic).
     telemetry.add_span(make_tagged_span("span2", vec![]));
@@ -253,7 +253,7 @@ async fn telemetry_uses_refreshed_token() {
         .await;
 
     // Refresh the token before flushing.
-    *token_store.write().await = Some(SessionTokens {
+    *token_store.write() = Some(SessionTokens {
         session_token: SensitiveString::from("new_refreshed_token"),
         master_token: SensitiveString::from("master"),
         session_id: Some(SESSION_ID),
@@ -295,7 +295,7 @@ async fn telemetry_stamps_the_session_id_known_at_send_time() {
     telemetry.add_span(make_tagged_span("before_renew", vec![]));
     telemetry.flush_connection(TELEMETRY_ID).await;
 
-    if let Some(tokens) = token_store.write().await.as_mut() {
+    if let Some(tokens) = token_store.write().as_mut() {
         tokens.session_id = Some(SESSION_ID);
     }
     telemetry.add_span(make_tagged_span("after_renew", vec![]));

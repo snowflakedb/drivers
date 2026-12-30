@@ -33,11 +33,10 @@ pub struct ExporterSession {
 impl ExporterSession {
     /// The session id from the connection's current tokens. `None` for a
     /// connection that adopted session tokens without learning one.
-    pub(crate) async fn session_id(&self) -> Option<i64> {
+    pub(crate) fn session_id(&self) -> Option<i64> {
         self.session
             .tokens()
             .read()
-            .await
             .as_ref()
             .and_then(|tokens| tokens.session_id)
     }
@@ -60,7 +59,7 @@ pub(crate) async fn send_with_token(
     payload: &serde_json::Value,
 ) -> OTelSdkResult {
     let token = {
-        let guard = session.session.tokens().read().await;
+        let guard = session.session.tokens().read();
         match guard.as_ref() {
             Some(tokens) => tokens.session_token.clone(),
             None => {

@@ -2,7 +2,7 @@ use snafu::{IntoError, OptionExt, ResultExt};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use tokio::sync::{Mutex, RwLockWriteGuard};
+use tokio::sync::{Mutex, RwLock, RwLockWriteGuard};
 
 use super::connection::{CloseState, Connection};
 use super::error::*;
@@ -17,6 +17,10 @@ pub struct SessionRenewal {
     /// `0` when no refusal is recorded.
     terminal_renewal_code: AtomicI32,
     completed_renewals: AtomicU64,
+    /// Serializes `POST /session/token-request` renewals across network I/O and
+    /// lets query paths wait for an in-flight renewal, separate from the short
+    /// synchronous lock on `Session::tokens()`.
+    renew_lock: RwLock<()>,
 }
 
 impl SessionRenewal {
@@ -181,28 +185,51 @@ impl RefreshContext {
         self.session.renew(tokens).await
     }
 
-    /// Renews the session held under `tokens_guard` and stores the renewed
-    /// tokens there. A failure that ends renewal for good is recorded on the
-    /// connection, so later renewals are refused.
+    fn read_tokens(&self) -> Result<SessionTokens, ApiError> {
+        self.session
+            .tokens()
+            .read()
+            .clone()
+            .context(ConnectionNotInitializedSnafu)
+    }
+
+    /// Returns the current session token after waiting for any in-flight
+    /// renewal to finish. Query paths use this so they pick up the renewed
+    /// token instead of racing with an expired one; snapshot readers read
+    /// `session.tokens()` directly without waiting.
+    async fn await_session_token(&self) -> Result<SensitiveString, ApiError> {
+        let _renewing = self.renewal.renew_lock.read().await;
+        self.session
+            .tokens()
+            .read()
+            .as_ref()
+            .map(|t| t.session_token.clone())
+            .context(ConnectionNotInitializedSnafu)
+    }
+
+    /// Renews the session while holding `renew_lock` and stores the renewed
+    /// tokens unless the session has been cleared in the meantime. A failure
+    /// that ends renewal for good is recorded on the connection, so later
+    /// renewals are refused.
     async fn renew_locked(
         &self,
-        tokens_guard: &mut RwLockWriteGuard<'_, Option<SessionTokens>>,
+        _renew_guard: &RwLockWriteGuard<'_, ()>,
+        tokens: &SessionTokens,
     ) -> Result<snowflake::RenewedSession, ApiError> {
-        let tokens = tokens_guard
-            .as_ref()
-            .cloned()
-            .context(ConnectionNotInitializedSnafu)?;
-
         self.refused_renewal()?;
 
-        let renewed = match self.renew_session_tokens(&tokens).await {
+        let renewed = match self.renew_session_tokens(tokens).await {
             Ok(renewed) => renewed,
             Err(err) => {
                 self.record_failed_renewal(&err);
                 return Err(renewal_failure(err));
             }
         };
-        **tokens_guard = Some(renewed.tokens.clone());
+        let mut stored = self.session.tokens().write();
+        if stored.is_some() {
+            *stored = Some(renewed.tokens.clone());
+        }
+        drop(stored);
         self.renewal
             .completed_renewals
             .fetch_add(1, Ordering::SeqCst);
@@ -230,7 +257,7 @@ impl RefreshContext {
 
     /// Renews the session whether or not the current session token has expired,
     /// and stores the renewed tokens on the connection. When another renewal
-    /// completes while this call waits for the tokens lock, this returns those
+    /// completes while this call waits for the renewal lock, this returns those
     /// tokens instead of renewing again, with no session validity.
     pub(crate) async fn renew_session(&self) -> Result<snowflake::RenewedSession, ApiError> {
         if self.skip_session_refresh {
@@ -241,17 +268,16 @@ impl RefreshContext {
             .context(SessionRefreshSnafu);
         }
         let renewals_before = self.renewal.completed_renewals.load(Ordering::SeqCst);
-        let mut tokens_guard = self.session.tokens().write().await;
-        if self.renewal.completed_renewals.load(Ordering::SeqCst) != renewals_before
-            && let Some(current) = tokens_guard.as_ref()
-        {
+        let renew_guard = self.renewal.renew_lock.write().await;
+        let current = self.read_tokens()?;
+        if self.renewal.completed_renewals.load(Ordering::SeqCst) != renewals_before {
             tracing::debug!("Session already renewed by another request");
             return Ok(snowflake::RenewedSession {
-                tokens: current.clone(),
+                tokens: current,
                 session_validity: None,
             });
         }
-        self.renew_locked(&mut tokens_guard).await
+        self.renew_locked(&renew_guard, &current).await
     }
 
     /// The session this context refreshes.
@@ -366,11 +392,7 @@ impl RefreshContext {
         match &self.state {
             // No token issued yet - read the current session token
             RefreshState::Initial => {
-                let tokens_guard = self.session.tokens().read().await;
-                let token = tokens_guard
-                    .as_ref()
-                    .map(|t| t.session_token.clone())
-                    .context(ConnectionNotInitializedSnafu)?;
+                let token = self.await_session_token().await?;
                 self.state = RefreshState::CurrentToken {
                     token: token.clone(),
                     can_refresh: true,
@@ -407,16 +429,12 @@ impl RefreshContext {
                     tracing::info!("Session expired, attempting refresh");
                     let failed_token = failed_token.clone();
 
-                    // Acquire write lock - blocks other readers/writers during refresh
-                    let mut tokens_guard = self.session.tokens().write().await;
+                    let renew_guard = self.renewal.renew_lock.write().await;
+                    let current = self.read_tokens()?;
 
-                    // If another request already refreshed while we waited, use the new token.
-                    if let Some(current) = tokens_guard
-                        .as_ref()
-                        .filter(|t| t.session_token.reveal() != failed_token.reveal())
-                    {
+                    if current.session_token.reveal() != failed_token.reveal() {
                         tracing::debug!("Session already refreshed by another request");
-                        let token = current.session_token.clone();
+                        let token = current.session_token;
                         self.state = RefreshState::CurrentToken {
                             token: token.clone(),
                             can_refresh: false,
@@ -424,13 +442,13 @@ impl RefreshContext {
                         return Ok(token);
                     }
 
-                    self.refuse_predicted_master_expiry(tokens_guard.as_ref())?;
+                    self.refuse_predicted_master_expiry(Some(&current))?;
                     let new_session_token = self
-                        .renew_locked(&mut tokens_guard)
+                        .renew_locked(&renew_guard, &current)
                         .await?
                         .tokens
                         .session_token;
-                    drop(tokens_guard);
+                    drop(renew_guard);
                     self.state = RefreshState::CurrentToken {
                         token: new_session_token.clone(),
                         can_refresh: false,
@@ -442,11 +460,7 @@ impl RefreshContext {
                 }
                 Some(other) => Err(other).context(QuerySnafu),
                 None => {
-                    let tokens_guard = self.session.tokens().read().await;
-                    let token = tokens_guard
-                        .as_ref()
-                        .map(|t| t.session_token.clone())
-                        .context(ConnectionNotInitializedSnafu)?;
+                    let token = self.await_session_token().await?;
                     self.state = RefreshState::CurrentToken {
                         token: token.clone(),
                         can_refresh: true,
@@ -495,11 +509,7 @@ impl RefreshContext {
 impl crate::refresh::Refresher<SensitiveString, ApiError> for RefreshContext {
     fn current(&mut self) -> crate::refresh::RefreshFuture<'_, Result<SensitiveString, ApiError>> {
         Box::pin(async move {
-            let tokens_guard = self.session.tokens().read().await;
-            let token = tokens_guard
-                .as_ref()
-                .map(|t| t.session_token.clone())
-                .context(ConnectionNotInitializedSnafu)?;
+            let token = self.await_session_token().await?;
             // Stamp the token into the state machine on every read outside a
             // refresh streak so that `refresh()` can detect — by comparing
             // this token against the cache after acquiring the write lock —
@@ -578,33 +588,26 @@ impl crate::refresh::Refresher<SensitiveString, ApiError> for RefreshContext {
                 }
             };
 
-            // Acquire the write lock — blocks other readers/writers during
-            // refresh.
-            let mut tokens_guard = self.session.tokens().write().await;
+            let renew_guard = self.renewal.renew_lock.write().await;
+            let current = self.read_tokens()?;
 
-            // If another request already refreshed while we waited, the
-            // current token is fresh — treat as a successful rotation
-            // without hitting GS.
-            if let Some(current) = tokens_guard
-                .as_ref()
-                .filter(|t| t.session_token.reveal() != failed_token.reveal())
-            {
+            if current.session_token.reveal() != failed_token.reveal() {
                 tracing::debug!("Session already refreshed by another request");
                 self.state = RefreshState::CurrentToken {
-                    token: current.session_token.clone(),
+                    token: current.session_token,
                     can_refresh: false,
                 };
                 return Ok(true);
             }
 
-            self.refuse_predicted_master_expiry(tokens_guard.as_ref())?;
+            self.refuse_predicted_master_expiry(Some(&current))?;
             tracing::info!("Session expired, attempting refresh");
             let new_session_token = self
-                .renew_locked(&mut tokens_guard)
+                .renew_locked(&renew_guard, &current)
                 .await?
                 .tokens
                 .session_token;
-            drop(tokens_guard);
+            drop(renew_guard);
             self.state = RefreshState::CurrentToken {
                 token: new_session_token,
                 can_refresh: false,
@@ -916,8 +919,8 @@ mod tests {
         );
     }
 
-    async fn expire_master_token_locally(ctx: &RefreshContext) {
-        let mut tokens_guard = ctx.session.tokens().write().await;
+    fn expire_master_token_locally(ctx: &RefreshContext) {
+        let mut tokens_guard = ctx.session.tokens().write();
         tokens_guard
             .as_mut()
             .expect("tokens are set")
@@ -954,7 +957,7 @@ mod tests {
             .await;
 
         let mut ctx = session_gone_context(&server.uri());
-        expire_master_token_locally(&ctx).await;
+        expire_master_token_locally(&ctx);
         ctx.refresh_token(None).await.unwrap();
         let err = ctx
             .refresh_token(Some(RestError::SessionExpired {
@@ -965,7 +968,7 @@ mod tests {
         assert_predicted_master_expiry(&err, &ctx);
 
         let mut ctx = session_gone_context(&server.uri());
-        expire_master_token_locally(&ctx).await;
+        expire_master_token_locally(&ctx);
         Refresher::<SensitiveString, ApiError>::current(&mut ctx)
             .await
             .unwrap();
@@ -1326,5 +1329,183 @@ mod tests {
             "the server's own error must propagate, got {err:?}"
         );
         assert!(ctx.renewal.session_terminated.load(Ordering::SeqCst));
+    }
+
+    struct GatedSession {
+        tokens: Arc<parking_lot::RwLock<Option<SessionTokens>>>,
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    impl GatedSession {
+        fn new() -> (
+            Arc<Self>,
+            Arc<tokio::sync::Notify>,
+            Arc<tokio::sync::Notify>,
+        ) {
+            let started = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let session = Arc::new(Self {
+                tokens: Arc::new(parking_lot::RwLock::new(Some(SessionTokens {
+                    session_token: SensitiveString::from("session"),
+                    master_token: SensitiveString::from("master"),
+                    session_id: Some(1),
+                    session_expires_at: None,
+                    master_expires_at: None,
+                    master_validity: None,
+                }))),
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+            });
+            (session, started, release)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Session for GatedSession {
+        fn tokens(&self) -> &Arc<parking_lot::RwLock<Option<SessionTokens>>> {
+            &self.tokens
+        }
+
+        fn dpop_key(&self) -> Option<&crate::http::dpop::DPoPSessionKey> {
+            None
+        }
+
+        async fn heartbeat(
+            &self,
+            _token: &SensitiveString,
+            _timeout: Option<std::time::Duration>,
+        ) -> Result<(), RestError> {
+            Ok(())
+        }
+
+        async fn request_token(
+            &self,
+            _tokens: &SessionTokens,
+        ) -> Result<snowflake::TokenRequestResult, RestError> {
+            unreachable!("not used by renewal tests")
+        }
+
+        async fn renew(
+            &self,
+            _tokens: &SessionTokens,
+        ) -> Result<snowflake::RenewedSession, RestError> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(snowflake::RenewedSession {
+                tokens: SessionTokens {
+                    session_token: SensitiveString::from("renewed-session"),
+                    master_token: SensitiveString::from("renewed-master"),
+                    session_id: Some(1),
+                    session_expires_at: None,
+                    master_expires_at: None,
+                    master_validity: None,
+                },
+                session_validity: None,
+            })
+        }
+
+        async fn close(
+            &self,
+            _token: &SensitiveString,
+            _retry_policy: &crate::config::retry::RetryPolicy,
+        ) -> Result<(), RestError> {
+            Ok(())
+        }
+
+        fn start_keep_alive(
+            &self,
+            _renewal: Arc<SessionRenewal>,
+            _interval: std::time::Duration,
+        ) -> Option<super::super::heartbeat::HeartbeatHandle> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn should_allow_reading_tokens_while_a_renewal_is_in_flight() {
+        let (session, started, release) = GatedSession::new();
+        let mut ctx = RefreshContext::from_parts(session.clone(), Arc::new(SessionRenewal::new()));
+        ctx.refresh_token(None).await.unwrap();
+
+        let renewal = tokio::spawn(async move { ctx.refresh_token(Some(session_expired())).await });
+
+        started.notified().await;
+
+        {
+            let guard = session
+                .tokens()
+                .try_read()
+                .expect("tokens lock must not be held across renewal I/O");
+            let stored = guard.as_ref().expect("tokens are set");
+            assert_eq!(stored.session_token.reveal(), "session");
+            assert_eq!(stored.master_token.reveal(), "master");
+        }
+
+        release.notify_one();
+        renewal
+            .await
+            .expect("renewal task must not panic")
+            .expect("renewal succeeded");
+    }
+
+    #[tokio::test]
+    async fn should_not_resurrect_cleared_tokens_when_a_renewal_finishes_after_close() {
+        let (session, started, release) = GatedSession::new();
+        let mut ctx = RefreshContext::from_parts(session.clone(), Arc::new(SessionRenewal::new()));
+        ctx.refresh_token(None).await.unwrap();
+
+        let renewal = tokio::spawn(async move { ctx.refresh_token(Some(session_expired())).await });
+
+        started.notified().await;
+        *session.tokens().write() = None;
+        release.notify_one();
+
+        renewal
+            .await
+            .expect("renewal task must not panic")
+            .expect("renewal itself succeeded");
+        assert!(
+            session.tokens().read().is_none(),
+            "cleared tokens must stay None after an in-flight renewal completes"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_wait_for_in_flight_renewal_when_reading_token_for_a_query() {
+        use crate::refresh::Refresher;
+
+        let (session, started, release) = GatedSession::new();
+        let renewal_state = Arc::new(SessionRenewal::new());
+        let mut renewing = RefreshContext::from_parts(session.clone(), Arc::clone(&renewal_state));
+        let mut concurrent_query = RefreshContext::from_parts(session, renewal_state);
+        renewing.refresh_token(None).await.unwrap();
+
+        let renewal =
+            tokio::spawn(async move { renewing.refresh_token(Some(session_expired())).await });
+
+        started.notified().await;
+
+        let query_read = tokio::spawn(async move {
+            Refresher::<SensitiveString, ApiError>::current(&mut concurrent_query).await
+        });
+        tokio::task::yield_now().await;
+        assert!(
+            !query_read.is_finished(),
+            "query token read must wait while a renewal holds renew_lock"
+        );
+
+        release.notify_one();
+
+        let token = query_read
+            .await
+            .expect("query task must not panic")
+            .expect("concurrent query receives the renewed token");
+        assert_eq!(token.reveal(), "renewed-session");
+
+        renewal
+            .await
+            .expect("renewal task must not panic")
+            .expect("renewal succeeded");
     }
 }

@@ -270,7 +270,7 @@ impl SessionTelemetry {
             );
             return;
         };
-        let session_id = session.session_id().await;
+        let session_id = session.session_id();
         let logs: Vec<Value> = records
             .into_iter()
             .flat_map(|record| record.into_log_entries(session_id))
