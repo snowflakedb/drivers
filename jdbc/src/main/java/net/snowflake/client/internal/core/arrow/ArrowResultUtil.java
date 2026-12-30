@@ -5,6 +5,7 @@ import java.math.RoundingMode;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import lombok.experimental.UtilityClass;
 import net.snowflake.client.internal.jdbc.SnowflakeTimestampWithTimezone;
 
@@ -17,6 +18,11 @@ public class ArrowResultUtil {
   public static final int MAX_SCALE_POWERS_OF_10 = 9;
 
   private static final BigDecimal NANO_IN_SECOND = BigDecimal.valueOf(1_000_000_000);
+
+  private static final int TIMEZONE_INDEX_BIAS = 1440;
+  private static final int TIMEZONE_INDEX_MAX = TIMEZONE_INDEX_BIAS * 2;
+  private static final AtomicReferenceArray<TimeZone> TIMEZONE_CACHE =
+      new AtomicReferenceArray<>(TIMEZONE_INDEX_MAX + 1);
 
   public static long powerOfTen(int pow) {
     long val = 1;
@@ -129,14 +135,31 @@ public class ArrowResultUtil {
    * 1440}; e.g. {@code 1440} → {@code GMT+00:00}, {@code 1140} → {@code GMT-05:00}, {@code 1770} →
    * {@code GMT+05:30}. The resulting {@code GMT±HH:MM} name is what the TZ formatter's {@code
    * TZH:TZM}/{@code TZHTZM} tokens render, so the construction must match the server bias exactly.
-   * Ported verbatim from snowflake-common's {@code SFTimestamp.convertTimezoneIndexToTimeZone}.
+   *
+   * <p>Indices in {@code [0, 2880]} return a shared cached {@link TimeZone} instance; callers treat
+   * the returned object as read-only and do not mutate it.
    */
   public static TimeZone convertTimezoneIndexToTimeZone(int timezoneIndex) {
-    timezoneIndex -= 1440;
-    boolean negate = (timezoneIndex < 0);
-    timezoneIndex = Math.abs(timezoneIndex);
-    int hour = timezoneIndex / 60;
-    int min = timezoneIndex % 60;
+    if (timezoneIndex >= 0 && timezoneIndex <= TIMEZONE_INDEX_MAX) {
+      TimeZone cached = TIMEZONE_CACHE.get(timezoneIndex);
+      if (cached != null) {
+        return cached;
+      }
+      TimeZone resolved = buildTimeZone(timezoneIndex);
+      return TIMEZONE_CACHE.compareAndSet(timezoneIndex, null, resolved)
+          ? resolved
+          : TIMEZONE_CACHE.get(timezoneIndex);
+    }
+    return buildTimeZone(timezoneIndex);
+  }
+
+  /** Ported verbatim from snowflake-common's {@code SFTimestamp.convertTimezoneIndexToTimeZone}. */
+  private static TimeZone buildTimeZone(int timezoneIndex) {
+    int offsetMinutes = timezoneIndex - TIMEZONE_INDEX_BIAS;
+    boolean negate = (offsetMinutes < 0);
+    offsetMinutes = Math.abs(offsetMinutes);
+    int hour = offsetMinutes / 60;
+    int min = offsetMinutes % 60;
     String tzName = String.format("GMT%s%02d:%02d", negate ? "-" : "+", hour, min);
     return TimeZone.getTimeZone(tzName);
   }

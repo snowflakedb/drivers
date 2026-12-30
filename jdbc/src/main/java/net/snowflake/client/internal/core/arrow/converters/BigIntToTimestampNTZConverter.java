@@ -41,9 +41,7 @@ public class BigIntToTimestampNTZConverter extends AbstractArrowVectorConverter 
           ErrorCode.INTERNAL_ERROR, "missing timestamp NTZ formatter");
     }
     Timestamp ts = isNull(index) ? null : getTimestamp(index, TimeZone.getDefault(), true);
-    return ts == null
-        ? null
-        : context.getTimestampNTZFormatter().format(ts, TimeZone.getTimeZone("UTC"), scale);
+    return ts == null ? null : context.getTimestampNTZFormatter().format(ts, NTZ, scale);
   }
 
   @Override

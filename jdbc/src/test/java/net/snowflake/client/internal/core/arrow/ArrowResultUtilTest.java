@@ -117,4 +117,32 @@ public class ArrowResultUtilTest {
     assertTrue(ArrowResultUtil.isTimestampOverflow(Long.MAX_VALUE));
     assertTrue(ArrowResultUtil.isTimestampOverflow(Long.MIN_VALUE));
   }
+
+  @Test
+  public void shouldDecodeAndCacheTimezoneIndices() {
+    TimeZone utc = ArrowResultUtil.convertTimezoneIndexToTimeZone(1440);
+    assertEquals("GMT+00:00", utc.getID());
+    assertEquals(0, utc.getRawOffset());
+    assertSame(utc, ArrowResultUtil.convertTimezoneIndexToTimeZone(1440));
+
+    TimeZone minusFive = ArrowResultUtil.convertTimezoneIndexToTimeZone(1140);
+    assertEquals("GMT-05:00", minusFive.getID());
+    assertEquals(-5 * 3600 * 1000, minusFive.getRawOffset());
+    assertSame(minusFive, ArrowResultUtil.convertTimezoneIndexToTimeZone(1140));
+
+    TimeZone plusFiveThirty = ArrowResultUtil.convertTimezoneIndexToTimeZone(1770);
+    assertEquals("GMT+05:30", plusFiveThirty.getID());
+    assertEquals((5 * 60 + 30) * 60 * 1000, plusFiveThirty.getRawOffset());
+    assertSame(plusFiveThirty, ArrowResultUtil.convertTimezoneIndexToTimeZone(1770));
+
+    // Boundary indices in [0, 2880] are cached; out-of-range indices fall back without throwing.
+    assertSame(
+        ArrowResultUtil.convertTimezoneIndexToTimeZone(0),
+        ArrowResultUtil.convertTimezoneIndexToTimeZone(0));
+    assertSame(
+        ArrowResultUtil.convertTimezoneIndexToTimeZone(2880),
+        ArrowResultUtil.convertTimezoneIndexToTimeZone(2880));
+    assertEquals(TimeZone.getTimeZone("GMT"), ArrowResultUtil.convertTimezoneIndexToTimeZone(-1));
+    assertEquals(TimeZone.getTimeZone("GMT"), ArrowResultUtil.convertTimezoneIndexToTimeZone(2881));
+  }
 }

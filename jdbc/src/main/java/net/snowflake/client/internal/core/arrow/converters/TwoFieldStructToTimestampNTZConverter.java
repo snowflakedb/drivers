@@ -60,9 +60,7 @@ public class TwoFieldStructToTimestampNTZConverter extends AbstractArrowVectorCo
       // useSessionTimezone=false.
       Timestamp ts =
           isNull(index) ? null : getTimestamp(index, TimeZone.getDefault(), true, false, false);
-      return ts == null
-          ? null
-          : context.getTimestampNTZFormatter().format(ts, TimeZone.getTimeZone("UTC"), scale);
+      return ts == null ? null : context.getTimestampNTZFormatter().format(ts, NTZ, scale);
     } catch (TimestampOperationNotAvailableException e) {
       return e.getSecsSinceEpoch().toPlainString();
     }
