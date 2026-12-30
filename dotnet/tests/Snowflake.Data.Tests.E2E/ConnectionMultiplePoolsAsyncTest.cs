@@ -1,6 +1,7 @@
 extern alias OldDriver;
 using System.Data.Common;
 using System.Globalization;
+using System.Reflection;
 using Snowflake.Data.Interfaces;
 using Snowflake.Data.Tests.Compatibility;
 using Snowflake.Data.Tests.E2E.Fixtures;
@@ -286,6 +287,9 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
         var ct = TestContext.Current.CancellationToken;
         var connectionString = AppendPoolSettings(
             $"expirationTimeout={expirationTimeoutInSeconds};maxPoolSize=4;minPoolSize=2;poolingEnabled=true");
+        // A failed attempt can leave sessions in the old driver's pool for the next retry.
+        if (TestDriver.Current == TestDriver.Kind.Old)
+            OldSnowflakeDbConnectionPool.GetPool(connectionString).ClearPool();
         Assert.Equal(0, PoolSize.Of(connectionString));
 
         using var conn1 = await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false);
@@ -301,6 +305,7 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
             await QueryCurrentSessionIdAsync(conn4, ct).ConfigureAwait(false),
         };
 
+        await WaitUntilOldPoolSessionCreationsFinishAsync(connectionString, ct).ConfigureAwait(false);
         await Task.Delay(TimeSpan.FromSeconds(expirationTimeoutInSeconds), ct).ConfigureAwait(false);
         await conn1.CloseAsync(ct).ConfigureAwait(false);
         await conn2.CloseAsync(ct).ConfigureAwait(false);
@@ -308,7 +313,11 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
         await conn4.CloseAsync(ct).ConfigureAwait(false);
         Assert.Equal(BehaviorDifference.NewDriverOnly("BD#pool-min-pool-size-filled-after-open") ? 0 : 2, PoolSize.Of(connectionString));
 
+        // In the old driver, closing the expired sessions starts background logins to refill minPoolSize.
+        // Opening conn5 before they finish makes the pool log in a third session.
+        await WaitUntilOldPoolSessionCreationsFinishAsync(connectionString, ct).ConfigureAwait(false);
         using var conn5 = await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false);
+        await WaitUntilOldPoolSessionCreationsFinishAsync(connectionString, ct).ConfigureAwait(false);
         Assert.Equal(2, PoolSize.Of(connectionString));
         Assert.Equal(ConnectionState.Open, conn5.State);
         var conn5SessionId = await QueryCurrentSessionIdAsync(conn5, ct).ConfigureAwait(false);
@@ -317,6 +326,25 @@ public sealed class ConnectionMultiplePoolsAsyncTest : LiveE2ETestBase
         var conn6SessionId = await QueryCurrentSessionIdAsync(conn6, ct).ConfigureAwait(false);
         Assert.DoesNotContain(conn6SessionId, sessionIdsBeforeExpiration);
         Assert.NotEqual(conn5SessionId, conn6SessionId);
+    }
+
+    // Same wait as the old driver's own TestConnectionPoolExpirationWorks. The ongoing-creation
+    // count is only reachable through internal members.
+    private static async Task WaitUntilOldPoolSessionCreationsFinishAsync(
+        string connectionString,
+        CancellationToken cancellationToken)
+    {
+        if (!BehaviorDifference.OldDriverOnly("BD#pool-min-pool-size-filled-after-open"))
+            return;
+
+        var pool = typeof(OldSnowflakeDbConnectionPool)
+            .GetMethod("GetPoolInternal", BindingFlags.NonPublic | BindingFlags.Static)!
+            .Invoke(null, [connectionString])!;
+        var ongoingSessionCreationsCount = pool.GetType()
+            .GetMethod("OngoingSessionCreationsCount", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        while ((int)ongoingSessionCreationsCount.Invoke(pool, null)! > 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
     }
 
     private string AppendPoolSettings(string settings)
