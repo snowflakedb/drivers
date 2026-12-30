@@ -1,5 +1,6 @@
 using System.Data;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Security;
 using Google.Protobuf.Collections;
 using Microsoft.Extensions.Logging;
@@ -603,6 +604,63 @@ public sealed partial class PooledConnectionTest
         opened.Driver.Received(2).ConnectionClose(Arg.Any<ConnectionCloseRequest>());
         opened.Driver.Received(2).ConnectionRelease(Arg.Any<ConnectionReleaseRequest>());
         opened.Driver.Received(2).DatabaseRelease(Arg.Any<DatabaseReleaseRequest>());
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task FinalizingAnAbandonedOpenConnectionDiscardsItsSessionInBackgroundWithoutBlockingAsync()
+    {
+        var registry = NoReuseRegistry();
+        using var closeStarted = new ManualResetEventSlim();
+        var allowCloseToFinish = new TaskCompletionSource<ConnectionCloseResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var dbReleased = new ManualResetEventSlim();
+        var driver = OpenAndAbandonForFinalizer(registry, closeStarted, allowCloseToFinish, dbReleased);
+
+        Assert.Equal(1, registry.CurrentPoolSize());
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.True(closeStarted.Wait(GateTimeout));
+        allowCloseToFinish.TrySetResult(new ConnectionCloseResponse());
+        Assert.True(dbReleased.Wait(GateTimeout));
+
+        Assert.True(SpinWait.SpinUntil(() => registry.CurrentPoolSize() == 0, GateTimeout));
+        await driver.Received(1).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        await driver.Received(1).ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        await driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+    }
+
+    [SnowflakeFact(RetriesCount = RetriesCount.NoRetries)]
+    public async Task DisposeFalseDiscardsSessionInBackgroundAndSwallowsFailuresAsync()
+    {
+        var registry = NoReuseRegistry();
+        var driver = Substitute.For<IDatabaseDriverService>();
+        Configure(driver, new DatabaseHandle { Id = 1 }, new ConnectionHandle { Id = 2 }, null, null);
+        using var dbReleased = new ManualResetEventSlim();
+        driver.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<ConnectionCloseResponse>(new InvalidOperationException("logout failed")));
+        driver.DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                dbReleased.Set();
+                return Task.FromResult(new DatabaseReleaseResponse());
+            });
+        var connection = new FinalizableTestConnection(driver, "account=finalize-fails", registry);
+        connection.Open();
+        Assert.Equal(1, registry.CurrentPoolSize());
+
+        connection.SimulateFinalizer();
+        connection.SimulateFinalizer();
+
+        Assert.True(dbReleased.Wait(GateTimeout));
+        Assert.Equal(ConnectionState.Closed, connection.State);
+        Assert.Null(connection.Session);
+        Assert.True(SpinWait.SpinUntil(() => registry.CurrentPoolSize() == 0, GateTimeout));
+        await driver.Received(1).ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        await driver.Received(1).ConnectionReleaseAsync(Arg.Any<ConnectionReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        await driver.Received(1).DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+        GC.SuppressFinalize(connection);
     }
 
     [SnowflakeTheory(RetriesCount = RetriesCount.NoRetries)]
@@ -1652,6 +1710,32 @@ public sealed partial class PooledConnectionTest
         Assert.Equal(opened.Conn, Assert.IsType<ConnectionRollbackRequest>(rollback.GetArguments()[0]).ConnHandle);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IDatabaseDriverService OpenAndAbandonForFinalizer(
+        SnowflakeDbConnectionPool.PartitionRegistry registry,
+        ManualResetEventSlim closeStarted,
+        TaskCompletionSource<ConnectionCloseResponse> allowCloseToFinish,
+        ManualResetEventSlim dbReleased)
+    {
+        var driver = Substitute.For<IDatabaseDriverService>();
+        Configure(driver, new DatabaseHandle { Id = 10 }, new ConnectionHandle { Id = 20 }, null, null);
+        driver.ConnectionCloseAsync(Arg.Any<ConnectionCloseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                closeStarted.Set();
+                return allowCloseToFinish.Task;
+            });
+        driver.DatabaseReleaseAsync(Arg.Any<DatabaseReleaseRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                dbReleased.Set();
+                return Task.FromResult(new DatabaseReleaseResponse());
+            });
+        var connection = new SnowflakeDbConnection(driver, "account=finalize-abandoned", registry, NullLogger<SnowflakeDbConnection>.Instance);
+        connection.Open();
+        return driver;
+    }
+
     private static void Configure(
         IDatabaseDriverService driver,
         DatabaseHandle db,
@@ -1868,5 +1952,18 @@ public sealed partial class PooledConnectionTest
         internal ConnectionHandle Conn { get; }
 
         internal IDbTransaction? Transaction { get; set; }
+    }
+
+    private sealed class FinalizableTestConnection : SnowflakeDbConnection
+    {
+        internal FinalizableTestConnection(
+            IDatabaseDriverService driver,
+            string connectionString,
+            SnowflakeDbConnectionPool.PartitionRegistry registry)
+            : base(driver, connectionString, registry, NullLogger<SnowflakeDbConnection>.Instance)
+        {
+        }
+
+        internal void SimulateFinalizer() => Dispose(false);
     }
 }

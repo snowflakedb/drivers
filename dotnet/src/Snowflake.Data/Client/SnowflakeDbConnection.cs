@@ -376,6 +376,10 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
 
             DiscardSession();
         }
+        else
+        {
+            DiscardSessionInBackground();
+        }
 
         base.Dispose(disposing);
     }
@@ -618,6 +622,34 @@ public partial class SnowflakeDbConnection : DbConnection, ISnowflakeDbConnectio
     {
         var session = TakeSession();
         session?.Partition.Discard(session);
+    }
+
+    private void DiscardSessionInBackground()
+    {
+        if (Environment.HasShutdownStarted || AppDomain.CurrentDomain.IsFinalizingForUnload())
+            return;
+
+        var session = TakeSession();
+        if (session is null)
+            return;
+
+        var logger = _logger;
+        _ = Task.Run(() => DiscardSessionInBackgroundAsync(session, logger, SessionOpener.CleanupToken));
+    }
+
+    private static async Task DiscardSessionInBackgroundAsync(
+        PooledSession session,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await session.Partition.DiscardAsync(session, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, UnableToCloseMessage);
+        }
     }
 
     /// <exception cref="SnowflakeDriverException">A pool setting in the connection string is invalid.</exception>

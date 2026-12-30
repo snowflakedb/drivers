@@ -339,8 +339,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact]
     public async Task ShouldNotBlockOnHangingCloseAsync()
     {
-        Skip.OnNewDriver("BD#session-not-closed-on-gc", "A finalized connection does not send a logout request");
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(
             ct, "auth/login_success_any.json", "session/logout_delayed.json").ConfigureAwait(false);
@@ -410,8 +408,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
     [SnowflakeFact(RetriesCount = RetriesCount.Thrice)]
     public async Task ShouldCloseSessionWhenGarbageCollectorFinalizesConnectionAsync()
     {
-        Skip.OnNewDriver("BD#session-not-closed-on-gc", "A finalized connection does not send a logout request");
-
         var ct = TestContext.Current.CancellationToken;
         using var wiremock = await E2EWiremock.StartWithMappingsAsync(
             ct, "auth/login_success_any.json", "session/logout_success.json").ConfigureAwait(false);
@@ -423,27 +419,6 @@ public sealed class SFConnectionAsyncWiremockTest : E2ETestBase
         var logoutRequests = await WaitForLogoutRequestsAsync(wiremock, TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
 
         Assert.Single(logoutRequests);
-    }
-
-    [SnowflakeFact]
-    public async Task ShouldNotCloseSessionWhenGarbageCollectorCollectsConnectionAsync()
-    {
-        Skip.OnOldDriver("BD#session-not-closed-on-gc", "The old driver's finalizer sends a logout request");
-
-        var ct = TestContext.Current.CancellationToken;
-        using var wiremock = await E2EWiremock.StartWithMappingsAsync(
-            ct, "auth/login_success_any.json", "session/logout_success.json").ConfigureAwait(false);
-        OpenAndAbandonConnection(
-            E2EWiremock.BuildHttpConnectionString(
-                wiremock, "poolingEnabled=false", "application=TestGarbageCollectorCloseSession"));
-
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
-
-        Assert.DoesNotContain(
-            await E2EWiremock.GetRecordedRequestsAsync(wiremock, ct).ConfigureAwait(false),
-            IsLogoutRequest);
     }
 
     private ISnowflakeDbConnection CreateConnection(string connectionString) =>
