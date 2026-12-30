@@ -121,6 +121,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      # ubuntu-latest leaves ~14 GB free on /. Building sf_core for four
+      # target frameworks plus test artifacts has run the runner out of disk
+      # (ENOSPC in coverlet install, the JUnit writer and the runner's own
+      # _diag log). Reclaim space before setup-dotnet: the action deletes the
+      # pre-installed /usr/share/dotnet, and setup-dotnet below reinstalls
+      # every SDK this job needs.
+      - name: Free runner disk space
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/free-disk-space-linux
+
       - name: Set up dotnet
         uses: actions/setup-dotnet@v6
         with:
@@ -307,6 +317,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      # ubuntu-latest leaves ~14 GB free on /. Building sf_core for four
+      # target frameworks plus test artifacts has run the runner out of disk
+      # (ENOSPC in coverlet install, the JUnit writer and the runner's own
+      # _diag log). Reclaim space before setup-dotnet: the action deletes the
+      # pre-installed /usr/share/dotnet, and setup-dotnet below reinstalls
+      # every SDK this job needs.
+      - name: Free runner disk space
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/free-disk-space-linux
 
       - name: Set up dotnet
         uses: actions/setup-dotnet@v6
