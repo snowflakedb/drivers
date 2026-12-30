@@ -24,6 +24,9 @@ public sealed class WiremockClient : IDisposable
     private const string WiremockKeystorePassword = "password";
     private const int OutputTailLines = 50;
     private const int MappingRegisterAttempts = 3;
+    // JVM cold start on a loaded CI runner can take over 80s before WireMock prints its ports.
+    // The wait returns as soon as the ports are printed and fails fast if the JVM exits.
+    private static readonly TimeSpan DefaultPortsTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan DefaultHealthTimeout = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan DefaultHealthPollInterval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan OutputDrainTimeout = TimeSpan.FromSeconds(5);
@@ -138,7 +141,7 @@ public sealed class WiremockClient : IDisposable
                 ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
             };
             _httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-            await WaitForPortsAsync(DefaultHealthTimeout, DefaultHealthPollInterval, cancellationToken).ConfigureAwait(false);
+            await WaitForPortsAsync(DefaultPortsTimeout, DefaultHealthPollInterval, cancellationToken).ConfigureAwait(false);
             await WaitForHealthAsync(DefaultHealthTimeout, DefaultHealthPollInterval, $"http://localhost:{_httpPort}", cancellationToken).ConfigureAwait(false);
 
             if (_tlsVersion is not null)
