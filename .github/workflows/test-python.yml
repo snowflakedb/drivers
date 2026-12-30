@@ -548,9 +548,24 @@ jobs:
             echo "UV_CACHE_DIR=/tmp/.uv-cache" >> $GITHUB_ENV
           fi
 
-      - uses: actions/checkout@v7
+      # SNOW-4787368: the Dec. 18 GitHub connection failure outlasted
+      # checkout's built-in fetch retries.
+      - name: Checkout repository
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@v7
+
+      - name: Wait before retrying checkout
+        if: steps.checkout.outcome == 'failure'
+        shell: bash
+        run: sleep 60
+
+      - name: Checkout repository (retry)
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@v7
 
       - name: Install uv
+        id: setup-uv
         uses: astral-sh/setup-uv@v10.0.1
         with:
           version: "0.13.5"
@@ -786,7 +801,7 @@ jobs:
           QUERY_RESULT_FORMAT: ${{ matrix.result_format == 'json' && 'JSON' || '' }}
 
       - name: Merge pytest JSON reports
-        if: ${{ !cancelled() && matrix.hatch_env != 'test-pandas' }}
+        if: ${{ !cancelled() && matrix.hatch_env != 'test-pandas' && steps.run_python_unit.outcome != 'skipped' }}
         working-directory: python
         shell: bash
         run: |
@@ -856,7 +871,7 @@ jobs:
       # Python interpreters live in a separate uv "data" dir, not UV_CACHE_DIR, so pruning does
       # not affect interpreter caching.
       - name: Prune uv cache
-        if: always()
+        if: always() && steps.setup-uv.outcome == 'success'
         shell: bash
         run: uv cache prune --ci
 
