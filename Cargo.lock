@@ -1123,25 +1123,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cbindgen"
-version = "0.27.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fce8dd7fcfcbf3a0a87d8f515194b49d6135acab73e18bd380d1d93bb1a15eb"
-dependencies = [
- "clap",
- "heck 0.4.1",
- "indexmap",
- "log",
- "proc-macro2",
- "quote",
- "serde",
- "serde_json",
- "syn 2.0.117",
- "tempfile",
- "toml 0.8.23",
-]
-
-[[package]]
 name = "cc"
 version = "1.2.39"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4983,20 +4964,6 @@ dependencies = [
  "x509-parser",
  "zeroize",
  "zstd",
-]
-
-[[package]]
-name = "sf_mini_core"
-version = "0.0.1"
-dependencies = [
- "cbindgen",
-]
-
-[[package]]
-name = "sf_mini_core_static"
-version = "0.0.1"
-dependencies = [
- "sf_mini_core",
 ]
 
 [[package]]

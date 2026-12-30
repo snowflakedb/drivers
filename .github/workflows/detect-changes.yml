@@ -225,8 +225,6 @@ jobs:
           filters: |
             core:
               - 'sf_core/**'
-              - 'sf_mini_core/**'
-              - 'sf_mini_core_static/**'
               # The canonical connection-parameter registry and the code
               # generator that consumes it. A registry-only edit changes driver
               # behaviour everywhere, so it must trigger the core suite even

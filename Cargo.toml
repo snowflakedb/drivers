@@ -6,8 +6,6 @@ members = [
     "sf_output_format",
     "sf_params_spec",
     "sf_params_codegen",
-    "sf_mini_core",
-    "sf_mini_core_static",
     "odbc",
     "jdbc_bridge",
     "nodejs_bridge",
