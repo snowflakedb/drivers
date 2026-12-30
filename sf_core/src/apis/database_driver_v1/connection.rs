@@ -795,7 +795,6 @@ impl DatabaseDriverV1 {
                         timeout_config,
                         self.wrapper_presets.clone(),
                         external_session_id,
-                        login_result.dpop_key,
                     )
                     .await;
 
@@ -1466,9 +1465,6 @@ pub struct Connection {
     /// `connection_heartbeat` send Bearer plus this id. Session refresh,
     /// background keep-alive, and HTTP logout are skipped.
     pub(crate) external_session_id: Option<SensitiveString>,
-    /// Key the server bound the session to. Every request of the session
-    /// carries a DPoP proof from it.
-    pub(crate) dpop_key: Option<DPoPSessionKey>,
 
     /// Lifecycle state of the per-session `SYSTEM$BIND` stage.
     ///
@@ -1537,7 +1533,6 @@ impl Connection {
             heartbeat_handle: None,
             start_heartbeat_from_query_response: false,
             external_session_id: None,
-            dpop_key: None,
             stage_state: Arc::new(AtomicStageState::new(StageState::Unknown)),
             xp_slot: Arc::new(XpSlot::new(false, None)),
             optimistic_alter_session_param_cache: false,
@@ -1781,8 +1776,14 @@ impl Connection {
             external_session_id: self.external_session_id.clone(),
             service_name: snowflake::query_response::current_service_name(&self.session_parameters)
                 .await,
-            dpop_key: self.dpop_key.clone(),
+            dpop_key: self.dpop_key(),
         })
+    }
+
+    /// The key the session is bound to. `None` before login, after close, and for a session
+    /// that is not DPoP-bound.
+    pub(crate) fn dpop_key(&self) -> Option<DPoPSessionKey> {
+        self.session.as_ref()?.dpop_key().cloned()
     }
 
     /// Convenience setter for tests and direct call sites.
@@ -1856,10 +1857,8 @@ impl Connection {
         timeout_config: crate::config::retry::TimeoutConfig,
         wrapper_presets: WrapperPresets,
         external_session_id: Option<SensitiveString>,
-        dpop_key: Option<DPoPSessionKey>,
     ) {
         self.external_session_id = external_session_id;
-        self.dpop_key = dpop_key;
         self.http_client = Some(http_client);
         self.session = Some(session);
         self.database_seed = database_seed;
@@ -2549,7 +2548,7 @@ impl DatabaseDriverV1 {
                     .reveal()
                     .to_string();
                 let external_session_id = conn.external_session_id.clone();
-                let dpop_key = conn.dpop_key.clone();
+                let dpop_key = conn.dpop_key();
                 let xp_backend = conn.xp_backend_arc().context(QuerySnafu)?;
 
                 (
@@ -3253,7 +3252,7 @@ impl Drop for CloseAttempt {
     }
 }
 
-/// Clear tokens, the DPoP key, HTTP client, and stop background tasks.
+/// Clear tokens, drop the session and its DPoP key, clear the HTTP client, and stop background tasks.
 async fn cleanup_connection(conn_ptr: &Arc<Mutex<Connection>>) -> Result<(), ApiError> {
     let mut conn = conn_ptr.lock().await;
     if let Some(mut hb) = conn.heartbeat_handle.take() {
@@ -3262,7 +3261,6 @@ async fn cleanup_connection(conn_ptr: &Arc<Mutex<Connection>>) -> Result<(), Api
     if let Some(session) = conn.session.take() {
         *session.tokens().write().await = None;
     }
-    conn.dpop_key = None;
     conn.http_client = None;
     conn.storage_http_client_cache = None;
     tracing::debug!("Cleared session tokens, DPoP key and HTTP client");
@@ -3284,7 +3282,7 @@ mod tests {
     use super::*;
     use crate::apis::database_driver_v1::global_state::DriverProviders;
     use crate::apis::database_driver_v1::session::test_support::{
-        store_host_session, store_http_session,
+        store_dpop_bound_session, store_host_session, store_http_session,
     };
     use crate::apis::database_driver_v1::validation::collect_unknown_settings;
     use crate::config::ParamStore;
@@ -5247,7 +5245,8 @@ mod tests {
             let conn = ds.connections.get_obj(handle).unwrap();
             let mut conn = conn.lock().await;
             conn.server_url = Some(server.uri());
-            conn.dpop_key = Some(dpop::test_fixtures::session_key());
+            let tokens = conn.session_tokens().await.expect("logged in");
+            store_dpop_bound_session(&mut conn, tokens, Some(dpop::test_fixtures::session_key()));
         }
         let headers = HashMap::from([("DPoP".to_owned(), "caller-proof".to_owned())]);
 
@@ -5276,7 +5275,6 @@ mod tests {
         let handle = setup_connection_for_http_tests(&ds).await;
         let conn = ds.connections.get_obj(handle).unwrap();
         let mut conn = conn.lock().await;
-        conn.client_info = Some(crate::config::rest_parameters::test_fixtures::test_client_info());
         assert!(
             conn.query_transport_parameters()
                 .await
@@ -5287,7 +5285,8 @@ mod tests {
 
         let key = dpop::test_fixtures::session_key();
         let jkt = jwk_thumbprint(key.key()).unwrap();
-        conn.dpop_key = Some(key);
+        let tokens = conn.session_tokens().await.expect("logged in");
+        store_dpop_bound_session(&mut conn, tokens, Some(key));
 
         let params = conn.query_transport_parameters().await.unwrap();
         assert_eq!(
@@ -5297,13 +5296,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_host_owned_session_has_no_dpop_key() {
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_http_tests(&ds).await;
+        let conn = ds.connections.get_obj(handle).unwrap();
+        let mut conn = conn.lock().await;
+        let tokens = conn.session_tokens().await.expect("logged in");
+        store_host_session(&mut conn, tokens);
+
+        assert!(conn.dpop_key().is_none());
+    }
+
+    #[tokio::test]
     async fn closing_a_connection_drops_its_dpop_key() {
-        let conn = Arc::new(Mutex::new(Connection::new()));
-        conn.lock().await.dpop_key = Some(dpop::test_fixtures::session_key());
+        let ds = DatabaseDriverV1::new();
+        let handle = setup_connection_for_http_tests(&ds).await;
+        let conn = ds.connections.get_obj(handle).unwrap();
+        {
+            let mut conn = conn.lock().await;
+            let tokens = conn.session_tokens().await.expect("logged in");
+            store_dpop_bound_session(&mut conn, tokens, Some(dpop::test_fixtures::session_key()));
+            assert!(conn.dpop_key().is_some());
+        }
 
         cleanup_connection(&conn).await.unwrap();
 
-        assert!(conn.lock().await.dpop_key.is_none());
+        assert!(conn.lock().await.dpop_key().is_none());
     }
 
     #[tokio::test]

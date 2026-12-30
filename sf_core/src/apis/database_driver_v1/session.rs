@@ -8,6 +8,8 @@
 //!
 //! A session also owns the connection's session and master tokens. Every caller
 //! reads them through [`Session::tokens`], and renewal writes them back there.
+//! It owns the DPoP key the server bound it to as well, read through
+//! [`Session::dpop_key`]. A host-owned session has none: the host signs its own requests.
 //!
 //! Policy that applies to every session stays above this trait: whether to send a
 //! logout, the refresh budget, the `ApiError` mapping and the close state.
@@ -37,6 +39,10 @@ use crate::sensitive::SensitiveString;
 pub trait Session: Send + Sync {
     /// The session and master tokens. `None` once the connection is closed.
     fn tokens(&self) -> &Arc<AsyncRwLock<Option<SessionTokens>>>;
+
+    /// The key the server bound the session to, when it is DPoP-bound. Every request
+    /// the session makes carries a proof from it. Dropped together with the session.
+    fn dpop_key(&self) -> Option<&DPoPSessionKey>;
 
     /// Tells the server the session is still in use. `Err(SessionExpired)` asks
     /// the caller to renew the session token and retry.
@@ -122,6 +128,10 @@ impl HttpSession {
 impl Session for HttpSession {
     fn tokens(&self) -> &Arc<AsyncRwLock<Option<SessionTokens>>> {
         &self.tokens
+    }
+
+    fn dpop_key(&self) -> Option<&DPoPSessionKey> {
+        self.dpop_key.as_ref()
     }
 
     async fn heartbeat(
@@ -231,6 +241,10 @@ impl Session for HostSession {
         &self.tokens
     }
 
+    fn dpop_key(&self) -> Option<&DPoPSessionKey> {
+        None
+    }
+
     async fn heartbeat(
         &self,
         _token: &SensitiveString,
@@ -278,17 +292,26 @@ pub(crate) mod test_support {
     use std::sync::Arc;
 
     use super::super::connection::Connection;
-    use super::{HostSession, HttpSession};
+    use super::{DPoPSessionKey, HostSession, HttpSession};
     use crate::rest::snowflake::SessionTokens;
 
     /// Stores on `conn` an HTTP session built from the transport fields the test
     /// has already set, holding `tokens`.
     pub(crate) fn store_http_session(conn: &mut Connection, tokens: SessionTokens) {
+        store_dpop_bound_session(conn, tokens, None);
+    }
+
+    /// Like [`store_http_session`], for a session bound to `dpop_key`.
+    pub(crate) fn store_dpop_bound_session(
+        conn: &mut Connection,
+        tokens: SessionTokens,
+        dpop_key: Option<DPoPSessionKey>,
+    ) {
         conn.session = Some(Arc::new(HttpSession::new(
             conn.http_client.clone().expect("http_client is set"),
             conn.server_url.clone().expect("server_url is set"),
             conn.client_info.clone().expect("client_info is set"),
-            conn.dpop_key.clone(),
+            dpop_key,
             conn.external_session_id.clone(),
             conn.retry_policy.clone(),
             tokens,
