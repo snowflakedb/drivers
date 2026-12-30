@@ -1,9 +1,12 @@
 package net.snowflake.client.internal.core.arrow.converters;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import net.snowflake.client.internal.core.arrow.vector.Column;
@@ -99,6 +102,23 @@ class ArrowBackedColumnTest {
       assertEquals(9, fractionView.getInt(0));
     } finally {
       struct.close();
+    }
+  }
+
+  @Test
+  void shouldReadEmptyNonEmptyAndNullValuesThroughGetBytes() {
+    Column column = ColumnBuilder.of("bin", Column.PhysicalKind.UTF8, null);
+    try {
+      byte[] payload = "héllo".getBytes(StandardCharsets.UTF_8);
+      ColumnBuilder.set(column, 0, new byte[0]);
+      ColumnBuilder.set(column, 1, payload);
+      ColumnBuilder.setNull(column, 2);
+
+      assertArrayEquals(new byte[0], column.getBytes(0));
+      assertArrayEquals(payload, column.getBytes(1));
+      assertNull(column.getBytes(2));
+    } finally {
+      column.close();
     }
   }
 }

@@ -169,9 +169,10 @@ public final class Column implements AutoCloseable {
     int start = offsets.getInt(index * Integer.BYTES);
     int end = offsets.getInt((index + 1) * Integer.BYTES);
     byte[] value = new byte[end - start];
-    ByteBuffer view = values.duplicate();
-    view.position(start);
-    view.get(value);
+    if (value.length > 0) {
+      values.position(start);
+      values.get(value);
+    }
     return value;
   }
 
