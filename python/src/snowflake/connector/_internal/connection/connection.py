@@ -16,6 +16,7 @@ from ..api_client.client_api import core_driver
 from ..binding_converters import ParamStyle
 from ..decorators import api_telemetry, backward_compatibility, internal_api, pep249
 from ..errorhandler import ErrorHandlerMixin
+from ..fork_safety import ForkAware
 from ..logging import get_logger
 from .constants import LOG_MAX_QUERY_LENGTH
 
@@ -68,7 +69,7 @@ def _session_param_is_true(value: bool | str | None) -> bool:
     return False
 
 
-class ConnectionMixin(ErrorHandlerMixin):
+class ConnectionMixin(ErrorHandlerMixin, ForkAware):
     """Connection members shared by sync and async connection classes.
 
     Subclasses set handle/proxy fields (``conn_handle``, ``_session_parameters``,
@@ -86,7 +87,6 @@ class ConnectionMixin(ErrorHandlerMixin):
     _connection_info: Any
     _client_param_telemetry_enabled: bool
     conn_handle: ConnectionHandle | None
-    _owner_pid: int | None
 
     # Concrete subclasses set the default cursor class returned by ``cursor()``
     # (the sync vs. async ``SnowflakeCursor``); kept off the shared mixin so
@@ -104,7 +104,6 @@ class ConnectionMixin(ErrorHandlerMixin):
         self._messages = []
         self._errorhandler = Error.default_errorhandler
         self._client_param_telemetry_enabled = True
-        self._owner_pid = None
 
         if config is not None:
             if kwargs:

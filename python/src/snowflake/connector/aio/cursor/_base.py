@@ -25,7 +25,6 @@ from ..._internal.arrow_stream_async import (
 )
 from ..._internal.arrow_stream_utils import create_table_iterator
 from ..._internal.binding_converters import ParamStyle
-from ..._internal.connection.decorators import raise_if_inherited_through_fork
 from ..._internal.converting_iterator import wrap_async_row_iterator
 from ..._internal.cursor import (
     AsyncQueryResultWaiter,
@@ -42,7 +41,7 @@ from ..._internal.cursor.decorators import (
     with_prefetch_hook,
 )
 from ..._internal.decorators import api_telemetry, pep249
-from ..._internal.errorcode import ER_CURSOR_IS_CLOSED, ER_INVALID_VALUE
+from ..._internal.errorcode import ER_INVALID_VALUE
 from ..._internal.errorhandler import routes_own_errors
 from ..._internal.logging import get_logger
 from ..._internal.protobuf_gen.database_driver_v1_pb2 import (
@@ -61,7 +60,7 @@ from ..._internal.utils import (
     _resolve_alias,
     _resolve_statement_parameters_arg,
 )
-from ...errors import InterfaceError, OperationalError, ProgrammingError
+from ...errors import OperationalError, ProgrammingError
 from ..result_batch import ResultBatch
 from ._result_set_wrapper import _ResultSetWrapper
 
@@ -581,9 +580,8 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
         # Consciously skip @requires_open_cursor_not_connection and
         # @with_prefetch_hook on fetch hot paths - both checks live here.
         # fetchone carries an inline copy of these checks.
-        raise_if_inherited_through_fork(self._owner_pid)
         if self._closed:
-            raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
+            self._raise_closed()
         if self._prefetch_hook is not None:
             await self._prefetch_hook()
 
@@ -597,11 +595,12 @@ class SnowflakeCursorBase(CursorBaseMixin, abc.ABC):
             Next row (a dict for ``DictCursor``, otherwise a tuple), or None
             when no more data is available
         """
-        # Per-row hot path: keeps _prepare_fetch inline.
+        # Per-row hot path: keeps _prepare_fetch inline. Fork-inherited
+        # cursors have `_closed` set by `after_in_child`, so the happy path
+        # pays no per-row fork check.
         try:
-            raise_if_inherited_through_fork(self._owner_pid)
             if self._closed:
-                raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
+                self._raise_closed()
             if self._prefetch_hook is not None:
                 await self._prefetch_hook()
             iterator = self._iterator

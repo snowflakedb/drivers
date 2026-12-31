@@ -5,7 +5,6 @@ from __future__ import annotations
 import abc
 import ctypes
 import math
-import os
 import re
 import sys
 import uuid
@@ -13,7 +12,7 @@ import warnings
 
 from collections.abc import Sequence
 from types import FrameType
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from ..._common.extras import check_dependency, pandas, pyarrow
 from ...constants import SessionParameterName, StatementParameterName
@@ -39,8 +38,9 @@ from ..binding_converters import (
 from ..config_utils import create_config_setting
 from ..decorators import api_telemetry, backward_compatibility, pep249, snowpark_compat
 from ..error_kinds import is_stage_binding_disabled
-from ..errorcode import ER_FAILED_TO_REWRITE_MULTI_ROW_INSERT, ER_INVALID_VALUE
+from ..errorcode import ER_CURSOR_IS_CLOSED, ER_FAILED_TO_REWRITE_MULTI_ROW_INSERT, ER_INVALID_VALUE
 from ..errorhandler import ErrorHandlerMixin
+from ..fork_safety import ForkInvalidatable
 from ..protobuf_gen.database_driver_v1_pb2 import BinaryDataPtr, ConfigSetting, QueryBindings, StatementHandle
 from ..text_utils import extract_values_clause
 from .decorators import requires_open
@@ -75,7 +75,7 @@ def _external_caller_stacklevel() -> int:
     return level
 
 
-class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
+class CursorBaseMixin(ErrorHandlerMixin, ForkInvalidatable):
     """Zero-I/O cursor members shared by sync and async base cursor classes."""
 
     _BARE_DESC_SQL_RE = re.compile(r"desc(?:ribe)?\s+([\w_]+)\s*;?\s*$", re.IGNORECASE)
@@ -85,7 +85,6 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
     # Set by subclass ``__init__`` before ``super().__init__()``.
     _connection: Connection | AsyncConnection
     _closed: bool
-    _owner_pid: int
     _messages: list[tuple[type[Error], ErrorDetails]]
     _errorhandler: StructuredErrorHandler
     _arraysize: int
@@ -97,7 +96,7 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
 
     def __init__(self) -> None:
         self._closed = False
-        self._owner_pid = os.getpid()
+        self._register_for_fork()
         self._messages = []
         self._errorhandler = Error.default_errorhandler
 
@@ -118,6 +117,17 @@ class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):
 
         # Keep binding data reference to prevent garbage collection while Rust uses it
         self._binding_data = None
+
+    def _invalidate_after_fork(self) -> None:
+        self._closed = True
+        rs = getattr(self, "_result_set", None)
+        if rs is not None:
+            rs._handle = None
+
+    def _raise_closed(self) -> NoReturn:
+        """Raise the fork error for a cursor inherited through ``fork()``, otherwise the closed error."""
+        self._raise_if_inherited_through_fork()
+        raise InterfaceError(msg="Cursor is closed.", errno=ER_CURSOR_IS_CLOSED)
 
     # ------------------------------------------------------------------
     # PEP 249 attributes

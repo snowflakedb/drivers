@@ -6,9 +6,12 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
+import sys
+import textwrap
 import warnings
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -2349,63 +2352,209 @@ class TestProcessParamsQmarks:
             connection._process_params_qmarks([object()])
 
 
+_NEEDS_FORK = pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
+
+_FORK_SUBPROCESS_PRELUDE = """
+import asyncio
+import ctypes
+import os
+import traceback
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from snowflake.connector._internal.api_client.client_api import async_core_driver, core_driver
+from snowflake.connector._internal.protobuf_gen.database_driver_v1_pb2 import (
+    ConnectionHandle,
+    ConnectionIsClosedResponse,
+    ConnectionNewResponse,
+    ConnectionSetOptionsResponse,
+    DatabaseHandle,
+    DatabaseNewResponse,
+    ResultSetHandle,
+    StatementHandle,
+    StatementNewResponse,
+)
+from snowflake.connector._core import sf_core_python
+from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
+from snowflake.connector.connection import Connection
+from snowflake.connector.errors import ProgrammingError
+
+sf_core_python.connection_set_redirect_input_provider = lambda *a, **kw: 0
+
+FORK_ERROR = r"opened in process \\d+, and this process \\(\\d+\\) was created from it by fork\\(\\)"
+
+def make_mock_core():
+    mock = MagicMock()
+    mock.database_new.return_value = DatabaseNewResponse(db_handle=DatabaseHandle(id=1, magic=1))
+    mock.connection_new.return_value = ConnectionNewResponse(conn_handle=ConnectionHandle(id=2, magic=2))
+    mock.connection_set_options.return_value = ConnectionSetOptionsResponse()
+    mock.connection_is_closed.return_value = ConnectionIsClosedResponse(is_closed=False)
+    mock.statement_new.return_value = StatementNewResponse(stmt_handle=StatementHandle(id=3, magic=3))
+    core_driver.client = mock
+    return mock
+
+def make_mock_async_core():
+    mock = AsyncMock()
+    mock.database_new.return_value = DatabaseNewResponse(db_handle=DatabaseHandle(id=1, magic=1))
+    mock.connection_new.return_value = ConnectionNewResponse(conn_handle=ConnectionHandle(id=2, magic=2))
+    mock.connection_set_options.return_value = ConnectionSetOptionsResponse()
+    async_core_driver.client = mock
+    return mock
+
+def fork_and_check(child_fn, fork=os.fork):
+    pid = fork()
+    if pid == 0:
+        try:
+            child_fn()
+            os._exit(0)
+        except BaseException:
+            traceback.print_exc()
+            os._exit(1)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child exited with status={status}"
+"""
+
+
+def _run_fork_script(body: str) -> None:
+    script = _FORK_SUBPROCESS_PRELUDE + "\n" + textwrap.dedent(body)
+    proc = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", script], capture_output=True, text=True, check=False, timeout=30
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout!r}\nstderr={proc.stderr!r}"
+
+
 class TestConnectionInheritedThroughFork:
     """A connection or cursor copied into a forked child is closed there and never reaches the core."""
 
-    FORK_ERROR = r"opened in process \d+, and this process \(\d+\) was created from it by fork\(\)"
+    @_NEEDS_FORK
+    def test_sync_connection_inherited_through_fork(self):
+        _run_fork_script("""
+            mock = make_mock_core()
+            conn = Connection(user="test_user", account="test_account")
+            conn.auto_cleanup = False
+            closed_before_fork = Connection(user="test_user", account="test_account")
+            closed_before_fork.auto_cleanup = False
+            closed_before_fork.close()
+            mock.reset_mock()
 
-    @pytest.fixture
-    def inherited(self, connection, mock_db_api):
-        connection._owner_pid = os.getpid() + 1
-        mock_db_api.reset_mock()
-        return connection
+            def child():
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    conn.cursor()
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    closed_before_fork.cursor()
+                assert conn.is_closed()
+                conn.close()
+                with pytest.raises(ValueError, match="original"):
+                    with conn:
+                        raise ValueError("original")
+                mock.connection_is_closed.assert_not_called()
+                mock.connection_close.assert_not_called()
+                mock.connection_release.assert_not_called()
+                mock.database_release.assert_not_called()
 
-    def test_cursor_raises_programming_error(self, inherited):
-        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
-            inherited.cursor()
+                # A connection opened after fork belongs to the child and works normally.
+                fresh = Connection(user="test_user", account="test_account")
+                fresh.auto_cleanup = False
+                assert fresh._owner_pid == os.getpid()
+                assert not fresh.is_closed()
 
-    def test_cursor_created_before_fork_raises_on_execute_and_fetch(self, connection, mock_db_api):
-        cursor = connection.cursor()
-        connection._owner_pid = cursor._owner_pid = os.getpid() + 1
-        mock_db_api.reset_mock()
+            fork_and_check(child)
+            assert not conn.is_closed()
+        """)
 
-        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
-            cursor.execute("SELECT 1")
-        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
-            cursor.fetchone()
-        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
-            cursor.fetchall()
-        mock_db_api.statement_new.assert_not_called()
+    @_NEEDS_FORK
+    def test_cursor_created_before_fork_raises_on_execute_and_fetch(self):
+        _run_fork_script("""
+            mock = make_mock_core()
+            conn = Connection(user="test_user", account="test_account")
+            conn.auto_cleanup = False
+            cursor = conn.cursor()
+            cursor._result_set._handle = ResultSetHandle(id=4, magic=4)
+            cursor._iterator = iter([(1,), (2,), (3,)])
+            assert cursor.fetchone() == (1,)
+            mock.reset_mock()
 
-    def test_is_closed_without_core_call(self, inherited, mock_db_api):
-        assert inherited.is_closed()
-        mock_db_api.connection_is_closed.assert_not_called()
+            def child():
+                assert cursor.is_closed()
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    cursor.execute("SELECT 1")
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    cursor.fetchone()
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    cursor.fetchall()
+                assert cursor.close() is False
+                cursor._result_set.release()
+                mock.statement_new.assert_not_called()
+                mock.result_set_release.assert_not_called()
 
-    def test_close_sends_nothing_to_core(self, inherited, mock_db_api):
-        inherited.close()
+            fork_and_check(child)
+            assert cursor._result_set._handle is not None
+            assert cursor.fetchone() == (2,)
+            cursor._result_set._handle = None
+        """)
 
-        mock_db_api.connection_close.assert_not_called()
-        mock_db_api.connection_release.assert_not_called()
-        mock_db_api.database_release.assert_not_called()
+    @_NEEDS_FORK
+    def test_fork_from_c_code_is_detected_without_the_python_hook(self):
+        _run_fork_script("""
+            mock = make_mock_core()
+            conn = Connection(user="test_user", account="test_account")
+            conn.auto_cleanup = False
+            cursor = conn.cursor()
+            mock.reset_mock()
 
-    def test_context_manager_exit_keeps_the_original_error(self, inherited, mock_db_api):
-        with pytest.raises(ValueError, match="original"):
-            with inherited:
-                raise ValueError("original")
-        mock_db_api.connection_close.assert_not_called()
+            def child():
+                assert not cursor._closed, "the at-fork hook ran, so this is not a C-level fork"
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    conn.cursor()
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    cursor.execute("SELECT 1")
+                mock.statement_new.assert_not_called()
 
-    def test_async_connection_cursor_raises_and_close_sends_nothing(self, mock_async_db_api):
-        from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
+                fresh = Connection(user="test_user", account="test_account")
+                fresh.auto_cleanup = False
+                assert not fresh.cursor().is_closed()
 
-        conn = AsyncConnection(user="test_user", account="test_account")
-        asyncio.run(conn.connect())
-        conn._owner_pid = os.getpid() + 1
+            fork_and_check(child, fork=ctypes.PyDLL(None).fork)
+        """)
 
-        with pytest.raises(ProgrammingError, match=self.FORK_ERROR):
-            conn.cursor()
-        asyncio.run(conn.close())
-        mock_async_db_api.connection_close.assert_not_called()
-        mock_async_db_api.connection_release.assert_not_called()
+    @_NEEDS_FORK
+    def test_async_connection_and_cursor_inherited_through_fork(self):
+        _run_fork_script("""
+            make_mock_core()
+            mock = make_mock_async_core()
+            conn = AsyncConnection(user="test_user", account="test_account")
+            asyncio.run(conn.connect())
+            cursor = conn.cursor()
+            mock.reset_mock()
+
+            def child():
+                assert conn.is_closed()
+                assert cursor.is_closed()
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    conn.cursor()
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    asyncio.run(cursor.execute("SELECT 1"))
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    asyncio.run(cursor.fetchone())
+                with pytest.raises(ProgrammingError, match=FORK_ERROR):
+                    asyncio.run(cursor.fetchall())
+                assert cursor.close() is False
+                asyncio.run(conn.close())
+                mock.connection_close.assert_not_called()
+                mock.connection_release.assert_not_called()
+                mock.statement_new.assert_not_called()
+
+            fork_and_check(child)
+        """)
+
+    def test_unhashable_cursor_subclass_registers_without_error(self, connection):
+        class UnhashableCursor(SnowflakeCursor):
+            def __eq__(self, other: object) -> bool:
+                return self is other
+
+        cur = connection.cursor(cursor_class=UnhashableCursor)
+        assert isinstance(cur, UnhashableCursor)
 
     def test_async_connection_is_owned_by_the_process_that_connects(self, mock_async_db_api):
         from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
@@ -2414,3 +2563,28 @@ class TestConnectionInheritedThroughFork:
         assert conn._owner_pid is None
         asyncio.run(conn.connect())
         assert conn._owner_pid == os.getpid()
+
+    def test_fetchone_does_not_call_getpid(self, connection):
+        cursor = connection.cursor()
+        cursor._iterator = iter([(1,), (2,), (3,)])
+
+        with patch("os.getpid", side_effect=AssertionError("os.getpid should not be called per row")) as mock_getpid:
+            assert cursor.fetchone() == (1,)
+            assert cursor.fetchone() == (2,)
+            assert cursor.fetchone() == (3,)
+            assert cursor.fetchone() is None
+
+        mock_getpid.assert_not_called()
+
+    def test_async_fetchone_does_not_call_getpid(self, mock_async_db_api):
+        from snowflake.connector.aio.connection._connection import Connection as AsyncConnection
+
+        async def fetch_rows():
+            conn = AsyncConnection(user="test_user", account="test_account")
+            await conn.connect()
+            cursor = conn.cursor()
+            cursor._iterator = MagicMock(fetch_next=AsyncMock(side_effect=[(1,), (2,)]))
+            with patch("os.getpid", side_effect=AssertionError("os.getpid should not be called per row")):
+                return [await cursor.fetchone(), await cursor.fetchone()]
+
+        assert asyncio.run(fetch_rows()) == [(1,), (2,)]

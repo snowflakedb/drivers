@@ -32,7 +32,6 @@ from .._internal.connection import (
     requires_open,
     validate_query_id,
 )
-from .._internal.connection.decorators import is_inherited_through_fork
 from .._internal.connection.freezable_proxy import ConnectionInfoProxy, SessionParametersProxy
 from .._internal.decorators import api_telemetry, backward_compatibility, internal_api, pep249
 from .._internal.errorcode import ER_INVALID_VALUE, ER_INVALID_WIF_SETTINGS
@@ -132,7 +131,7 @@ class Connection(ConnectionMixin):
 
         self.db_handle: DatabaseHandle | None = None
         self.conn_handle: ConnectionHandle | None = None
-        self._owner_pid = os.getpid()
+        self._record_owner_pid()
 
         # Initialise close-lifecycle state first so that the ``__del__`` /
         # atexit fail-safes always observe a sane object even if a later
@@ -515,10 +514,12 @@ class Connection(ConnectionMixin):
         since a released handle means close() already completed. A connection
         inherited through ``fork()`` is closed in the child.
         """
-        if is_inherited_through_fork(self._owner_pid):
+        if self._is_inherited_through_fork():
+            return True
+        if self.conn_handle is None:
             return True
         try:
-            response = core_driver.connection_is_closed(conn_handle=self.conn_handle)  # type: ignore[arg-type]
+            response = core_driver.connection_is_closed(conn_handle=self.conn_handle)
             return bool(response.is_closed)
         except Exception:
             return True
