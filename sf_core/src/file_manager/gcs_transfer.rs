@@ -4359,20 +4359,21 @@ mod tests {
     /// whole-object GCS PUTs. This is the end-to-end leaf proof that
     /// `upload_to_gcs` admits through `gcs_upload_with_retry`.
     ///
-    /// Coordination is async (`Notify` + governor queue) so a single-worker
-    /// runtime cannot false-pass by stalling the second task in a blocking
-    /// mock handler.
+    /// Coordination runs on the test runtime through `Notify` and the governor
+    /// queue. The first mock response blocks only the mock server's thread until
+    /// the test releases it, so the second operation is observed queued first.
     #[tokio::test(flavor = "current_thread")]
     async fn two_operations_respect_shared_in_flight_cap() {
         use crate::governor::Governor;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::time::Duration;
         use tokio::sync::Notify;
 
         let server = MockServer::builder().start().await;
         let first_entered = Arc::new(Notify::new());
         let first_seen = Arc::new(AtomicBool::new(false));
+        let (release_first, first_release) = std::sync::mpsc::channel::<()>();
+        let first_release = Arc::new(std::sync::Mutex::new(first_release));
         Mock::given(method("PUT"))
             .respond_with({
                 let first_entered = first_entered.clone();
@@ -4380,10 +4381,8 @@ mod tests {
                 move |_req: &Request| {
                     if !first_seen.swap(true, Ordering::SeqCst) {
                         first_entered.notify_one();
-                        // Async hold on wiremock's server — does not block the
-                        // test worker. Released when the delay elapses after
-                        // the second operation is observed queued.
-                        ResponseTemplate::new(200).set_delay(Duration::from_millis(150))
+                        let _ = first_release.lock().expect("first response gate").recv();
+                        ResponseTemplate::new(200)
                     } else {
                         ResponseTemplate::new(200)
                     }
@@ -4438,19 +4437,13 @@ mod tests {
                 .await
             }
         });
-        let wait_start = tokio::time::Instant::now();
-        while governor.queued() != 1 {
-            assert!(
-                wait_start.elapsed() < Duration::from_secs(2),
-                "second operation must queue before the first mock delay elapses"
-            );
-            tokio::task::yield_now().await;
-        }
+        wait_until(|| governor.queued() == 1).await;
         assert_eq!(
             governor.in_flight(),
             1,
             "second operation must stay queued until the first attempt is released"
         );
+        release_first.send(()).expect("release first response");
 
         upload_a.await.expect("join A").expect("operation A upload");
         upload_b.await.expect("join B").expect("operation B upload");

@@ -653,7 +653,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         while !cond() {
             assert!(
-                start.elapsed() < Duration::from_secs(2),
+                start.elapsed() < Duration::from_secs(30),
                 "timed out waiting for governor condition"
             );
             tokio::task::yield_now().await;

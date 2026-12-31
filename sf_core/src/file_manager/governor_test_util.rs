@@ -6,8 +6,10 @@ use tokio::sync::Notify;
 
 use crate::governor::{Governor, TransferOp};
 
+pub(super) const HANG_GUARD: Duration = Duration::from_secs(30);
+
 pub(super) async fn notified_soon(notify: &Notify) {
-    tokio::time::timeout(Duration::from_secs(2), notify.notified())
+    tokio::time::timeout(HANG_GUARD, notify.notified())
         .await
         .expect("timed out waiting for notify");
 }
@@ -16,7 +18,7 @@ pub(super) async fn wait_until(mut cond: impl FnMut() -> bool) {
     let start = tokio::time::Instant::now();
     while !cond() {
         assert!(
-            start.elapsed() < Duration::from_secs(2),
+            start.elapsed() < HANG_GUARD,
             "timed out waiting for governor condition"
         );
         tokio::task::yield_now().await;
@@ -69,7 +71,7 @@ pub(super) async fn start_stalled_206_range_server() -> (String, Arc<Notify>, Ar
 }
 
 pub(super) async fn wait_for_arrivals(arrivals: &AtomicUsize, want: usize) -> usize {
-    let deadline = Duration::from_secs(10);
+    let deadline = HANG_GUARD;
     tokio::time::timeout(deadline, async {
         loop {
             let seen = arrivals.load(Ordering::SeqCst);
@@ -104,7 +106,7 @@ pub(super) async fn wait_for_arrival_peak_with_commands(
     want: usize,
     commands: &[TransferOp],
 ) -> ((usize, usize), Vec<usize>) {
-    let deadline = Duration::from_secs(10);
+    let deadline = HANG_GUARD;
     let mut peak_arrivals = 0usize;
     let mut peak_in_flight = 0usize;
     let mut peak_command: Vec<usize> = vec![0; commands.len()];

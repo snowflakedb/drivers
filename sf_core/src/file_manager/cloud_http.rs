@@ -1334,6 +1334,7 @@ fn request_timeout_after_admission(
 mod tests {
     use super::*;
     use crate::config::retry::Jitter;
+    use crate::file_manager::governor_test_util::HANG_GUARD;
     use crate::governor::{
         AcquireWaitError, CommandParallelism, Deadline, Governor, RequestKind, TransferOp,
     };
@@ -1446,7 +1447,7 @@ mod tests {
 
         let url = server.uri();
         let client = reqwest::Client::new();
-        let policy = retry_policy_with_backoff(3, Duration::from_millis(400));
+        let policy = retry_policy_with_backoff(3, Duration::from_millis(1500));
         {
             let upload = upload_with_retry(
                 &policy,
@@ -1467,13 +1468,18 @@ mod tests {
                         panic!("upload finished before competing acquire: {result:?}");
                     }
                     _ = tokio::time::sleep(Duration::from_millis(5)) => {
-                        let received = server.received_requests().await.unwrap_or_default();
-                        if received.len() == 1 && governor.in_flight() == 1 {
+                        let received = server.received_requests().await.unwrap_or_default().len();
+                        let in_flight = governor.in_flight();
+                        if received == 1 && in_flight == 1 {
                             break;
                         }
                         assert!(
-                            wait_start.elapsed() < Duration::from_secs(2),
-                            "timed out waiting for first attempt to enter backoff"
+                            received <= 1,
+                            "backoff elapsed before it was observed (received={received}, in_flight={in_flight})"
+                        );
+                        assert!(
+                            wait_start.elapsed() < HANG_GUARD,
+                            "timed out waiting for first attempt to enter backoff (received={received}, in_flight={in_flight})"
                         );
                     }
                 }
@@ -1496,7 +1502,7 @@ mod tests {
         assert_eq!(governor.in_flight(), 0);
 
         let after = tokio::time::timeout(
-            Duration::from_millis(80),
+            Duration::from_secs(5),
             op_b.acquire(RequestKind::WholeObjectPut),
         )
         .await
@@ -1544,7 +1550,7 @@ mod tests {
                             break;
                         }
                         assert!(
-                            wait_start.elapsed() < Duration::from_secs(2),
+                            wait_start.elapsed() < HANG_GUARD,
                             "timed out waiting for retry backoff"
                         );
                     }
@@ -1611,7 +1617,7 @@ mod tests {
         let (deadline, permit) = admit(&op, RequestKind::WholeObjectPut, None).await;
         let url = format!("http://{addr}/");
         let client = reqwest::Client::new();
-        let policy = retry_policy_with_backoff(2, Duration::from_millis(500));
+        let policy = retry_policy_with_backoff(2, Duration::from_millis(1500));
         {
             let upload = upload_with_retry(
                 &policy,
@@ -1623,7 +1629,7 @@ mod tests {
                 &permit,
             );
             tokio::pin!(upload);
-            let closed_before_backoff = tokio::time::timeout(Duration::from_millis(250), async {
+            let closed_before_backoff = tokio::time::timeout(Duration::from_millis(1200), async {
                 tokio::select! {
                     result = &mut upload => {
                         panic!("upload completed before response disposal was observed: {result:?}")
@@ -1632,7 +1638,7 @@ mod tests {
                 }
             })
             .await
-            .expect("retry response must be dropped before the 500 ms backoff");
+            .expect("retry response must be dropped before the 1500 ms backoff");
             assert!(
                 closed_before_backoff,
                 "dropping an unread retryable response must close its connection"

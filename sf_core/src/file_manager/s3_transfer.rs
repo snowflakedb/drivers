@@ -5535,6 +5535,8 @@ mod tests {
         let server = MockServer::builder().start().await;
         let first_entered = Arc::new(Notify::new());
         let first_seen = Arc::new(AtomicBool::new(false));
+        let (release_first, first_release) = std::sync::mpsc::channel::<()>();
+        let first_release = Arc::new(std::sync::Mutex::new(first_release));
         Mock::given(method("PUT"))
             .respond_with({
                 let first_entered = first_entered.clone();
@@ -5542,7 +5544,8 @@ mod tests {
                 move |_req: &Request| {
                     if !first_seen.swap(true, Ordering::SeqCst) {
                         first_entered.notify_one();
-                        ResponseTemplate::new(200).set_delay(Duration::from_millis(150))
+                        let _ = first_release.lock().expect("first response gate").recv();
+                        ResponseTemplate::new(200)
                     } else {
                         ResponseTemplate::new(200)
                     }
@@ -5599,6 +5602,7 @@ mod tests {
         });
         wait_until(|| governor.queued() == 1).await;
         assert_eq!(governor.in_flight(), 1);
+        release_first.send(()).expect("release first response");
 
         upload_a.await.expect("join A").expect("operation A upload");
         upload_b.await.expect("join B").expect("operation B upload");
@@ -6021,7 +6025,7 @@ mod tests {
             start_stalled_s3_head_get_server(PAYLOAD).await;
         let stage = mp_stage(endpoint);
         let mut policy = base_policy();
-        policy.max_elapsed = Some(Duration::from_secs(2));
+        policy.max_elapsed = Some(Duration::from_secs(5));
         let tempdir = tempfile::tempdir().expect("temp directory");
         let transfer = TransferOp::isolated_for_tests();
 

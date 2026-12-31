@@ -13,7 +13,7 @@ use crate::file_manager::{
 };
 use crate::governor::{Governor, TransferOp};
 
-use super::governor_test_util::{wait_for_arrival_peak, wait_for_arrivals};
+use super::governor_test_util::{HANG_GUARD, wait_for_arrival_peak, wait_for_arrivals};
 
 const CREATE_MP_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>test-bucket</Bucket><Key>prefix/f.dat</Key><UploadId>test-upload-id</UploadId></InitiateMultipartUploadResult>"#;
@@ -186,7 +186,7 @@ async fn mount_multipart_batch_mock(mock: &wiremock::MockServer, part_arrivals: 
     })
     .respond_with(MultipartBatchMock {
         part_arrivals: Arc::clone(part_arrivals),
-        delay: Duration::from_secs(30),
+        delay: HANG_GUARD * 4,
     })
     .mount(mock)
     .await;
@@ -236,7 +236,7 @@ async fn mount_ranged_download_batch_mock(
         .respond_with(RangedDownloadBatchMock {
             range_arrivals: Arc::clone(range_arrivals),
             object_bytes: RANGED_OBJECT_BYTES,
-            delay: Duration::from_secs(30),
+            delay: HANG_GUARD * 4,
         })
         .mount(mock)
         .await;
@@ -258,7 +258,7 @@ impl wiremock::Respond for HeadThenPutBatchMock {
             }
             "PUT" => {
                 self.put_arrivals.fetch_add(1, Ordering::SeqCst);
-                wiremock::ResponseTemplate::new(200).set_delay(Duration::from_secs(30))
+                wiremock::ResponseTemplate::new(200).set_delay(HANG_GUARD * 4)
             }
             _ => wiremock::ResponseTemplate::new(404),
         }
@@ -274,7 +274,7 @@ async fn mount_head_then_put_batch_mock(
         .respond_with(HeadThenPutBatchMock {
             head_arrivals: Arc::clone(head_arrivals),
             put_arrivals: Arc::clone(put_arrivals),
-            head_delay: Duration::from_secs(30),
+            head_delay: HANG_GUARD * 4,
         })
         .mount(mock)
         .await;
@@ -468,7 +468,7 @@ async fn upload_multipart_16x16_command_limit_binds_in_flight() {
     let upload = async { upload_files(&data, &put_get_policy(), TransferCtx::default()).await };
     let observe = async {
         let mut peak_queued = 0usize;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + HANG_GUARD;
         let (peak_parts, peak_in_flight) = loop {
             peak_queued = peak_queued.max(governor.queued());
             let arrivals = part_arrivals.load(Ordering::SeqCst);

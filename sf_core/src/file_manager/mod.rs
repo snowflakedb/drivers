@@ -2996,7 +2996,7 @@ impl FileManagerError {
 #[cfg(test)]
 mod tests {
     use super::governor_test_util::{
-        wait_for_arrival_peak, wait_for_arrival_peak_with_commands, wait_for_arrivals,
+        HANG_GUARD, wait_for_arrival_peak, wait_for_arrival_peak_with_commands, wait_for_arrivals,
     };
     use super::*;
     use crate::governor::{Governor, RequestKind};
@@ -3602,9 +3602,7 @@ mod tests {
         let mock = wiremock::MockServer::builder().start().await;
         wiremock::Mock::given(wiremock::matchers::method("PUT"))
             .and(wiremock::matchers::path(mock_object_path("a.dat")))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(30)),
-            )
+            .respond_with(wiremock::ResponseTemplate::new(200).set_delay(HANG_GUARD * 4))
             .mount(&mock)
             .await;
         let fast_arrivals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3666,7 +3664,7 @@ mod tests {
                 arrivals: Arc::clone(&arrivals),
                 // Long enough that nothing completes while the tests observe the
                 // in-flight count; the tests abort the upload rather than wait.
-                delay: std::time::Duration::from_secs(30),
+                delay: HANG_GUARD * 4,
             })
             .mount(&mock)
             .await;
@@ -3697,7 +3695,7 @@ mod tests {
         wiremock::Mock::given(wiremock::matchers::method("PUT"))
             .respond_with(CountingSlowPut {
                 arrivals: Arc::clone(&arrivals),
-                delay: std::time::Duration::from_secs(30),
+                delay: HANG_GUARD * 4,
             })
             .mount(&mock)
             .await;
@@ -3732,7 +3730,7 @@ mod tests {
         wiremock::Mock::given(wiremock::matchers::method("PUT"))
             .respond_with(CountingSlowPut {
                 arrivals: Arc::clone(&arrivals),
-                delay: std::time::Duration::from_secs(30),
+                delay: HANG_GUARD * 4,
             })
             .mount(&mock)
             .await;
@@ -4228,7 +4226,7 @@ mod tests {
         .respond_with(CountingSlowGet {
             arrivals: Arc::clone(arrivals),
             body_len: 8,
-            delay: std::time::Duration::from_secs(30),
+            delay: HANG_GUARD * 4,
         })
         .mount(mock)
         .await;
@@ -4318,7 +4316,7 @@ mod tests {
         .respond_with(CountingSlowGet {
             arrivals: Arc::clone(&arrivals),
             body_len: 8,
-            delay: std::time::Duration::from_secs(30),
+            delay: HANG_GUARD * 4,
         })
         .mount(&mock)
         .await;

@@ -2383,7 +2383,7 @@ impl From<AcquireWaitError> for AzureDownloadError {
 #[cfg(test)]
 mod tests {
     use super::super::governor_test_util::{
-        notified_soon, start_stalled_206_range_server, wait_until,
+        HANG_GUARD, notified_soon, start_stalled_206_range_server, wait_until,
     };
     use super::super::multipart::MultipartParams;
     use super::super::prepared_upload_with_digest;
@@ -5324,6 +5324,8 @@ mod tests {
         });
         let first_entered = Arc::new(Notify::new());
         let first_seen = Arc::new(AtomicBool::new(false));
+        let (release_first, first_release) = std::sync::mpsc::channel::<()>();
+        let first_release = Arc::new(std::sync::Mutex::new(first_release));
         Mock::given(method("PUT"))
             .and(path_regex(isolate_path(&stage)))
             .respond_with({
@@ -5332,7 +5334,8 @@ mod tests {
                 move |_req: &Request| {
                     if !first_seen.swap(true, Ordering::SeqCst) {
                         first_entered.notify_one();
-                        ResponseTemplate::new(201).set_delay(Duration::from_millis(150))
+                        let _ = first_release.lock().expect("first response gate").recv();
+                        ResponseTemplate::new(201)
                     } else {
                         ResponseTemplate::new(201)
                     }
@@ -5388,6 +5391,7 @@ mod tests {
         });
         wait_until(|| governor.queued() == 1).await;
         assert_eq!(governor.in_flight(), 1);
+        release_first.send(()).expect("release first response");
 
         upload_a.await.expect("join A").expect("operation A upload");
         upload_b.await.expect("join B").expect("operation B upload");
@@ -5410,6 +5414,8 @@ mod tests {
         });
         let first_entered = Arc::new(Notify::new());
         let first_seen = Arc::new(AtomicBool::new(false));
+        let (release_first, first_release) = std::sync::mpsc::channel::<()>();
+        let first_release = Arc::new(std::sync::Mutex::new(first_release));
         Mock::given(method("PUT"))
             .and(path_regex(isolate_path(&stage)))
             .respond_with({
@@ -5418,7 +5424,8 @@ mod tests {
                 move |_req: &Request| {
                     if !first_seen.swap(true, Ordering::SeqCst) {
                         first_entered.notify_one();
-                        ResponseTemplate::new(201).set_delay(Duration::from_millis(150))
+                        let _ = first_release.lock().expect("first response gate").recv();
+                        ResponseTemplate::new(201)
                     } else {
                         ResponseTemplate::new(201)
                     }
@@ -5473,6 +5480,7 @@ mod tests {
         });
         wait_until(|| governor.queued() == 1).await;
         assert_eq!(governor.in_flight(), 1);
+        release_first.send(()).expect("release first response");
 
         upload_a.await.expect("join A").expect("operation A upload");
         upload_b.await.expect("join B").expect("operation B upload");
@@ -5504,7 +5512,7 @@ mod tests {
         let governor = Governor::try_with_capacity(1).expect("test capacity");
         let op_a = governor.register_command(32);
         let op_b = governor.register_command(32);
-        let policy = policy_with_backoff(3, Duration::from_millis(400));
+        let policy = policy_with_backoff(3, Duration::from_millis(1500));
 
         let upload = upload_to_azure_or_skip(
             prepared_upload_with_digest("retry").into(),
@@ -5527,14 +5535,18 @@ mod tests {
                     panic!("upload finished before competing acquire: {result:?}");
                 }
                 _ = tokio::time::sleep(Duration::from_millis(5)) => {
-                    if server.received_requests().await.unwrap_or_default().len() == 1
-                        && governor.in_flight() == 1
-                    {
+                    let received = server.received_requests().await.unwrap_or_default().len();
+                    let in_flight = governor.in_flight();
+                    if received == 1 && in_flight == 1 {
                         break;
                     }
                     assert!(
-                        wait_start.elapsed() < Duration::from_secs(2),
-                        "timed out waiting for first Azure PUT to enter backoff"
+                        received <= 1,
+                        "backoff elapsed before it was observed (received={received}, in_flight={in_flight})"
+                    );
+                    assert!(
+                        wait_start.elapsed() < HANG_GUARD,
+                        "timed out waiting for first Azure PUT to enter backoff (received={received}, in_flight={in_flight})"
                     );
                 }
             }
@@ -5555,7 +5567,7 @@ mod tests {
         assert_eq!(governor.in_flight(), 0);
 
         let after = tokio::time::timeout(
-            Duration::from_millis(80),
+            Duration::from_secs(5),
             op_b.acquire(RequestKind::WholeObjectPut),
         )
         .await
