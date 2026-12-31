@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import threading
 
 from collections.abc import Mapping
 from typing import Any
@@ -299,29 +298,25 @@ def _derive_sqlstate(driver_exception: Any) -> str | None:
 class CoreDriver:
     """Process-wide facade over ``DatabaseDriverClient``.
 
-    Lazily initializes the underlying protobuf client on first access
-    (thread-safe, double-checked lock) and exposes domain-level methods that
-    encapsulate all protobuf request construction so that callers never touch
-    ``*Request`` objects directly.
+    Creates the underlying protobuf client when the facade is constructed. The
+    client wraps a stateless transport and makes no core call, so there is no
+    first-use initialization and no lock for a fork to copy while it is held.
+    Exposes domain-level methods that encapsulate all protobuf request
+    construction so that callers never touch ``*Request`` objects directly.
     """
 
     def __init__(self) -> None:
-        self._client: DatabaseDriverClient | None = None
-        self._lock = threading.Lock()
+        self._client: DatabaseDriverClient = DatabaseDriverClient(
+            ProtoTransport(),
+            error_handler=_proto_to_public_error,
+        )
 
     @property
     def client(self) -> DatabaseDriverClient:
-        if self._client is not None:
-            return self._client
-
-        with self._lock:
-            if self._client is None:
-                self._client = DatabaseDriverClient(ProtoTransport(), error_handler=_proto_to_public_error)
-
         return self._client
 
     @client.setter
-    def client(self, client: DatabaseDriverClient | None) -> None:
+    def client(self, client: DatabaseDriverClient) -> None:
         self._client = client
 
     # =====================================================================
@@ -722,32 +717,26 @@ class AsyncCoreDriver:
 
     Both facades share the process-wide :data:`_proto_transport`.
 
-    Lazily initializes its underlying :class:`DatabaseDriverClient` on first
-    access (thread-safe, double-checked lock). Tests can inject a mock by
-    assigning to the ``client`` setter.
+    Creates its underlying :class:`AsyncDatabaseDriverClient` when constructed,
+    as :class:`CoreDriver` does. Tests can inject a mock by assigning to the
+    ``client`` setter.
 
     Exposes the async methods needed by the async cursor and connection layers;
     extend as new async callers appear.
     """
 
     def __init__(self) -> None:
-        self._client: AsyncDatabaseDriverClient | None = None
-        self._lock = threading.Lock()
+        self._client: AsyncDatabaseDriverClient = AsyncDatabaseDriverClient(
+            ProtoTransport(),
+            error_handler=_proto_to_public_error,
+        )
 
     @property
     def client(self) -> AsyncDatabaseDriverClient:
-        if self._client is not None:
-            return self._client
-        with self._lock:
-            if self._client is None:
-                self._client = AsyncDatabaseDriverClient(
-                    ProtoTransport(),
-                    error_handler=_proto_to_public_error,
-                )
         return self._client
 
     @client.setter
-    def client(self, client: AsyncDatabaseDriverClient | None) -> None:
+    def client(self, client: AsyncDatabaseDriverClient) -> None:
         self._client = client
 
     # =====================================================================
