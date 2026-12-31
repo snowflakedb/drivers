@@ -12,6 +12,7 @@
 
 #include "Connection.hpp"
 #include "SchemaFixtures.hpp"
+#include "compatibility.hpp"
 #include "conversion_checks.hpp"
 #include "get_data.hpp"
 #include "get_descriptor.hpp"
@@ -229,7 +230,6 @@ TEST_CASE_METHOD(ConnSchemaFixture, "should apply SQL_DESC_SCALE to string in SQ
   SQL_NUMERIC_STRUCT as_ard_type = unwritten_numeric();
   SQLLEN ard_type_indicator = SQL_NULL_DATA;
   ret = SQLGetData(stmt.getHandle(), 2, SQL_ARD_TYPE, &as_ard_type, sizeof(as_ard_type), &ard_type_indicator);
-  REQUIRE_ODBC_SUCCESS(ret, stmt);
 
   // Then SQL_C_NUMERIC should use the default precision and scale
   CHECK(numeric_indicator == sizeof(SQL_NUMERIC_STRUCT));
@@ -238,10 +238,18 @@ TEST_CASE_METHOD(ConnSchemaFixture, "should apply SQL_DESC_SCALE to string in SQ
   CHECK(as_numeric.sign == 1);
   CHECK(numeric_val_to_int(as_numeric) == 12);
 
-  // And SQL_ARD_TYPE should use the ones from the descriptor
-  CHECK(ard_type_indicator == sizeof(SQL_NUMERIC_STRUCT));
-  CHECK(as_ard_type.precision == 10);
-  CHECK(as_ard_type.scale == 2);
-  CHECK(as_ard_type.sign == 1);
-  CHECK(numeric_val_to_int(as_ard_type) == 1234);
+  NON_IODBC {
+    // And SQL_ARD_TYPE should use the ones from the descriptor
+    REQUIRE_ODBC_SUCCESS(ret, stmt);
+    CHECK(ard_type_indicator == sizeof(SQL_NUMERIC_STRUCT));
+    CHECK(as_ard_type.precision == 10);
+    CHECK(as_ard_type.scale == 2);
+    CHECK(as_ard_type.sign == 1);
+    CHECK(numeric_val_to_int(as_ard_type) == 1234);
+  }
+  IODBC_ONLY {
+    // And the iODBC driver manager rejects SQL_ARD_TYPE in SQLGetData with the ODBC 2.x
+    //   SQLSTATE S1003 (program type out of range) before the call reaches the driver
+    REQUIRE_EXPECTED_ERROR(ret, "S1003", stmt.getHandle(), SQL_HANDLE_STMT);
+  }
 }
