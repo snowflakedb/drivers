@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import inspect
-import os
 import sys
 import warnings
 
@@ -15,7 +14,7 @@ from ..errors import ProgrammingError
 from .errorcode import ER_INVALID_VALUE
 
 
-_CONNECTOR_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_CONNECTOR_PACKAGE = "snowflake.connector"
 _LEGACY_STATEMENT_PARAMS_WARNING = "'_statement_params' is deprecated; use 'statement_parameters' instead."
 
 
@@ -60,16 +59,20 @@ def _attach_query(exc: ProgrammingError, query: str) -> None:
         exc.query = query
 
 
-def _warning_stacklevel_outside_connector() -> int:
-    connector_prefix = _CONNECTOR_DIR + os.sep
+def _external_caller_stacklevel() -> int:
+    """``warnings.warn`` stacklevel of the first frame outside ``snowflake.connector``.
+
+    The number of driver frames between a public method and the user's call varies
+    with the decorators wrapped around it, so the level is found by walking the stack.
+    """
     level = 1
     frame: FrameType | None = sys._getframe(1)
     while frame is not None:
-        filename = frame.f_code.co_filename
-        if filename and not filename.startswith("<") and not os.path.abspath(filename).startswith(connector_prefix):
-            return level
-        level += 1
+        module = frame.f_globals.get("__name__") or ""
+        if module != _CONNECTOR_PACKAGE and not module.startswith(_CONNECTOR_PACKAGE + "."):
+            break
         frame = frame.f_back
+        level += 1
     return level
 
 
@@ -86,7 +89,7 @@ def _resolve_statement_parameters_arg(
         warnings.warn(
             _LEGACY_STATEMENT_PARAMS_WARNING,
             DeprecationWarning,
-            stacklevel=_warning_stacklevel_outside_connector(),
+            stacklevel=_external_caller_stacklevel(),
         )
         if statement_parameters is None:
             return legacy_statement_params

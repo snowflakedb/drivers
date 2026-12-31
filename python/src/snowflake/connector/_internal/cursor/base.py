@@ -7,12 +7,10 @@ import ctypes
 import math
 import os
 import re
-import sys
 import uuid
 import warnings
 
 from collections.abc import Sequence
-from types import FrameType
 from typing import TYPE_CHECKING, Any, cast
 
 from ..._common.extras import check_dependency, pandas, pyarrow
@@ -43,6 +41,7 @@ from ..errorcode import ER_FAILED_TO_REWRITE_MULTI_ROW_INSERT, ER_INVALID_VALUE
 from ..errorhandler import ErrorHandlerMixin
 from ..protobuf_gen.database_driver_v1_pb2 import BinaryDataPtr, ConfigSetting, QueryBindings, StatementHandle
 from ..text_utils import extract_values_clause
+from ..utils import _external_caller_stacklevel
 from .decorators import requires_open
 from .query_result import MultiStatementQueryResultState, QueryResult
 from .result_metadata import QueryResultStats, ResultMetadata
@@ -55,24 +54,6 @@ if TYPE_CHECKING:
 
 
 _UINT32_MAX = 2**32 - 1
-_CONNECTOR_PACKAGE = "snowflake.connector"
-
-
-def _external_caller_stacklevel() -> int:
-    """``warnings.warn`` stacklevel of the first frame outside ``snowflake.connector``.
-
-    The number of driver frames between a public method and the user's call varies
-    with the decorators wrapped around it, so the level is found by walking the stack.
-    """
-    level = 1
-    frame: FrameType | None = sys._getframe(1)
-    while frame is not None:
-        module = frame.f_globals.get("__name__") or ""
-        if module != _CONNECTOR_PACKAGE and not module.startswith(_CONNECTOR_PACKAGE + "."):
-            break
-        frame = frame.f_back
-        level += 1
-    return level
 
 
 class CursorBaseMixin(ErrorHandlerMixin, abc.ABC):

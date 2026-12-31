@@ -120,6 +120,7 @@ def _import_pandas() -> ModuleType | MissingOptionalDependency:
 
 
 pyarrow = _import_or_missing(DEP_PYARROW)
+pyarrow_parquet = _import_or_missing(f"{DEP_PYARROW}.parquet")
 pandas = _import_pandas()
 numpy = _import_or_missing(DEP_NUMPY)
 tzlocal = _import_or_missing(DEP_TZLOCAL)

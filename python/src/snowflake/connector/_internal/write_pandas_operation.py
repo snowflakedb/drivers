@@ -1,31 +1,52 @@
-"""Write pandas DataFrame to Snowflake table via Parquet stage upload pipeline.
+"""Write DataFrames to Snowflake table via Parquet stage upload pipeline.
 
-This module contains WritePandasConfig (validated parameters) and
-WritePandasOperation (pipeline execution).  The public API lives in
+This module is DataFrame-library agnostic. It contains WriteDataFrameConfig
+(validated parameters) and WriteDataFrameOperation (pipeline execution).
+
+Dataframe specific functionality is abstracted behind the
+DataFrameProvider protocol. The public API lives in
 snowflake.connector.pandas_tools.
 """
 
 from __future__ import annotations
 
+import contextlib
 import re
 import secrets
 import string
+import sys
 import warnings
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    NamedTuple,
+    Protocol,
+    cast,
+    runtime_checkable,
+)
 
-from .._common.extras import pandas
+from .._common.extras import pandas as pd
+from .._common.extras import pyarrow as pa
+from .._common.extras import pyarrow_parquet as pq
 from ..cursor import SnowflakeCursor
 from ..errors import ProgrammingError
 from .logging import get_logger
 from .snowpark_backcompat_helpers import in_stored_procedure
+from .utils import _external_caller_stacklevel
 
 
 if TYPE_CHECKING:
     from pandas import DataFrame
+
+    if sys.version_info < (3, 13):
+        from typing_extensions import CapsuleType
+    else:
+        from types import CapsuleType
 
     from ..aio.connection import Connection as AsyncConnection
     from ..connection import Connection
@@ -70,15 +91,14 @@ def sql_column_identifier(col: str, quote_identifiers: bool) -> str:
     characters letters, digits, underscores, or dollar signs); any other name
     raises ProgrammingError.
     """
-    name = str(col)
     if quote_identifiers:
-        return quote_identifier(name)
-    if not _UNQUOTED_IDENTIFIER_RE.fullmatch(name):
+        return quote_identifier(col)
+    if not _UNQUOTED_IDENTIFIER_RE.fullmatch(col):
         raise ProgrammingError(
-            msg=f"Column name {name!r} is not a valid unquoted identifier. "
+            msg=f"Column name {col!r} is not a valid unquoted identifier. "
             "Use quote_identifiers=True to allow other names."
         )
-    return name
+    return col
 
 
 def qualify_name(
@@ -101,7 +121,7 @@ def escape_path_for_sql(path: str) -> str:
 
 def generate_temp_name(prefix: str) -> str:
     """Generate a random temporary object name."""
-    return f"__WRITE_PANDAS_{prefix}_{secrets.token_hex(8)}"
+    return f"__WRITE_DATAFRAME_{prefix}_{secrets.token_hex(8)}"
 
 
 #: Session parameter Snowpark reads to decide on scoped temporary objects; on unless set false.
@@ -148,12 +168,12 @@ def _convert_value_to_sql_option(value: str | bool | int | float) -> str:
 
 
 # ---------------------------------------------------------------------------
-# WritePandasResult
+# WriteDataFrameResult
 # ---------------------------------------------------------------------------
 
 
-class WritePandasResult(NamedTuple):
-    """Result of a write_pandas invocation. Backward-compatible with plain tuple."""
+class WriteDataFrameResult(NamedTuple):
+    """Result of a write invocation. Backward-compatible with plain tuple."""
 
     success: bool
     nchunks: int
@@ -162,12 +182,85 @@ class WritePandasResult(NamedTuple):
 
 
 # ---------------------------------------------------------------------------
-# WritePandasConfig
+# WriteParquetFileResult
 # ---------------------------------------------------------------------------
 
 
-class WritePandasConfig:
-    """Validated, immutable configuration for a write_pandas invocation.
+class WriteParquetFileResult(NamedTuple):
+    """Result of writing a single Parquet file."""
+
+    path: Path
+    nrows: int
+
+
+# ---------------------------------------------------------------------------
+# WriteDataFrameProvider
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class WriteDataFrameProvider(Protocol):
+    """Minimal DataFrame protocol required by the Snowflake WriteDataFrame pipeline.
+
+    Contract:
+    * ``columns`` are strings (the provider normalizes non-string labels) and
+    stay stable for the lifetime of the provider. Reading them must not
+    materialize the data
+    * ``write_parquet_files`` yields at least one file, even for an empty
+    DataFrame, so an empty Parquet file is still uploaded.
+    """
+
+    @property
+    def columns(self) -> Sequence[str]:
+        """Column names, in output order."""
+        ...
+
+    def has_tz_aware_columns(self) -> bool:
+        """Return True if any column holds timezone-aware timestamps."""
+        ...
+
+    def is_standard_index(self) -> bool:
+        """Return True if the DataFrame carries a standard range / non-semantic index.
+
+        Index / row labels will not be written.
+        DataFrame libraries without an index concept should return True.
+        """
+        ...
+
+    def write_parquet_files(
+        self,
+        directory: Path,
+        chunk_size: int | None,
+        compression: Literal["gzip", "snappy"],
+        **parquet_kwargs: Any,
+    ) -> Iterator[WriteParquetFileResult]:
+        """Write the DataFrame as one or more Parquet files and yield each one.
+
+        * ``directory`` exists and is empty; every file must be written
+        directly inside it with unique names.
+        * ``chunk_size`` is the maximum number of rows per file, or ``None``
+        / ``0`` when the caller expressed no preference. Providers may
+        treat it as a hint if their writer has a better strategy.
+        * ``compression`` is the supported Parquet compression ("gzip" or "snappy").
+        * ``parquet_kwargs`` are the extra keyword arguments the caller gave
+        to the write function, to be forwarded to the library's writer.
+
+        Yield each file as soon as it is complete. The connector uploads a
+        yielded file and may delete it before asking for the next one, so a
+        provider must not touch a file again after yielding it. Providers
+        whose writer produces all files in one call simply yield them after
+        their write call returns.
+        """
+        ...
+
+
+# ---------------------------------------------------------------------------
+# WriteDataFrameConfig
+# ---------------------------------------------------------------------------
+
+
+class WriteDataFrameConfig:
+    """Validated, immutable configuration for a DataFrame write invocation.
 
     All input parameters are normalized and validated at construction time.
     Raises ProgrammingError or ValueError for invalid inputs.
@@ -176,7 +269,7 @@ class WritePandasConfig:
     def __init__(
         self,
         conn: Connection | AsyncConnection,
-        df: DataFrame,
+        df_provider: WriteDataFrameProvider,
         table_name: str,
         *,
         database: str | None = None,
@@ -198,11 +291,11 @@ class WritePandasConfig:
         **parquet_kwargs: Any,
     ) -> None:
         self.conn = conn
-        self.df = df
+        self.df_provider = df_provider
         self.table_name = table_name
         self.database = database
         self.schema = schema
-        self.chunk_size = chunk_size if chunk_size is not None else len(df)
+        self.chunk_size = chunk_size
         self.compression = compression
         self.on_error = on_error
         self.parallel = parallel
@@ -258,8 +351,8 @@ class WritePandasConfig:
                     msg=f"Invalid iceberg configurations option(s) provided {', '.join(sorted(invalid))}"
                 )
         if not self.quote_identifiers:
-            for col in self.df.columns:
-                sql_column_identifier(str(col), False)
+            for col in self.df_provider.columns:
+                sql_column_identifier(col, False)
 
     # -- Branching properties -----------------------------------------------
 
@@ -287,15 +380,6 @@ class WritePandasConfig:
     def binary_as_text_false_on_copy(self) -> bool:
         return self.auto_create_table or self.overwrite or self.infer_schema
 
-    # -- DataFrame inspection -----------------------------------------------
-
-    def has_tz_aware_columns(self) -> bool:
-        return any(hasattr(dtype, "tz") and dtype.tz is not None for dtype in self.df.dtypes)
-
-    def is_standard_range_index(self) -> bool:
-        idx = self.df.index
-        return isinstance(idx, pandas.RangeIndex) and idx.start == 0 and idx.step == 1
-
     # -- Helpers ------------------------------------------------------------
 
     def qualify(self, name: str) -> str:
@@ -316,42 +400,46 @@ class WritePandasConfig:
         """Emit user-facing warnings about the input data.
 
         Called from execute() rather than __init__ so that stacklevel
-        correctly points to the caller of write_pandas().
+        correctly points to the caller of the public write function.
         """
-        if self.use_logical_type is not True and self.has_tz_aware_columns():
-            warnings.warn(
+        warnings_: list[str] = []
+        if self.use_logical_type is not True and self.df_provider.has_tz_aware_columns():
+            warnings_.append(
                 "DataFrame contains a datetime column with timezone "
                 "information. This data may not round-trip correctly unless "
-                "use_logical_type=True is set.",
-                UserWarning,
-                stacklevel=4,
+                "use_logical_type=True is set."
             )
-        if not self.is_standard_range_index():
-            warnings.warn(
+        if not self.df_provider.is_standard_index():
+            warnings_.append(
                 "The DataFrame has a non-standard index which will not be "
-                "written. Consider resetting the index with "
-                "df.reset_index().",
-                UserWarning,
-                stacklevel=4,
+                "written. Consider resetting or removing the index before "
+                "writing."
             )
 
+        if not warnings_:
+            return
+
+        stacklevel = _external_caller_stacklevel()
+        for message in warnings_:
+            warnings.warn(message, UserWarning, stacklevel=stacklevel)
+
 
 # ---------------------------------------------------------------------------
-# WritePandasMixin
+# WriteDataFrameMixin
 # ---------------------------------------------------------------------------
 
 
-class WritePandasMixin:
-    """Pure SQL-building methods shared by sync and async write_pandas pipelines.
+class WriteDataFrameMixin:
+    """Pure SQL-building methods shared by sync and async write pipelines.
 
     Each SQL-builder returns a dict ready to unpack as ``**kwargs`` into
     ``cursor.execute()`` — keys ``operation``, ``parameters``, and
     ``_force_qmark_paramstyle`` match the canonical cursor API.
 
-    Subclasses must provide ``self._cfg: WritePandasConfig``.
+    Subclasses must provide ``self._cfg: WriteDataFrameConfig``.
     """
 
-    _cfg: WritePandasConfig
+    _cfg: WriteDataFrameConfig
 
     def _build_create_stage_sql(self, name: str) -> dict[str, Any]:
         cfg = self._cfg
@@ -387,7 +475,7 @@ class WritePandasMixin:
         target_cols: list[str] = []
         select_exprs: list[str] = []
 
-        for col in cfg.df.columns:
+        for col in cfg.df_provider.columns:
             col_name = sql_column_identifier(col, cfg.quote_identifiers)
             target_cols.append(col_name)
 
@@ -472,7 +560,7 @@ class WritePandasMixin:
     ) -> dict[str, Any]:
         cfg = self._cfg
         col_defs = []
-        for col in cfg.df.columns:
+        for col in cfg.df_provider.columns:
             col_type = column_type_map.get(col.upper(), "VARIANT") if column_type_map else "VARIANT"
             col_name = sql_column_identifier(col, cfg.quote_identifiers)
             col_defs.append(f"{col_name} {col_type}")
@@ -514,15 +602,6 @@ class WritePandasMixin:
         }
         return " ".join(f"{k}={v}" for k, v in normalized.items())
 
-    def _iter_chunks(self) -> Iterator[tuple[int, DataFrame]]:
-        """Yield (index, chunk_df). Empty DataFrame yields (0, empty_df)."""
-        cfg = self._cfg
-        if len(cfg.df) == 0 or cfg.chunk_size == 0:
-            yield 0, cfg.df
-            return
-        for idx, start in enumerate(range(0, len(cfg.df), cfg.chunk_size)):
-            yield idx, cfg.df.iloc[start : start + cfg.chunk_size]
-
     def _resolve_target_table(self) -> str:
         cfg = self._cfg
         if cfg.needs_swap:
@@ -531,25 +610,25 @@ class WritePandasMixin:
 
 
 # ---------------------------------------------------------------------------
-# WritePandasOperation
+# WriteDataFrameOperation
 # ---------------------------------------------------------------------------
 
 
-class WritePandasOperation(WritePandasMixin):
-    """Executes the write_pandas pipeline from a validated config.
+class WriteDataFrameOperation(WriteDataFrameMixin):
+    """Executes the write DataFrame pipeline from a validated config.
 
-    Accepts a single WritePandasConfig.  execute() runs the full pipeline
+    Accepts a single WriteDataFrameConfig.  execute() runs the full pipeline
     without mutating self — all intermediate state is threaded through
     local variables and return values.
     """
 
-    def __init__(self, cfg: WritePandasConfig) -> None:
+    def __init__(self, cfg: WriteDataFrameConfig) -> None:
         self._cfg = cfg
 
     # -- Main pipeline ---------------------------------------------------
 
-    def execute(self) -> WritePandasResult:
-        """Run the full pipeline. Returns a WritePandasResult (named tuple)."""
+    def execute(self) -> WriteDataFrameResult:
+        """Run the full pipeline. Returns a WriteDataFrameResult (named tuple)."""
         cfg = self._cfg
         cfg.emit_warnings()
 
@@ -584,7 +663,7 @@ class WritePandasOperation(WritePandasMixin):
                     self._drop_object(cursor, target_location, "TABLE")
                 except Exception:
                     logger.warning(
-                        "write_pandas failed and could not drop temporary "
+                        "DataFrame write failed and could not drop temporary "
                         "staging table %s created for overwrite swap — "
                         "it may need to be dropped manually",
                         target_location,
@@ -595,7 +674,7 @@ class WritePandasOperation(WritePandasMixin):
             cursor.close()
 
         success = all(row[1] == "LOADED" for row in copy_results)
-        return WritePandasResult(success, nchunks, nrows, copy_results)
+        return WriteDataFrameResult(success, nchunks, nrows, copy_results)
 
     # -- Object lifetime -------------------------------------------------
 
@@ -626,7 +705,7 @@ class WritePandasOperation(WritePandasMixin):
         return self._create_temp_object(cursor, self._build_create_stage_sql, qualified, name)
 
     def _upload_to_stage(self, cursor: SnowflakeCursor, stage_location: str) -> tuple[int, int]:
-        """Write DataFrame chunks to Parquet and PUT to stage.
+        """Write DataFrame to Parquet files and PUT them to stage.
 
         Returns (nchunks, nrows).
         """
@@ -634,15 +713,16 @@ class WritePandasOperation(WritePandasMixin):
         nchunks = 0
         nrows = 0
         with TemporaryDirectory() as tmp_dir:
-            for idx, chunk in self._iter_chunks():
-                chunk_path = Path(tmp_dir) / f"file{idx}.txt"
-                chunk.to_parquet(path=chunk_path, compression=cfg.compression, **cfg.parquet_kwargs)
+            files = cfg.df_provider.write_parquet_files(
+                Path(tmp_dir), cfg.chunk_size, cfg.compression, **cfg.parquet_kwargs
+            )
+            for parquet_file in files:
                 nchunks += 1
-                nrows += len(chunk)
+                nrows += parquet_file.nrows
 
                 if not cfg.bulk_upload:
-                    self._put_file(cursor, stage_location, chunk_path)
-                    chunk_path.unlink()
+                    self._put_file(cursor, stage_location, parquet_file.path)
+                    parquet_file.path.unlink()
 
             if cfg.bulk_upload:
                 self._put_directory(cursor, stage_location, tmp_dir)
@@ -707,3 +787,216 @@ class WritePandasOperation(WritePandasMixin):
         column_type_map: dict[str, str] | None,
     ) -> list:
         return cursor.execute(**self._build_copy_into_sql(stage_location, target_location, column_type_map)).fetchall()
+
+
+# ---------------------------------------------------------------------------
+# WritePandasProvider
+# ---------------------------------------------------------------------------
+
+
+class WritePandasProvider:
+    """pandas WriteDataFrameProvider."""
+
+    def __init__(self, df: DataFrame) -> None:
+        self.df = df
+
+    @property
+    def columns(self) -> Sequence[str]:
+        return [str(col) for col in self.df.columns]
+
+    def has_tz_aware_columns(self) -> bool:
+        return any(hasattr(dtype, "tz") and dtype.tz is not None for dtype in self.df.dtypes)
+
+    def is_standard_index(self) -> bool:
+        idx = self.df.index
+        return isinstance(idx, pd.RangeIndex) and (idx.start == 0 and idx.step == 1)
+
+    def _iter_chunks(self, chunk_size: int) -> Iterator[tuple[int, DataFrame]]:
+        """Yield (index, chunk_df). Empty DataFrame yields (0, empty_df)."""
+        df_height = len(self.df)
+        if df_height == 0 or chunk_size == 0:
+            yield 0, self.df
+            return
+        for idx, start in enumerate(range(0, df_height, chunk_size)):
+            yield idx, self.df.iloc[start : start + chunk_size]
+
+    def write_parquet_files(
+        self,
+        directory: Path,
+        chunk_size: int | None,
+        compression: Literal["gzip", "snappy"],
+        **parquet_kwargs: Any,
+    ) -> Iterator[WriteParquetFileResult]:
+        chunk_size = len(self.df) if chunk_size is None else chunk_size
+        for idx, chunk in self._iter_chunks(chunk_size):
+            path = directory / f"part{idx}.parquet"
+            chunk.to_parquet(path=path, compression=compression, **parquet_kwargs)
+            yield WriteParquetFileResult(path, len(chunk))
+
+
+if TYPE_CHECKING:
+    _: type[WriteDataFrameProvider] = WritePandasProvider
+
+
+# ---------------------------------------------------------------------------
+# WriteArrowStreamProvider
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class SupportsArrowStream(Protocol):
+    def __arrow_c_stream__(self, requested_schema: CapsuleType | None = None) -> CapsuleType: ...
+
+
+class WriteArrowStreamProvider:
+    DEFAULT_ROW_GROUP_SIZE = 1024 * 1024
+
+    def __init__(self, source: SupportsArrowStream) -> None:
+        if not callable(getattr(source, "__arrow_c_stream__", None)):
+            from snowflake.connector.errors import ProgrammingError
+
+            raise ProgrammingError(
+                msg="Expected an object exporting the Arrow PyCapsule stream interface "
+                "(__arrow_c_stream__), such as a pyarrow Table or RecordBatchReader, "
+                "a pandas or polars DataFrame, a DuckDB relation, or an ADBC reader."
+            )
+
+        self.reader = pa.RecordBatchReader.from_stream(source)
+        self.schema = self.reader.schema
+        self._consumed = False
+
+    @property
+    def columns(self) -> Sequence[str]:
+        return self.schema.names
+
+    def has_tz_aware_columns(self) -> bool:
+        return any(pa.types.is_timestamp(field.type) and (field.type.tz is not None) for field in self.schema)
+
+    @staticmethod
+    def is_standard_index() -> bool:
+        return True
+
+    def _flush_row_group(
+        self,
+        writer: pq.ParquetWriter,
+        batches: list[pa.RecordBatch],
+        row_group_size: int,
+    ) -> None:
+        if not batches:
+            return
+        writer.write_table(
+            pa.Table.from_batches(batches, schema=self.schema),
+            row_group_size=row_group_size,
+        )
+        batches.clear()
+
+    def _iter_chunk_slices(
+        self,
+        chunk_size: int | None,
+    ) -> Iterator[tuple[pa.RecordBatch, bool]]:
+        if not chunk_size:
+            for batch in self.reader:
+                if batch.num_rows > 0:
+                    yield batch, False
+            return
+
+        file_rows = 0
+        for batch in self.reader:
+            offset = 0
+            batch_rows = batch.num_rows
+            while offset < batch_rows:
+                take = min(batch_rows - offset, chunk_size - file_rows)
+                slice_ = batch if (take == batch_rows) else batch.slice(offset, take)
+                offset += take
+                file_rows += take
+                file_full = file_rows == chunk_size
+                yield slice_, file_full
+                if file_full:
+                    file_rows = 0
+
+    def _write_parquet_files(
+        self,
+        directory: Path,
+        chunk_size: int | None,
+        row_group_size: int,
+        writer_kwargs: dict[str, Any],
+    ) -> Iterator[WriteParquetFileResult]:
+        file_index = 0
+        file_rows = 0
+        group_batches: list[pa.RecordBatch] = []
+        group_rows = 0
+        writer: pq.ParquetWriter | None = None
+        file_path = directory / "part0.parquet"
+
+        with self.reader, contextlib.ExitStack() as stack:
+            for slice_, file_full in self._iter_chunk_slices(chunk_size):
+                # lazily open each part file on its first slice so
+                # exact chunk_size multiples never create a trailing empty file
+                if writer is None:
+                    file_path = directory / f"part{file_index}.parquet"
+                    writer = stack.enter_context(pq.ParquetWriter(file_path, self.schema, **writer_kwargs))
+
+                group_batches.append(slice_)
+                group_rows += slice_.num_rows
+                file_rows += slice_.num_rows
+
+                # flush when a chunk fills or
+                # flush coalesced small batches up to row_group_size
+                if file_full or (group_rows >= row_group_size):
+                    self._flush_row_group(writer, group_batches, row_group_size)
+                    group_rows = 0
+
+                # close the writer (via stack.close()) before yielding: caller may
+                # upload and unlink the file immediately before asking for the next
+                if file_full:
+                    stack.close()
+                    writer = None
+                    yield WriteParquetFileResult(file_path, file_rows)
+                    file_index += 1
+                    file_rows = 0
+
+            # stream with empty batches: produce an empty schema-only parquet
+            if (writer is None) and (file_index == 0):
+                writer = stack.enter_context(pq.ParquetWriter(file_path, self.schema, **writer_kwargs))
+
+            # flush and yield either a partial trailing file or the empty parquet above;
+            # skipped when stream ended on a chunk boundary
+            if writer is not None:
+                self._flush_row_group(writer, group_batches, row_group_size)
+                stack.close()
+                yield WriteParquetFileResult(file_path, file_rows)
+
+    def write_parquet_files(
+        self,
+        directory: Path,
+        chunk_size: int | None,
+        compression: Literal["gzip", "snappy"],
+        **parquet_kwargs: Any,
+    ) -> Iterator[WriteParquetFileResult]:
+        if self._consumed:
+            msg = "Arrow stream has already been consumed"
+            raise ValueError(msg)
+
+        if (chunk_size is not None) and (chunk_size < 0):
+            msg = "chunk_size must be non-negative"
+            raise ValueError(msg)
+
+        row_group_size: int | None = parquet_kwargs.pop("row_group_size", None)
+        if row_group_size is None:
+            row_group_size = self.DEFAULT_ROW_GROUP_SIZE
+        if row_group_size <= 0:
+            msg = "row_group_size must be positive"
+            raise ValueError(msg)
+
+        self._consumed = True
+
+        return self._write_parquet_files(
+            directory=directory,
+            chunk_size=chunk_size or None,
+            row_group_size=row_group_size,
+            writer_kwargs={"compression": compression, **parquet_kwargs},
+        )
+
+
+if TYPE_CHECKING:
+    _: type[WriteDataFrameProvider] = WriteArrowStreamProvider
