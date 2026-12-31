@@ -51,11 +51,16 @@ on:
         type: choice
         default: all
         options: [ all, test-data, advisory ]
-      # Set by the Buildkite route only, when a native lane has replaced the job:
+      # Set by the Buildkite route for native replacements and scope skips:
       # a comma list of job names. Ignored unless buildkite_job_id is set and
       # expected_sha is this commit, so a manual run or a moved branch keeps
       # every job. Only test_coverage_report, test_matrix and changelog are skippable.
       skip_jobs:
+        required: false
+        type: string
+        default: ''
+      changelog_override:
+        description: 'Released changelog edit permission frozen by Buildkite (true or false)'
         required: false
         type: string
         default: ''
@@ -188,7 +193,8 @@ jobs:
       - name: Read changelog override labels
         uses: ./.github/actions/changelog-override-labels
         with:
-          route-labels: ${{ needs.route.outputs.labels }}
+          # The two input conditions are disjoint. An empty live label list can only fall through to an empty result.
+          route-labels: ${{ (github.event.inputs.buildkite_job_id == '' || github.event.inputs.expected_sha != github.sha || github.event.inputs.changelog_override == '') && needs.route.outputs.labels || (github.event.inputs.buildkite_job_id != '' && github.event.inputs.expected_sha == github.sha && github.event.inputs.changelog_override == 'true' && 'changelog:edit-released-versions') || '' }}
 
       - name: Check changelog fragments
         run: python3 scripts/check_changelog.py --base "${{ steps.base.outputs.sha }}"
@@ -290,36 +296,66 @@ jobs:
           retention-days: 30
 
   validations-status:
+    name: &validations-status-name ${{ github.event.inputs.buildkite_job_id != '' && 'validations-status (dispatch)' || ((needs.route.result == 'success' && needs.route.outputs.run != 'true') || (github.event_name == 'pull_request' && needs.route.result == 'skipped')) && 'validations-status (no-op)' || 'validations-status' }}
     needs: [route, test-data, changelog, test-matrix, test-coverage-report]
-    if: always() && (github.event.inputs.buildkite_job_id == '' || github.event.inputs.jobs != 'test-data')
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Check status
+        env:
+          SNOWFLAKE_VALIDATIONS_STATUS_NAME: *validations-status-name
+          SNOWFLAKE_VALIDATIONS_JOBS: ${{ github.event.inputs.jobs }}
+          SNOWFLAKE_VALIDATIONS_SKIP_JOBS: ${{ github.event.inputs.skip_jobs }}
+          SNOWFLAKE_VALIDATIONS_ROUTE: ${{ needs.route.result }}
+          SNOWFLAKE_VALIDATIONS_ROUTE_RUN: ${{ needs.route.outputs.run }}
+          SNOWFLAKE_VALIDATIONS_TEST_DATA: ${{ needs.test-data.result }}
+          SNOWFLAKE_VALIDATIONS_CHANGELOG: ${{ needs.changelog.result }}
+          SNOWFLAKE_VALIDATIONS_TEST_MATRIX: ${{ needs.test-matrix.result }}
+          SNOWFLAKE_VALIDATIONS_COVERAGE: ${{ needs.test-coverage-report.result }}
+          SNOWFLAKE_VALIDATIONS_LEGACY_MATRIX: ${{ github.repository_owner != 'snowflakedb' && 'success' || 'skipped' }}
+          SNOWFLAKE_VALIDATIONS_LEGACY_COVERAGE: ${{ github.repository_owner != 'snowflakedb' && github.event_name != 'merge_group' && !contains(github.event.pull_request.labels.*.name, 'ci:scope-merge-queue') && !contains(needs.route.outputs.labels, 'ci:scope-merge-queue') && 'success' || 'skipped' }}
         run: |
-          echo "=== Validations Status ==="
-          
-          # Check if any validation failed or was cancelled. A failed route
-          # job skips every validation, so it fails the aggregate too.
-          if [[ "${{ needs.route.result }}" =~ ^(failure|cancelled)$ ]] || \
-             [[ "${{ needs.test-data.result }}" =~ ^(failure|cancelled)$ ]] || \
-             [[ "${{ needs.changelog.result }}" =~ ^(failure|cancelled)$ ]] || \
-             [[ "${{ needs.test-matrix.result }}" =~ ^(failure|cancelled)$ ]] || \
-             [[ "${{ needs.test-coverage-report.result }}" =~ ^(failure|cancelled)$ ]]; then
-            echo "✗ Validations FAILED or CANCELLED"
-            echo "  - route: ${{ needs.route.result }}"
-            echo "  - test-data: ${{ needs.test-data.result }}"
-            echo "  - changelog: ${{ needs.changelog.result }}"
-            echo "  - test-matrix: ${{ needs.test-matrix.result }}"
-            echo "  - test-coverage-report: ${{ needs.test-coverage-report.result }}"
-            exit 1
+          if [[ "$SNOWFLAKE_VALIDATIONS_STATUS_NAME" == 'validations-status (no-op)' ]]; then
+            echo "The active route reports validations-status."
+            exit 0
           fi
-          
-          echo "✓ Validations PASSED"
-          echo "  - test-data: ${{ needs.test-data.result }}"
-          echo "  - changelog: ${{ needs.changelog.result }}"
-          echo "  - test-matrix: ${{ needs.test-matrix.result }}"
-          echo "  - test-coverage-report: ${{ needs.test-coverage-report.result }}"
-          exit 0
+
+          failed=0
+          require_result() {
+            if [[ "$3" != "$2" ]]; then
+              echo "::error::$1 returned '${3:-missing}'; expected '$2'"
+              failed=1
+            fi
+          }
+
+          if [[ "$SNOWFLAKE_VALIDATIONS_STATUS_NAME" == 'validations-status (dispatch)' ]]; then
+            require_result route success "$SNOWFLAKE_VALIDATIONS_ROUTE"
+            require_result route.run true "$SNOWFLAKE_VALIDATIONS_ROUTE_RUN"
+            expect_advisory() {
+              local result=success
+              if [[ "$SNOWFLAKE_VALIDATIONS_JOBS" == test-data || ",$SNOWFLAKE_VALIDATIONS_SKIP_JOBS," == *",$1,"* ]]; then
+                result=skipped
+              fi
+              require_result "$1" "$result" "$2"
+            }
+            if [[ "$SNOWFLAKE_VALIDATIONS_JOBS" == advisory ]]; then
+              require_result test-data skipped "$SNOWFLAKE_VALIDATIONS_TEST_DATA"
+            else
+              require_result test-data success "$SNOWFLAKE_VALIDATIONS_TEST_DATA"
+            fi
+            expect_advisory changelog "$SNOWFLAKE_VALIDATIONS_CHANGELOG"
+            expect_advisory test_matrix "$SNOWFLAKE_VALIDATIONS_TEST_MATRIX"
+            expect_advisory test_coverage_report "$SNOWFLAKE_VALIDATIONS_COVERAGE"
+          else
+            expected_route=skipped
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then expected_route=success; fi
+            require_result route "$expected_route" "$SNOWFLAKE_VALIDATIONS_ROUTE"
+            require_result test-data success "$SNOWFLAKE_VALIDATIONS_TEST_DATA"
+            require_result changelog success "$SNOWFLAKE_VALIDATIONS_CHANGELOG"
+            require_result test-matrix "$SNOWFLAKE_VALIDATIONS_LEGACY_MATRIX" "$SNOWFLAKE_VALIDATIONS_TEST_MATRIX"
+            require_result test-coverage-report "$SNOWFLAKE_VALIDATIONS_LEGACY_COVERAGE" "$SNOWFLAKE_VALIDATIONS_COVERAGE"
+          fi
+          exit "$failed"
 
   # The only producer of the required test-data check. Never skipped: a run
   # that did no work, or a pull_request run that was cancelled before
