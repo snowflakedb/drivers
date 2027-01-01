@@ -93,6 +93,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Build Copybara image for mirror preview
+        if: inputs.mirror_preview
+        run: |
+          set -euo pipefail
+          temurin_digest=sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a
+          build_copybara() {
+            timeout --verbose --kill-after=10s 5m docker build -q -t copybara:local \
+              --build-arg "COPYBARA_BASE_IMAGE=$1" \
+              -f ci/mirroring/Dockerfile.copybara ci/mirroring
+          }
+
+          if ! build_copybara "public.ecr.aws/docker/library/eclipse-temurin:25-jre@${temurin_digest}"; then
+            echo "::warning::Copybara image build from ECR Public failed. Trying Docker Hub."
+            build_copybara "docker.io/library/eclipse-temurin:25-jre@${temurin_digest}"
+          fi
+
       - name: Replace the workspace with the tree the mirror would publish
         id: mirror-preview
         if: inputs.mirror_preview
@@ -107,7 +123,6 @@ jobs:
           git config --global "http.https://github.com/${GITHUB_REPOSITORY_OWNER}/.extraHeader" "Authorization: Basic ${auth}"
           git config --global user.name "Mirror Bot"
           git config --global user.email "mirror-bot@snowflake.com"
-          docker build -q -t copybara:local -f ci/mirroring/Dockerfile.copybara ci/mirroring
           copybara_status=0
           docker run --rm -e GITHUB_TOKEN \
             -v "${GITHUB_WORKSPACE}:/workdir" \
