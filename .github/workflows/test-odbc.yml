@@ -64,10 +64,14 @@ jobs:
   odbc_unit_tests:
     if: inputs.run_odbc
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Allow time for a cold coverage build, as in test-rust-core.yml.
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Free runner disk space
+        uses: ./.github/actions/free-disk-space-linux
 
       - name: Setup ODBC build environment
         uses: ./.github/actions/setup-odbc-build-env
@@ -80,6 +84,10 @@ jobs:
         with:
           mode: restore
           shared-key: "odbc"
+
+      - name: Show disk space after Rust cache restore
+        continue-on-error: true
+        run: df -h "$GITHUB_WORKSPACE"
 
       - name: Install dependencies
         run: |
@@ -152,6 +160,11 @@ jobs:
         with:
           name: odbc-unit
           path: lcov.info
+
+      - name: Show disk space before Rust cache save
+        if: always()
+        continue-on-error: true
+        run: df -h "$GITHUB_WORKSPACE"
 
       - name: Save Rust cache
         if: always()
