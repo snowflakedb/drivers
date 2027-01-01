@@ -1094,7 +1094,7 @@ mod timeout_tests {
                         }
                     }
                     if attempt == 1 {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        tokio::time::sleep(Duration::from_millis(1000)).await;
                         socket
                             .write_all(
                                 b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
@@ -1115,13 +1115,13 @@ mod timeout_tests {
         let url = format!("http://{addr}/");
         let policy = RetryPolicy {
             max_attempts: 2,
-            max_elapsed: Some(Duration::from_secs(1)),
+            max_elapsed: Some(Duration::from_secs(3)),
             deadline_policy: RetryDeadlinePolicy::CompleteWithinBudget,
             operation_deadline: None,
             backoff: BackoffConfig {
-                base: Duration::from_millis(900),
+                base: Duration::from_millis(2500),
                 factor: 1.0,
-                cap: Duration::from_millis(900),
+                cap: Duration::from_millis(2500),
                 jitter: Jitter::None,
             },
             ..RetryPolicy::default()
@@ -1146,7 +1146,7 @@ mod timeout_tests {
             "expected a deadline-related error, got {err:?}"
         );
         assert!(
-            elapsed < Duration::from_millis(800),
+            elapsed < Duration::from_secs(2),
             "the refused retry must not sleep the backoff (elapsed={elapsed:?})"
         );
         assert_eq!(

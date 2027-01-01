@@ -2340,6 +2340,7 @@ mod tests {
 
         let layer = TelemetryIdCaptureLayer::default();
         let captured = layer.captured.clone();
+        let _callsite_interest = crate::logging::per_thread_callsite_interest();
         let subscriber = tracing_subscriber::registry().with(layer);
         let _guard = tracing::subscriber::set_default(subscriber);
 

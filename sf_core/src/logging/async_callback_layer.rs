@@ -337,6 +337,7 @@ mod tests {
     }
 
     fn with_layer(layer: AsyncCallbackLayer, f: impl FnOnce()) {
+        let _callsite_interest = crate::logging::per_thread_callsite_interest();
         tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), f);
     }
 

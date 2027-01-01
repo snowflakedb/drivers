@@ -139,6 +139,7 @@ mod tests {
         let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
             .with_span_processor(SnowflakeSpanProcessor::new(telemetry.clone()))
             .build();
+        let _callsite_interest = crate::logging::per_thread_callsite_interest();
         let subscriber = tracing_subscriber::registry().with(
             tracing_opentelemetry::OpenTelemetryLayer::new(provider.tracer("test")),
         );

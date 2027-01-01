@@ -315,6 +315,7 @@ mod tests {
         let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
             .with_span_processor(ForeignSpanProcessor::new(capture_nested))
             .build();
+        let _callsite_interest = crate::logging::per_thread_callsite_interest();
         let subscriber = tracing_subscriber::registry().with(
             tracing_opentelemetry::OpenTelemetryLayer::new(provider.tracer("test")),
         );
@@ -376,6 +377,7 @@ mod tests {
         let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
             .with_span_processor(ForeignSpanProcessor::new(capture))
             .build();
+        let _callsite_interest = crate::logging::per_thread_callsite_interest();
         let subscriber = tracing_subscriber::registry().with(
             tracing_opentelemetry::OpenTelemetryLayer::new(provider.tracer("test")),
         );
@@ -454,6 +456,7 @@ mod tests {
         let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
             .with_span_processor(ForeignSpanProcessor::new(capture_recorded))
             .build();
+        let _callsite_interest = crate::logging::per_thread_callsite_interest();
         let subscriber = tracing_subscriber::registry().with(
             tracing_opentelemetry::OpenTelemetryLayer::new(provider.tracer("test")),
         );

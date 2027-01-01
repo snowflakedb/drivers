@@ -418,6 +418,19 @@ pub fn normalize_event(event: &tracing::Event<'_>) -> NormalizedEvent {
 }
 
 #[cfg(test)]
+#[must_use = "with one dispatcher, tracing caches the interest of the first thread that hits a callsite for every thread; while a second dispatcher is alive, a first hit on a thread without a subscriber is not cached as disabled"]
+pub(crate) struct PerThreadCallsiteInterest {
+    _dispatch: tracing::Dispatch,
+}
+
+#[cfg(test)]
+pub(crate) fn per_thread_callsite_interest() -> PerThreadCallsiteInterest {
+    PerThreadCallsiteInterest {
+        _dispatch: tracing::Dispatch::new(tracing_subscriber::registry()),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
@@ -446,6 +459,7 @@ mod tests {
 
     fn capture_events<F: FnOnce()>(emit: F) -> Vec<NormalizedEvent> {
         let events = Arc::new(Mutex::new(Vec::new()));
+        let _callsite_interest = crate::logging::per_thread_callsite_interest();
         let subscriber =
             tracing_subscriber::registry().with(CapturingLayer::new(Arc::clone(&events)));
         let _guard = tracing::subscriber::set_default(subscriber);

@@ -1,4 +1,5 @@
 use sf_core::config::param_names;
+use sf_core::config::rest_parameters::BrowserOpenFn;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -49,35 +50,23 @@ impl ExternalBrowserTestFixture {
 }
 
 // =============================================================================
-// Helper: simulate the browser callback
+// Helper: deliver browser callbacks from the injected opener
 // =============================================================================
 
-/// Extract the `BROWSER_MODE_REDIRECT_PORT` from the authenticator-request
-/// body recorded by wiremock, then send a fake token to that port.
-fn simulate_browser_callback(mock: &MockServerWithTls, token: &str) {
-    let response_str = send_token_callback(mock, token, "");
-    assert!(
-        response_str.contains("200 OK"),
-        "Expected 200 OK response, got: {response_str}"
-    );
+type CallbackHandle = Arc<Mutex<Option<std::thread::JoinHandle<Vec<String>>>>>;
+
+fn redirect_port(sso_url: &str) -> u16 {
+    Url::parse(sso_url)
+        .expect("sso url")
+        .query_pairs()
+        .find(|(k, _)| k == "browser_mode_redirect_port")
+        .expect("port query")
+        .1
+        .parse::<u16>()
+        .expect("port number")
 }
 
-fn send_token_callback(mock: &MockServerWithTls, token: &str, extra_headers: &str) -> String {
-    let requests = mock.received_requests();
-    let authn_req = requests
-        .iter()
-        .find(|r| r.url.path().contains("authenticator-request"))
-        .expect("No authenticator-request was captured");
-
-    let body: serde_json::Value =
-        serde_json::from_slice(&authn_req.body).expect("Request body is not valid JSON");
-    let port_str = body["data"]["BROWSER_MODE_REDIRECT_PORT"]
-        .as_str()
-        .expect("BROWSER_MODE_REDIRECT_PORT not found in request body");
-    let port: u16 = port_str
-        .parse()
-        .expect("BROWSER_MODE_REDIRECT_PORT is not a valid port number");
-
+fn callback_response(port: u16, token: &str, extra_headers: &str) -> String {
     let mut stream = std::net::TcpStream::connect(format!("127.0.0.1:{port}"))
         .expect("Failed to connect to callback listener");
     let request = format!("GET /?token={token} HTTP/1.1\r\nHost: localhost\r\n{extra_headers}\r\n");
@@ -92,49 +81,74 @@ fn send_token_callback(mock: &MockServerWithTls, token: &str, extra_headers: &st
     String::from_utf8_lossy(&response).into_owned()
 }
 
+fn callback_opener(
+    callbacks: Vec<(&'static str, &'static str)>,
+) -> (BrowserOpenFn, CallbackHandle) {
+    let handle: CallbackHandle = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&handle);
+    let opener = opener_recording(Arc::new(Mutex::new(None::<String>)), move |url| {
+        let port = redirect_port(url);
+        let callbacks = callbacks.clone();
+        let mut guard = slot.lock().expect("callback slot");
+        *guard = Some(std::thread::spawn(move || {
+            callbacks
+                .iter()
+                .map(|(token, headers)| callback_response(port, token, headers))
+                .collect()
+        }));
+    });
+    (opener, handle)
+}
+
+fn join_callbacks(handle: &CallbackHandle, connect_result: &impl std::fmt::Debug) -> Vec<String> {
+    handle
+        .lock()
+        .expect("callback slot")
+        .take()
+        .unwrap_or_else(|| {
+            panic!("browser opener must deliver the callback; connect returned {connect_result:?}")
+        })
+        .join()
+        .expect("callback thread")
+}
+
 // =============================================================================
 // Happy Path
 // =============================================================================
 
-#[test]
-fn should_login_with_external_browser_using_simulated_callback() {
+#[tokio::test]
+async fn should_login_with_external_browser_using_simulated_callback() {
     // Given Wiremock returns valid ssoUrl and proofKey for authenticator-request
-    let fixture = ExternalBrowserTestFixture::new();
-    let proof_key = "test_proof_key_abc123";
-    fixture.mock.mount(external_browser::authenticator_request(
-        "https://idp.example.com/sso",
-        proof_key,
-    ));
-
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/session/authenticator-request"))
+        .respond_with(EchoSsoPort(
+            "https://idp.snowflake.com/sso?browser_mode_redirect_port=",
+        ))
+        .mount(&server)
+        .await;
     // And Login endpoint returns success
-    fixture.mock.mount(external_browser::login_success());
+    external_browser::login_success().mount(&server).await;
 
     // When Trying to Connect with simulated browser callback delivering a token
-    let mock_ref = &fixture.mock;
-    let result = std::thread::scope(|s| {
-        s.spawn(|| {
-            for _ in 0..50 {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                let requests = mock_ref.received_requests();
-                if requests
-                    .iter()
-                    .any(|r| r.url.path().contains("authenticator-request"))
-                {
-                    simulate_browser_callback(mock_ref, "browser_sso_token_12345");
-                    return;
-                }
-            }
-            panic!("Timed out waiting for authenticator-request");
-        });
-
-        fixture.connect()
-    });
+    let (opener, callback) = callback_opener(vec![("browser_sso_token_12345", "")]);
+    let result = connect_with_opener(
+        &server,
+        &[(param_names::AUTHENTICATOR, "EXTERNALBROWSER")],
+        opener,
+    )
+    .await;
+    let responses = join_callbacks(&callback, &result);
+    assert!(
+        responses[0].contains("200 OK"),
+        "Expected 200 OK response, got: {responses:?}"
+    );
 
     // Then Login is successful
     ExternalBrowserTestFixture::assert_success(result, "external browser login to succeed");
 
     // And Login request contains EXTERNALBROWSER authenticator, token, proof key, and login name
-    let requests = fixture.mock.received_requests();
+    let requests = server.received_requests().await.expect("request recording");
     let login_req = requests
         .iter()
         .find(|r| r.url.path().contains("login-request"))
@@ -142,11 +156,11 @@ fn should_login_with_external_browser_using_simulated_callback() {
     let body: serde_json::Value = serde_json::from_slice(&login_req.body).unwrap();
     assert_eq!(body["data"]["AUTHENTICATOR"], "EXTERNALBROWSER");
     assert_eq!(body["data"]["TOKEN"], "browser_sso_token_12345");
-    assert_eq!(body["data"]["PROOF_KEY"], proof_key);
-    assert_eq!(body["data"]["LOGIN_NAME"], "test_user");
+    assert_eq!(body["data"]["PROOF_KEY"], "test_proof_key");
+    assert_eq!(body["data"]["LOGIN_NAME"], "alice");
 }
 
-struct EchoSsoPort;
+struct EchoSsoPort(&'static str);
 
 impl wiremock::Respond for EchoSsoPort {
     fn respond(&self, request: &Request) -> ResponseTemplate {
@@ -157,9 +171,7 @@ impl wiremock::Respond for EchoSsoPort {
         ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "success": true,
             "data": {
-                "ssoUrl": format!(
-                    "https://idp.snowflake.com/sso?browser_mode_redirect_port={port}"
-                ),
+                "ssoUrl": format!("{}{port}", self.0),
                 "proofKey": "test_proof_key"
             }
         }))
@@ -172,7 +184,9 @@ async fn should_login_with_external_browser_through_injected_opener() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/session/authenticator-request"))
-        .respond_with(EchoSsoPort)
+        .respond_with(EchoSsoPort(
+            "https://idp.snowflake.com/sso?browser_mode_redirect_port=",
+        ))
         .mount(&server)
         .await;
     external_browser::login_success().mount(&server).await;
@@ -321,39 +335,34 @@ fn should_fail_with_timeout_when_no_browser_callback_arrives() {
 // Error Handling - Login Failure After Successful Browser Flow
 // =============================================================================
 
-#[test]
-fn should_fail_when_login_request_is_rejected_after_browser_callback() {
+#[tokio::test]
+async fn should_fail_when_login_request_is_rejected_after_browser_callback() {
     // Given Wiremock returns valid ssoUrl and proofKey for authenticator-request
-    let fixture = ExternalBrowserTestFixture::new();
-    let proof_key = "test_proof_key";
-    fixture.mock.mount(external_browser::authenticator_request(
-        "https://idp.example.com/sso",
-        proof_key,
-    ));
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/session/authenticator-request"))
+        .respond_with(EchoSsoPort(
+            "https://idp.snowflake.com/sso?browser_mode_redirect_port=",
+        ))
+        .mount(&server)
+        .await;
 
     // And Login endpoint returns failure
-    fixture.mock.mount(external_browser::login_failure());
+    external_browser::login_failure().mount(&server).await;
 
     // When Trying to Connect with simulated browser callback delivering a token
-    let mock_ref = &fixture.mock;
-    let result = std::thread::scope(|s| {
-        s.spawn(|| {
-            for _ in 0..50 {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                let requests = mock_ref.received_requests();
-                if requests
-                    .iter()
-                    .any(|r| r.url.path().contains("authenticator-request"))
-                {
-                    simulate_browser_callback(mock_ref, "valid_token");
-                    return;
-                }
-            }
-            panic!("Timed out waiting for authenticator-request");
-        });
-
-        fixture.connect()
-    });
+    let (opener, callback) = callback_opener(vec![("valid_token", "")]);
+    let result = connect_with_opener(
+        &server,
+        &[(param_names::AUTHENTICATOR, "EXTERNALBROWSER")],
+        opener,
+    )
+    .await;
+    let responses = join_callbacks(&callback, &result);
+    assert!(
+        responses[0].contains("200 OK"),
+        "Expected 200 OK response, got: {responses:?}"
+    );
 
     // Then Connection fails with login error
     ExternalBrowserTestFixture::assert_error(
@@ -407,39 +416,34 @@ fn should_validate_browser_url() {
 /// transport-layer bypass, not validation, is what makes them safe on
 /// WSL. This is the exact scenario a naive "reject the whole ticket set"
 /// fix would break.
-#[test]
-fn should_login_when_sso_url_has_multi_param_query_string() {
+#[tokio::test]
+async fn should_login_when_sso_url_has_multi_param_query_string() {
     // Given Wiremock returns valid ssoUrl and proofKey for authenticator-request
-    let fixture = ExternalBrowserTestFixture::new();
-    let proof_key = "test_proof_key_multi";
+    let server = MockServer::start().await;
     // A realistic multi-parameter ssoUrl: ampersand + percent-encoding.
-    fixture.mock.mount(external_browser::authenticator_request(
-        "https://idp.example.com/app/sso/saml?SAMLRequest=aB%2Bc&RelayState=xyz",
-        proof_key,
-    ));
+    Mock::given(method("POST"))
+        .and(path("/session/authenticator-request"))
+        .respond_with(EchoSsoPort(
+            "https://idp.snowflake.com/app/sso/saml?SAMLRequest=aB%2Bc&RelayState=xyz&browser_mode_redirect_port=",
+        ))
+        .mount(&server)
+        .await;
     // And Login endpoint returns success
-    fixture.mock.mount(external_browser::login_success());
+    external_browser::login_success().mount(&server).await;
 
     // When Trying to Connect with simulated browser callback delivering a token
-    let mock_ref = &fixture.mock;
-    let result = std::thread::scope(|s| {
-        s.spawn(|| {
-            for _ in 0..50 {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                let requests = mock_ref.received_requests();
-                if requests
-                    .iter()
-                    .any(|r| r.url.path().contains("authenticator-request"))
-                {
-                    simulate_browser_callback(mock_ref, "multi_param_token");
-                    return;
-                }
-            }
-            panic!("Timed out waiting for authenticator-request");
-        });
-
-        fixture.connect()
-    });
+    let (opener, callback) = callback_opener(vec![("multi_param_token", "")]);
+    let result = connect_with_opener(
+        &server,
+        &[(param_names::AUTHENTICATOR, "EXTERNALBROWSER")],
+        opener,
+    )
+    .await;
+    let responses = join_callbacks(&callback, &result);
+    assert!(
+        responses[0].contains("200 OK"),
+        "Expected 200 OK response, got: {responses:?}"
+    );
 
     // Then Login is successful
     ExternalBrowserTestFixture::assert_success(
@@ -452,48 +456,46 @@ fn should_login_when_sso_url_has_multi_param_query_string() {
 // SNOW-3663593: callback Origin matching
 // =============================================================================
 
-#[test]
-fn should_ignore_a_foreign_origin_callback_then_accept_the_legitimate_one() {
+#[tokio::test]
+async fn should_ignore_a_foreign_origin_callback_then_accept_the_legitimate_one() {
     // Given Wiremock returns valid ssoUrl and proofKey for authenticator-request
-    let fixture = ExternalBrowserTestFixture::new();
-    let proof_key = "test_proof_key_origin";
-    fixture.mock.mount(external_browser::authenticator_request(
-        "https://idp.snowflake.com/sso",
-        proof_key,
-    ));
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/session/authenticator-request"))
+        .respond_with(EchoSsoPort(
+            "https://idp.snowflake.com/sso?browser_mode_redirect_port=",
+        ))
+        .mount(&server)
+        .await;
 
     // And Login endpoint returns success
-    fixture.mock.mount(external_browser::login_success());
+    external_browser::login_success().mount(&server).await;
 
     // When Trying to Connect after a foreign-origin token and then a legitimate callback
-    let mock_ref = &fixture.mock;
-    let result = std::thread::scope(|s| {
-        s.spawn(|| {
-            for _ in 0..50 {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                let requests = mock_ref.received_requests();
-                if requests
-                    .iter()
-                    .any(|r| r.url.path().contains("authenticator-request"))
-                {
-                    let foreign = send_token_callback(
-                        mock_ref,
-                        "foreign_origin_token",
-                        "Origin: https://evil.snowflake.com\r\n",
-                    );
-                    assert!(
-                        !foreign.contains("Access-Control-Allow-Origin"),
-                        "foreign-origin callback must not receive CORS headers, got: {foreign}"
-                    );
-                    simulate_browser_callback(mock_ref, "legitimate_origin_token");
-                    return;
-                }
-            }
-            panic!("Timed out waiting for authenticator-request");
-        });
-
-        fixture.connect()
-    });
+    let (opener, callback) = callback_opener(vec![
+        (
+            "foreign_origin_token",
+            "Origin: https://evil.snowflake.com\r\n",
+        ),
+        ("legitimate_origin_token", ""),
+    ]);
+    let result = connect_with_opener(
+        &server,
+        &[(param_names::AUTHENTICATOR, "EXTERNALBROWSER")],
+        opener,
+    )
+    .await;
+    let responses = join_callbacks(&callback, &result);
+    assert!(
+        !responses[0].contains("Access-Control-Allow-Origin"),
+        "foreign-origin callback must not receive CORS headers, got: {}",
+        responses[0]
+    );
+    assert!(
+        responses[1].contains("200 OK"),
+        "Expected 200 OK response, got: {}",
+        responses[1]
+    );
 
     // Then Login is successful
     ExternalBrowserTestFixture::assert_success(
@@ -502,7 +504,7 @@ fn should_ignore_a_foreign_origin_callback_then_accept_the_legitimate_one() {
     );
 
     // And Login request contains EXTERNALBROWSER authenticator, token, proof key, and login name
-    let requests = fixture.mock.received_requests();
+    let requests = server.received_requests().await.expect("request recording");
     let login_req = requests
         .iter()
         .find(|r| r.url.path().contains("login-request"))
@@ -510,6 +512,6 @@ fn should_ignore_a_foreign_origin_callback_then_accept_the_legitimate_one() {
     let body: serde_json::Value = serde_json::from_slice(&login_req.body).unwrap();
     assert_eq!(body["data"]["AUTHENTICATOR"], "EXTERNALBROWSER");
     assert_eq!(body["data"]["TOKEN"], "legitimate_origin_token");
-    assert_eq!(body["data"]["PROOF_KEY"], proof_key);
-    assert_eq!(body["data"]["LOGIN_NAME"], "test_user");
+    assert_eq!(body["data"]["PROOF_KEY"], "test_proof_key");
+    assert_eq!(body["data"]["LOGIN_NAME"], "alice");
 }

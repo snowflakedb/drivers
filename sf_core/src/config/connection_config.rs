@@ -2587,6 +2587,7 @@ mod tests {
         }
 
         let events = Arc::new(Mutex::new(Vec::new()));
+        let _callsite_interest = crate::logging::per_thread_callsite_interest();
         let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&events)));
         let _guard = tracing::subscriber::set_default(subscriber);
 

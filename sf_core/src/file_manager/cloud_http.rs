@@ -1790,8 +1790,8 @@ mod tests {
         let op = governor.register_transfer(test_command_parallel());
         let url = server.uri();
         let client = reqwest::Client::new();
-        let mut policy = retry_policy_with_backoff(3, Duration::from_millis(80));
-        policy.max_elapsed = Some(Duration::from_millis(40));
+        let mut policy = retry_policy_with_backoff(3, Duration::from_secs(30));
+        policy.max_elapsed = Some(Duration::from_secs(5));
         let (deadline, permit) = admit(&op, RequestKind::WholeObjectPut, policy.max_elapsed).await;
 
         let err = upload_with_retry(

@@ -487,6 +487,7 @@ mod tests {
         }
 
         let warnings = Arc::new(Mutex::new(Vec::new()));
+        let _callsite_interest = crate::logging::per_thread_callsite_interest();
         let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&warnings)));
         tracing::subscriber::with_default(subscriber, body);
         warnings
@@ -741,6 +742,22 @@ private_key_file_pwd = "python-spelling"
                 "Unknown parameter 'private_key_file_pwd'".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn logged_warnings_captures_a_callsite_first_hit_on_another_thread() {
+        fn emit_probe_warning() {
+            tracing::warn!("capture probe");
+        }
+
+        let warnings = logged_warnings(|| {
+            std::thread::scope(|s| {
+                s.spawn(emit_probe_warning).join().expect("sibling thread");
+            });
+            emit_probe_warning();
+        });
+
+        assert_eq!(warnings, vec!["capture probe".to_string()]);
     }
 
     #[test]
