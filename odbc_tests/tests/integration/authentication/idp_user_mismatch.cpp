@@ -45,12 +45,22 @@ TEST_CASE("should reject external browser login when the IdP user differs from t
 
   auto env = Connection::initEnv();
   ConnectionHandleWrapper dbc = env.createConnectionHandle();
-  SQLRETURN ret = external_browser_test::connect_with_browser_callback(wm, token, [&] {
-    return SQLDriverConnect(dbc.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
-                            SQL_DRIVER_NOPROMPT);
-  });
+  external_browser_test::BrowserCallbackResult browser_callback;
+  SQLRETURN ret = external_browser_test::connect_with_browser_callback(
+      wm, token,
+      [&] {
+        return SQLDriverConnect(dbc.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
+                                SQL_DRIVER_NOPROMPT);
+      },
+      browser_callback);
 
   // Then the connection is rejected under the GS code for the mismatch
+  std::string driver_diag;
+  for (const auto& r : get_diag_rec(dbc))
+    driver_diag += "[" + r.sqlState + "] " + r.messageText + "; ";
+  INFO("driver diagnostics: " << driver_diag);
+  INFO("browser callback: " << external_browser_test::callback_error_text(browser_callback));
+  REQUIRE(browser_callback.delivered);
   REQUIRE(ret == SQL_ERROR);
   auto records = get_diag_rec(dbc);
   REQUIRE(!records.empty());

@@ -3,15 +3,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
-
-#ifndef _WIN32
-#include <arpa/inet.h>
-#endif
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_all.hpp>
@@ -21,13 +16,16 @@
 #include "HandleWrapper.hpp"
 #include "WiremockClient.hpp"
 #include "compatibility.hpp"
+#include "external_browser_test_helpers.hpp"
 #include "get_diag_rec.hpp"
 #include "odbc_cast.hpp"
 #include "odbc_matchers.hpp"
 #include "platform.hpp"
 #include "test_setup.hpp"
 
-using Catch::Matchers::ContainsSubstring;
+using external_browser_test::BrowserCallbackResult;
+using external_browser_test::callback_error_text;
+using external_browser_test::run_browser_callback;
 
 // =============================================================================
 // Helpers
@@ -73,80 +71,6 @@ static std::string eb_conn_str_no_caching(const WiremockClient& wm) {
   return ss.str();
 }
 
-/// Poll WireMock for the n-th authenticator-request (0-indexed), extract the
-/// redirect port from its body, then send a fake token to that loopback
-/// callback listener.  Using the index lets caller threads route each callback
-/// to the correct connection's listener when multiple concurrent connections
-/// each bind their own loopback port.
-// wm_mutex serializes concurrent find_requests calls when multiple callback
-// threads share the same WiremockClient.  Pass nullptr for single-threaded use.
-static void simulate_browser_callback_nth(const WiremockClient& wm, const std::string& token, size_t n,
-                                          std::mutex* wm_mutex = nullptr, int timeout_ms = 15000) {
-  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  while (std::chrono::steady_clock::now() < deadline) {
-    std::vector<picojson::value> requests;
-    try {
-      if (wm_mutex) {
-        std::lock_guard<std::mutex> lock(*wm_mutex);
-        requests = wm.find_requests("/session/authenticator-request.*");
-      } else {
-        requests = wm.find_requests("/session/authenticator-request.*");
-      }
-    } catch (const std::runtime_error&) {
-      // Transient empty WireMock admin body under ctest -j. Keep polling.
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      continue;
-    }
-    if (requests.size() > n) {
-      const auto& req_obj = requests[n].get<picojson::object>();
-      auto body_it = req_obj.find("body");
-      if (body_it == req_obj.end() || !body_it->second.is<std::string>())
-        throw std::runtime_error("authenticator-request has no body string");
-
-      picojson::value body_json;
-      std::string err = picojson::parse(body_json, body_it->second.get<std::string>());
-      if (!err.empty()) throw std::runtime_error("Failed to parse authenticator-request body: " + err);
-
-      auto& data = body_json.get<picojson::object>()["data"].get<picojson::object>();
-      auto port_str = data["BROWSER_MODE_REDIRECT_PORT"].get<std::string>();
-      int port = std::stoi(port_str);
-
-      // Send the fake browser callback using platform-appropriate socket APIs.
-      // platform.hpp already pulled in the socket headers for each platform.
-#ifdef _WIN32
-      SOCKET sock = ::socket(AF_INET, SOCK_STREAM, 0);
-      if (sock == INVALID_SOCKET) throw std::runtime_error("socket() failed");
-#else
-      int sock = (int)::socket(AF_INET, SOCK_STREAM, 0);
-      if (sock < 0) throw std::runtime_error("socket() failed");
-#endif
-      struct sockaddr_in addr = {};
-      addr.sin_family = AF_INET;
-      addr.sin_port = htons((uint16_t)port);
-      inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-      ::connect(sock, (struct sockaddr*)&addr, sizeof(addr));
-      std::string req = "GET /?token=" + token + " HTTP/1.1\r\nHost: localhost\r\n\r\n";
-      ::send(sock, req.c_str(), (int)req.size(), 0);
-      char buf[512] = {};
-      ::recv(sock, buf, sizeof(buf) - 1, 0);
-#ifdef _WIN32
-      ::closesocket(sock);
-#else
-      ::close(sock);
-#endif
-      return;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  }
-  throw std::runtime_error("Timed out waiting for authenticator-request #" + std::to_string(n));
-}
-
-/// Convenience wrapper: deliver a browser callback for the first (index 0)
-/// authenticator-request in flight.
-static void simulate_browser_callback(const WiremockClient& wm, const std::string& token, int timeout_ms = 15000) {
-  simulate_browser_callback_nth(wm, token, 0, nullptr, timeout_ms);
-}
-
 // =============================================================================
 // Scenario: should show only one external browser prompt when multiple
 //           connections authenticate concurrently
@@ -182,7 +106,10 @@ TEST_CASE("should show only one external browser prompt when multiple connection
 
   // Deliver the callback once the first authenticator-request appears (the
   // second connection will block on the prompt-lock and then reuse the cache).
-  std::thread callback_thread([&wm]() { simulate_browser_callback(wm, "browser_sso_token_locked"); });
+  // The callback poll ends when both connections have returned.
+  std::atomic<bool> connects_done{false};
+  BrowserCallbackResult callback;
+  std::thread callback_thread([&]() { run_browser_callback(wm, "browser_sso_token_locked", connects_done, callback); });
 
   std::thread conn2_thread([&]() {
     ret2 = SQLDriverConnect(dbc2.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
@@ -191,15 +118,18 @@ TEST_CASE("should show only one external browser prompt when multiple connection
   ret1 = SQLDriverConnect(dbc1.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
                           SQL_DRIVER_NOPROMPT);
   conn2_thread.join();
+  connects_done = true;
   callback_thread.join();
 
   // Then Only one authenticator-request is sent to the server
   auto authn_reqs = wm.find_requests("/session/authenticator-request.*");
+  INFO("browser callback: " << callback_error_text(callback));
   REQUIRE(authn_reqs.size() == 1);
 
   // And All connections succeed
   REQUIRE_ODBC(ret1, dbc1);
   REQUIRE_ODBC(ret2, dbc2);
+  REQUIRE(callback.delivered);
 
   SQLRETURN rdis1 = SQLDisconnect(dbc1.getHandle());
   REQUIRE_ODBC(rdis1, dbc1);
@@ -317,36 +247,11 @@ TEST_CASE("should show independent prompts when DISABLE_PARALLEL_USER_PROMPT is 
 
   // When Multiple connections attempt external browser login concurrently
   std::mutex wm_mutex;
-  std::thread cb1_thread([&wm, &wm_mutex]() {
-    for (int i = 0; i < 100; ++i) {
-      int n;
-      {
-        std::lock_guard<std::mutex> lock(wm_mutex);
-        n = (int)wm.find_requests("/session/authenticator-request.*").size();
-      }
-      if (n >= 1) {
-        simulate_browser_callback_nth(wm, "nlock_token_1", 0, &wm_mutex);
-        return;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    throw std::runtime_error("Timed out waiting for authenticator-request #1");
-  });
-  std::thread cb2_thread([&wm, &wm_mutex]() {
-    for (int i = 0; i < 100; ++i) {
-      int n;
-      {
-        std::lock_guard<std::mutex> lock(wm_mutex);
-        n = (int)wm.find_requests("/session/authenticator-request.*").size();
-      }
-      if (n >= 2) {
-        simulate_browser_callback_nth(wm, "nlock_token_2", 1, &wm_mutex);
-        return;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    throw std::runtime_error("Timed out waiting for authenticator-request #2");
-  });
+  std::atomic<bool> connects_done{false};
+  BrowserCallbackResult callback1;
+  BrowserCallbackResult callback2;
+  std::thread cb1_thread([&]() { run_browser_callback(wm, "nlock_token_1", connects_done, callback1, 0, &wm_mutex); });
+  std::thread cb2_thread([&]() { run_browser_callback(wm, "nlock_token_2", connects_done, callback2, 1, &wm_mutex); });
 
   std::thread conn2_thread([&]() {
     ret2 = SQLDriverConnect(dbc2.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
@@ -355,16 +260,21 @@ TEST_CASE("should show independent prompts when DISABLE_PARALLEL_USER_PROMPT is 
   ret1 = SQLDriverConnect(dbc1.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
                           SQL_DRIVER_NOPROMPT);
   conn2_thread.join();
+  connects_done = true;
   cb1_thread.join();
   cb2_thread.join();
 
   // Then Each connection sends its own authenticator-request to the server
   auto authn_reqs = wm.find_requests("/session/authenticator-request.*");
+  INFO("browser callback 1: " << callback_error_text(callback1));
+  INFO("browser callback 2: " << callback_error_text(callback2));
   REQUIRE(authn_reqs.size() >= 2);
 
   // And All connections succeed independently
   REQUIRE_ODBC(ret1, dbc1);
   REQUIRE_ODBC(ret2, dbc2);
+  REQUIRE(callback1.delivered);
+  REQUIRE(callback2.delivered);
 
   SQLRETURN rdis1 = SQLDisconnect(dbc1.getHandle());
   REQUIRE_ODBC(rdis1, dbc1);
@@ -409,36 +319,13 @@ TEST_CASE("should show independent prompts when clientStoreTemporaryCredential i
 
   // When Multiple connections attempt external browser login concurrently
   std::mutex wm_mutex2;
-  std::thread cb1_thread([&wm, &wm_mutex2]() {
-    for (int i = 0; i < 100; ++i) {
-      int n;
-      {
-        std::lock_guard<std::mutex> lock(wm_mutex2);
-        n = (int)wm.find_requests("/session/authenticator-request.*").size();
-      }
-      if (n >= 1) {
-        simulate_browser_callback_nth(wm, "nocache_token_1", 0, &wm_mutex2);
-        return;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    throw std::runtime_error("Timed out waiting for authenticator-request #1");
-  });
-  std::thread cb2_thread([&wm, &wm_mutex2]() {
-    for (int i = 0; i < 100; ++i) {
-      int n;
-      {
-        std::lock_guard<std::mutex> lock(wm_mutex2);
-        n = (int)wm.find_requests("/session/authenticator-request.*").size();
-      }
-      if (n >= 2) {
-        simulate_browser_callback_nth(wm, "nocache_token_2", 1, &wm_mutex2);
-        return;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    throw std::runtime_error("Timed out waiting for authenticator-request #2");
-  });
+  std::atomic<bool> connects_done{false};
+  BrowserCallbackResult callback1;
+  BrowserCallbackResult callback2;
+  std::thread cb1_thread(
+      [&]() { run_browser_callback(wm, "nocache_token_1", connects_done, callback1, 0, &wm_mutex2); });
+  std::thread cb2_thread(
+      [&]() { run_browser_callback(wm, "nocache_token_2", connects_done, callback2, 1, &wm_mutex2); });
 
   std::thread conn2_thread([&]() {
     ret2 = SQLDriverConnect(dbc2.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
@@ -447,16 +334,21 @@ TEST_CASE("should show independent prompts when clientStoreTemporaryCredential i
   ret1 = SQLDriverConnect(dbc1.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
                           SQL_DRIVER_NOPROMPT);
   conn2_thread.join();
+  connects_done = true;
   cb1_thread.join();
   cb2_thread.join();
 
   // Then Each connection sends its own authenticator-request to the server
   auto authn_reqs = wm.find_requests("/session/authenticator-request.*");
+  INFO("browser callback 1: " << callback_error_text(callback1));
+  INFO("browser callback 2: " << callback_error_text(callback2));
   REQUIRE(authn_reqs.size() >= 2);
 
   // And All connections succeed independently
   REQUIRE_ODBC(ret1, dbc1);
   REQUIRE_ODBC(ret2, dbc2);
+  REQUIRE(callback1.delivered);
+  REQUIRE(callback2.delivered);
 
   SQLRETURN rdis1 = SQLDisconnect(dbc1.getHandle());
   REQUIRE_ODBC(rdis1, dbc1);

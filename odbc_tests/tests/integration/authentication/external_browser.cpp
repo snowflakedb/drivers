@@ -49,13 +49,19 @@ TEST_CASE("should login with external browser using simulated callback",
 
   auto env = Connection::initEnv();
   ConnectionHandleWrapper dbc = env.createConnectionHandle();
-  SQLRETURN ret = connect_with_browser_callback(wm, token, [&] {
-    return SQLDriverConnect(dbc.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
-                            SQL_DRIVER_NOPROMPT);
-  });
+  external_browser_test::BrowserCallbackResult browser_callback;
+  SQLRETURN ret = connect_with_browser_callback(
+      wm, token,
+      [&] {
+        return SQLDriverConnect(dbc.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
+                                SQL_DRIVER_NOPROMPT);
+      },
+      browser_callback);
 
   // Then Login is successful
+  INFO("browser callback: " << external_browser_test::callback_error_text(browser_callback));
   REQUIRE_ODBC(ret, dbc);
+  REQUIRE(browser_callback.delivered);
 
   // And Login request contains EXTERNALBROWSER authenticator, token, proof key, and login name
   auto login_requests = wm.find_requests("/session/v1/login-request.*");
@@ -221,12 +227,22 @@ TEST_CASE("should fail when login request is rejected after browser callback",
 
   auto env = Connection::initEnv();
   ConnectionHandleWrapper dbc = env.createConnectionHandle();
-  SQLRETURN ret = connect_with_browser_callback(wm, token, [&] {
-    return SQLDriverConnect(dbc.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
-                            SQL_DRIVER_NOPROMPT);
-  });
+  external_browser_test::BrowserCallbackResult browser_callback;
+  SQLRETURN ret = connect_with_browser_callback(
+      wm, token,
+      [&] {
+        return SQLDriverConnect(dbc.getHandle(), nullptr, sqlchar(conn_str.c_str()), SQL_NTS, nullptr, 0, nullptr,
+                                SQL_DRIVER_NOPROMPT);
+      },
+      browser_callback);
 
   // Then Connection fails with login error
+  std::string driver_diag;
+  for (const auto& r : get_diag_rec(dbc))
+    driver_diag += "[" + r.sqlState + "] " + r.messageText + "; ";
+  INFO("driver diagnostics: " << driver_diag);
+  INFO("browser callback: " << external_browser_test::callback_error_text(browser_callback));
+  REQUIRE(browser_callback.delivered);
   REQUIRE(ret == SQL_ERROR);
   auto records = get_diag_rec(dbc);
   REQUIRE(!records.empty());

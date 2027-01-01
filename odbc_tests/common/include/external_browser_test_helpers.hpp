@@ -13,9 +13,11 @@
 
 #include <picojson.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -70,21 +72,44 @@ inline std::string get_external_browser_connection_string(const WiremockClient& 
   return ss.str();
 }
 
-/// Poll WireMock for the authenticator-request, extract the redirect port,
-/// then send a fake token to sf_core's localhost callback listener.
-inline void simulate_browser_callback(const WiremockClient& wm, const std::string& token, int timeout_ms = 10000) {
+/// Outcome of a browser callback. `delivered` is true when the callback listener
+/// answered the token with `HTTP/1.1 200`. `error` holds the failure text when the
+/// callback failed, and is empty otherwise.
+struct BrowserCallbackResult {
+  bool delivered = false;
+  std::string error;
+};
+
+/// Polls WireMock until the `index`-th authenticator-request is journaled, reads
+/// the redirect port from its body, and writes `token` to sf_core's localhost
+/// callback listener. Returns true when the listener answers with `HTTP/1.1 200`.
+/// Returns false without writing when `connect_done` is set before the request is
+/// seen. Throws when the request body is malformed, when the listener refuses the
+/// connection, when it closes without answering or answers with another status, or
+/// when `timeout_ms` (60 s by default) passes with no such request and `connect_done`
+/// still unset. When `journal_mutex` is given, each WireMock admin query holds it.
+inline bool simulate_browser_callback(const WiremockClient& wm, const std::string& token,
+                                      const std::atomic<bool>& connect_done, int timeout_ms = 60000, size_t index = 0,
+                                      std::mutex* journal_mutex = nullptr) {
   auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  while (std::chrono::steady_clock::now() < deadline) {
+  std::string last_admin_error;
+  while (!connect_done.load() && std::chrono::steady_clock::now() < deadline) {
     std::vector<picojson::value> requests;
     try {
-      requests = wm.find_requests("/session/authenticator-request.*");
-    } catch (const std::runtime_error&) {
+      if (journal_mutex) {
+        std::lock_guard<std::mutex> lock(*journal_mutex);
+        requests = wm.find_requests("/session/authenticator-request.*");
+      } else {
+        requests = wm.find_requests("/session/authenticator-request.*");
+      }
+    } catch (const std::runtime_error& e) {
       // Transient empty WireMock admin body under ctest -j. Keep polling.
+      last_admin_error = e.what();
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
       continue;
     }
-    if (!requests.empty()) {
-      const auto& req_obj = requests[0].get<picojson::object>();
+    if (requests.size() > index) {
+      const auto& req_obj = requests[index].get<picojson::object>();
       auto body_it = req_obj.find("body");
       if (body_it == req_obj.end() || !body_it->second.is<std::string>()) {
         throw std::runtime_error("authenticator-request has no body string");
@@ -124,44 +149,82 @@ inline void simulate_browser_callback(const WiremockClient& wm, const std::strin
       std::string http_request = "GET /?token=" + token + " HTTP/1.1\r\nHost: localhost\r\n\r\n";
       char buf[4096];
 #ifdef _WIN32
-      ::send(sock.get(), http_request.c_str(), static_cast<int>(http_request.size()), 0);
-      ::recv(sock.get(), buf, sizeof(buf), 0);
+      const int sent = ::send(sock.get(), http_request.c_str(), static_cast<int>(http_request.size()), 0);
+      const int received = ::recv(sock.get(), buf, sizeof(buf), 0);
 #else
-      ::send(sock.get(), http_request.c_str(), http_request.size(), 0);
-      ::recv(sock.get(), buf, sizeof(buf), 0);
+      const ssize_t sent = ::send(sock.get(), http_request.c_str(), http_request.size(), 0);
+      const ssize_t received = ::recv(sock.get(), buf, sizeof(buf), 0);
 #endif
-      return;
+      if (sent < 0) {
+        throw std::runtime_error("Failed to write the token to the callback listener");
+      }
+      if (received <= 0) {
+        throw std::runtime_error("Callback listener closed the connection without answering");
+      }
+      const std::string reply(buf, static_cast<size_t>(received));
+      if (reply.compare(0, 12, "HTTP/1.1 200") != 0) {
+        throw std::runtime_error("Callback listener answered: " + reply.substr(0, reply.find("\r\n")));
+      }
+      return true;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
   }
-  throw std::runtime_error("authenticator-request never arrived at WireMock");
+  if (connect_done.load()) {
+    return false;
+  }
+  throw std::runtime_error("authenticator-request never arrived at WireMock within " + std::to_string(timeout_ms) +
+                           " ms (last admin error: " + (last_admin_error.empty() ? "none" : last_admin_error) + ")");
 }
 
-/// Run `simulate_browser_callback` on a thread, then `connect` on this one.
-/// Join is built into the helper so a callback failure is always rethrown as a
-/// Catch2 error instead of `std::terminate` (SIGABRT) from an uncaught
-/// exception on `std::thread`, without a throwing destructor or a join() that
-/// callers can forget.
+/// Runs `simulate_browser_callback` and records the outcome in `callback`. It never
+/// throws, so it can be the body of a `std::thread`. Callers join the thread and then
+/// read `callback`.
+inline void run_browser_callback(const WiremockClient& wm, const std::string& token,
+                                 const std::atomic<bool>& connect_done, BrowserCallbackResult& callback,
+                                 size_t index = 0, std::mutex* journal_mutex = nullptr) {
+  try {
+    callback.delivered = simulate_browser_callback(wm, token, connect_done, 60000, index, journal_mutex);
+  } catch (const std::exception& e) {
+    callback.error = e.what();
+  } catch (...) {
+    callback.error = "unknown callback failure";
+  }
+}
+
+/// Text for a callback outcome in test diagnostics: the recorded failure, or "none"
+/// when there is none. "none" is qualified when no authenticator-request was seen.
+inline std::string callback_error_text(const BrowserCallbackResult& callback) {
+  if (!callback.error.empty()) return callback.error;
+  if (callback.delivered) return "none";
+  return "none (no authenticator-request seen before connect returned)";
+}
+
+/// Runs `connect` on the calling thread with `run_browser_callback` on a second
+/// thread, joins the callback thread, and returns the value of `connect`. The
+/// callback outcome goes into `callback`. A callback failure never replaces the
+/// connect result, so callers check `callback.delivered` to confirm the callback
+/// reached the listener. Exceptions thrown by `connect` propagate after the join.
+/// The callback thread stops polling once `connect` returns or throws, so a
+/// connect that fails before the authenticator-request does not wait for the poll
+/// timeout.
 template <typename ConnectFn>
-auto connect_with_browser_callback(const WiremockClient& wm, const std::string& token, ConnectFn&& connect) {
-  std::exception_ptr callback_ex;
-  std::thread callback_thread([&wm, token, &callback_ex]() {
-    try {
-      simulate_browser_callback(wm, token);
-    } catch (...) {
-      callback_ex = std::current_exception();
-    }
-  });
+auto connect_with_browser_callback(const WiremockClient& wm, const std::string& token, ConnectFn&& connect,
+                                   BrowserCallbackResult& callback) {
+  std::atomic<bool> connect_done{false};
+  std::thread callback_thread(
+      [&wm, token, &connect_done, &callback]() { run_browser_callback(wm, token, connect_done, callback); });
   struct JoinGuard {
+    std::atomic<bool>& connect_done;
     std::thread& thread;
     ~JoinGuard() {
+      connect_done = true;
       if (thread.joinable()) thread.join();
     }
-  } join_guard{callback_thread};
+  } join_guard{connect_done, callback_thread};
 
   auto ret = std::forward<ConnectFn>(connect)();
+  connect_done = true;
   callback_thread.join();
-  if (callback_ex) std::rethrow_exception(callback_ex);
   return ret;
 }
 
