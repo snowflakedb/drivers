@@ -60,6 +60,11 @@ PyObject* IntervalDayTimeConverterDecimal::toPyObject(int64_t rowIndex) const {
   int64_t bytes_start = 16 * (m_array->array->offset + rowIndex);
   const char* ptr_start = m_array->buffer_views[1].data.as_char;
   PyObject* int128_bytes = PyBytes_FromStringAndSize(&(ptr_start[bytes_start]), 16);
-  return PyObject_CallMethod(m_context, m_method, "S", int128_bytes);
+  if (int128_bytes == nullptr) {
+    return nullptr;
+  }
+  PyObject* return_object = PyObject_CallMethod(m_context, m_method, "S", int128_bytes);
+  Py_DECREF(int128_bytes);
+  return return_object;
 }
 }  // namespace sf
